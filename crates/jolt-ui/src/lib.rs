@@ -54,6 +54,7 @@ pub mod expandable_items;
 pub mod field_extensions;
 pub mod file_drop;
 pub mod filter_component;
+pub mod finder_panel;
 pub mod floating_menu_bar;
 pub mod focus_order;
 pub mod focus_scope;

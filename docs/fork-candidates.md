@@ -1780,6 +1780,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   win the same way (`commit_table::TABLE_ACTIONS`).
 - **Fork** could drop Left and Right from `ScrollingUtil` and keep Home and End for the ends.
 
+### An empty list that can be filtered says that nothing matches
+
+- **IntelliJ:** a list that typing filters says "No matches found" whenever it is empty, although nothing is typed and its owner gave it
+  another text (`ListWithFilter`'s constructor replaces it). In lists side by side (`FinderRecursivePanel`) an empty folder says so
+  instead of "No entries", and so does each list for a moment before its items are there.
+- **Jolt:** `ListFilter` and `JbList::with_filter` do the same.
+- **Fork:** the owner's text while nothing is typed, and none while the items are worked out.
+
+### A right click in a list acts on another item than the one under the mouse
+
+- **IntelliJ:** a right click neither selects the row under the mouse nor gives the list the focus (`BasicListUI`), unlike in trees and
+  tables. The menu of lists side by side (`FinderRecursivePanel`) is for the item chosen before, wherever the click was.
+- **Jolt:** `JbList::set_popup_menu` and `FinderPanel` do the same.
+- **Fork:** select the row under the mouse first, as trees do.
+
 ### Lists as wide as an empty text they don't show
 
 - **IntelliJ:** `JBList.getPreferredSize` is at least as wide as the list's empty text ("Nothing to

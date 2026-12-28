@@ -116,6 +116,9 @@ pub struct ItemDropped {
     pub place: DropPlace,
 }
 
+/// The menu of [`JbList::set_popup_menu`] was asked for, at a window position.
+pub struct ListMenuRequested(pub gpui::Point<gpui::Pixels>);
+
 /// What a renderer draws (`getListCellRendererComponent`).
 pub struct ListRow {
     /// Its place among the rows that show, and how many those are.
@@ -131,7 +134,7 @@ pub struct ListRow {
     pub matcher: Option<Rc<crate::name_matcher::MinusculeMatcher>>,
 }
 
-/// A row's own colors in a list [`with_panel_rows`](JbList::with_panel_rows), where they aren't the list's.
+/// A row's own colors, where they aren't the list's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowColors {
     pub background: Option<gpui::Hsla>,
@@ -177,6 +180,7 @@ pub struct JbList {
     key_hook: Option<KeyHook>,
     _keys: Option<gpui::Subscription>,
     row_height: f32,
+    is_height_fixed: bool,
     renderer: Box<Renderer>,
     cell_width: Option<Box<CellWidth>>,
     row_colors: Option<Box<dyn Fn(&ListRow, &App) -> RowColors>>,
@@ -203,6 +207,10 @@ pub struct JbList {
     /// The group that an item is in, whose name is above its first row.
     captions: Option<Rc<dyn Fn(usize) -> SharedString>>,
     follows_field: bool,
+    popup_menu: bool,
+    /// The rows' tooltips, by the item and how far into its row the pointer is.
+    tooltips: Option<Rc<RowTooltip>>,
+    busy_icon: crate::spinning_icon::BusyIcon,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
     /// The widest row's preferred width, measured once for the rows that show (`BasicListUI.updateLayoutState`).
@@ -210,6 +218,9 @@ pub struct JbList {
     /// For a list as wide as its widest row.
     horizontal_scrollbar: Option<Entity<Scrollbar>>,
 }
+
+/// What an item's row says at a place this far from its left (`JComponent.getToolTipText(MouseEvent)` of its renderer).
+type RowTooltip = dyn Fn(usize, f32, &App) -> Option<SharedString>;
 
 /// `ListWithFilter` around the list.
 struct Filter {
@@ -228,6 +239,7 @@ impl EventEmitter<ListSelectionChanged> for JbList {}
 impl EventEmitter<RowDoubleClicked> for JbList {}
 impl EventEmitter<ItemsExchanged> for JbList {}
 impl EventEmitter<ItemDropped> for JbList {}
+impl EventEmitter<ListMenuRequested> for JbList {}
 
 impl Focusable for JbList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -258,6 +270,7 @@ impl JbList {
             key_hook: None,
             _keys: None,
             row_height,
+            is_height_fixed: false,
             renderer: Box::new(renderer),
             cell_width: None,
             row_colors: None,
@@ -275,6 +288,9 @@ impl JbList {
             insets: None,
             captions: None,
             follows_field: false,
+            popup_menu: false,
+            tooltips: None,
+            busy_icon: Default::default(),
             scrollbar: scrollbar::for_handle(&scroll, cx),
             widest: None,
             horizontal_scrollbar: None,
@@ -528,6 +544,57 @@ impl JbList {
         self.measure_rows(window, cx);
     }
 
+    /// Replaces the items, what is typed going on to filter them. Of the new ones `selected` is, of which nobody hears
+    /// (`FinderRecursivePanel.mergeListItems`).
+    pub fn replace_items(&mut self, items: usize, selected: Option<usize>, cx: &mut Context<Self>) {
+        self.items = items;
+        self.widest = None;
+        if let Some(filter) = &mut self.filter {
+            let text = filter.text.clone();
+            filter.state.refill(items, |item| text(item));
+        }
+        let row = selected.and_then(|selected| (0..self.row_count()).find(|&row| self.item(row) == selected));
+        self.selection = row.map_or_else(ListSelection::new, ListSelection::single);
+        cx.notify();
+    }
+
+    /// Gives the rows tooltips, which are HTML, by the item and how far into its row the pointer is (`JList.getToolTipText`).
+    pub fn set_tooltips(&mut self, text: impl Fn(usize, f32, &App) -> Option<SharedString> + 'static) {
+        self.tooltips = Some(Rc::new(text));
+    }
+
+    /// The tooltip for a place in the scroll pane.
+    fn tooltip_at(&self, at: gpui::Point<gpui::Pixels>, cx: &App) -> Option<SharedString> {
+        let view = self.scroll.bounds();
+        let (left, top) = match self.border {
+            ListBorder::All | ListBorder::Default => (px(1.), px(1.)),
+            ListBorder::BelowToolbar => (px(1.), px(0.)),
+            ListBorder::None => (px(0.), px(0.)),
+        };
+        let at = at - gpui::point(left, top);
+        let row = self.row_at(view.origin + at, cx)?;
+        let ((top, height), y) = (self.row_extent(row, cx), f32::from(at.y));
+        let is_over = view.contains(&(view.origin + at)) && y >= top && y < top + height;
+        is_over.then(|| self.tooltips.as_ref()?(self.item(row), f32::from(at.x - self.insets(cx).left), cx)).flatten()
+    }
+
+    /// The list has a menu (`PopupHandler.installPopupMenu`): a right click asks for it ([`ListMenuRequested`]). The list neither
+    /// selects the row under the mouse nor takes the focus (`BasicListUI` only hears of the left button).
+    pub fn set_popup_menu(&mut self, popup_menu: bool) {
+        self.popup_menu = popup_menu;
+    }
+
+    /// Shows that the items are being worked out (`setPaintBusy`).
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy_icon.set(busy, cx) {
+            cx.notify();
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy_icon.is_shown()
+    }
+
     /// `ScrollingUtil.selectItem`.
     fn select_item(&mut self, row: usize, cx: &mut Context<Self>) {
         self.change(cx, |selection, viewport| {
@@ -554,6 +621,12 @@ impl JbList {
     /// a list right under a toolbar's line.
     pub fn without_top_border(mut self) -> Self {
         self.border = ListBorder::BelowToolbar;
+        self
+    }
+
+    /// The rows as tall as they were given, even if that is less than `List.rowHeight` (`setFixedCellHeight`).
+    pub fn with_fixed_height(mut self) -> Self {
+        self.is_height_fixed = true;
         self
     }
 
@@ -682,9 +755,10 @@ impl JbList {
         let list_row = self.list_row(row, focused);
         let width = (self.cell_width.as_ref()?)(&list_row, window, cx);
         let theme = cx.theme();
+        let colors = self.row_colors(&list_row, cx);
         let background = match list_row.is_selected && !self.panel_rows {
-            true => list_selection_background(theme),
-            false => self.row_colors(&list_row, cx).background.unwrap_or_else(|| self.list_background(theme)),
+            true => colors.selection.unwrap_or_else(|| list_selection_background(theme)),
+            false => colors.background.unwrap_or_else(|| self.list_background(theme)),
         };
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
@@ -754,6 +828,9 @@ impl JbList {
     /// A row's height: the renderer's, at least `List.rowHeight` (`WideSelectionListUI`'s
     /// `getItemPreferredSize` through `UIUtil.updateListRowHeight`).
     pub fn row_height(&self, cx: &App) -> f32 {
+        if self.is_height_fixed {
+            return self.row_height;
+        }
         self.row_height.max(f32::from(crate::current_theme::list::row_height(cx.theme())))
     }
 
@@ -994,6 +1071,12 @@ impl JbList {
         let list_row = self.list_row(row, focused);
         let selected = list_row.is_selected;
         let content = (self.renderer)(&list_row, window, cx)(window, cx);
+        // `ExpandedItemRendererComponentWrapper`: a row whose hint shows is laid out at its preferred width, and goes on in the hint.
+        let width = self.cell_width.as_ref().filter(|_| self.expandable.expanded() == Some(&row)).map(|width| width(&list_row, window, cx));
+        let content = match width {
+            Some(width) => div().flex_none().h_full().w(px(width)).min_w_full().flex().items_center().child(content).into_any_element(),
+            None => content,
+        };
         let colors = self.row_colors(&list_row, cx);
         let row_index = row;
         let element = row_dragging::draggable(self, row, div().id(("jb-list-row", row)), window, cx);
@@ -1008,7 +1091,7 @@ impl JbList {
             // The viewport cuts a row off at the list's edge.
             .overflow_hidden()
             .when_some(colors.background, |row, color| row.bg(color))
-            .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
+            .when(selected && !self.panel_rows, |row| row.bg(colors.selection.unwrap_or_else(|| list_selection_background(theme))))
             .when(selected && self.panel_rows, |row| {
                 let (inset, _, arc) = crate::current_theme::popup::selection(theme);
                 // `selectionArcCorners`: rows selected together are one shape.
@@ -1341,8 +1424,38 @@ impl Render for JbList {
             Some(line) => div().relative().size_full().child(pane).child(line).into_any_element(),
             None => pane,
         };
+        let tooltip = self.tooltips.is_some().then(|| {
+            let list = cx.weak_entity();
+            crate::help_tooltip::HelpTooltip::by_place(move |at, cx| {
+                let list = list.upgrade()?;
+                list.read(cx).tooltip_at(at, cx)
+            })
+        });
+        // The menu is asked for by the press, on Windows by the release.
+        let list = list.when(self.popup_menu, |list| {
+            if cfg!(target_os = "windows") {
+                let asked = |_: &mut Self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    cx.emit(ListMenuRequested(event.position));
+                };
+                list.on_mouse_up(gpui::MouseButton::Right, cx.listener(asked))
+            } else {
+                let asked = |_: &mut Self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                    window.prevent_default();
+                    cx.emit(ListMenuRequested(event.position));
+                };
+                list.on_mouse_down(gpui::MouseButton::Right, cx.listener(asked))
+            }
+        });
+        // `AsyncProcessIcon.calculateBounds`, for the list inside its border.
+        let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        let edge = px(if self.border == ListBorder::Default { 1. } else { 0. });
+        let busy_icon = self.busy_icon.in_corner(edge, edge + bar_room);
         let (border_kind, scale) = (self.border, window.scale_factor());
-        let framed = |list: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
+        let framed = |list: gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut Context<Self>| {
+            let list = match tooltip {
+                Some(tooltip) => tooltip.install_on(list, "jb-list-tooltip", window, cx),
+                None => list,
+            };
             row_dragging::droppable(self, list, cx)
                 .map(|list| match border_kind {
                     ListBorder::All => list.border_1().border_color(border),
@@ -1353,6 +1466,7 @@ impl Render for JbList {
                 .bg(background)
                 .child(pane)
                 .children(status)
+                .children(busy_icon)
                 // `JBColor.border()` in a `drawRect` with the default stroke.
                 .children(
                     (border_kind == ListBorder::Default)
@@ -1367,10 +1481,10 @@ impl Render for JbList {
                 |_, _, _| {},
                 move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx),
             );
-            let list = Self::with_speed_search_keys(framed(list, cx), cx);
+            let list = Self::with_speed_search_keys(framed(list, window, cx), cx);
             return self.with_table_keys(list.child(input.absolute().top_0().left_0().size_full()).children(popup), cx);
         }
-        let Some(filter) = &self.filter else { return self.with_table_keys(framed(list, cx), cx) };
+        let Some(filter) = &self.filter else { return self.with_table_keys(framed(list, window, cx), cx) };
         let (this, host) = (cx.weak_entity(), cx.entity());
         let clear = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.hide_search(cx)));
         let field = filter.state.is_holding().then(|| {
@@ -1386,7 +1500,7 @@ impl Render for JbList {
         });
         let input =
             gpui::canvas(|_, _, _| {}, move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx));
-        let pane = framed(div().id("jb-list-pane").size_full(), cx);
+        let pane = framed(div().id("jb-list-pane").size_full(), window, cx);
         Self::with_speed_search_keys(list, cx)
             .on_action(cx.listener(Self::paste_into_filter))
             .relative()
@@ -1430,6 +1544,27 @@ mod tests {
     fn after(keys: &str, list: &Entity<JbList>, cx: &mut VisualTestContext) -> Vec<usize> {
         cx.simulate_keystrokes(keys);
         list.read_with(cx, |list, _| list.selected_items())
+    }
+
+    #[gpui::test]
+    fn tooltips_are_by_the_place_in_a_row(cx: &mut TestAppContext) {
+        let says = |list: JbList| {
+            let mut list = list.with_fixed_height();
+            list.set_tooltips(|item, x, _| (item != 2).then(|| if x < 20. { "icon".into() } else { NAMES[item].into() }));
+            list
+        };
+        let (list, mut cx) = shown(says, cx);
+        let at = |x: f32, y: f32, cx: &mut VisualTestContext| {
+            list.read_with(cx, |list, cx| list.tooltip_at(gpui::point(px(x), px(y)), cx).map(String::from))
+        };
+        // The rows are 20 tall as they are given, after a border of 1 and the list's insets.
+        let top = list.read_with(&cx, |list, cx| 1. + f32::from(list.insets(cx).top));
+        assert_eq!(at(10., top + 1., &mut cx), Some("icon".into()));
+        assert_eq!(at(60., top + 1., &mut cx), Some("master".into()));
+        assert_eq!(at(60., top + 21., &mut cx), Some("feature".into()));
+        assert_eq!(at(60., top + 41., &mut cx), None);
+        assert_eq!(at(60., top + 79., &mut cx), Some("main".into()));
+        assert_eq!(at(60., top + 81., &mut cx), None);
     }
 
     #[gpui::test]

@@ -2,14 +2,15 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/ide-core/src/com/intellij/ui/SpinningProgressIcon.kt
 // - platform/ide-core/src/com/intellij/ui/AnimatedIcon.java (Default and Big)
-// - platform/platform-api/src/com/intellij/util/ui/AsyncProcessIcon.java (at rest)
+// - platform/platform-api/src/com/intellij/util/ui/AsyncProcessIcon.java (at rest, and in a component's corner)
 
 //! The spinning progress icon (`AnimatedIcon.Default`, and `Big` twice as large): eight bars around a circle, their
 //! opacities going round.
 
 use std::time::Duration;
 
-use gpui::{Context, IntoElement, Render, Task, Window};
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, IntoElement, Pixels, Render, SharedString, Task, Window};
 
 use crate::ActiveTheme;
 
@@ -79,6 +80,37 @@ impl SpinningIcon {
     /// One of 32 pixels.
     pub fn big() -> Self {
         Self { big: true, ..Self::default() }
+    }
+}
+
+/// The icon in the right top corner of a component's visible part while something goes on in it (`myBusyIcon` of `JBList`, `JBTable` and
+/// `Tree`, placed by `AsyncProcessIcon.calculateBounds`).
+#[derive(Default)]
+pub struct BusyIcon(Option<Entity<SpinningIcon>>);
+
+impl BusyIcon {
+    /// `setPaintBusy`. Returns whether it changes anything.
+    pub fn set(&mut self, busy: bool, cx: &mut App) -> bool {
+        let changes = self.0.is_some() != busy;
+        if changes {
+            self.0 = busy.then(|| cx.new(|_| SpinningIcon::default()));
+        }
+        changes
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The icon, for a corner that is `right` from the parent's right edge and `top` from its top.
+    pub fn in_corner(&self, top: Pixels, right: Pixels) -> Option<gpui::Div> {
+        self.0.clone().map(|icon| gpui::div().absolute().top(top).right(right).child(icon))
+    }
+
+    /// The same with a tooltip, for which it takes the mouse.
+    pub fn with_tooltip(&self, id: &'static str, text: impl Into<SharedString>, right: Pixels) -> Option<gpui::Div> {
+        let icon = crate::help_tooltip::tipped(id, text, self.0.clone()?);
+        Some(gpui::div().absolute().top_0().right(right).occlude().child(icon))
     }
 }
 

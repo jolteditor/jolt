@@ -105,6 +105,14 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         cx,
     );
     let empty = branches(0, |list, _| list.empty_text("No branches"), cx);
+    let busy = branches(
+        3,
+        |mut list, cx| {
+            list.set_busy(true, cx);
+            list
+        },
+        cx,
+    );
     let dragged = dragged_branches(cx);
     let elements = [("Classes", "class"), ("Functions", "function"), ("Variables", "variable")];
     let elements = elements.map(|(text, icon)| Element {
@@ -179,6 +187,7 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Typing filters it", sized(240., 150., &filtered)),
                     focusable("Disabled", sized(240., 150., &disabled)),
                     focusable("Empty", sized(240., 150., &empty)),
+                    still("Working out its items", sized(240., 150., &busy)),
                     focusable("With badges", sized(240., 154., &badges)),
                 ],
             ),
@@ -399,6 +408,7 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
     );
     let disabled = commits(3, |table, cx| table.set_enabled(false, cx), cx);
     let empty = commits(0, |table, cx| table.set_empty_text("No commits", cx), cx);
+    let busy = commits(3, |table, cx| table.set_busy(true, cx), cx);
     let (unsorted, sorted) = (sorted_commits(false, None, cx), sorted_commits(true, Some((0, false)), cx));
     let (descending, sorted_disabled) = (sorted_commits(true, Some((0, true)), cx), sorted_commits(true, Some((0, true)), cx));
     sorted_disabled.update(cx, |table, cx| table.set_enabled(false, cx));
@@ -419,6 +429,7 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Without a header", sized(400., 170., &bare)),
                     focusable("Disabled", sized(400., 170., &disabled)),
                     focusable("Empty", sized(400., 170., &empty)),
+                    still("Working out its rows", sized(400., 170., &busy)),
                 ],
             )
             .note(

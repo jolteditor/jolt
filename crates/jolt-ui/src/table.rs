@@ -322,6 +322,7 @@ pub struct Table {
     footer: Option<(f32, Footer)>,
     report_view: bool,
     popup_menu: bool,
+    busy_icon: crate::spinning_icon::BusyIcon,
     /// The rows' view in the window, from the last paint.
     rows_bounds: Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
@@ -474,6 +475,7 @@ impl Table {
             footer: None,
             report_view: false,
             popup_menu: false,
+            busy_icon: Default::default(),
             rows_bounds: Default::default(),
         }
     }
@@ -866,6 +868,13 @@ impl Table {
     /// a press that does select.
     pub fn set_popup_menu(&mut self, popup_menu: bool) {
         self.popup_menu = popup_menu;
+    }
+
+    /// Shows that the rows are being worked out (`setPaintBusy`).
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy_icon.set(busy, cx) {
+            cx.notify();
+        }
     }
 
     /// Where a popup for the table goes (`PopupFactoryImpl.guessBestPopupLocation`): the bottom left
@@ -2174,6 +2183,7 @@ impl Table {
                     ))
                     .children(footer)
                     .children(status)
+                    .children(self.busy_icon.in_corner(px(0.), bar_room))
                     .children(row_dragging::drop_mark(self, cx))
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
             )

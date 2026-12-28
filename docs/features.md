@@ -608,6 +608,9 @@ chooses its viewer with one.
     it. Enter keeps what was typed; Escape, a press elsewhere in the tree, another selection and a node that expands or collapses don't.
     Nothing in Jolt has names to edit in a tree yet.
   - A tree's selection reaches past the end of a long row, or keeps its distance from the edge (`Tree::shrinks_long_selection`).
+  - Tooltips of a list's rows (`JbList::set_tooltips`), a menu for a right click (`set_popup_menu`), which selects nothing, and the icon
+    that turns in the corner of a list or table while its rows are worked out (`set_busy`).
+  - While the hint of a cut-off row shows, the row is laid out at its full width, so that what is at its end is only in the hint.
 - **Missing:** other components than a text field to edit a tree's node with.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests; the line of a dragged row in both Islands themes, its place at each
@@ -615,6 +618,26 @@ chooses its viewer with one.
   names edited in a tree, short, long and done, in both themes, and what ends the editing.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
+
+#### Lists side by side
+
+`jolt_ui::finder_panel` (`FinderPanel`, `FinderRecursivePanel`): each list shows what is in the item chosen in the one before. Nothing in
+Jolt uses it yet; in IntelliJ plugins do.
+
+- **Works:**
+  - Items with an icon, a tooltip and a color of their own, and an arrow at those with more in them. At the right of a list is another one,
+    any component, or "Nothing selected".
+  - Left and Right go between the lists; the first item is chosen in one that has none. Enter and a double click open the item.
+  - Typing filters a list. ⌘C (Ctrl+C) copies the item's text.
+  - A right click shows Previous, Next, Edit and what the owner adds (`FinderSource::actions`).
+  - The items may take a while: meanwhile an icon turns in the list's corner. When they are asked for anew (`update`) what is chosen
+    stays so, in the lists after it too; for an item that is gone the one in its place is chosen.
+  - A list is 200 wide at first, then a part of the width; the dividers' places can be remembered (`Proportions`).
+- **Missing:** rows of another height than 20.
+- **Checked** against the reference in Islands Light and Dark: nothing chosen, a folder and a file, in the first and the second list, with
+  and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference. That row and its hint under the
+  mouse, the menu's entries, what a right click selects, tooltips, where the turning icon is. The keys and updates in unit tests.
+- **Not checked:** the menu's pixels.
 
 #### List rows made of cells
 

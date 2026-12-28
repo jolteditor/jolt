@@ -8,6 +8,7 @@ mod completion;
 mod dialogs;
 mod documentation;
 mod fields;
+mod finder;
 mod got_it;
 mod jb_tabs;
 mod lists;
@@ -104,6 +105,7 @@ pub const PAGES: &[Page] = &[
     page!("tree-table", "Tree table", LISTS, ["tree_table"], trees::tree_table),
     page!("checkbox-tree", "Check box tree", LISTS, ["checkbox_tree"], trees::checkbox_tree),
     page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser", "check_box_list", "lcr_row"], lists::list),
+    page!("finder", "Lists side by side", LISTS, ["finder_panel"], finder::finder),
     page!("table", "Table", LISTS, ["table", "table_header", "table_sorting", "row_dragging"], lists::table),
     page!("editable-table", "Editable table", LISTS, ["editable_table"], lists::editable_table),
     page!("menus", "Menus", POPUPS, ["popup_menu", "floating_menu_bar", "menu_bar"], popups::menus),

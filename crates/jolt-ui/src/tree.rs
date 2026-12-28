@@ -48,7 +48,7 @@ use crate::list_selection::position_adjustment;
 use crate::popup_menu::ActionTexts;
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
-use crate::spinning_icon::SpinningIcon;
+use crate::spinning_icon::BusyIcon;
 use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use crate::{ActiveTheme, icon};
 
@@ -507,7 +507,7 @@ pub struct Tree<T: TreeId> {
     /// scroll sideways when that is wider than the view (`BasicTreeUI.getPreferredSize`).
     cell_width: Option<Rc<CellWidth<T>>>,
     /// The icon that turns in the corner while there is more to come (`myBusyIcon`).
-    busy_icon: Option<Entity<SpinningIcon>>,
+    busy_icon: BusyIcon,
     /// The rows' tooltips (`getToolTipText`).
     tooltips: Option<RowTooltips<T>>,
     /// The row the pointer is on, for its tooltip (`getPathForLocation`).
@@ -698,7 +698,7 @@ impl<T: TreeId> Tree<T> {
             scrollbar,
             horizontal_scrollbar,
             cell_width: None,
-            busy_icon: None,
+            busy_icon: BusyIcon::default(),
             tooltips: None,
             pointed: None,
             expandable: Default::default(),
@@ -736,8 +736,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Shows that the tree's nodes are being worked out (`Tree.setPaintBusy`, for one that `shouldShowBusyIconIfNeeded`).
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
-        if self.busy_icon.is_some() != busy {
-            self.busy_icon = busy.then(|| cx.new(|_| SpinningIcon::default()));
+        if self.busy_icon.set(busy, cx) {
             cx.notify();
         }
     }
@@ -2635,12 +2634,14 @@ impl<T: TreeId> Tree<T> {
             )
             // `StatusText`, over the empty tree.
             .children(status)
-            // `AsyncProcessIcon.calculateBounds`: the view's right top corner. The icon takes the mouse for its tooltip.
-            .children(self.busy_icon.clone().map(|busy| {
-                let text = ActionTexts::message("messages.IdeBundle", "tooltip.text.update.is.in.progress.click.to.cancel", &[], cx);
-                let icon = crate::help_tooltip::tipped("tree-busy", text.unwrap_or_default(), busy);
-                div().absolute().top_0().right(bar_room).occlude().child(icon)
-            }))
+            .children(
+                self.busy_icon.with_tooltip(
+                    "tree-busy",
+                    ActionTexts::message("messages.IdeBundle", "tooltip.text.update.is.in.progress.click.to.cancel", &[], cx)
+                        .unwrap_or_default(),
+                    bar_room,
+                ),
+            )
             .children(self.drop_outline(cx))
             // While both bars show, the horizontal one leaves the corner to the vertical one, which only stops above it if that
             // takes its room from the rows (`JBScrollPane.Layout`: `overlapWidth`, but no `overlapHeight`).

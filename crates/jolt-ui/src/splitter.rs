@@ -21,7 +21,7 @@ use gpui::{
 use crate::ActiveTheme as _;
 
 /// `OnePixelSplitter`'s divider width.
-const DIVIDER_WIDTH: f32 = 1.;
+pub const DIVIDER_WIDTH: f32 = 1.;
 /// `Splitter`'s own divider width, a plain `JBSplitter`'s.
 pub const PLAIN_DIVIDER_WIDTH: f32 = 7.;
 /// `ide.splitter.mouseZone`: how far from the divider a drag starts.

@@ -121,6 +121,10 @@ async fn capture_specimen(
             let usual = picture(gallery.into(), Some(placed.bounds), cx)?;
             for state in states.iter().chain(placed.typed.map(|_| &State::Typed)) {
                 enter(gallery.into(), &placed, *state, cx)?;
+                if *state == State::Hovered {
+                    // An item that is cut off changes with its hint.
+                    cx.background_executor().timer(jolt_ui::expandable_items::SHOW_DELAY * 3).await;
+                }
                 // Focusing something may scroll to it, and a state may show more than fits.
                 let bounds = self::placed(gallery, cx)?.get(index).map_or(placed.bounds, |placed| placed.bounds);
                 let shown = picture(gallery.into(), Some(bounds), cx)?;
