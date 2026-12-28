@@ -154,7 +154,7 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).quarter().visible(),
         ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).quarter().empty_text("No changes").top_toolbar(),
         // `ChangesBrowserToolWindow` registers it, with VcsBundle `ChangesBrowserToolWindow.toolwindow.name`.
-        ToolWindowInfo::new(CHANGES, "Changes", "expui/toolwindows/changes@20x20.svg", Left).off_stripe().top_toolbar(),
+        ToolWindowInfo::new(CHANGES, "Changes", "expui/toolwindows/changes@20x20.svg", Left).off_stripe(),
         ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).quarter().split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).quarter().empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),

@@ -109,15 +109,24 @@ impl ChangeRequest {
         self.path().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// The file in the work tree the change's right side shows.
+    /// The file in the work tree one of the sides shows.
     pub(crate) fn local_path(&self) -> Option<&Path> {
-        self.after.as_ref().filter(|(revision, _)| *revision == Revision::Local).map(|(_, path)| path.as_path())
+        self.path_at(Revision::Local)
     }
 
     /// The file whose text in the index one of the sides shows.
     pub(crate) fn staged_path(&self) -> Option<&Path> {
-        let staged = [&self.before, &self.after].into_iter().flatten().find(|(revision, _)| *revision == Revision::Staged);
-        staged.map(|(_, path)| path.as_path())
+        self.path_at(Revision::Staged)
+    }
+
+    fn path_at(&self, revision: Revision) -> Option<&Path> {
+        let side = [&self.after, &self.before].into_iter().flatten().find(|(at, _)| *at == revision);
+        side.map(|(_, path)| path.as_path())
+    }
+
+    /// The change back (`DvcsBranchUtil.swapRevisions`).
+    pub(crate) fn swapped(self) -> Self {
+        Self { before: self.after, after: self.before, ..self }
     }
 
     /// Each side's file in the work tree (`FileContextByPath`), if there is one at its path: Jump to Source opens it.

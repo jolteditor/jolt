@@ -42,6 +42,7 @@ use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::{self, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use crate::scrollbar::{self, Scrollbar};
 use crate::selectable_text::{LaidOut, Selectable, SelectableKind, SelectableText, Selection};
+use crate::size_aware::{height_for_width, size_aware};
 use crate::text_metrics::{integer_string_width, java_string_width};
 use crate::unported::Unported as _;
 use crate::wrapped_text::{self, ICON, Line, Run};
@@ -635,6 +636,12 @@ enum Paint {
 }
 
 impl Paint {
+    /// `paints` where nothing can be selected.
+    fn render_all(paints: &[(Bounds<f32>, Self)], open: &OpenLink, cx: &App) -> Vec<gpui::AnyElement> {
+        let whole = Self::whole_links(paints);
+        paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (open, &whole), None, cx)).collect()
+    }
+
     /// The links that `paints` belong to.
     fn whole_links(paints: &[(Bounds<f32>, Self)]) -> Vec<WholeLink> {
         let link = |(_, paint): &'_ (Bounds<f32>, Self)| match paint {
@@ -1312,9 +1319,67 @@ impl RenderOnce for HtmlText {
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let whole = Paint::whole_links(&paints);
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
+        let paints = Paint::render_all(&paints, &open, cx);
         div().relative().w(px(self.width)).h(px(height)).children(paints)
+    }
+}
+
+/// Text with code and links in a pane of its own (a `JEditorPane` with `HTMLEditorKitBuilder.simple` that can't have the focus). It
+/// wraps in its parent's width, and can't be selected.
+#[derive(Clone, IntoElement)]
+pub struct HtmlPane {
+    html: SharedString,
+    border: gpui::Edges<f32>,
+    enabled: bool,
+    open: OpenLink,
+}
+
+impl HtmlPane {
+    pub fn new(html: impl Into<SharedString>, open: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        Self { html: html.into(), border: gpui::Edges::default(), enabled: true, open: Rc::new(open) }
+    }
+
+    pub fn border(mut self, border: gpui::Edges<f32>) -> Self {
+        self.border = border;
+        self
+    }
+
+    /// Disabled, it is gray, and its links don't open.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// What it paints at a width, and its height.
+    fn placed(&self, width: Pixels, window: &Window, cx: &App) -> (Vec<(Bounds<f32>, Paint)>, f32) {
+        let style = Style::new(Hsla::default(), cx);
+        let (text, link) = if self.enabled {
+            (cx.theme().color_or("Label.foreground", 0xD1D3D9), style.link)
+        } else {
+            let disabled = cx.theme().color_or("EditorPane.inactiveForeground", 0x6F737A);
+            (disabled, disabled)
+        };
+        // `code { font-size: medium }` (`LafCssProvider`) is the pane's own size.
+        let code_size = cx.theme().ui_font_size;
+        let style = Style { plain: true, text, link, code_text: text, code_size, ..style };
+        let block = Block::Text(TextKind::Loose, html_spans(&self.html, &style));
+        let mut layout = Layout::new(&style, std::slice::from_ref(&block), window, cx);
+        let border = self.border;
+        let bottom = layout.place_text(&block, border.left, border.top, f32::from(width) - border.left - border.right);
+        (layout.paints, bottom + border.bottom)
+    }
+}
+
+impl RenderOnce for HtmlPane {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let measured = self.clone();
+        let room = height_for_width(move |width, window, cx| px(measured.placed(width, window, cx).1));
+        let page = size_aware(move |size, window, cx| {
+            let (paints, _) = self.placed(size.width, window, cx);
+            let open: OpenLink = if self.enabled { self.open.clone() } else { Rc::new(|_, _, _| {}) };
+            div().size_full().children(Paint::render_all(&paints, &open, cx))
+        });
+        div().relative().flex_none().w_full().child(room).child(div().absolute().inset_0().child(page))
     }
 }
 
@@ -1467,9 +1532,7 @@ impl HtmlLabel {
 impl PlacedLabel {
     pub fn render(self, cx: &App) -> gpui::Div {
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let whole = Paint::whole_links(&self.paints);
-        let paints = self.paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
-        let paints: Vec<_> = paints.collect();
+        let paints = Paint::render_all(&self.paints, &open, cx);
         div().relative().flex_none().w(px(self.size.width)).h(px(self.size.height)).children(paints)
     }
 }
@@ -1516,8 +1579,7 @@ impl RenderOnce for MarkdownText {
         let height = layout.place(&blocks, 0., 0., self.width, 0);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let whole = Paint::whole_links(&paints);
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
+        let paints = Paint::render_all(&paints, &open, cx);
         div().relative().flex_none().w(px(self.width)).h(px(height)).children(paints)
     }
 }

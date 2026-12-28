@@ -153,6 +153,7 @@ impl Workbench {
         &mut self,
         root: PathBuf,
         files: Vec<WantedVersion>,
+        title: Option<SharedString>,
         finished: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -171,7 +172,7 @@ impl Workbench {
             };
             let button = ActionTexts::message(VCS, button, &[], cx).unwrap_or_default();
             AlertOptions {
-                title: message(VCS, "acton.name.get.revision", &[], cx).into(),
+                title: title.unwrap_or_else(|| message(VCS, "acton.name.get.revision", &[], cx).into()),
                 message: text.into(),
                 options: vec![button.into(), "Cancel".into()],
                 default: 0,

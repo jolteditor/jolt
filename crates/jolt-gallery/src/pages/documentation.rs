@@ -8,7 +8,7 @@ use gpui::{
 };
 use jolt_ui::documentation_font_size::DocumentationFontSize;
 use jolt_ui::documentation_pane::{
-    self, Detail, Documentation, DocumentationPane, EditSource, Location, MarkdownText, OpenLink, PaneState, PlacedPane,
+    self, Detail, Documentation, DocumentationPane, EditSource, HtmlPane, Location, MarkdownText, OpenLink, PaneState, PlacedPane,
 };
 use jolt_ui::highlight_hover_popup::{self, Contents, Fix, Place, PopupEvent, ShownPopup};
 
@@ -214,6 +214,10 @@ pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
     });
     let popups = cx.new(|_| Popups { shown: None, shows_fix: true, documents_on_hover: true });
     Content::new(move |_, cx| {
+        let html = |enabled| {
+            let text = "Difference between <b><code>main</code></b> and <b><code>topic</code></b>:\u{2003}<a href=\"\">Swap branches</a>";
+            div().w(px(220.)).child(HtmlPane::new(text, |_, _, cx| say("Clicked the link", cx)).enabled(enabled))
+        };
         let popup = |name: &'static str, problem: bool, documentation: bool| {
             let shows = Shows { problem, documentation };
             let (opener, closer) = (popups.clone(), popups.clone());
@@ -264,7 +268,11 @@ pub fn documentation(window: &mut Window, cx: &mut App) -> Content {
                 .note("\"Adjust Font Size…\" in the menu of the popup over the editor changes it, for all documentation."),
             section(
                 "In a pane",
-                vec![still("Markdown", div().p(px(8.)).bg(background).child(MarkdownText::new(markdown, 360., background)))],
+                vec![
+                    still("Markdown", div().p(px(8.)).bg(background).child(MarkdownText::new(markdown, 360., background))),
+                    still("Text with a link", html(true)),
+                    still("Disabled", html(false)),
+                ],
             ),
         ]
     })

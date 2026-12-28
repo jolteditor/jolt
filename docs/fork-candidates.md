@@ -447,6 +447,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Version control
 
+### The line about a compared branch vanishes
+
+- **IntelliJ:** "Show Diff with Working Tree" of a branch opens with a line that tells which side is which, and with the link
+  "Swap branches". The line's text is set before its pane has a width, so it takes the height 0 and keeps it until the text is set
+  again, which happens once git has answered. So neither the line nor the link shows while git works, and in small projects, where git
+  answers before the window has been laid out, they never do (`CompareBranchesDiffPanel`).
+- **Jolt:** always shows them, grayed while git works, as they are meant to be (`compared_changes.rs`).
+- **Fork:** nothing to do.
+
 ### A file that a merge added looks deleted
 
 - **IntelliJ:** a file in none of a merge's parents is compared as the merge on the left and nothing on the right, as if it had been

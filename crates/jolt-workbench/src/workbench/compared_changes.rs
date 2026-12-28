@@ -8,11 +8,12 @@
 //! The Changes tool window in the frame: comparing the log's commits, and what the window asks of the frame.
 
 use jolt_git::{Commit, Repository};
+use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::ContextMenu;
 
 use super::*;
 use crate::compared_changes::{
-    ComparedChanges, ComparedChangesEvent, ComparedChangesViews, ComparedChangesViewsEvent, Comparison, GET, REFRESH,
+    Compared, ComparedChanges, ComparedChangesEvent, ComparedChangesViews, ComparedChangesViewsEvent, Comparison, GET, REFRESH,
 };
 use crate::context_menus::CREATE_PATCH;
 use crate::editor_area::SaveReason;
@@ -28,11 +29,11 @@ impl Workbench {
             _ => return,
         };
         let paths = self.log_view.read(cx).compared_paths();
-        self.show_comparison(Comparison { repository, from: from.hash.clone(), to, paths }, cx);
+        self.show_comparison(Comparison { repository, of: Compared::Commits { from: from.hash.clone(), to, paths } }, cx);
     }
 
-    /// `CompareWithLocalDialog.showChanges`.
-    fn show_comparison(&mut self, comparison: Comparison, cx: &mut Context<Self>) {
+    /// `CompareWithLocalDialog.showChanges`, `GitShowDiffWithBranchPanel.showAsTab`.
+    pub(crate) fn show_comparison(&mut self, comparison: Comparison, cx: &mut Context<Self>) {
         self.compared_changes.update(cx, |views, cx| views.show(comparison, cx));
     }
 
@@ -59,6 +60,19 @@ impl Workbench {
             ComparedChangesViewsEvent::View(view, ComparedChangesEvent::SelectionChanged { from_refresh }) => {
                 let event = view.read(cx).preview_change(*from_refresh, cx);
                 self.editors.update(cx, |editors, cx| editors.update_preview(&event, DiffSource::Changes, window, cx));
+            }
+            ComparedChangesViewsEvent::View(_, ComparedChangesEvent::Failed(text)) => {
+                // CommonBundle `title.error`.
+                let options = AlertOptions {
+                    title: "Error".into(),
+                    message: text.clone(),
+                    options: vec!["OK".into()],
+                    default: 0,
+                    icon: AlertIcon::Error,
+                    do_not_ask: None,
+                    help: None,
+                };
+                AlertDialog::show(options, window, |_, _| {}, cx);
             }
             ComparedChangesViewsEvent::View(view, ComparedChangesEvent::ContextMenu(position)) => {
                 let entries = view.read(cx).menu(cx);
@@ -93,16 +107,10 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, source, window, cx));
             }
             CREATE_PATCH => self.create_patch(shown.selected_or_all(cx), None, window, cx),
-            // `GetVersionActionProvider`: the selected files as the commit has them, under the names they have there.
             GET => {
-                let wanted = |change: crate::change_diff::ChangeRequest| {
-                    let path = change.path()?.to_owned();
-                    let moves_back = change.before.as_ref().is_some_and(|(_, before)| *before != path);
-                    Some(WantedVersion { path, version: change.before, moves_back })
-                };
-                let files = shown.selected(cx).into_iter().filter_map(wanted).collect();
+                let (files, title) = (shown.wanted_versions(cx), shown.get_title(cx));
                 let root = shown.of().repository.root().to_path_buf();
-                self.get_versions(root, files, Self::read_comparison, window, cx);
+                self.get_versions(root, files, title, Self::read_comparison, window, cx);
             }
             REFRESH => self.read_comparison(window, cx),
             _ => log::info!("action {id} is not ported yet"),

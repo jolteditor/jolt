@@ -569,7 +569,7 @@ impl Workbench {
                     change.after.as_ref().or(change.before.as_ref()).map(|(_, path)| path.clone()).unwrap_or_default()
                 };
                 let files = changes.iter().map(|change| WantedVersion::in_place(path(change), change.after.clone())).collect();
-                this.get_versions(root, files, |_, _, _| {}, window, cx);
+                this.get_versions(root, files, None, |_, _, _| {}, window, cx);
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);

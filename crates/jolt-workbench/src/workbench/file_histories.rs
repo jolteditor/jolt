@@ -313,7 +313,7 @@ impl Workbench {
             }
             // `GetVersionFromHistoryAction`: into the file that the history is of, wherever it was then.
             ("Vcs.GetVersion", Some(version)) => {
-                self.get_versions(version.root, vec![WantedVersion::in_place(local, version.after)], |_, _, _| {}, window, cx)
+                self.get_versions(version.root, vec![WantedVersion::in_place(local, version.after)], None, |_, _, _| {}, window, cx)
             }
             ("Vcs.Log.SelectInLog", _) => {
                 let Some(commit) = commits.first() else { return };

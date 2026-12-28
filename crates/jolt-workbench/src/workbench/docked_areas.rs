@@ -441,6 +441,7 @@ impl Workbench {
                 layout::STRUCTURE => self.structure_view.read(cx).is_scrolled(cx),
                 layout::BOOKMARKS => self.bookmarks_view.read(cx).is_scrolled(cx),
                 layout::FIND => self.usage_views.read(cx).has_header_line(cx),
+                layout::CHANGES => self.compared_changes.read(cx).starts_with_toolbar(cx),
                 // Several tabs, and the filters of the log or, at a side, the problems' toolbar above.
                 layout::PROBLEMS | "Version Control" => true,
                 _ => false,

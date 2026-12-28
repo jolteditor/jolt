@@ -566,12 +566,11 @@ impl ChangesTree {
         }
     }
 
-    /// Selects the files with these paths.
-    #[cfg(test)]
-    pub(crate) fn select_files(&mut self, paths: &[&str], cx: &mut Context<Self>) {
-        fn find(nodes: &[Node], paths: &[&str], ids: &mut Vec<NodeId>) {
+    /// Selects the files with these paths, and scrolls to one that is alone (`setSelectedChanges`).
+    pub(crate) fn select_files(&mut self, paths: &[impl AsRef<Path>], cx: &mut Context<Self>) {
+        fn find(nodes: &[Node], paths: &[impl AsRef<Path>], ids: &mut Vec<NodeId>) {
             for node in nodes {
-                if node.file.as_ref().is_some_and(|file| paths.iter().any(|path| file.path == Path::new(path))) {
+                if node.file.as_ref().is_some_and(|file| paths.iter().any(|path| file.path == path.as_ref())) {
                     ids.push(node.id.clone());
                 }
                 find(&node.children, paths, ids);
@@ -579,8 +578,11 @@ impl ChangesTree {
         }
         let mut ids = Vec::new();
         find(&self.nodes, paths, &mut ids);
-        assert_eq!(ids.len(), paths.len());
-        self.tree.update(cx, |tree, cx| tree.select_many(ids, cx));
+        debug_assert_eq!(ids.len(), paths.len());
+        self.tree.update(cx, |tree, cx| match ids.as_slice() {
+            [id] => tree.select_visible_path(id.clone(), cx),
+            _ => tree.select_many(ids, cx),
+        });
     }
 
     /// Where a popup for the selection shows, in window coordinates.

@@ -45,6 +45,7 @@ use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::branch_actions::{self, BranchAction};
+use crate::compared_changes::{Compared, Comparison};
 use crate::workbench::Workbench;
 
 /// A branch's actions (`GitSingleRefActions.getSingleRefActionGroup`).
@@ -1570,9 +1571,6 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             }
             "Git.Ref.Diff.With.Local" => {
                 item.text = "Show Diff with Working Tree".into();
-                // Not ported: shown disabled with the unported mark.
-                item.enabled = false;
-                item.unported = true;
                 true
             }
             "GitRebaseBranchAction" => {
@@ -2024,6 +2022,14 @@ pub(crate) fn run_ref_action(
             let (remote, remote_branch) = upstream.split_once('/')?;
             Some(BranchAction::UpdateBranch { branch: name.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() })
         }),
+        // `GitShowDiffWithRefAction`, for the current branch by its name (`GitBranchUtil.getBranchNameOrRev`).
+        "Git.Ref.Diff.With.Local" => {
+            let checked_out = refs.current.clone().or_else(|| refs.head.clone()).unwrap_or_default();
+            let of = Compared::Branch { revision: full_name(kind, name), name: name.to_owned(), checked_out };
+            let comparison = Comparison { repository, of };
+            cx.defer(move |cx| _ = workbench.update(cx, |workbench, cx| workbench.show_comparison(comparison, cx)));
+            return;
+        }
         "GitDeleteRefAction" if kind == RefKind::Tag => {
             branch_actions::delete_tag(repository, name.to_owned(), owner, workbench, cx);
             return;

@@ -593,7 +593,7 @@ impl EditorArea {
                 },
             );
             let layout = self.tabs_layout(&labels, Default::default(), cx);
-            let height = height_for_width(move |width| top + row_height * layout.row_count_in(width.into()) as f32);
+            let height = height_for_width(move |width, _, _| top + row_height * layout.row_count_in(width.into()) as f32);
             (tabs.w_full().child(height), div().absolute().size_full().top_0().left_0().child(lines.size_full()), place.top(top))
         };
         let owner = cx.weak_entity();

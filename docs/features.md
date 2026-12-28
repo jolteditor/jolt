@@ -5094,22 +5094,28 @@ Apache 2.0.
 
 #### Comparing commits
 
-- **Works** (`compared_changes.rs`): the files that differ between two commits, or between a commit and those on the disk, in the
-  Changes tool window at the left.
+- **Works** (`compared_changes.rs`): the files that differ between two commits, or between a commit, a branch or a tag and those on
+  the disk, in the Changes tool window at the left.
   - One comparison at a time. Another one takes its place, and the tab of its files' comparison closes. Closing the tab takes the
     window away.
   - While the log is filtered by paths only files below them are compared, and the title tells the paths.
   - Show Diff (⌘D, F7, Enter, a double click) in a tab that follows the selection, Show Diff in a New Tab, Create Patch….
   - With the files on the disk also Get, which brings files back as the commit has them, a renamed one under its old name, and Refresh
     (⌘R). Unsaved files are saved first.
+  - Show Diff with Working Tree of a branch or tag: a line tells what is compared, with a link that swaps the sides. That is kept per
+    project. Get from Branch; no Refresh and no Create Patch….
   - Grouping (the eye), Expand All, Collapse All, speed search. Refreshing, also after Get, keeps the selection and what is open.
 - **Checked** against the reference, light and dark: one and two commits, without differences, a row selected and hovered, the tab
-  hovered, tooltips, the eye's popup, the files' menu, the comparison's tab. In Jolt only: Get of a changed, an added and a renamed
-  file, canceled and confirmed; Refresh; Create Patch…; hiding the window and closing its tab; a narrow window.
+  hovered, tooltips, the eye's popup, the files' menu, the comparison's tab. A branch: both sides first, the link hovered and
+  clicked, also with a file selected, a narrow window, loading. In Jolt only: Get of a changed, an added, a deleted and a renamed
+  file, canceled and confirmed; Refresh; Create Patch…; hiding the window and closing its tab; editing the local side at the left; a
+  branch that is gone.
 - **Differs:**
-  - Get never writes over another file that is where the renamed one was.
+  - Get never writes over another file that is where the renamed one was. Get from Branch can be undone, and leaves changed
+    files unstaged, where IntelliJ has git check them out.
+  - The line about a branch always shows. IntelliJ's has no height while git works, and never when git answers at once.
 - **Not checked:** the error's text on screen, paths in the title on screen.
-- **Missing:** Show All Affected Files and a branch's Show Diff with Working Tree, which IntelliJ shows in this window too.
+- **Missing:** Show All Affected Files, which IntelliJ shows in this window too.
 
 #### Branches
 
@@ -5125,7 +5131,7 @@ Apache 2.0.
   - Local changes are always stashed, also where the settings say to shelve them, and the texts say so.
   - A tag brought back is the one that was deleted, with its message. IntelliJ makes a new one without it.
 - **Missing:**
-  - Compare With, Show Diff with Working Tree, New Worktree and pushing tags (disabled).
+  - Compare With, New Worktree and pushing tags (disabled).
   - A branch checked out in another worktree: Git's error, without IntelliJ's question.
   - "Resolve…" for conflicts of changes that came back, as the conflicts dialog isn't there.
 
