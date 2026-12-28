@@ -186,10 +186,50 @@ impl LinkLabel {
 
 /// The line under a link in HTML text, a child of the link shown while the mouse is over the group that the link is: drawn from
 /// the text's left to its right, `width` further, a pixel below the baseline.
-pub(crate) fn html_underline(baseline: f32, width: f32, color: Hsla, window: &Window) -> impl FnOnce(SharedString) -> gpui::Div + use<> {
+fn html_underline(baseline: f32, width: f32, color: Hsla, window: &Window) -> impl FnOnce(SharedString) -> gpui::Div + use<> {
+    let (at, size) = underline_rect(baseline, width, window);
+    move |group| hover_line(group, (at.x.into(), at.y.into()), size.width.into(), color)
+}
+
+/// The parts of one link in HTML text, such as those on its lines: the mouse over any of them underlines them all
+/// (`JBHtmlEditorKit.LinkUnderlineListener`).
+#[derive(Clone, Default)]
+pub(crate) struct WholeLink(std::rc::Rc<std::cell::RefCell<Vec<gpui::Hitbox>>>);
+
+impl WholeLink {
+    fn is_hovered(&self, window: &Window) -> bool {
+        self.0.borrow().iter().any(|part| part.is_hovered(window))
+    }
+
+    /// The line under one of its parts, a child as large as that: from the text's left to its right, `width` further, a pixel below
+    /// `baseline`.
+    pub(crate) fn underline(&self, baseline: f32, width: f32, color: Hsla) -> impl IntoElement + use<> {
+        let (parts, link) = (self.0.clone(), self.clone());
+        let add = move |bounds, window: &mut Window, _: &mut App| {
+            parts.borrow_mut().push(window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+        };
+        let paint = move |bounds: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            let was_hovered = link.is_hovered(window);
+            if was_hovered {
+                let (origin, size) = underline_rect(baseline, width, window);
+                window.paint_quad(gpui::fill(gpui::Bounds::new(bounds.origin + origin, size), color));
+            }
+            let view = window.current_view();
+            window.on_mouse_event(move |_: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture && link.is_hovered(window) != was_hovered {
+                    cx.notify(view);
+                }
+            });
+        };
+        gpui::canvas(add, paint).absolute().inset_0()
+    }
+}
+
+/// Where the line under a link in HTML text is, from the text's left and the top that `baseline` is from.
+fn underline_rect(baseline: f32, width: f32, window: &Window) -> (gpui::Point<Pixels>, gpui::Size<Pixels>) {
     // A drawn line covers its last pixel too, and above 1x it is centered on its coordinates.
     let shift = if crate::java2d::normalizes(window.scale_factor()) { 0. } else { 0.5 };
-    move |group| hover_line(group, (-shift, baseline + 1. - shift), width + 1., color)
+    (gpui::point(px(-shift), px(baseline + 1. - shift)), gpui::size(px(width + 1.), px(1.)))
 }
 
 /// The line that a link has with a shift of its own, `y` below the label's top, over the whole label: drawn with antialiasing, and only

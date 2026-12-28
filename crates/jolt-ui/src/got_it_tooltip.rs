@@ -26,7 +26,7 @@ use crate::balloon::{self, BalloonStyle, PointerPlace, Position};
 use crate::button::Button;
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Paint, Stroke, StrokeControl};
-use crate::link_label::{ACTION_FOCUS_INSET, LinkLabel};
+use crate::link_label::{ACTION_FOCUS_INSET, LinkLabel, WholeLink};
 use crate::notification_balloon::escape_html;
 use crate::popup_menu::{ActionKeystrokes, ActionTextKeys, ActionTexts};
 use crate::text_metrics::{TextSource, java_string_width};
@@ -543,6 +543,7 @@ impl Description {
     fn render(self, links: Vec<Action>, colors: &Colors, window: &mut Window, cx: &mut App) -> AnyElement {
         let size = cx.theme().ui_font_size;
         let mut pane = div().relative().w(px(self.width)).h(px(self.height));
+        let whole: Vec<_> = links.iter().map(|_| WholeLink::default()).collect();
         for (index, line) in self.lines.iter().enumerate() {
             let baseline = TEXT_TOP + line.top + line.ascent;
             for (place, piece) in line.pieces.iter().enumerate() {
@@ -580,10 +581,11 @@ impl Description {
                     continue;
                 };
                 // All pieces of a link are underlined at once, but for its arrow.
-                let group = SharedString::from(format!("link-{}", part.link.unwrap_or_default()));
-                let line = (part.look == Look::Text).then(|| underline_at(&piece.font, piece.color, size, piece.width, window, cx));
+                let whole = part.link.and_then(|link| whole.get(link));
+                let whole = whole.filter(|_| part.look == Look::Text);
+                let line = whole.map(|link| underline_at(link, &piece.font, piece.color, size, line.underlined(place, size, window), cx));
                 let link = content.id(("link", index * 1000 + place)).cursor_pointer().on_click(move |_, window, cx| run(window, cx));
-                pane = pane.child(link.group(group.clone()).children(line.map(|line| line(group))));
+                pane = pane.child(link.children(line));
             }
         }
         pane.into_any_element()

@@ -724,11 +724,14 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 - **Works:**
   - Shown over a wrong field when it has the focus or the pointer comes over it; hidden by a press elsewhere, by Escape (before
     the list and the dialog) and when the pointer leaves. It moves with the dialog.
+  - Links in the message (`ValidationTooltip::on_link`); none of Jolt's messages has one yet. Such a tooltip stays for 150 ms after the
+    pointer or the focus has left the field, and as long as the pointer is over it.
+  - The message is HTML. Wider than 384, it wraps at that width.
   - Pressing the default button marks every wrong field and gives the first one the focus.
   - A press on a dialog's empty room leaves the focus where it was.
   - A long word is cut off with "..." where the text wraps.
-- **Missing:** links in the messages; none of Jolt's has one.
-- **Checked** against the reference: Rebase and Pull, their fields and the tooltip, light and dark. In Jolt only: New Branch, Define
+- **Checked** against the reference: Rebase and Pull, their fields and the tooltip, light and dark; messages with links, also under the
+  mouse and over several lines, and when they close. In Jolt only: New Branch, Define
   Remote, a number field in the settings.
 
 #### Action links

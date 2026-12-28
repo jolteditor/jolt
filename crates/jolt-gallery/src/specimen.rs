@@ -169,7 +169,8 @@ impl Specimen {
         Self { mouse: Some(point(px(x), px(y))), ..self }
     }
 
-    /// Has a capture run move the mouse to a place in what opened, from the corner of the specimen, for another picture; or drag to it.
+    /// Has a capture run move the mouse to a place in what opened, for another picture; or drag to it. It is from the corner of the
+    /// specimen, or of the window that opened.
     pub fn then_mouse_at(self, x: f32, y: f32) -> Self {
         Self { then_mouse: Some(point(px(x), px(y))), ..self }
     }
@@ -225,7 +226,7 @@ pub struct Placed {
     pub focus: FocusHandle,
     /// What to focus instead.
     pub own_focus: Option<FocusHandle>,
-    then_mouse: Option<Point<Pixels>>,
+    pub then_mouse: Option<Point<Pixels>>,
     pub typed: Option<&'static str>,
 }
 
@@ -239,7 +240,7 @@ impl Placed {
         }
     }
 
-    /// Where it goes in what opened.
+    /// Where it goes in what opened in the same window.
     pub fn then_mouse(&self) -> Option<Point<Pixels>> {
         self.then_mouse.map(|mouse| self.bounds.origin + mouse)
     }

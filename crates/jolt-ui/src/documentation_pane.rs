@@ -37,6 +37,7 @@ use crate::documentation_font_size::DocumentationFontSize;
 use crate::help_tooltip::HelpTooltip;
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Cap, Segment, Stroke, StrokeControl};
+use crate::link_label::WholeLink;
 use crate::list_popup::{ListEntry, ListItem};
 use crate::popup_menu::{self, ActionShortcuts, ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use crate::scrollbar::{self, Scrollbar};
@@ -617,6 +618,8 @@ enum Paint {
         baseline: i32,
         strikethrough: bool,
         link: Option<SharedString>,
+        /// How far the line under a link goes.
+        underlined: f32,
         /// Which piece of the pane's texts it is. A list item's number is none.
         piece: Option<usize>,
     },
@@ -632,25 +635,33 @@ enum Paint {
 }
 
 impl Paint {
+    /// The links that `paints` belong to.
+    fn whole_links(paints: &[(Bounds<f32>, Self)]) -> Vec<WholeLink> {
+        let link = |(_, paint): &'_ (Bounds<f32>, Self)| match paint {
+            Self::Text { link, .. } | Self::Icon { link } => link.clone(),
+            Self::Box { .. } => None,
+        };
+        let links: Vec<_> = paints.iter().map(link).collect();
+        wrapped_text::whole_links(links.iter().map(Option::as_ref))
+    }
+
     /// `selection` is that of the pane if its text can be selected.
     fn render(
         &self,
         index: usize,
         area: &Bounds<f32>,
-        open: &OpenLink,
+        (open, whole): (&OpenLink, &[WholeLink]),
         selection: Option<&Selection>,
-        window: &Window,
         cx: &App,
     ) -> gpui::AnyElement {
         let place = |element: gpui::Div| {
             element.absolute().left(px(area.left())).top(px(area.top())).w(px(area.size.width)).h(px(area.size.height))
         };
-        let group = |index: usize| SharedString::from(format!("link-{index}"));
         let linked = |element: gpui::Div, link: &Option<SharedString>| match link.clone().zip(Some(open.clone())) {
             None => element.into_any_element(),
             Some((link, open)) => {
                 let follows = selection.map(Selection::follows_links);
-                let element = element.id(("link", index)).group(group(index)).cursor_pointer();
+                let element = element.id(("link", index)).cursor_pointer();
                 let element = element.on_click(move |_, window, cx| {
                     if follows.as_ref().is_none_or(|follows| follows(cx)) {
                         open(&link, window, cx)
@@ -666,7 +677,7 @@ impl Paint {
                 .when_some(*border, |element, color| element.border(px(*border_width)).border_color(color))
                 .into_any_element(),
             Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(area.size.width))), link),
-            Paint::Text { text, font, color, size, baseline, strikethrough, link, piece } => {
+            Paint::Text { text, font, color, size, baseline, strikethrough, link, underlined, piece } => {
                 let colored = selection.zip(*piece).and_then(|(selection, piece)| selection.colored(piece, text));
                 let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
                 let shown = StyledText::new(text.clone()).with_highlights(highlights);
@@ -674,8 +685,9 @@ impl Paint {
                 // `DocumentationWindowMoveListener`: a drag from the text doesn't move the window.
                 let text =
                     text.when(selection.is_none(), |text| text.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()));
-                let line = link.as_ref().map(|_| wrapped_text::underline_at(font, *color, *size, area.size.width, window, cx));
-                linked(text.when(*strikethrough, |text| text.line_through()).children(line.map(|line| line(group(index)))), link)
+                let whole = whole.get(index).filter(|_| link.is_some());
+                let line = whole.map(|link| wrapped_text::underline_at(link, font, *color, *size, *underlined, cx));
+                linked(text.when(*strikethrough, |text| text.line_through()).children(line), link)
             }
         }
     }
@@ -809,8 +821,8 @@ impl<'a> Layout<'a> {
         self.place_links(&text, spans, &lines, x, y);
         let first = self.pieces;
         self.pieces += lines.iter().map(|line| line.pieces.len()).sum::<usize>();
-        let pieces = lines.iter().flat_map(|line| line.pieces.iter().map(move |piece| (line, piece)));
-        for (index, (line, piece)) in (first..).zip(pieces) {
+        let pieces = lines.iter().flat_map(|line| line.pieces.iter().enumerate().map(move |piece| (line, piece)));
+        for (index, (line, (place, piece))) in (first..).zip(pieces) {
             let baseline = y + line.top + line.ascent;
             if piece.text != "\t" {
                 let (run, span) = (&text.runs[piece.run], &spans[piece.run]);
@@ -839,6 +851,7 @@ impl<'a> Layout<'a> {
                     baseline: baseline as i32,
                     strikethrough: span.strikethrough,
                     link: span.link.clone(),
+                    underlined: line.underlined(place, size, self.window),
                     piece: Some(index),
                 };
                 self.paints.push((bounds(point(left + run.padding.0, top), area.size), shown));
@@ -995,7 +1008,10 @@ impl<'a> Layout<'a> {
             // The graphics it is painted with measure whole letters.
             let width = f32::from(integer_string_width(&text, &font, size, self.window));
             let area = bounds(point(x - MARKER_GAP - width, baseline as f32 - f32::from(size)), gpui::size(width, f32::from(size)));
-            self.paints.push((area, Paint::Text { text, font, color, size, baseline, strikethrough: false, link: None, piece: None }));
+            self.paints.push((
+                area,
+                Paint::Text { text, font, color, size, baseline, strikethrough: false, link: None, underlined: 0., piece: None },
+            ));
             return;
         }
         // A third of the font, at the middle of the line.
@@ -1296,7 +1312,8 @@ impl RenderOnce for HtmlText {
         let height = layout.place_text(&block, 0., 0., self.width);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
+        let whole = Paint::whole_links(&paints);
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
         div().relative().w(px(self.width)).h(px(height)).children(paints)
     }
 }
@@ -1427,9 +1444,10 @@ impl HtmlLabel {
 }
 
 impl PlacedLabel {
-    pub fn render(self, window: &mut Window, cx: &mut App) -> gpui::Div {
+    pub fn render(self, cx: &App) -> gpui::Div {
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = self.paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
+        let whole = Paint::whole_links(&self.paints);
+        let paints = self.paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
         let paints: Vec<_> = paints.collect();
         div().relative().flex_none().w(px(self.size.width)).h(px(self.size.height)).children(paints)
     }
@@ -1477,7 +1495,8 @@ impl RenderOnce for MarkdownText {
         let height = layout.place(&blocks, 0., 0., self.width, 0);
         let paints = layout.paints;
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
-        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, &open, None, window, cx));
+        let whole = Paint::whole_links(&paints);
+        let paints = paints.iter().enumerate().map(|(index, (area, paint))| paint.render(index, area, (&open, &whole), None, cx));
         div().relative().flex_none().w(px(self.width)).h(px(height)).children(paints)
     }
 }
@@ -1539,7 +1558,9 @@ impl Page {
         let shown = |area: &Bounds<f32>| area.bottom() >= top && area.top() <= top + f32::from(height);
         let shown = self.paints.iter().enumerate().filter(|(_, (area, _))| shown(area));
         let (boxes, texts): (Vec<_>, Vec<_>) = shown.partition(|(_, (_, paint))| matches!(paint, Paint::Box { .. }));
-        let render = |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, open, Some(&selection), window, cx);
+        let whole = Paint::whole_links(&self.paints);
+        let render =
+            |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, (open, &whole), Some(&selection), cx);
         let boxes = div().absolute().size_full().children(boxes.into_iter().map(render)).into_any_element();
         let texts = div().relative().size_full().children(texts.into_iter().map(render)).into_any_element();
         let page = div().relative().flex_none().w(px(self.size.width)).h(px(self.size.height));
@@ -1944,8 +1965,9 @@ impl PlacedPane {
         // The boxes are behind what is selected, and the outline is behind them.
         let (boxes, texts): (Vec<_>, Vec<_>) =
             self.paints.iter().enumerate().filter(visible).partition(|(_, (_, paint))| matches!(paint, Paint::Box { .. }));
+        let whole = Paint::whole_links(&self.paints);
         let render =
-            |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, open, selection.as_ref(), window, cx);
+            |(index, (area, paint)): (usize, &(Bounds<f32>, Paint))| paint.render(index, area, (open, &whole), selection.as_ref(), cx);
         let chosen = state.link.get().and_then(|index| self.links.get(index));
         let outline = chosen.map(|chosen| outline(chosen.area, cx.theme().color_or("EditorPane.selectionBackground", 0x2E436E)));
         let boxes = div().absolute().size_full().children(outline).children(boxes.into_iter().map(render));

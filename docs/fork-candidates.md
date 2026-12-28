@@ -3242,6 +3242,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ListItem::with_step` in `crates/jolt-ui/src/list_popup.rs`).
 - **Fork:** the arrow on every row with a next step, where a click on it opens the step.
 
+### The message at a wrong field closes though the mouse came back
+
+- **IntelliJ:** a message with links stays for 150 ms after the mouse or the focus has left its field, for the mouse to reach it. Coming
+  back to the field in that time doesn't stop the timer, so the message closes and shows again only once the field is left and entered
+  once more (`ComponentValidator.hidePopup`).
+- **Jolt:** the same (`ValidationTooltip::stays` in `crates/jolt-ui/src/validation_popup.rs`).
+- **Fork:** coming back stops the timer.
+
 ## Changed already
 
 Where Jolt is meant to differ from IntelliJ today.

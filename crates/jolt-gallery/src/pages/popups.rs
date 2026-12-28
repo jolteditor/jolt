@@ -268,6 +268,27 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
         let differs = |text: &str| text != "main" && text.eq_ignore_ascii_case("main");
         Checked::new("Main", true, move |text| differs(text).then_some("Another branch differs only in case"), cx)
     });
+    let linked = |text: &'static str, warning: bool, cx: &mut App, check: fn(&str) -> Option<&'static str>| {
+        cx.new(|cx| {
+            let mut field = Checked::new(text, warning, check, cx);
+            field.tooltip = field.tooltip.on_link(|link, _, cx| say(format!("Followed {link}"), cx));
+            field
+        })
+    };
+    let short = linked("abc", false, cx, |text| {
+        let message = "Message is too short.<br/>Should contain at least 5 symbols. 8 is preferred <a href=\"#rules\">check rules.</a>";
+        (text.chars().count() < 5).then_some(message)
+    });
+    let number = linked("abc", true, cx, |text| {
+        let message =
+            "Warning, expecting a number.<br/>Visit the <a href=\"#one\">information link</a><br/>Or <a href=\"#two\">another link</a>";
+        text.parse::<i32>().is_err().then_some(message)
+    });
+    let long = linked("main", false, cx, |text| {
+        let message = "The name of the branch is taken by another one that was made earlier today, so pick a different one or \
+            <a href=\"#other\">have a look at the other branch that has it</a> before going on.";
+        (text == "main").then_some(message)
+    });
     Content::new(move |window, cx| {
         let button = |id: &'static str, help: HelpTooltip| help.wrap(div_with_id(id).child(Button::new((id, 0usize), "Rest here")), id);
         let tip = panel.read(cx).size(window, cx);
@@ -287,9 +308,17 @@ pub fn tooltips(_: &mut Window, cx: &mut App) -> Content {
             section("Context help", vec![rested("Icon", context_help_for("context-help", text, window, cx))])
                 .note("It goes beside a setting that needs explaining."),
             section("Contents", vec![still("Title alone", div().w(tip.width).h(tip.height).child(panel.clone()))]),
-            section("Validation", vec![opens("An error", branch.clone()), opens("A warning", case.clone())]).note(
-                "While the field has the focus or the mouse is over it, and its text is wrong. Escape or a press elsewhere hides it.",
-            ),
+            section(
+                "Validation",
+                vec![
+                    opens("An error", branch.clone()),
+                    opens("A warning", case.clone()),
+                    opens("An error with a link", short.clone()).then_mouse_at(330., 30.),
+                    opens("A warning with links", number.clone()).then_mouse_at(60., 47.),
+                    opens("A long error", long.clone()).then_mouse_at(60., 47.),
+                ],
+            )
+            .note("While the field has the focus or the mouse is over it, and its text is wrong. Escape or a press elsewhere hides it."),
         ]
     })
 }

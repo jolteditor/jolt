@@ -18,7 +18,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, StyledText, Window, div, px,
 };
 
-use crate::link_label::html_underline;
+use crate::link_label::WholeLink;
 use crate::selectable_text::{LaidOut, Selectable, Selection};
 use crate::text_metrics::{FontMetrics, TextSource, java_advances_width, java_string_width};
 
@@ -120,6 +120,19 @@ impl Line {
     pub fn natural_width(&self) -> f32 {
         let breaks = self.pieces.iter().filter(|piece| piece.ends).count();
         (self.width() + breaks as f32 * SOFT_BREAK_SPAN).ceil()
+    }
+}
+
+impl Line {
+    /// How far the line under its piece at `place` goes, in text of `size`: not under blanks that end the line
+    /// (`GlyphView.paintTextUsingColor`).
+    pub(crate) fn underlined(&self, place: usize, size: Pixels, window: &impl TextSource) -> f32 {
+        let piece = &self.pieces[place];
+        let blanks = &piece.text[piece.text.trim_end().len()..];
+        if place + 1 < self.pieces.len() || blanks.is_empty() {
+            return piece.width;
+        }
+        piece.width - f32::from(java_advances_width(blanks, &piece.font, size, window))
     }
 }
 
@@ -567,12 +580,14 @@ impl RenderOnce for WrappedText {
         });
         let place = div().relative().w(px(self.width)).h(px(height(&lines)));
         let mut text = div().relative().size_full().text_size(self.size);
+        let whole = whole_links(self.links.iter().map(Option::as_ref));
         let pieces = lines.iter().flat_map(|line| line.pieces.iter().zip(1..).map(move |(piece, place)| (line, piece.clone(), place)));
         for (index, (line, piece, place)) in pieces.enumerate() {
             let baseline = (line.top + line.ascent) as i32;
-            let (run, width) = (piece.run, piece.width);
+            let run = piece.run;
             let size = self.runs[run].size.unwrap_or(self.size);
-            let line_under = underline_at(&piece.font, piece.color, size, width, window, cx);
+            let line_under =
+                whole.get(run).map(|link| underline_at(link, &piece.font, piece.color, size, line.underlined(place - 1, size, window), cx));
             let colored = selection.as_ref().and_then(|selection| selection.colored(index, &piece.text));
             let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
             let shown = StyledText::new(piece.text).with_highlights(highlights);
@@ -582,19 +597,17 @@ impl RenderOnce for WrappedText {
                 None => text.child(content),
                 Some((link, open)) => {
                     let id = (line.top as usize) * 1000 + place;
-                    let group = SharedString::from(format!("link-{id}"));
                     let follows = selection.as_ref().map(Selection::follows_links);
                     text.child(
                         content
                             .id(("link", id))
-                            .group(group.clone())
                             .cursor_pointer()
                             .on_click(move |_, window, cx| {
                                 if follows.as_ref().is_none_or(|follows| follows(cx)) {
                                     open(&link, window, cx)
                                 }
                             })
-                            .child(line_under(group)),
+                            .children(line_under),
                     )
                 }
             };
@@ -606,18 +619,24 @@ impl RenderOnce for WrappedText {
     }
 }
 
-/// The line under a link of [`text_at`], `width` wide: a child of it, for the group that it is.
-pub(crate) fn underline_at(
-    font: &Font,
-    color: Hsla,
-    size: Pixels,
-    width: f32,
-    window: &Window,
-    cx: &App,
-) -> impl FnOnce(SharedString) -> gpui::AnyElement + use<> {
+/// For each of these parts of a text, which is one of a link or not, the link that it belongs to.
+pub(crate) fn whole_links<'a>(links: impl Iterator<Item = Option<&'a SharedString>>) -> Vec<WholeLink> {
+    let mut before: Option<(Option<&SharedString>, WholeLink)> = None;
+    let whole = |link| {
+        let whole = match before.take() {
+            Some((last, whole)) if last == link => whole,
+            _ => WholeLink::default(),
+        };
+        before = Some((link, whole.clone()));
+        whole
+    };
+    links.map(whole).collect()
+}
+
+/// The line under a part of `link` that is a [`text_at`], `width` wide: a child of it.
+pub(crate) fn underline_at(link: &WholeLink, font: &Font, color: Hsla, size: Pixels, width: f32, cx: &App) -> impl IntoElement + use<> {
     let top = FontMetrics::new(&font.family, size, font.weight, cx).whole_line(0).0;
-    let line = html_underline(-f32::from(top), width, color, window);
-    move |group| line(group).into_any_element()
+    link.underline(-f32::from(top), width, color)
 }
 
 /// Text on one line whose baseline is at `baseline`.
@@ -637,7 +656,7 @@ pub fn text_at(text: impl IntoElement, font: Font, color: Hsla, size: Pixels, x:
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON, breaks_between, fits, is_wide, soft_breaks};
+    use super::{ICON, Run, breaks_between, fits, is_wide, layout, soft_breaks};
 
     fn breaks_in(text: &str, wide: bool) -> Vec<usize> {
         let chars: Vec<char> = text.chars().collect();
@@ -663,6 +682,22 @@ mod tests {
         assert_eq!(breaks("17/12/2026 1.5"), vec![11]);
         assert_eq!(breaks("aaa(bbb) don't"), vec![3, 9]);
         assert_eq!(breaks("well-known"), vec![5]);
+    }
+
+    #[gpui::test]
+    fn a_link_is_not_underlined_past_its_line(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let (font, size) = (crate::fonts::ui_font(&"Inter".into()), gpui::px(13.));
+            let width = |text: &str| f32::from(crate::text_metrics::java_advances_width(text, &font, size, window));
+            let runs = ["see ", "the other ", "one"].map(|text| Run::new(text, font.clone(), gpui::black()));
+            let lines = layout(&runs, width("see the other "), size, true, window, cx);
+            assert_eq!(lines.iter().map(|line| line.pieces.len()).collect::<Vec<_>>(), [2, 1]);
+            assert_eq!(lines[0].underlined(0, size, window), width("see "));
+            assert_eq!(lines[0].underlined(1, size, window), width("the other"));
+            assert_eq!(lines[1].underlined(0, size, window), width("one"));
+        });
     }
 
     #[test]

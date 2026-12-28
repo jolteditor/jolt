@@ -155,7 +155,13 @@ async fn capture_specimen(
             }
             // The popup, or the part of the window where something shows now.
             match others(gallery.into(), cx).last() {
-                Some(popup) => save("", picture(*popup, None, cx)?)?,
+                Some(&popup) => {
+                    save("", picture(popup, None, cx)?)?;
+                    if let Some(at) = placed.then_mouse {
+                        popup.update(cx, |_, window, cx| mouse(window, at, None, cx))?;
+                        save(State::Hovered.name(), picture(popup, None, cx)?)?;
+                    }
+                }
                 None => {
                     let part = |cx: &mut AsyncApp| -> Result<(RgbaImage, f32)> {
                         let after = picture(gallery.into(), None, cx)?.0;

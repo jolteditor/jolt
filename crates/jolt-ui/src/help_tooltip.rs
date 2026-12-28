@@ -699,7 +699,7 @@ impl gpui::Render for TooltipWindow {
         let (is_panel, hide_delay) = (self.panel.is_some(), tooltip.hide_delay);
         let panel = match &self.panel {
             Some(panel) => (panel.render)(window, cx),
-            None => layout.render_with_link(on_link, unported_link, window, cx).into_any_element(),
+            None => layout.render_with_link(on_link, unported_link, cx).into_any_element(),
         };
         // `OverTipMouseListener`: the pointer over the tooltip keeps it; leaving it hides it.
         let state = self.state.clone();
@@ -1050,8 +1050,8 @@ impl TipLayout {
     }
 
     /// The panel, its link running `on_link` when clicked, marked unported when it does nothing.
-    fn render_with_link(mut self, on_link: Option<LinkAction>, unported_link: bool, window: &mut Window, cx: &mut App) -> gpui::Div {
-        let rich = self.rich.take().map(|label| label.render(window, cx));
+    fn render_with_link(mut self, on_link: Option<LinkAction>, unported_link: bool, cx: &mut App) -> gpui::Div {
+        let rich = self.rich.take().map(|label| label.render(cx));
         let t = cx.theme();
         let bg = t.color_chain(&["ToolTip.background", "Popup.background"], 0x26282C);
         let insets = self.insets;
@@ -1086,7 +1086,7 @@ impl TipPanel {
 
 impl gpui::Render for TipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TipLayout::new(&self.0, false, None, None, None, None, window, cx).render_with_link(None, false, window, cx)
+        TipLayout::new(&self.0, false, None, None, None, None, window, cx).render_with_link(None, false, cx)
     }
 }
 
