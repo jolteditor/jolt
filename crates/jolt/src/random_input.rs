@@ -11,6 +11,7 @@ use jolt_actions::MenuEntry;
 use jolt_ui::PerformAction;
 use jolt_ui::pipette::PipetteScreen;
 use jolt_ui::random_input::{NoScreen, RandomInput};
+use rand::Rng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 
@@ -25,6 +26,8 @@ fn does_not_panic() {
     let folder = dunce::canonicalize(folder.path()).map(|path| (path, folder)).expect("it is there");
     let mut command = Command::new(std::env::current_exe().expect("this program"));
     command.args(["--ignored", "--exact", "random_input::any_input", "--nocapture"]).env(OWN_FOLDER, &folder.0).env("SHLVL", "1");
+    // Where files go that get a name without a folder.
+    command.current_dir(&folder.0);
     for home in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
         command.env(home, &folder.0);
     }
@@ -54,6 +57,9 @@ fn make_project(root: &Path) {
     write("notes.txt", "one\ntwo\nthree\n\nfour\n");
     write("docs/read me.md", "# Title\n\nSome *text* with a [link](notes.txt).\n\n- a\n- b\n");
     write("docs/deep/er/data.json", "{\n  \"a\": [1, 2, {\"b\": null}],\n  \"long\": \"é 日本 😀\"\n}\n");
+    write("src/main.rs", "//! Docs.\n\nfn main() {\n    let a = [1, 2];\n    if a[0] == 1 {\n        println!(\"{a:?}\");\n    }\n}\n");
+    write("page.html", "<html>\n<body>\n  <p class=\"a\">text</p>\n</body>\n</html>");
+    write("empty.txt", "");
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "First"]);
     git(&["checkout", "-q", "-b", "feature/a-branch-with-a-name"]);
@@ -70,6 +76,10 @@ fn make_project(root: &Path) {
     git(&["add", "docs/more.txt"]);
     write("new file.txt", "new\n");
 }
+
+/// Files of the project to open at the start.
+const FILES: &[&str] =
+    &["notes.txt", "docs/read me.md", "docs/deep/er/data.json", "docs/more.txt", "new file.txt", "src/main.rs", "page.html", "empty.txt"];
 
 /// Those with a shortcut or in the main menu, each once.
 fn actions(cx: &App) -> Vec<(String, Box<dyn Action>)> {
@@ -112,14 +122,20 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
         jolt_settings::init(cx);
         crate::menus::init(cx);
         jolt_settings::trusted_projects::set_trusted(&root, true, cx);
-        jolt_workbench::open_project(root, false, |_, _, _| {}, cx);
+        jolt_workbench::open_project(root.clone(), false, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = *cx.windows().first().expect("the project's window");
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1400.), px(900.)));
     cx.run_until_parked_with_frame();
+    let count = random.random_range(0..4);
+    let files: Vec<_> = FILES.choose_multiple(&mut random, count).copied().collect();
+    for file in &files {
+        window.update(cx, |_, window, cx| jolt_workbench::open_in(window, root.join(file), cx)).expect("it is open");
+        cx.run_until_parked_with_frame();
+    }
     let input = RandomInput {
-        what: "main window".into(),
+        what: format!("main window with {files:?}"),
         steps: 60,
         left: px(0.),
         places: |_| Vec::new(),

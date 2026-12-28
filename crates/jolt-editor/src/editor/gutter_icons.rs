@@ -169,7 +169,9 @@ impl Editor {
         });
         let shown = |bookmark: &&GutterBookmark| shows_all && !folded(lines_area(&self.document, bookmark.line, bookmark.line + 1));
         let bookmarks = self.bookmarks.iter().filter(shown).map(|bookmark| (bookmark.line, Icon::Bookmark(bookmark.clone())));
-        let mut icons: Vec<_> = markers.chain(bookmarks).collect();
+        // Whoever has them moves them only after an edit.
+        let lines = self.document.line_count();
+        let mut icons: Vec<_> = markers.chain(bookmarks).filter(|(line, _)| *line < lines).collect();
         icons.sort_by_key(|(line, _)| *line);
         let icons = Rc::new(icons);
         *cached = IconCache {
@@ -567,5 +569,26 @@ impl Icon {
                 (scale.stretched(side), scale.width(side))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_bookmark_may_be_past_the_end_after_an_edit(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let document = std::sync::Arc::new(crate::Document::from_text("a\nb\nc\nd"));
+        let window = cx.add_window(|window, cx| Editor::new(document, window, cx));
+        window
+            .update(cx, |editor, window, cx| {
+                editor.set_bookmarks(vec![GutterBookmark { line: 3, sign: None, tooltip: "d".into() }], cx);
+                assert_eq!(editor.shown_icons(cx).len(), 1);
+                editor.select_range(0, 7, cx);
+                editor.type_text("x", window, cx);
+                assert_eq!((editor.text().as_str(), editor.icon_widths(cx).len()), ("x", 0));
+            })
+            .unwrap();
     }
 }

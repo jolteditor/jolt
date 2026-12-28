@@ -418,6 +418,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`patch.rs` in `jolt-diff`).
 - **Fork:** keep each line's own separator and bytes, as `git diff` does.
 
+### A patch's name without a folder goes anywhere
+
+- **IntelliJ:** Create Patch takes the name as it is typed (`Paths.get(fileName)` in `CreatePatchCommitExecutor`). One without a folder goes
+  into the folder that the program was started in, or fails there, and the dialog doesn't say where that is.
+- **Jolt:** the same (`create_patch.rs`).
+- **Fork:** put it into the folder that the dialog suggested.
+
 ### A merge makes an empty patch
 
 - **IntelliJ:** Create Patch on a merge commit takes only the files that differ from all parents (`VcsFullCommitDetails.getChanges`). For
