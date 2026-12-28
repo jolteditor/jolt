@@ -312,7 +312,7 @@ fn choose_action(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(area) = window.root::<crate::workbench::Workbench>().flatten().map(|workbench| workbench.read(cx).editors.clone()) else {
+    let Some(area) = crate::front_workbench(window, cx).map(|workbench| workbench.read(cx).editors.clone()) else {
         return;
     };
     let entries =

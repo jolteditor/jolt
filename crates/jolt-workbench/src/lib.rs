@@ -185,6 +185,7 @@ pub struct OpenProject {
     pub window: gpui::WindowId,
     pub name: gpui::SharedString,
     pub root: PathBuf,
+    pub(crate) workbench: gpui::WeakEntity<Workbench>,
 }
 
 impl OpenProjects {
@@ -193,6 +194,13 @@ impl OpenProjects {
         let projects = &cx.try_global::<Self>()?.0;
         projects.iter().find(|project| Some(project.window) == window).or(projects.first()).cloned()
     }
+}
+
+/// The workbench of the project that `window` shows, none for a window of another kind. It comes from the open projects rather
+/// than from the window's root view, which can't be read while it is being updated.
+pub(crate) fn front_workbench(window: &gpui::Window, cx: &App) -> Option<gpui::Entity<Workbench>> {
+    let window = window.window_handle().window_id();
+    cx.try_global::<OpenProjects>()?.0.iter().find(|project| project.window == window)?.workbench.upgrade()
 }
 
 /// The key contexts of components with a speed search, which keep plain typing keys for it.
@@ -319,7 +327,7 @@ pub(crate) fn close_projects(windows: Vec<gpui::AnyWindowHandle>, cx: &mut App) 
     cx.defer(move |cx| {
         for handle in windows {
             let closed = handle.update(cx, |_, window, cx| {
-                let Some(workbench) = window.root::<Workbench>().flatten() else { return };
+                let Some(workbench) = front_workbench(window, cx) else { return };
                 if workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
                     window.remove_window();
                 }
@@ -489,27 +497,27 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
 /// The Git log table's selection, for the debug port: the selected rows, the anchor, the lead,
 /// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
 pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
-    let workbench = window.root::<workbench::Workbench>().flatten()?;
+    let workbench = front_workbench(window, cx)?;
     Some(workbench.read(cx).shown_commit_table(cx).read(cx).describe_selection(cx))
 }
 
 /// The files with unsaved changes in a window's workbench, and those whose staged text is unsaved, for development tools; none
 /// when the window holds no workbench.
 pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
-    let workbench = window.root::<workbench::Workbench>().flatten()?;
+    let workbench = front_workbench(window, cx)?;
     Some(workbench.read(cx).unsaved_files(cx))
 }
 
 /// For the debug port: opens the file at `path` in `window`. False without a project in it.
 pub fn open_in(window: &mut gpui::Window, path: PathBuf, cx: &mut App) -> bool {
-    let Some(workbench) = window.root::<workbench::Workbench>().flatten() else { return false };
+    let Some(workbench) = front_workbench(window, cx) else { return false };
     workbench.update(cx, |workbench, cx| workbench.open_file(path, window, cx));
     true
 }
 
 /// For the debug port: shows made-up problems in the selected editor of `window` and tells its counts.
 pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let diagnostics = diagnostics::parse(spec)?;
@@ -521,7 +529,7 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
 
 /// For the debug port: where the editor tabs of `window` are.
 pub fn debug_tabs(window: &gpui::Window, cx: &App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.read(cx);
     let target = area.drop_target().map(|target| format!("\ntarget {target}")).unwrap_or_default();
     Ok(area.describe_labels(window, cx) + &target)
@@ -529,7 +537,7 @@ pub fn debug_tabs(window: &gpui::Window, cx: &App) -> Result<String, String> {
 
 /// For the debug port: what the language servers have found in the project of `window`, by file and server.
 pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let servers = workbench.read(cx).language_servers.read(cx);
     let mut lines = Vec::new();
     for client in servers.clients() {
@@ -551,7 +559,7 @@ pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String>
 /// done. For `loading`, the answer never comes.
 pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
     use jolt_editor::{ActionProvider, ActionRequest, ContextAction, Severity};
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editors = area.read(cx).editors_of(&path);
@@ -599,13 +607,13 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
 /// For the debug port: how far the selected editor is scrolled, and its caret.
 /// For the debug port: the breadcrumbs of the selected editor, or of the sides of the selected comparison.
 pub fn debug_breadcrumbs(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     Ok(workbench.read(cx).editors.read(cx).describe_breadcrumbs(cx))
 }
 
 /// For the debug port: the scroll offsets, caret and sticky lines of the selected editor.
 pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -614,7 +622,7 @@ pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, Str
 
 /// For the debug port: the same of the side of the selected comparison that is at a point.
 pub fn debug_comparison_view(window: &mut gpui::Window, at: gpui::Point<gpui::Pixels>, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let viewer = area.read(cx).shown_comparison(cx).ok_or("no comparison")?;
     let mut editors = viewer.read(cx).editors().iter().map(|editor| editor.read(cx));
@@ -625,7 +633,7 @@ pub fn debug_comparison_view(window: &mut gpui::Window, at: gpui::Point<gpui::Pi
 
 /// For the debug port: the rows and columns of the selected editor's carets.
 pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -634,7 +642,7 @@ pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<Str
 
 /// For the debug port: what can be folded in the selected editor, or other regions for it.
 pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -643,7 +651,7 @@ pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Re
 
 /// For the debug port: the lenses above the selected editor's lines, or shows others.
 pub fn debug_code_lenses(window: &mut gpui::Window, lenses: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -652,7 +660,7 @@ pub fn debug_code_lenses(window: &mut gpui::Window, lenses: &str, cx: &mut App) 
 
 /// For the debug port: the hints of the selected editor, or shows others.
 pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -661,7 +669,7 @@ pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -
 
 /// For the debug port: the main menu's names in the window's header.
 pub fn debug_menu_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let workbench = workbench.read(cx);
     let floating = workbench.floating_menu_bar.as_ref().map(|bar| format!(" || in full screen: {}", bar.read(cx).debug_state(window, cx)));
     Ok(workbench.menu_bar.read(cx).debug_state(window, cx) + &floating.unwrap_or_default())
@@ -669,7 +677,7 @@ pub fn debug_menu_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String,
 
 /// For the debug port: the selected editor's text and carets, as [`debug_typing`] with actions gives them.
 pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -678,7 +686,7 @@ pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, S
 
 /// For the debug port: the Commit window's message and its carets.
 pub fn debug_commit_message(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let message = workbench.read(cx).commit_view.read(cx).message().clone();
     Ok(text_and_carets(&message, window, cx))
 }
@@ -694,7 +702,7 @@ fn text_and_carets(editor: &gpui::Entity<jolt_editor::Editor>, window: &mut gpui
 
 /// For the debug port: the project's lists of bookmarks, after making one of `lines` of the selected file.
 pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let manager = area.read(cx).bookmarks().clone();
     if let Some(lists) = lines.filter(|lines| lines.starts_with('{')) {
@@ -710,7 +718,7 @@ pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut 
 
 /// For the debug port: puts the caret of the selected editor at the bar in the first `text` of the file, or after it.
 pub fn debug_put_caret(window: &gpui::Window, text: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -733,7 +741,7 @@ pub fn debug_typing(
     actions: &[String],
     cx: &mut App,
 ) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -774,14 +782,14 @@ pub fn debug_nav_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String, 
     if let Some(bar) = window.root::<nav_bar::NavBar>().flatten() {
         return Ok(bar.read(cx).describe());
     }
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     Ok(workbench.read(cx).nav_bar.read(cx).describe())
 }
 
 /// For the debug port: the Hierarchy tool window's tabs, and what the selected one lists.
 pub fn debug_hierarchy(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     use contents::ContentManager as _;
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let views = workbench.read(cx).hierarchy_views.read(cx).contents();
     let tabs: Vec<_> = views.tabs.iter().map(|tab| serde_json::json!([tab.title.as_ref(), tab.pinned])).collect();
     let shown = views.selected().map(|tab| tab.view.read(cx).describe(cx));
@@ -795,14 +803,14 @@ pub fn debug_branches_popup(window: &mut gpui::Window, cx: &mut App) -> Result<S
 
 /// For the debug port: hides the tool window `id` or shows it, then names those that show.
 pub fn debug_tool_window(window: &mut gpui::Window, id: &str, hides: bool, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     workbench.update(cx, |workbench, cx| workbench.debug_tool_window(id, hides, window, cx))
 }
 
 /// For the debug port: the usages and occurrences highlighted in the selected editor, or shows `made_up`'s START,END,WRITTEN
 /// (0 or 1) between `;` as the usages, which stay the answer.
 pub fn debug_occurrences(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -827,7 +835,7 @@ pub fn debug_occurrences(window: &mut gpui::Window, made_up: &str, cx: &mut App)
 /// part in bytes, which stay the answer.
 pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {
     use jolt_ui::parameter_info::{ParameterInfo, Signature};
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -849,7 +857,7 @@ pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) 
 /// (LABEL|TAIL|TYPE|KIND number) as its suggestions from now on.
 /// They come `delay` milliseconds after they are asked for.
 pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -878,7 +886,7 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, c
 
 /// For the debug port: makes the changes of a server's edit, given in JSON.
 pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut App) -> Result<String, String> {
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let edit = serde_json::from_str(edit).map_err(|error| error.to_string())?;
     let (area, changes) = (workbench.read(cx).editors.clone(), jolt_lsp::file_changes(edit)?);
     let edited = read_only_status::edited_files(&changes);
@@ -900,7 +908,7 @@ pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut
 /// Without a file, the text that is a link now.
 pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementations: bool, cx: &mut App) -> Result<String, String> {
     use target_popup::{TargetPresentation, TargetRows};
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -929,7 +937,7 @@ pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementati
 /// of the word at the caret of the selected editor.
 pub fn debug_usages(window: &mut gpui::Window, file: &str, cx: &mut App) -> Result<String, String> {
     use jolt_lsp::types::{Position, Range};
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let (area, servers) = (workbench.read(cx).editors.clone(), workbench.read(cx).language_servers.downgrade());
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
@@ -952,7 +960,7 @@ pub fn debug_usages(window: &mut gpui::Window, file: &str, cx: &mut App) -> Resu
 /// editor of `window`, as a server would answer it; without a file there is none.
 pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Result<String, String> {
     use jolt_lsp::types::{HoverContents, MarkupContent, MarkupKind};
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
     let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
     let provider = match file {
@@ -1026,7 +1034,7 @@ pub fn debug_modal_progress(window: &mut gpui::Window, spec: &str, cx: &mut App)
         /// The wait's progress, and what ends it.
         static SHOWN: std::cell::RefCell<Option<(ModalProgress, async_channel::Sender<()>)>> = Default::default();
     }
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     match spec.split('|').collect::<Vec<_>>()[..] {
         ["?"] => {}
         [""] => _ = SHOWN.take(),
@@ -1061,7 +1069,7 @@ pub fn debug_progress(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
     thread_local! {
         static STARTED: std::cell::RefCell<std::collections::HashMap<String, ProcessId>> = Default::default();
     }
-    let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let (processes, panel) = (workbench.read(cx).processes.clone(), workbench.read(cx).progress_panel.clone());
     match spec.split('|').collect::<Vec<_>>()[..] {
         [""] => {}

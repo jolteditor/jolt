@@ -262,7 +262,8 @@ impl Workbench {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let window_id = window.window_handle().window_id();
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
-        cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone() });
+        let workbench = cx.weak_entity();
+        cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone(), workbench });
         crate::editor_config::project_opened(&root);
         jolt_settings::encodings::project_opened(&root);
         // `RecentProjectsManagerBase.projectOpened`.

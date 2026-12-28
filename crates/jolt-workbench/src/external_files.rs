@@ -122,7 +122,7 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
         match crate::project_window(&root, cx) {
             Some(window) => {
                 let shown = window.update(cx, |_, window, cx| {
-                    if let Some(workbench) = window.root::<Workbench>().flatten() {
+                    if let Some(workbench) = crate::front_workbench(window, cx) {
                         workbench.update(cx, |workbench, cx| open_files(workbench, window, cx));
                     }
                     if is_last && focus {
