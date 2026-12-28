@@ -39,10 +39,35 @@ fn does_not_panic() {
     assert!(output.status.success() && text.contains("1 passed"), "{text}");
 }
 
-/// Two branches, a few commits, a stash, and changes that are staged, unstaged and new.
-fn make_project(root: &Path) {
+/// What the project's repository is in the middle of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Repository {
+    /// Two branches, a few commits, a stash, and changes that are staged, unstaged and new.
+    Changed,
+    /// The same with a remote, which has a commit more and one less.
+    Remote,
+    Merging,
+    Rebasing,
+    Detached,
+    /// No commit yet.
+    New,
+    None,
+}
+
+const REPOSITORIES: [Repository; 7] = [
+    Repository::Changed,
+    Repository::Remote,
+    Repository::Merging,
+    Repository::Rebasing,
+    Repository::Detached,
+    Repository::New,
+    Repository::None,
+];
+
+fn make_project(root: &Path, repository: Repository) {
+    let run = |args: &[&str]| Command::new("git").current_dir(root).args(args).output().expect("git runs");
     let git = |args: &[&str]| {
-        let output = Command::new("git").current_dir(root).args(args).output().expect("git runs");
+        let output = run(args);
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     };
     let write = |name: &str, text: &str| {
@@ -50,9 +75,8 @@ fn make_project(root: &Path) {
         std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|()| std::fs::write(path, text)).expect("it is written");
     };
     std::fs::create_dir_all(root).expect("a folder");
-    git(&["init", "-q", "-b", "main"]);
-    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
-        git(&["config", key, value]);
+    if repository != Repository::None {
+        git(&["init", "-q", "-b", "main"]);
     }
     write("notes.txt", "one\ntwo\nthree\n\nfour\n");
     write("docs/read me.md", "# Title\n\nSome *text* with a [link](notes.txt).\n\n- a\n- b\n");
@@ -60,6 +84,15 @@ fn make_project(root: &Path) {
     write("src/main.rs", "//! Docs.\n\nfn main() {\n    let a = [1, 2];\n    if a[0] == 1 {\n        println!(\"{a:?}\");\n    }\n}\n");
     write("page.html", "<html>\n<body>\n  <p class=\"a\">text</p>\n</body>\n</html>");
     write("empty.txt", "");
+    if repository == Repository::None {
+        return;
+    }
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+        git(&["config", key, value]);
+    }
+    if repository == Repository::New {
+        return;
+    }
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "First"]);
     git(&["checkout", "-q", "-b", "feature/a-branch-with-a-name"]);
@@ -75,6 +108,32 @@ fn make_project(root: &Path) {
     write("docs/more.txt", "more\nand more\n");
     git(&["add", "docs/more.txt"]);
     write("new file.txt", "new\n");
+    // Both change the notes' third line or the one before it.
+    const OTHER: &str = "feature/a-branch-with-a-name";
+    let conflicts = |args: &[&str]| assert!(!run(args).status.success(), "{args:?} stops at a conflict");
+    match repository {
+        Repository::Changed | Repository::New | Repository::None => {}
+        Repository::Remote => {
+            let remote = root.with_file_name("remote.git").to_string_lossy().into_owned();
+            git(&["init", "-q", "--bare", "-b", "main", &remote]);
+            git(&["remote", "add", "origin", &remote]);
+            git(&["stash", "-q"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "Theirs"]);
+            git(&["push", "-q", "-u", "origin", "main", OTHER]);
+            git(&["reset", "-q", "--hard", "HEAD~1"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "Ours"]);
+            git(&["stash", "pop", "-q"]);
+        }
+        Repository::Merging => {
+            git(&["commit", "-q", "-am", "Change them too"]);
+            conflicts(&["merge", "-q", OTHER]);
+        }
+        Repository::Rebasing => {
+            git(&["commit", "-q", "-am", "Change them too"]);
+            conflicts(&["rebase", "-q", OTHER]);
+        }
+        Repository::Detached => git(&["checkout", "-q", "--detach"]),
+    }
 }
 
 /// Files of the project to open at the start.
@@ -111,7 +170,8 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
     cx.executor().allow_parking();
     let folder = tempfile::tempdir_in(folder).expect("a folder");
     let root = folder.path().join("project");
-    make_project(&root);
+    let repository = *REPOSITORIES.choose(&mut random).expect("one");
+    make_project(&root, repository);
     jolt_settings::use_test_folder(folder.path().join("settings"));
     jolt_workbench::use_test_trash(folder.path().with_file_name("trash"));
     cx.update(|cx| {
@@ -129,13 +189,13 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1400.), px(900.)));
     cx.run_until_parked_with_frame();
     let count = random.random_range(0..4);
-    let files: Vec<_> = FILES.choose_multiple(&mut random, count).copied().collect();
+    let files: Vec<_> = FILES.choose_multiple(&mut random, count).copied().filter(|file| root.join(file).exists()).collect();
     for file in &files {
         window.update(cx, |_, window, cx| jolt_workbench::open_in(window, root.join(file), cx)).expect("it is open");
         cx.run_until_parked_with_frame();
     }
     let input = RandomInput {
-        what: format!("main window with {files:?}"),
+        what: format!("main window with {files:?}, repository {repository:?}"),
         steps: 60,
         left: px(0.),
         places: |_| Vec::new(),
