@@ -578,7 +578,7 @@ mod tests {
         let view = shown(views, cx);
         view.update(cx, |view, cx| view.read(cx));
         cx.run_until_parked();
-        cx.read(|cx| view.read(cx).tree.read(cx).all_files().iter().map(|file| file.path.display().to_string()).collect())
+        cx.read(|cx| view.read(cx).tree.read(cx).all_files().iter().map(|file| file.path.to_string_lossy().replace('\\', "/")).collect())
     }
 
     #[gpui::test]
