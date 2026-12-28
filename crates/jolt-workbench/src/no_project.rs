@@ -486,8 +486,7 @@ impl NoProject {
     }
 
     fn render_middle(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        // Only a Jolt that has no projects at all shows its logo.
-        let logo = matches!(self.rows, Rows::Repositories(..)).then(|| {
+        let logo = self.clone_shown().is_none().then(|| {
             let (name, svg): (_, &'static [u8]) = match cx.theme().is_dark() {
                 true => ("jolt-on-black", include_bytes!("../images/jolt-on-black.svg")),
                 false => ("jolt-on-white", include_bytes!("../images/jolt-on-white.svg")),

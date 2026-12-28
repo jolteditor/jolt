@@ -1586,7 +1586,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
 What the window shows without a project (`no_project.rs`), where IntelliJ has its welcome screen. Jolt's own.
 
 - **Works:**
-  - Before the first project: Jolt's logo, Open Folder… and the repositories on this computer, the last changed first. They are
+  - Jolt's logo. Before the first project: Open Folder… and the repositories on this computer, the last changed first. They are
     looked for down to four levels below the home folder, for five seconds at most, up to 50. Hidden folders, the system's
     (Documents, Desktop, Downloads, Library, … on macOS and Windows) and those that tools fill (`node_modules`, `target`, …) are
     left out.
