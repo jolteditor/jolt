@@ -21,6 +21,8 @@ const NAME_BORDER: (f32, f32, f32) = (10., 10., 6.);
 /// `AbstractLayout`'s gaps.
 const HGAP: f32 = 10.;
 const VGAP: f32 = 5.;
+/// The name's field gets no narrower (its `GridConstraints`' preferred width, as its column may not shrink).
+const LEAST_FIELD_WIDTH: f32 = 150.;
 
 /// The name was changed to this one (`setDisplayName`).
 pub struct Renamed(pub String);
@@ -36,6 +38,7 @@ pub struct NamedPage {
     settings: AnyView,
     /// What is right of the name, and its width (`createTopRightComponent`). The field has the rest.
     top_right: Option<(AnyView, f32)>,
+    least_settings_width: f32,
 }
 
 impl EventEmitter<Renamed> for NamedPage {}
@@ -62,7 +65,7 @@ impl NamedPage {
             let empty = || ActionTexts::message("messages.IdeBundle", "error.name.cannot.be.empty", &[], cx);
             name.is_empty().then(|| empty().unwrap_or_else(|| "Name cannot be empty".into()))
         };
-        Self { name, check: Rc::new(check), error: None, settings, top_right: None }
+        Self { name, check: Rc::new(check), error: None, settings, top_right: None, least_settings_width: 0. }
     }
 
     /// Another check of the name, in place of one that it isn't empty.
@@ -74,6 +77,27 @@ impl NamedPage {
     pub fn with_top_right(mut self, component: AnyView, width: f32) -> Self {
         self.top_right = Some((component, width));
         self
+    }
+
+    /// The width that the settings need at least.
+    pub fn with_least_settings_width(mut self, width: f32) -> Self {
+        self.least_settings_width = width;
+        self
+    }
+
+    /// The width it needs at least (`getMinimumSize`).
+    pub fn least_width(&self, window: &Window, cx: &App) -> f32 {
+        let name = self.name.as_ref().map_or(0., |_| {
+            let (label, _) = ErrorLabel::size(&Self::label(cx), window, cx);
+            let top_right = self.top_right.as_ref().map_or(0., |(_, width)| width + HGAP);
+            2. * NAME_BORDER.1 + label + HGAP + LEAST_FIELD_WIDTH + top_right
+        });
+        name.max(self.least_settings_width)
+    }
+
+    fn label(cx: &App) -> String {
+        let text = ActionTexts::message("messages.CommonBundle", "name.label.text", &[], cx).unwrap_or_else(|| "Na&me:".into());
+        crate::mnemonic::replace_mnemonic_ampersand(&text)
     }
 
     pub fn name_field(&self) -> Option<&Entity<TextField>> {
@@ -107,8 +131,7 @@ impl NamedPage {
     }
 
     fn name_row(&self, field: &Entity<TextField>, cx: &App) -> impl IntoElement + use<> {
-        let text = ActionTexts::message("messages.CommonBundle", "name.label.text", &[], cx).unwrap_or_else(|| "Na&me:".into());
-        let text = crate::mnemonic::replace_mnemonic_ampersand(&text);
+        let text = Self::label(cx);
         let error = self.error.clone();
         let (field, top_right) = (field.clone(), self.top_right.clone());
         let row = crate::size_aware(move |size, window, cx| {

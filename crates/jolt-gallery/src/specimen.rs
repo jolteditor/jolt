@@ -158,16 +158,21 @@ pub fn rested(name: impl Into<SharedString>, element: impl IntoElement) -> Speci
 
 /// Something that shows over the page, or in a window of its own: a button that opens it, told where the button is.
 pub fn opened(name: impl Into<SharedString>, open: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Specimen {
+    // A new one with each frame, so nothing is laid out beside it.
     let anchor = Anchor::default();
     let place = anchor.clone();
-    opened_beside(name, anchor, move |window, cx| open(place.bounds(), window, cx))
+    let record = canvas(move |bounds, window, _| anchor.0.set((bounds, window.content_mask().bounds)), |_, _, _, _| {});
+    with_button(name, record, move |window, cx| open(place.bounds(), window, cx))
 }
 
 /// The same with an anchor that the page keeps.
 pub fn opened_beside(name: impl Into<SharedString>, anchor: Anchor, open: impl Fn(&mut Window, &mut App) + 'static) -> Specimen {
+    with_button(name, canvas(move |bounds, window, _| anchor.record(bounds, window), |_, _, _, _| {}), open)
+}
+
+fn with_button(name: impl Into<SharedString>, place: gpui::Canvas<()>, open: impl Fn(&mut Window, &mut App) + 'static) -> Specimen {
     let name = name.into();
     let button = Button::new(SharedString::from(format!("open {name}")), "Show").on_click(move |_, window, cx| open(window, cx));
-    let place = canvas(move |bounds, window, _| anchor.record(bounds, window), |_, _, _, _| {});
     Specimen::new(name, div().relative().child(button).child(place.absolute().top_0().left_0().size_full()), Kind::Opened)
 }
 

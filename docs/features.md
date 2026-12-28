@@ -672,8 +672,7 @@ Jolt uses it yet; in IntelliJ plugins do.
   - A list is 200 wide at first, then a part of the width; the dividers' places can be remembered (`Proportions`).
 - **Checked** against the reference in Islands Light and Dark: nothing chosen, a folder and a file, in the first and the second list, with
   and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference; nor in 6 with higher rows. That row and its hint under the
-  mouse, the menu's entries, what a right click selects, tooltips, where the turning icon is. The keys and updates in unit tests.
-- **Not checked:** the menu's pixels.
+  mouse, the menu, what a right click selects, tooltips, where the turning icon is. The keys and updates in unit tests.
 
 #### List rows made of cells
 
@@ -849,11 +848,12 @@ In `jolt-ui`; nothing in Jolt uses them yet.
   - `details_component` (`DetailsComponent`, `Banner`): a page with a banner that says in bold where it is and has links at the right, or
     a text in the middle while there is no page.
   - `master_details` (`MasterDetailsComponent`): a tree of named items, with groups, and the page of the selected one beside it. Its
-    actions are in the toolbar over the tree, in the tree's menu and on keys; an action can offer a list to choose from. A page is made
-    when it first shows, and shows 100 ms after a key selected its item, or at once on a click. Several selected items can have a page
+    actions are in the toolbar over the tree, in the tree's menu and on keys; an action can offer a list to choose from, with
+    its name as the title and one entry selected at first; with a single entry there is no list and that one is taken. Selecting an
+    item from code opens the groups it is in, and a group itself. A page is made when it first shows, and shows 100 ms after a key selected its item, or at once on a click. Several selected items can have a page
     together, or else the first one's shows. After a deletion the next item is
     selected. Items are added by the order of their names. The check for empty and double names, and the names of an item and its groups
-    to find it again.
+    to find it again. The divider stops at the width that the page needs (`least_width`) and at 100 for the list.
   - `named_page` (`NamedConfigurable`): the item's name over its settings. An empty name gets a wavy line under the label with a tooltip,
     and isn't taken.
   - `named_items` (`NamedItemsListEditor`): such a list with Add, Delete and Copy, which ask for a name that no other item has; whether
@@ -864,9 +864,12 @@ In `jolt-ui`; nothing in Jolt uses them yet.
   items (`History`), which needs the Settings dialog's own Back and Forward.
 - **Checked** against the reference in Islands Light and Dark: the banner with a path, with links and with no page; the list with an item
   that can be renamed and one that can't, the focused name field, an empty name, no items, icons, several selected with
-  a page together: no difference. The dialog's icon has
-  only different edges. Adding, renaming, copying, deleting, groups, names and paths in unit tests.
-- **Not checked** beside the reference: the tree's menu, the tooltips, the popup of an action that offers a list, dragging the divider.
+  a page together, groups, the tree's menu with and without a submenu, the popup of an action that offers a list: no difference. The
+  dialog's icon has only different edges. The menu's entries and which are enabled, the tooltips of the buttons, and where the divider
+  stops: 100 at the left, and at the right 220 with a name, 41 with a short text. Adding, renaming, copying, deleting, groups, names
+  and paths in unit tests.
+- **Differs:** the settings below the name count for that width only where the owner gives their least width
+  (`NamedPage::with_least_settings_width`), as an element here can't be asked for it before it is laid out.
 
 #### Labels with a state
 

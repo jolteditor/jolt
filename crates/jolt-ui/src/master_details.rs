@@ -19,7 +19,7 @@ use crate::ActiveTheme as _;
 use crate::colored_text::{ColoredCell, Fragment};
 use crate::current_theme;
 use crate::details_component::DetailsComponent;
-use crate::list_popup::{ListEntry, ListItem};
+use crate::list_popup::{ListEntry, ListItem, ListStyle};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use crate::splitter::Splitter;
 use crate::strings::natural_compare;
@@ -79,8 +79,8 @@ type Choose = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 #[derive(Clone)]
 enum Does {
     Run(Run),
-    /// A group: a popup under its button has what to choose from, and a submenu in the tree's menu.
-    Offer(Vec<Choice>, Choose),
+    /// A group: a popup under its button has what to choose from, the one with this index selected, and a submenu in the tree's menu.
+    Offer(Vec<Choice>, usize, Choose),
 }
 
 /// One of the actions of a group.
@@ -106,14 +106,22 @@ impl<K> MasterAction<K> {
         Self { icon: icon.into(), text: text.into(), shortcut: None, is_enabled: Rc::new(|_, _| true), does: Does::Run(Rc::new(run)) }
     }
 
-    /// One that offers `choices` (`MyActionGroupWrapper`).
+    /// One that offers `choices` (`MyActionGroupWrapper`). If there is only one, its button chooses that without asking.
     pub fn group(
         icon: impl Into<SharedString>,
         text: impl Into<SharedString>,
         choices: Vec<Choice>,
         choose: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { does: Does::Offer(choices, Rc::new(choose)), ..Self::new(icon, text, |_, _| {}) }
+        Self { does: Does::Offer(choices, 0, Rc::new(choose)), ..Self::new(icon, text, |_, _| {}) }
+    }
+
+    /// Which of a group's choices is selected at first (`ActionGroupWithPreselection.getDefaultIndex`).
+    pub fn preselected(mut self, index: usize) -> Self {
+        if let Does::Offer(_, preselected, _) = &mut self.does {
+            *preselected = index;
+        }
+        self
     }
 
     /// The key that runs it from the tree.
@@ -130,7 +138,7 @@ impl<K> MasterAction<K> {
 }
 
 /// The key of a list's Delete button (`CommonActionsPanel.getCommonShortcut`).
-pub(crate) const DELETE_KEY: &str = if cfg!(target_os = "macos") { "cmd-backspace" } else { "alt-delete" };
+pub const DELETE_KEY: &str = if cfg!(target_os = "macos") { "cmd-backspace" } else { "alt-delete" };
 
 pub enum MasterDetailsEvent<K> {
     /// Another item's page shows, or that of none.
@@ -368,7 +376,11 @@ impl<K: TreeId> MasterDetails<K> {
     /// Selects an item and shows its page.
     pub fn select(&mut self, id: Option<K>, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.update(cx, |tree, cx| match id {
-            Some(id) => tree.select_path_centered(id, cx),
+            // `TreeUtil.selectInTree`.
+            Some(id) => {
+                tree.expand_path(&id, cx);
+                tree.select_path_centered(id, cx);
+            }
             None => tree.select(None, cx),
         });
         self.show_selected(window, cx);
@@ -492,16 +504,14 @@ impl<K: TreeId> MasterDetails<K> {
         self.actions.iter().map(|action| (action.clone(), (action.is_enabled)(&selected, cx))).collect()
     }
 
-    fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The actions in the tree's menu.
+    pub(crate) fn menu_entries(&self, cx: &App) -> Vec<MenuEntry> {
         let actions = self.enabled_actions(cx);
-        if actions.is_empty() {
-            return;
-        }
         let icon = |icon: &SharedString| MenuIcon::Path(icon.clone());
         let entry = |(index, (action, enabled)): (usize, &(MasterAction<K>, bool))| {
             let submenu = match &action.does {
                 Does::Run(_) => None,
-                Does::Offer(choices, _) => {
+                Does::Offer(choices, ..) => {
                     let item = |choice: &Choice| MenuItem {
                         icon: choice.icon.as_ref().map_or(MenuIcon::None, icon),
                         ..MenuItem::new(format!("{index}:{}", choice.id), choice.text.clone())
@@ -517,7 +527,15 @@ impl<K: TreeId> MasterDetails<K> {
                 ..MenuItem::new(index.to_string(), action.text.clone())
             })
         };
-        let entries = actions.iter().enumerate().map(entry).collect();
+        actions.iter().enumerate().map(entry).collect()
+    }
+
+    /// Shows the tree's menu.
+    pub fn show_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.menu_entries(cx);
+        if entries.is_empty() {
+            return;
+        }
         let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             let (index, choice) = id.split_once(':').map_or((id.as_ref(), None), |(index, choice)| (index, Some(choice)));
             let Some(action) = index.parse::<usize>().ok().and_then(|index| this.actions.get(index)) else { return };
@@ -527,7 +545,7 @@ impl<K: TreeId> MasterDetails<K> {
                 let choice = choice.map(|choice| SharedString::from(choice.to_owned()));
                 move |window, cx| match (does, choice) {
                     (Does::Run(run), _) => run(window, cx),
-                    (Does::Offer(_, choose), Some(choice)) => choose(&choice, window, cx),
+                    (Does::Offer(.., choose), Some(choice)) => choose(&choice, window, cx),
                     _ => {}
                 }
             });
@@ -535,41 +553,61 @@ impl<K: TreeId> MasterDetails<K> {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, choose, window, cx);
     }
 
+    /// Shows what the action with this index offers, or chooses the only choice.
+    pub fn offer_at(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(action) = self.actions.get(index).cloned() {
+            self.offer(&action, position, window, cx);
+        }
+    }
+
     /// The popup of a group's action, under its button.
-    fn offer(&mut self, choices: &[Choice], choose: Choose, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn offer(&mut self, action: &MasterAction<K>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Does::Offer(choices, preselected, choose) = &action.does else { return };
+        let choose = choose.clone();
+        // `ListPopupImpl.tryToAutoSelect`.
+        if let [only] = choices.as_slice() {
+            let id = only.id.clone();
+            return window.defer(cx, move |window, cx| choose(&id, window, cx));
+        }
         let item = |choice: &Choice| ListItem { icon: choice.icon.clone(), ..ListItem::new(choice.id.clone(), choice.text.clone()) };
         let entries = choices.iter().map(|choice| ListEntry::Item(item(choice))).collect();
         let chosen = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             let choose = choose.clone();
             window.defer(cx, move |window, cx| choose(&id, window, cx));
         };
-        ContextMenu::show_list_styled(self, |this| &mut this.menu, entries, position, Default::default(), chosen, window, cx);
+        let style = ListStyle { initial_index: Some(*preselected), ..ListStyle::default() };
+        let title = Some(action.text.clone());
+        ContextMenu::show_list_with(self, |this| &mut this.menu, title, entries, position, style, chosen, window, cx);
     }
 
     /// The toolbar, and what its keys do.
     fn toolbar(&self, cx: &mut Context<Self>) -> (gpui::AnyElement, crate::toolbar_decorator::ButtonKeys) {
         let mut toolbar = ToolbarDecorator::buttons_only("master-details");
         for (action, enabled) in self.enabled_actions(cx) {
-            let extra = match action.does {
-                Does::Run(run) => ExtraAction::new(action.icon, action.text, move |_, window, cx| run(window, cx)),
-                Does::Offer(choices, choose) => {
+            let (icon, text, shortcut) = (action.icon.clone(), action.text.clone(), action.shortcut.clone());
+            let extra = match &action.does {
+                Does::Run(run) => {
+                    let run = run.clone();
+                    ExtraAction::new(icon, text, move |_, window, cx| run(window, cx))
+                }
+                Does::Offer(..) => {
                     let this = cx.weak_entity();
                     let tree = self.tree.clone();
-                    ExtraAction::new(action.icon, action.text, move |bounds, window, cx| {
+                    ExtraAction::new(icon, text, move |bounds, window, cx| {
                         let at_row = tree.read(cx).popup_location().filter(|_| bounds.size.width == gpui::px(0.));
                         let position = at_row.unwrap_or_else(|| bounds.bottom_left());
-                        this.update(cx, |this, cx| this.offer(&choices, choose.clone(), position, window, cx)).ok();
+                        this.update(cx, |this, cx| this.offer(&action, position, window, cx)).ok();
                     })
                 }
             };
-            toolbar = toolbar.extra_action(extra.shortcut(action.shortcut).enabled(enabled));
+            toolbar = toolbar.extra_action(extra.shortcut(shortcut).enabled(enabled));
         }
         toolbar.actions_panel(cx)
     }
 }
 
 impl<K: TreeId> Render for MasterDetails<K> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (toolbar, press) = self.toolbar(cx);
         let tree = div()
             .flex_1()
@@ -599,9 +637,10 @@ impl<K: TreeId> Render for MasterDetails<K> {
             })
             .ok();
         };
-        Splitter::new("master-details-splitter", false, self.share, left, self.details.clone())
-            .minimum_sizes(LEAST_TREE_WIDTH, 0.)
-            .on_moved(moved)
+        let splitter = Splitter::new("master-details-splitter", false, self.share, left, self.details.clone());
+        let least_page = self.details.read(cx).least_width(window, cx);
+        let splitter = splitter.minimum_sizes(LEAST_TREE_WIDTH, least_page).on_moved(moved);
+        div().relative().size_full().child(splitter).children(self.menu.render(window))
     }
 }
 
@@ -665,6 +704,57 @@ mod tests {
             assert_eq!(list.check_names("Scope", window, cx).as_deref(), Some("Name should contain non-space characters"));
             assert_eq!(list.selected(cx), Some(3));
         });
+    }
+
+    #[gpui::test]
+    fn selecting_an_item_opens_its_group(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (list, mut cx) = cx.add_window_view(|window, cx| {
+            let mut list = MasterDetails::new("Nothing", |_: &u8, _, cx| cx.new(|_| gpui::Empty).into(), window, cx);
+            let group = |id, name: &'static str| MasterNode::new(id, name).children(vec![MasterNode::new(id + 1, "Item")]);
+            list.set_nodes(vec![group(1, "First"), group(3, "Second")], cx);
+            list
+        });
+        let cx = &mut cx;
+        let mut open_after = |selected| {
+            list.update_in(cx, |list, window, cx| {
+                list.select(Some(selected), window, cx);
+                let tree = list.tree.read(cx);
+                [1, 3].map(|group| tree.is_expanded(&group))
+            })
+        };
+        assert_eq!(open_after(2), [true, false]);
+        // A group opens itself, and the others stay open.
+        assert_eq!(open_after(3), [true, true]);
+    }
+
+    #[gpui::test]
+    fn an_action_offers_a_list_unless_there_is_one_choice(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let chosen: Rc<std::cell::RefCell<Vec<SharedString>>> = Rc::default();
+        let (list, mut cx) =
+            cx.add_window_view(|window, cx| MasterDetails::new("Nothing", |_: &u8, _, cx| cx.new(|_| gpui::Empty).into(), window, cx));
+        let cx = &mut cx;
+        let mut offer = |names: &[&'static str], keys: &str| {
+            let choices = names.iter().map(|name| Choice { id: (*name).into(), text: (*name).into(), icon: None }).collect();
+            let log = chosen.clone();
+            let add = MasterAction::group("expui/general/add.svg", "Add", choices, move |id, _, _| log.borrow_mut().push(id.clone()));
+            list.update_in(cx, |list, window, cx| {
+                list.set_actions(vec![add.preselected(1)], cx);
+                let action = list.actions[0].clone();
+                list.offer(&action, Point::default(), window, cx);
+            });
+            cx.run_until_parked_with_frame();
+            let windows = cx.update(|window, cx| (cx.windows(), window.window_handle()));
+            if let Some(popup) = windows.0.iter().find(|window| **window != windows.1) {
+                gpui::VisualTestContext::from_window(*popup, cx).simulate_keystrokes(keys);
+                cx.run_until_parked_with_frame();
+            }
+            (windows.0.len(), chosen.take())
+        };
+        assert_eq!(offer(&["First", "Second", "Third"], "enter"), (2, vec!["Second".into()]));
+        assert_eq!(offer(&["First", "Second", "Third"], "up enter"), (2, vec!["First".into()]));
+        assert_eq!(offer(&["Only"], "enter"), (1, vec!["Only".into()]));
     }
 
     #[gpui::test]

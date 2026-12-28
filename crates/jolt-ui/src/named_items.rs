@@ -343,6 +343,80 @@ mod tests {
         (items, cx)
     }
 
+    /// The places are the reference build's.
+    #[gpui::test]
+    fn the_divider_stops_at_the_least_widths(cx: &mut TestAppContext) {
+        let (items, mut cx) = list(cx);
+        let cx = &mut cx;
+        items.update_in(cx, |items, window, cx| items.select("Work", window, cx));
+        cx.run_until_parked_with_frame();
+        let master = items.read_with(cx, |items, _| items.master.clone());
+        let left_at = |share: f32, cx: &mut VisualTestContext| {
+            master.update(cx, |master, cx| master.set_share(share, cx));
+            cx.run_until_parked_with_frame();
+            // The divider is where the page starts, less its own point.
+            f32::from(cx.debug_bounds("details-component").expect("the page").left()) - 1.
+        };
+        assert_eq!([5., 200., 400., 600.].map(|to| left_at(to / 620., cx)), [100., 200., 399., 399.]);
+        master.update(cx, |master, cx| {
+            master.set_nodes(Vec::new(), cx);
+            master.details().clone().update(cx, |details, cx| {
+                details.set_content(None, cx);
+                details.set_empty_text("Select an item to view or edit its details here", cx);
+            });
+        });
+        // The longest word, "details", is 56 wide in the tests' font.
+        assert_eq!([5., 540., 600.].map(|to| left_at(to / 620., cx)), [100., 539., 563.]);
+    }
+
+    /// As the reference build has them for these selections.
+    #[gpui::test]
+    fn the_menu_has_the_actions_as_they_are_enabled(cx: &mut TestAppContext) {
+        let (items, mut cx) = list(cx);
+        let mut menu = |rows: std::ops::Range<usize>| {
+            let master = items.read_with(&cx, |items, _| items.master.clone());
+            master.update(&mut cx, |master, cx| {
+                let tree = master.tree().clone();
+                tree.update(cx, |tree, cx| tree.select_many(tree.rows()[rows].iter().map(|row| row.id).collect(), cx));
+                let entries = master.menu_entries(cx);
+                let entry = |entry: &crate::popup_menu::MenuEntry| match entry {
+                    crate::popup_menu::MenuEntry::Item(item) => (item.text.to_string(), item.shortcut.clone(), item.enabled),
+                    _ => panic!("only actions"),
+                };
+                entries.iter().map(entry).collect::<Vec<_>>()
+            })
+        };
+        let keys = if cfg!(target_os = "macos") { ["⌃N", "⌘⌫", "⌃D"] } else { ["Insert", "Alt+Delete", "Ctrl+D"] };
+        let expected = |delete, copy| {
+            let actions = [("Add", keys[0], true), ("Delete", keys[1], delete), ("Copy", keys[2], copy)];
+            actions.map(|(text, key, enabled)| (text.to_owned(), Some(key.into()), enabled)).to_vec()
+        };
+        assert_eq!(menu(0..0), expected(false, false));
+        // "Default", which can't be deleted here.
+        assert_eq!(menu(0..1), expected(false, true));
+        assert_eq!(menu(1..2), expected(true, true));
+        assert_eq!(menu(1..3), expected(true, true));
+        assert_eq!(menu(0..3), expected(false, true));
+    }
+
+    #[gpui::test]
+    fn a_right_click_opens_the_menu(cx: &mut TestAppContext) {
+        let (items, mut cx) = list(cx);
+        let cx = &mut cx;
+        let windows = |cx: &mut VisualTestContext| cx.update(|_, cx| cx.windows().len());
+        assert_eq!(windows(cx), 1);
+        // On "Home 9".
+        cx.simulate_mouse_down(point(px(60.), px(65.)), gpui::MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(point(px(60.), px(65.)), gpui::MouseButton::Right, Modifiers::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(windows(cx), 2);
+        // "Add", then "Delete".
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked_with_frame();
+        assert_eq!(windows(cx), 1);
+        assert_eq!(names(&items, cx), ["Default", "Home 10", "Work"]);
+    }
+
     fn names(items: &Entity<NamedItems<Item>>, cx: &mut VisualTestContext) -> Vec<String> {
         items.read_with(cx, |items, cx| items.master.read(cx).nodes().iter().map(|node| node.name.to_string()).collect())
     }

@@ -9,7 +9,7 @@ use jolt_ui::finder_panel::{FinderItem, FinderPanel, FinderPart, FinderSource};
 
 use super::CenteredText;
 use crate::gallery::{Content, say};
-use crate::specimen::{Specimen, focusable, hovered, section, still};
+use crate::specimen::{Specimen, focusable, hovered, opened, section, still};
 
 const SIZE: gpui::Size<f32> = gpui::Size { width: 700., height: 180. };
 
@@ -118,7 +118,12 @@ pub fn finder(window: &mut Window, cx: &mut App) -> Content {
                 _ => still(*name, element),
             }
         };
-        vec![section("Lists side by side", panels.iter().map(|panel| specimen(panel, cx)).collect()).note(
+        let (_, with_menu) = panels.iter().find(|(name, _)| *name == "A folder").expect("it is there").clone();
+        let menu = opened("The menu", move |bounds, window, cx| {
+            with_menu.update(cx, |panel, cx| panel.show_menu(bounds.bottom_left(), window, cx));
+        });
+        let specimens = panels.iter().map(|panel| specimen(panel, cx)).chain([menu]).collect();
+        vec![section("Lists side by side", specimens).note(
             "Each list shows what is in the item chosen in the one before. The left and right arrow keys go between them, typing \
              filters a list, and Enter or a double click opens an item. A right click shows a menu.",
         )]

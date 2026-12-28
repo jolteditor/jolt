@@ -9,11 +9,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Context, FontWeight, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyView, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 
 use crate::link_label::{ACTION_FOCUS_INSET, LinkLabel};
+use crate::named_page::NamedPage;
 use crate::text_metrics::{centered, java_string_width};
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme as _, FontMetrics};
@@ -174,6 +175,22 @@ impl DetailsComponent {
         div().relative().flex_none().w_full().h(px(height)).overflow_hidden().children(labels).child(links)
     }
 
+    /// The width it needs at least, as far as is known (`getMinimumSize`): a [`NamedPage`]'s, or that of the longest word of the text
+    /// shown while there is no page.
+    pub fn least_width(&self, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let word = |word: &str| f32::from(java_string_width(word, &font, theme.ui_font_size, window));
+        let content = match &self.content {
+            Some(page) => match page.clone().downcast::<NamedPage>() {
+                Ok(page) => page.read(cx).least_width(window, cx),
+                Err(page) => page.downcast::<Self>().map_or(0., |page| page.read(cx).least_width(window, cx)),
+            },
+            None => self.empty_text.split_whitespace().map(word).fold(0., f32::max),
+        };
+        content + if self.has_banner { 2. * CONTENT_INSETS.1 } else { 0. }
+    }
+
     /// The text in the middle, whose lines break where there is no room for them.
     fn nothing(&self) -> impl IntoElement + use<> {
         let text = self.empty_text.clone();
@@ -203,6 +220,7 @@ impl Render for DetailsComponent {
         };
         let content = div().flex_1().min_h_0().w_full().child(content);
         let content = content.when(self.has_banner, |content| content.py(px(CONTENT_INSETS.0)).px(px(CONTENT_INSETS.1)));
-        div().size_full().flex().flex_col().children(self.has_banner.then(|| self.banner(window, cx))).child(content)
+        let banner = self.has_banner.then(|| self.banner(window, cx));
+        div().size_full().flex().flex_col().children(banner).child(content).debug_selector(|| "details-component".into())
     }
 }

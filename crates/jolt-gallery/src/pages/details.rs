@@ -7,12 +7,13 @@ use gpui::{
 use jolt_ui::details_component::{BannerAction, DetailsComponent};
 use jolt_ui::grid_layout_manager::Rectangle;
 use jolt_ui::gui_form;
+use jolt_ui::master_details::{Choice, DELETE_KEY, MasterAction, MasterDetails, MasterNode};
 use jolt_ui::named_items::{NamedItem, NamedItems, NamedItemsTexts};
 use jolt_ui::named_page::NamedPage;
 
 use super::sized;
 use crate::gallery::Content;
-use crate::specimen::{focusable, section, still};
+use crate::specimen::{focusable, opened, section, still};
 
 /// What empties a field.
 const CLEARS: &[&str] = &[if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, "backspace"];
@@ -86,6 +87,31 @@ fn places(names: &[&str], has_icon: bool, selected: &str, window: &mut Window, c
     })
 }
 
+/// Items in groups, with an action that offers a list.
+fn groups(selected: &[u8], window: &mut Window, cx: &mut App) -> Entity<MasterDetails<u8>> {
+    let item = |id, name: &'static str| MasterNode::new(id, name).icon(TEXT_ICON);
+    let nodes = vec![
+        MasterNode::new(0, "Application").bold().children(vec![item(1, "Client"), item(2, "Server")]),
+        MasterNode::new(3, "JAR").bold().children(vec![item(4, "Library")]),
+    ];
+    let choice = |name: &'static str, icon: Option<&'static str>| Choice { id: name.into(), text: name.into(), icon: icon.map(Into::into) };
+    let choices = vec![choice("Application", Some(TEXT_ICON)), choice("JAR", Some(TEXT_ICON)), choice("Other", None)];
+    let actions = vec![
+        MasterAction::group("expui/general/add.svg", "Add", choices, |_, _, _| {}).preselected(1),
+        MasterAction::new("expui/general/remove.svg", "Delete", |_, _| {}).shortcut(DELETE_KEY).enabled(|selected, _| !selected.is_empty()),
+    ];
+    cx.new(|cx| {
+        let page = |_: &u8, _: &mut Window, cx: &mut App| cx.new(|_| Label(10., Some(4))).into();
+        let mut list = MasterDetails::new("Nothing is selected", page, window, cx);
+        list.set_nodes(nodes, cx);
+        list.set_actions(actions, cx);
+        for selected in selected {
+            list.select(Some(*selected), window, cx);
+        }
+        list
+    })
+}
+
 /// The focus of the field with the selected item's name.
 fn name_focus(items: &Entity<NamedItems<Place>>, cx: &App) -> FocusHandle {
     let details = items.read(cx).master().read(cx).details().read(cx);
@@ -127,9 +153,12 @@ pub fn details(window: &mut Window, cx: &mut App) -> Content {
     window.defer(cx, move |_, cx| {
         tree.update(cx, |tree, cx| tree.select_many(tree.rows()[1..].iter().map(|row| row.id).collect(), cx));
     });
+    let [with_page, group] = [&[1][..], &[1, 3]].map(|selected| groups(selected, window, cx));
     Content::new(move |_, cx| {
         let page = |page: &Entity<DetailsComponent>| sized(460., 120., page);
         let list = |list: &Entity<NamedItems<Place>>| sized(620., 220., list);
+        let with_menu = named.read(cx).master().clone();
+        let [offering, with_menu_too] = [(); 2].map(|()| with_page.clone());
         vec![
             section("A page", vec![still("A path", page(&path)), still("Links", page(&links)), still("Nothing", page(&nothing))])
                 .note("Where the page is, in bold over it, and links at the right of that."),
@@ -146,6 +175,23 @@ pub fn details(window: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("The buttons add, delete and copy an item. The first asks for its name, which no other has."),
+            section(
+                "A list with groups",
+                vec![
+                    still("A page", sized(620., 220., &with_page)),
+                    focusable("A group", sized(620., 220., &group)).focused_by(group.focus_handle(cx)).mouse_at(60., 180.),
+                    opened("A menu without groups", move |bounds, window, cx| {
+                        with_menu.update(cx, |list, cx| list.show_menu(bounds.bottom_left(), window, cx));
+                    }),
+                    opened("What can be added", move |bounds, window, cx| {
+                        offering.update(cx, |list, cx| list.offer_at(0, bounds.bottom_left(), window, cx));
+                    }),
+                    opened("Its menu", move |bounds, window, cx| {
+                        with_menu_too.update(cx, |list, cx| list.show_menu(bounds.bottom_left(), window, cx));
+                    }),
+                ],
+            )
+            .note("The first button offers a list, which is a submenu in the tree's menu."),
         ]
     })
 }

@@ -400,21 +400,21 @@ impl FinderPanel {
     }
 
     fn menu_entries(&self, cx: &App) -> Vec<MenuEntry> {
-        let item = |id: &'static str, key: &str, text: &'static str, icon: &'static str, shortcut: Option<&'static str>, enabled: bool| {
+        let item = |id: &'static str, key: &str, text: &'static str, icon: &'static str, shortcut: &'static str, enabled: bool| {
             let text = ActionTexts::message(BUNDLE, &format!("action.FinderRecursivePanel.text.{key}"), &[], cx).unwrap_or(text.into());
             MenuEntry::Item(MenuItem {
                 icon: MenuIcon::Path(icon.into()),
-                shortcut: shortcut.map(|key| crate::keymap_text::shortcut_text(&[(false, false, false, false, key)]).into()),
+                shortcut: Some(crate::keymap_text::shortcut_text(&[(false, false, false, false, shortcut)]).into()),
                 enabled,
                 ..MenuItem::new(id, text)
             })
         };
         let mut entries = vec![
-            item(PREVIOUS, "previous", "Previous", "expui/general/left.svg", Some("left"), self.parent.is_some()),
-            item(NEXT, "next", "Next", "expui/general/right.svg", Some("right"), self.next_panel(cx).is_some()),
+            item(PREVIOUS, "previous", "Previous", "expui/general/left.svg", "left", self.parent.is_some()),
+            item(NEXT, "next", "Next", "expui/general/right.svg", "right", self.next_panel(cx).is_some()),
             MenuEntry::Separator,
-            // `ActionMenuItem` shows no Enter.
-            item(EDIT, "edit", "Edit", "expui/general/edit.svg", None, self.editable_item(cx).is_some()),
+            // `ActionMenuItem.firstShortcutText`: shown, though Enter still chooses the selected entry.
+            item(EDIT, "edit", "Edit", "expui/general/edit.svg", "enter", self.editable_item(cx).is_some()),
         ];
         let more = self.source.actions(self.selected(cx).as_ref(), cx);
         if !more.is_empty() {
@@ -424,7 +424,8 @@ impl FinderPanel {
         entries
     }
 
-    fn show_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows its list's menu.
+    pub fn show_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let entries = crate::popup_menu::shown_icons(self.menu_entries(cx), cx);
         let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match &*id {
             PREVIOUS => _ = this.go_to_previous(window, cx),
@@ -488,8 +489,9 @@ impl FinderPanel {
 }
 
 impl Render for FinderPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::size_aware(cx.processor(Self::render_at_size))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = crate::size_aware(cx.processor(Self::render_at_size));
+        div().relative().size_full().child(panel).children(self.menu.render(window))
     }
 }
 
@@ -686,9 +688,11 @@ mod tests {
         assert_eq!(entries(cx), texts(true, false));
         cx.simulate_mouse_down(point(px(60.), px(55.)), gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(point(px(60.), px(55.)), gpui::MouseButton::Right, Default::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(state(&shown, cx).0[0], "docs/");
         assert!(shown.panel.read_with(cx, |panel, _| panel.menu.is_open()));
+        // In a window of its own.
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
     }
 
     #[gpui::test]

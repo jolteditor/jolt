@@ -1240,6 +1240,14 @@ impl<T: TreeId> Tree<T> {
         self.select_path_nearby(id, false, cx);
     }
 
+    /// Expands a node and those it is in (`JTree.expandPath`).
+    pub fn expand_path(&mut self, id: &T, cx: &mut Context<Self>) {
+        self.expand_to(id, cx);
+        if find(&self.roots, id).is_some_and(|node| !node.children.is_empty()) {
+            self.set_expanded(id.clone(), true, cx);
+        }
+    }
+
     /// Expands the nodes that `id` is in.
     fn expand_to(&mut self, id: &T, cx: &mut Context<Self>) {
         let mut found = Vec::new();
