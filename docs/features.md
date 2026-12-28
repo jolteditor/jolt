@@ -347,6 +347,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Find in Files' menu and Copy popup.
   - A list popup without rows (Islands Light): its size with and without a title, and where its text is.
   - Where the overflow of the Commit window's toolbar opens with the window docked on the right.
+  - Where the popups of the line separator and the encoding open, over the status bar (Islands Light and Dark).
 - **Checked** in Windows 11 (ARM) with a real mouse, not against the reference: the main menu and a tree's context menu (a click on an
   entry, dragging to one, a click outside), the main toolbar's popups, Search Everywhere, Find in Files, the settings. They open where
   they should, without a white flash. The frame is moved and resized, and opens again where it was.
@@ -355,7 +356,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Light themes are checked only for the popups named above.
-- **Not checked:** the corners and the border on Windows 11, so far only compiled.
+- **Not checked:** the corners and the border on Windows 11, so far only compiled. Popups that go over the caret's line for lack of room
+  below follow the reference's places in a test (file path, bookmark, encoding, Refactor This), not yet on the screen.
 
 #### Message dialogs
 
@@ -1429,9 +1431,10 @@ Settings are one.
   after its links, whose tooltip explains more.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
-- **Checked** too: a button, a link and both too long to fit, light and dark, and which of them get a tooltip.
+- **Checked** too, light and dark: each kind, with links, with a button and a link, with more actions than fit, and without any; a button, a
+  link and both too long to fit, and which of them get a tooltip.
 - **Checked** too: the help icon after two links, after "More", alone, and its tooltip.
-- **Not checked:** the underline of links in tool windows' balloons; the rest in dark.
+- **Not checked:** the underline of links in tool windows' balloons; the help icon in dark.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
   balloon, and go on the rest of it.
@@ -1760,10 +1763,9 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - Compact Mode as a toggle in View Mode and the View menu.
   - The [view modes](#view-modes).
 - **Missing (greyed out and marked):** Code Style Scheme; Presentation Assistant; Install Keymap…; Get More Themes….
-- **Checked:** against the reference, dark: places and sizes of all; pixels of Switch, Editor Color Scheme, Keymap, View Mode; the
-  question. Answers Yes, No and Escape.
+- **Checked:** against the reference, light and dark: places, sizes and pixels of all; dark: the question. Answers Yes, No and Escape.
 - **Differs:** "Classic" for the keymap named after the product, so it sorts second.
-- **Not checked:** the Theme popup's pixels, the light theme, Windows and Linux.
+- **Not checked:** Windows and Linux.
 
 ### Editor
 
@@ -4923,8 +4925,10 @@ Apache 2.0.
   - 2,000 random commits and rollbacks (`random_changes` in `jolt-git`): what was ticked is taken, whole or in part, and the other
     files, the disk and what else is staged stay as they were.
   - Clicks on partly ticked files and folders. The line under the toolbars, but for the Problems window's.
+  - The changes tree in dark with ticked, selected, focused and hovered rows: the same but for the edges of letters.
+- **Differs:** an `.iml` file has the icon of XML files. IntelliJ's own is the shape of its logo.
 - **Not checked:** the staging area's operation texts and balloons against IntelliJ; a red text that is taller than one line; the
-  history's list while searching against IntelliJ, and its edges on screen; the changes trees in dark; the ignore actions from the
+  history's list while searching against IntelliJ, and its edges on screen; the ignore actions from the
   Project view, tabs and the main menu; Remove from Repository's error.
 - **Missing:**
   - ⌥⇧⏎, which lists the other ways to commit.

@@ -1992,8 +1992,11 @@ impl ListPopup {
         }
     }
 
-    /// The popup's size: the widest of the title and the rows, the header, the rows and the
-    /// bottom inset (`pack`).
+    /// The height of its title, if it has one.
+    pub fn title_height(&self, cx: &App) -> f32 {
+        if self.title.is_some() { TitlePanel::height(cx) } else { 0. }
+    }
+
     fn empty_text(&self) -> &'static str {
         // `ListWithFilter`'s `message.noMatchesFound`.
         if self.style.empty_height.is_some() {
@@ -2003,6 +2006,8 @@ impl ListPopup {
         self.style.empty_text.unwrap_or(usual)
     }
 
+    /// The popup's size: the widest of the title and the rows, the header, the rows and the
+    /// bottom inset (`pack`).
     fn size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
         if let Some(size) = self.speed_search.as_ref().and_then(|search| search.size) {
             return size;
@@ -2075,7 +2080,7 @@ impl ListPopup {
             let button = if self.style.could_pin { TitlePanel::button_width(window, cx) } else { 0. };
             TitlePanel::new(title.clone(), self.style.chooser).html(self.style.html_title).preferred_width(window, cx) + button
         });
-        let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
+        let header = self.title_height(cx);
         let (filter, height) = if self.search.is_some() {
             {
                 let (outer, input, height) = search_geometry(cx);
@@ -2713,7 +2718,7 @@ impl Render for ListPopup {
         });
         // The list's empty text (`JBList`'s `StatusText`), when nothing matches the pattern.
         let nothing = self.entries.is_empty().then(|| {
-            let header = if self.title.is_some() { TitlePanel::height(cx) } else { 0. };
+            let header = self.title_height(cx);
             let ad = self.labels_height(width, window, cx);
             let field = if self.search.is_some() { search_geometry(cx).2 } else { 0. };
             let taken = self.pattern_height(cx) + header + ad + field;

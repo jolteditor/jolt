@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyWindowHandle, App, Context, SharedString, Window, point, px};
+use gpui::{AnyWindowHandle, App, Context, SharedString, Window, px};
 use jolt_editor::charset::Charset;
 use jolt_editor::document::FileFormat;
 use jolt_editor::{ContextAction, Diagnostic, Document, FileProblem, Severity};
@@ -29,6 +29,8 @@ use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
 use jolt_ui::notification_balloon::{Notification, NotificationType};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::popup_window;
+use jolt_ui::title_panel::TitlePanel;
 
 use super::commands::FileStep;
 use super::file_dialogs::{CANCEL_ORDER, south_order};
@@ -119,13 +121,14 @@ impl EditorArea {
             jolt_ui::list_popup::trim_separators(marks.chain(target.entries(group, Some(&root), cx)).collect())
         };
         let bounds = window.bounds();
-        let screen = window.display(cx).map(|display| display.visible_bounds());
-        let origin = move |size: gpui::Size<f32>, _: &App| match place {
-            EncodingsPlace::Widget(at) => bounds.origin + at - point(px(0.), px(size.height)),
+        let screen = popup_window::allowed_bounds(window, cx);
+        let origin = move |size: gpui::Size<f32>, cx: &App| match place {
+            EncodingsPlace::Widget(at) => popup_window::over(bounds.origin + at, size, cx),
             EncodingsPlace::At(place) | EncodingsPlace::Fix(place) => {
                 let below = bounds.origin + place.position;
-                match place.above.filter(|_| screen.is_some_and(|screen| below.y + px(size.height) > screen.bottom())) {
-                    Some(line) => point(below.x, bounds.origin.y + px(line - size.height)),
+                let title = if has_title { TitlePanel::height(cx) } else { 0. };
+                match place.above {
+                    Some(line) => popup_window::best_place(below, bounds.origin.y + px(line), size, title, screen, cx),
                     None => below,
                 }
             }

@@ -1834,7 +1834,7 @@ impl ContextMenu {
         });
         let mut position = position;
         if style.rises {
-            position.y -= px(popup.read(cx).size_for_window(window, cx).height);
+            position = crate::popup_window::over(position, popup.read(cx).size_for_window(window, cx), cx);
         }
         Self::show_popup(view, menu, popup, position, style.above, on_choose, window, cx);
     }
@@ -1879,12 +1879,12 @@ impl ContextMenu {
         };
         menu(view).set_open(open, cx);
         // `PopupWindow` fits it on the screen.
-        let size = popup.read(cx).size_for_window(window, cx).map(px);
-        let mut bounds = gpui::Bounds::new(window.bounds().origin + position, size);
-        if let Some(screen) = crate::popup_window::allowed_bounds(window, cx) {
-            if let Some(bottom) = above.filter(|_| bounds.bottom() > screen.bottom()) {
-                bounds.origin.y = window.bounds().origin.y + px(bottom) - bounds.size.height;
-            }
+        let frame = window.bounds().origin;
+        let mut origin = frame + position;
+        if let Some(line_top) = above {
+            let (list, screen) = (popup.read(cx), crate::popup_window::allowed_bounds(window, cx));
+            let (size, title) = (list.size_for_window(window, cx), list.title_height(cx));
+            origin = crate::popup_window::best_place(origin, frame.y + px(line_top), size, title, screen, cx);
         }
         // Left without a choice, it closes as Escape closes it.
         let left = popup.downgrade();
@@ -1893,7 +1893,7 @@ impl ContextMenu {
                 left.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed)).ok();
             }
         };
-        crate::list_popup::PopupWindow::open_popup(popup, bounds.origin, window, on_close, cx);
+        crate::list_popup::PopupWindow::open_popup(popup, origin, window, on_close, cx);
         cx.notify();
     }
 

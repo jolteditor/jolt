@@ -182,7 +182,7 @@ impl EditorArea {
         let (title, found) = entries(&path, editor.read(cx).document(), cx);
         let popup = cx.new(|cx| ListPopup::new(Some(title), found.entries.clone(), cx).with_speed_search());
         let size = popup.read(cx).size_for_window(window, cx);
-        let origin = window.bounds().origin + at - gpui::point(gpui::px(0.), gpui::px(size.height));
+        let origin = jolt_ui::popup_window::over(window.bounds().origin + at, size, cx);
         let origin = jolt_ui::popup_window::fitted(origin, size, window, cx);
         let (area, main_window) = (cx.weak_entity(), window.window_handle());
         PopupChain::open(

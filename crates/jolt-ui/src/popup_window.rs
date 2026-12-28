@@ -218,6 +218,34 @@ pub fn centered(owner: Bounds<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixel
     owner.origin + point(half(owner.size.width, size.width), half(owner.size.height, size.height))
 }
 
+/// Where a popup `size` large goes to be over `at` (`EditorBasedStatusBarPopup.showPopup`): higher by its content's preferred
+/// height, which still has the border then.
+pub fn over(at: Point<Pixels>, size: Size<f32>, cx: &App) -> Point<Pixels> {
+    at - point(px(0.), px(size.height + taken_over_border(cx)))
+}
+
+/// Where a popup `size` large asked for at `origin`, below the caret, goes (`AbstractPopup.guessBestPopupLocation`): over the
+/// caret's line, whose top is at `line_top`, if `screen` ends before the popup does. The height of its `title` counts twice there,
+/// as `getSizeForPositioning` adds it to a content that has it already.
+pub fn best_place(
+    origin: Point<Pixels>,
+    line_top: Pixels,
+    size: Size<f32>,
+    title: f32,
+    screen: Option<Bounds<Pixels>>,
+    cx: &App,
+) -> Point<Pixels> {
+    let Some(screen) = screen else { return origin };
+    let mut bounds = Bounds::new(origin, size.map(|side| px(side + taken_over_border(cx))));
+    bounds.size.height += px(title);
+    let over_line = line_top - bounds.size.height;
+    if bounds.bottom() > screen.bottom() && over_line >= px(0.) {
+        bounds.origin.y = over_line;
+    }
+    crate::help_tooltip::move_to_fit(&mut bounds, screen);
+    bounds.origin
+}
+
 /// `JBUI.CurrentTheme.Popup.borderColor(true)`: a popup's border when it shows one with no
 /// color of its own.
 pub fn default_border(cx: &App) -> Hsla {
@@ -915,6 +943,33 @@ mod tests {
         assert_eq!(placed(rect(100., 200., 200., 100.), 900., 50.), rect(305., 200., 695., 50.));
         // Too tall: it stays at the other's top.
         assert_eq!(placed(rect(100., 700., 200., 20.), 300., 50.), rect(305., 700., 300., 30.));
+    }
+
+    /// As measured in a build of the original on macOS, whose screen ends at 1095.
+    #[gpui::test]
+    fn a_popup_that_does_not_fit_below_the_caret_goes_over_its_line(cx: &mut gpui::TestAppContext) {
+        let screen = Bounds::new(point(px(0.), px(30.)), gpui::size(px(1800.), px(1065.)));
+        for (theme, dark) in [("Islands Light", 0.), ("Islands Dark", 2.)] {
+            cx.update(|cx| {
+                crate::init(theme, cx).expect("the theme");
+                let border = taken_over_border(cx);
+                assert!(!cfg!(target_os = "macos") || border == dark);
+                let place = |line_top: f32, height: f32, title: f32| {
+                    let below = point(px(657.), px(line_top + 22.));
+                    let at = best_place(below, px(line_top), gpui::size(120., height), title, Some(screen), cx);
+                    assert_eq!(at.x, px(657.));
+                    f32::from(at.y)
+                };
+                assert_eq!(place(876., 119., 39.), 898.);
+                assert_eq!(place(916., 119., 39.), 758. - border);
+                assert_eq!(place(916., 88., 0.), 938.);
+                assert_eq!(place(952., 71., 39.), 974.);
+                assert_eq!(place(996., 71., 39.), 886. - border);
+                // Neither above nor below: up to the end of the screen.
+                assert_eq!(place(300., 800., 39.), 1095. - 839. - border);
+                assert_eq!(f32::from(over(point(px(0.), px(971.)), gpui::size(181., 95.), cx).y), 876. - border);
+            });
+        }
     }
 
     /// A button that opens a popup, how often it did, and the popup while that shows.

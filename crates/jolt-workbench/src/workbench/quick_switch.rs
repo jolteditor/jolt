@@ -281,16 +281,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // `AbstractPopup.getCenterOf` with `getPreferredContentSize`: the content measured with the
-        // popup's border, which the platform's rounded frame replaces once it shows, centered in
-        // whole pixels (`StartupUiUtil.getCenterPoint`).
         let size = popup.read(cx).size_for_window(window, cx);
-        // `PopupBorder`: `JBUI.CurrentTheme.Popup.borderWidth`.
-        let border = cx.theme().int("Popup.borderWidth", 1) as f32;
-        let frame = window.bounds();
-        let center = |frame: f32, content: f32| ((frame as i32 - (content + 2. * border) as i32) / 2) as f32;
-        let origin = frame.origin
-            + gpui::point(px(center(f32::from(frame.size.width), size.width)), px(center(f32::from(frame.size.height), size.height)));
+        let origin = jolt_ui::popup_window::centered(window.bounds(), size, cx);
         self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, on_close, cx));
     }
 

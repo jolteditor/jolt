@@ -2488,6 +2488,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`PopupMenu::choose`).
 - **Fork:** leave the menu open.
 
+### A titled popup over the caret's line leaves a gap
+
+- **IntelliJ:** a popup that doesn't fit below the caret goes over its line, higher by `AbstractPopup.getSizeForPositioning`. That adds
+  the title's height to the content's, which has the title in it already. So a titled popup ends 39 pixels above the line, and goes
+  there although it would still fit below. A popup with a border drawn by its window (Islands Dark on macOS) also goes 2 pixels
+  higher than needed, over the caret's line and over the status bar.
+- **Jolt:** the same (`best_place` and `over` in `crates/jolt-ui/src/popup_window.rs`).
+- **Fork:** place it by the size it is shown with.
+
 ### A click on the row under the mouse may do nothing in a list popup
 
 - **IntelliJ:** `ListPopupImpl` selects a row only when the mouse comes to it from another row (`myLastSelectedIndex`), and chooses at

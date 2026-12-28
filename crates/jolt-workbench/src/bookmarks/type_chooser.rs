@@ -14,7 +14,7 @@ use gpui::{
 use jolt_ui::button::Button;
 use jolt_ui::form::{BorderedField, FIELD_INSETS, field_height};
 use jolt_ui::form_layout::{Cell, comment_list};
-use jolt_ui::popup_window::{border_inset, default_content_border, shown_at};
+use jolt_ui::popup_window::{allowed_bounds, best_place, border_inset, default_content_border, shown_at};
 use jolt_ui::text_field::TextField;
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -156,13 +156,14 @@ impl TypeChooser {
             Self { title: title.into(), current, assigned, buttons, field }
         });
         let border = default_content_border(cx);
-        let size = chooser.read(cx).size(parent, cx).map(|side| px(side + 2. * border_inset(border)));
-        let frame = parent.bounds().origin;
-        let mut bounds = Bounds::new(shown_at(frame + place.position, border), size);
-        if let Some(screen) = jolt_ui::popup_window::allowed_bounds(parent, cx) {
-            if let Some(bottom) = place.above.filter(|_| bounds.bottom() > screen.bottom()) {
-                bounds.origin.y = frame.y + px(bottom) - size.height;
-            }
+        let size = chooser.read(cx).size(parent, cx).map(|side| side + 2. * border_inset(border));
+        let (frame, screen) = (parent.bounds().origin, allowed_bounds(parent, cx));
+        let mut origin = frame + place.position;
+        if let Some(line_top) = place.above {
+            origin = best_place(origin, frame.y + px(line_top), size, TitlePanel::height(cx), screen, cx);
+        }
+        let mut bounds = Bounds::new(shown_at(origin, border), size.map(px));
+        if let Some(screen) = screen {
             jolt_ui::help_tooltip::move_to_fit(&mut bounds, screen);
         }
         let shown = jolt_ui::component_popup::ComponentPopup {

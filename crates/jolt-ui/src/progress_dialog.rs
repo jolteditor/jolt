@@ -233,7 +233,7 @@ impl ProgressDialog {
 
     /// `PopupBorder.Factory.create(true, true)`, which shows on macOS only if the theme says so.
     fn border(cx: &App) -> f32 {
-        if !cfg!(target_os = "macos") || cx.theme().bool("Popup.paintBorder", false) { 1. } else { 0. }
+        crate::popup_window::border_inset(crate::popup_window::root_border(cx))
     }
 
     /// The panel's size, its border included.
@@ -353,9 +353,9 @@ impl Render for ProgressDialog {
             return pane;
         }
         let form = Self::form(window, cx);
+        let popup_border = crate::popup_window::root_border(cx);
         let (border, panel, size) = (Self::border(cx), Self::panel_size(&form, cx), form.preferred_size());
-        let theme = cx.theme();
-        let (popup_border, shadow) = (theme.color_or("Popup.borderColor", 0x43454A), Shadow::Ide);
+        let (theme, shadow) = (cx.theme(), Shadow::Ide);
         let in_window = self.in_window;
         // A window's shadow is the system's.
         let insets = if in_window { Insets::all(0) } else { shadow.insets(theme) };
@@ -431,7 +431,7 @@ impl Render for ProgressDialog {
             .children(place(Self::bounds_in(&layout, PROGRESS, BAR), self.bar.clone()))
             .children(details)
             .children(place(Self::bounds_in(&layout, CANCEL, 0), cancel));
-        let frame = (border > 0.).then(|| {
+        let frame = popup_border.map(|popup_border| {
             let (left, top) = (px(insets.left as f32), px(insets.top as f32));
             div().absolute().left(left).top(top).w(px(panel.width)).h(px(panel.height)).border_1().border_color(popup_border)
         });
