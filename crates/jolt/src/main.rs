@@ -15,6 +15,7 @@ mod opening;
 mod start;
 mod system;
 mod terminal;
+mod update_window;
 mod updates;
 
 use std::path::PathBuf;
@@ -34,6 +35,10 @@ fn main() -> ExitCode {
     }
     if updates::is_canary() {
         jolt_settings::use_canary_folders();
+    }
+    if jolt_update::window::is_asked_to_show() {
+        update_window::show();
+        return ExitCode::SUCCESS;
     }
     if crash::is_asked_to_show() {
         log_file::init_console();
@@ -171,6 +176,11 @@ fn takes_focus() -> bool {
 
 /// gpui on its platform, laying UI text out with IntelliJ's integer metrics (`platform`).
 fn application() -> gpui::Application {
+    application_in_dock(true)
+}
+
+/// One that isn't `in_dock` has no place in macOS's Dock.
+fn application_in_dock(in_dock: bool) -> gpui::Application {
     let options = platform::PlatformOptions {
         app_id: updates::app_id(),
         // As the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever the title bar's height. The
@@ -179,7 +189,15 @@ fn application() -> gpui::Application {
         always_active: false,
         isolated: false,
     };
-    gpui::Application::with_platform(std::rc::Rc::new(platform::JoltPlatform::new(gpui_platform::current_platform(false), options)))
+    let system = gpui_platform::current_platform(false);
+    // Too late once it runs: the Dock would show the program for a moment.
+    #[cfg(target_os = "macos")]
+    if !in_dock {
+        system.set_activation_policy(gpui::ActivationPolicy::Accessory);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = in_dock;
+    gpui::Application::with_platform(std::rc::Rc::new(platform::JoltPlatform::new(system, options)))
 }
 
 /// What every window needs.

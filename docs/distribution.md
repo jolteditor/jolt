@@ -282,9 +282,12 @@ kept somewhere on the way could pair a new feed with an old signature.
    closed first.
 4. On macOS and Linux, unpack the update beside the install and ask it for its version (`jolt --version`). One that
    doesn't run on this system is found out while Jolt is still open.
-5. Start a copy of the running executable as a helper, and quit. The helper waits for Jolt to exit, installs the update
-   and starts the new version, which opens the same projects.
-6. The new version reports to the helper once a window shows. If it exits before that, the helper
+5. Copy the running executable for the helper, on Windows the whole install too, and run the copy once: virus scanners
+   and macOS look through a new program when it first starts, for many seconds. All this is done while Jolt is still open.
+6. Start the helper, and quit. The helper waits for Jolt to exit, installs the update and starts the new version, which
+   opens the same projects. Meanwhile another copy shows a window (`jolt_update::window`). It is a program of its own, so
+   that the update goes on if the window can't open or fails. Cancelling puts the old version back.
+7. The new version reports to the helper once a window shows. If it exits before that, the helper
    puts the old version back, starts it, and that version doesn't offer the same update again.
 
 | Platform | How the helper installs it |

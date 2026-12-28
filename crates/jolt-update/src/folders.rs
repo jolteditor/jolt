@@ -3,10 +3,8 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufReader, Read as _};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use rustix::fs::{CWD, RenameFlags};
@@ -21,8 +19,6 @@ use crate::state::{State, remove};
 /// Of the folders beside the install. Hidden, so that nobody takes the app in one for the installed one.
 pub const PREFIX: &str = ".jolt-update-";
 pub const PACKAGE_SUFFIX: &str = ".tar.gz";
-/// macOS looks through a program that it has not seen before.
-const LONGEST_ANSWER: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
 pub struct Step {
@@ -51,7 +47,7 @@ impl Step {
     }
 
     /// Puts the new version in place, or leaves the old one there.
-    pub fn apply(&self, root: &Path) -> Result<()> {
+    pub fn apply(&self, root: &Path, _: &dyn Fn(&str)) -> Result<()> {
         exchange(&self.other, root).context("Cannot replace the old version")
     }
 
@@ -99,28 +95,9 @@ pub fn remove_leftovers(install: &Install, _: &State) -> Result<()> {
 /// Whether the program runs here at all, and is the version that the feed told of. If not, it would be found out only
 /// after Jolt has quit, or offered as an update again and again.
 fn check_version(program: &Path, version: &Version) -> Result<()> {
-    let mut command = Command::new(program);
-    command.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = command.spawn().context("The new version does not run on this system")?;
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > LONGEST_ANSWER {
-            _ = child.kill();
-            _ = child.wait();
-            bail!("The new version does not answer");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let mut answer = String::new();
-    child.stdout.take().context("no output")?.read_to_string(&mut answer).ok();
-    if !status.success() {
-        bail!("The new version does not run on this system ({status})");
-    }
-    if answer.trim() != format!("Jolt {version}") {
-        bail!("The update is {:?}, not Jolt {version}", answer.trim());
+    let answer = crate::helper::ask_version(program).context("The new version does not run on this system")?;
+    if answer != format!("Jolt {version}") {
+        bail!("The update is {answer:?}, not Jolt {version}");
     }
     Ok(())
 }

@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
+use jolt_update::window::{self, Answer, News};
 use jolt_update::{Source, Updater, Updates};
 use minisign::KeyPair;
 use support::{Server, key};
@@ -23,15 +24,23 @@ fn main() -> ExitCode {
         return code;
     }
     let program = std::env::current_exe().and_then(dunce::canonicalize).unwrap();
+    // The helper's copy, which no role is with, shows the window.
+    if window::is_asked_to_show() {
+        return show(&program);
+    }
+    let role = fs::read_to_string(program.with_file_name("role.txt"));
+    if role.is_err() && std::env::args().nth(1).as_deref() == Some("--version") {
+        return ExitCode::SUCCESS;
+    }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("/S") {
         return installer::run(&program);
     }
-    if let Ok(role) = fs::read_to_string(program.with_file_name("role.txt")) {
+    if let Ok(role) = role {
         return Jolt::of(&role).run();
     }
     type Test = fn() -> Result<()>;
-    let tests: [(&str, Test); 8] = [
+    let tests: [(&str, Test); 13] = [
         ("a_new_version_takes_over", a_new_version_takes_over),
         ("jolt_may_take_a_while_to_end", jolt_may_take_a_while_to_end),
         ("the_lock_may_be_let_go_late", the_lock_may_be_let_go_late),
@@ -40,6 +49,11 @@ fn main() -> ExitCode {
         ("an_open_jolt_is_left_alone", an_open_jolt_is_left_alone),
         ("a_failed_install_leaves_the_old_version", a_failed_install_leaves_the_old_version),
         ("a_folder_of_others_is_left_alone", a_folder_of_others_is_left_alone),
+        ("the_window_shows_each_stage", the_window_shows_each_stage),
+        ("the_user_can_cancel_before_it_is_installed", the_user_can_cancel_before_it_is_installed),
+        ("the_user_can_cancel_what_is_installed", the_user_can_cancel_what_is_installed),
+        ("a_failure_is_told_once", a_failure_is_told_once),
+        ("an_update_needs_no_window", an_update_needs_no_window),
     ];
     let wanted: Vec<_> = std::env::args().skip(1).filter(|argument| !argument.starts_with('-')).collect();
     let tests = tests.into_iter().filter(|(name, _)| wanted.is_empty() || wanted.iter().any(|part| name.contains(part)));
@@ -57,6 +71,40 @@ fn main() -> ExitCode {
     let word = if failed == 0 { "ok" } else { "FAILED" };
     println!("\ntest result: {word}. {} passed; {failed} failed; 0 ignored", results.len() - failed);
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// The program as the window. It notes the news, and does what the test wrote for one of them: `Installing Pause Abort`.
+fn show(program: &Path) -> ExitCode {
+    // shared/caches/updates/<install>/helper/jolt
+    let shared = program.ancestors().nth(5).unwrap();
+    let plan = fs::read_to_string(shared.join("answers")).unwrap_or_default();
+    let words: Vec<_> = plan.split(' ').collect();
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(shared.join("window")).unwrap();
+    for news in window::news() {
+        let text = match news {
+            News::Versions { from, to } => format!("{from} to {to}"),
+            News::Stage(stage) => format!("{stage:?}"),
+            News::Failed { reason, back } => format!("Failed, back: {back}: {reason}"),
+        };
+        log.write_all(format!("{text}\n").as_bytes()).unwrap();
+        if words[0].is_empty() && text.starts_with("Failed") {
+            // Nobody reads it, so the old version tells it.
+            return ExitCode::SUCCESS;
+        }
+        if !words[0].is_empty() && text.starts_with(words[0]) {
+            for word in &words[1..] {
+                match *word {
+                    "Pause" => window::answer(Answer::Pause),
+                    "Continue" => window::answer(Answer::Continue),
+                    "Abort" => window::answer(Answer::Abort),
+                    "Read" => window::answer(Answer::Read),
+                    "wait" => std::thread::sleep(Duration::from_millis(500)),
+                    _ => return ExitCode::FAILURE,
+                }
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// The program as Jolt. Its role is its version, whether it works, and the folder that it shares with the test.
@@ -133,7 +181,8 @@ impl Jolt {
                 let outcome = updater.take_outcome().context("no outcome")?;
                 let way = format!("{} to {}", outcome.from, outcome.to);
                 updater.report_started()?;
-                self.tell(&format!("opens {arguments:?} after {way}: {}", outcome.failure.as_deref().unwrap_or("done")));
+                let told = if outcome.told { ", which is known" } else { "" };
+                self.tell(&format!("opens {arguments:?} after {way}: {}{told}", outcome.failure.as_deref().unwrap_or("done")));
                 Ok(())
             }
         }
@@ -195,6 +244,10 @@ impl Setup {
 
     fn log(&self) -> Vec<String> {
         fs::read_to_string(self.shared().join("log")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    fn window(&self) -> Vec<String> {
+        fs::read_to_string(self.shared().join("window")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 
     fn wait_for_log(&self, lines: usize) -> Result<Vec<String>> {
@@ -400,6 +453,82 @@ fn a_failed_install_leaves_the_old_version() -> Result<()> {
     }
     setup.run("check")?;
     assert_eq!(setup.log()[1], r#"0.1.0 offers Some("0.2.0")"#);
+    Ok(())
+}
+
+/// An update in which Jolt quits only once the window has answered the first news of a stage.
+fn update_with(setup: &Setup, answers: &str) -> Result<()> {
+    fs::write(setup.shared().join("answers"), answers)?;
+    let mut jolt = setup.start("hold")?;
+    wait(|| setup.window().len() >= 2)?;
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(setup.shared().join("quit"), "")?;
+    ensure!(jolt.wait()?.success());
+    fs::remove_file(setup.shared().join("answers"))?;
+    Ok(())
+}
+
+fn the_window_shows_each_stage() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    // Asked, and then goes on.
+    update_with(&setup, "Waiting Pause wait Continue")?;
+    assert_eq!(setup.wait_for_log(1)?, [r#"0.2.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: done"#]);
+    assert_eq!(setup.result()?, ("0.2.0".into(), 1));
+    wait(|| setup.window().len() >= 4)?;
+    assert_eq!(setup.window(), ["0.1.0 to 0.2.0", "Waiting", "Installing", "Starting"]);
+    Ok(())
+}
+
+/// The old version opens without a word about it, and has the update still to offer.
+fn cancelled(answers: &str, stages: &[&str]) -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    update_with(&setup, answers)?;
+    assert_eq!(setup.wait_for_log(1)?, ["0.1.0 error: no outcome"]);
+    assert_eq!(setup.result()?, ("0.1.0".into(), 1));
+    wait(|| setup.window().len() > stages.len())?;
+    assert_eq!(setup.window()[1..], *stages);
+    setup.run("check")?;
+    assert_eq!(setup.log()[1], r#"0.1.0 offers Some("0.2.0")"#);
+    setup.run("update")?;
+    assert_eq!(setup.wait_for_log(3)?[2], r#"0.2.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: done"#);
+    Ok(())
+}
+
+fn the_user_can_cancel_before_it_is_installed() -> Result<()> {
+    cancelled("Waiting Pause Abort", &["Waiting", "Starting"])
+}
+
+/// Elsewhere than on Windows it is installed in a moment, before anyone could cancel it.
+fn the_user_can_cancel_what_is_installed() -> Result<()> {
+    if cfg!(windows) { cancelled("Installing Pause wait Abort", &["Waiting", "Installing", "Reverting", "Starting"]) } else { Ok(()) }
+}
+
+fn a_failure_is_told_once() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "breaks"))?;
+    fs::write(setup.shared().join("answers"), "Failed wait Read")?;
+    setup.run("update")?;
+    let log = setup.wait_for_log(2)?;
+    assert!(log[1].starts_with("0.1.0 opens") && log[1].ends_with(", which is known"), "{log:#?}");
+    assert_eq!(setup.result()?, ("0.1.0".into(), 1));
+    wait(|| setup.window().len() >= 7)?;
+    let window = setup.window();
+    assert_eq!(window[1..5], ["Waiting", "Installing", "Starting", "Reverting"]);
+    assert!(window[5].starts_with("Failed, back: true: The new version ended before it showed a window"), "{window:#?}");
+    assert_eq!(window[6..], ["Starting"]);
+    Ok(())
+}
+
+/// Not even while it asks.
+fn an_update_needs_no_window() -> Result<()> {
+    let setup = Setup::new()?;
+    setup.offer("0.2.0", &setup.role("0.2.0", "works"))?;
+    update_with(&setup, "Waiting Pause wait end")?;
+    assert_eq!(setup.wait_for_log(1)?, [r#"0.2.0 opens ["project", "a file"] after 0.1.0 to 0.2.0: done"#]);
+    assert_eq!(setup.result()?, ("0.2.0".into(), 1));
+    assert!(setup.helper_log().contains("the window is gone"), "{}", setup.helper_log());
     Ok(())
 }
 

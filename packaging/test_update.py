@@ -76,7 +76,7 @@ def stop():
     wait("Jolt is closed", lambda: not is_running(), 20)
 
 
-def picture(path):
+def picture(path, may_be_empty=False):
     if MACOS:
         command = ["screencapture", "-x", path]
     elif WINDOWS:
@@ -90,7 +90,7 @@ def picture(path):
         command = ["import", "-window", "root", path]
     subprocess.run(command, check=True)
     # One color makes a file of some hundred bytes. On macOS and Windows there is also the desktop: look at the pictures.
-    assert path.stat().st_size > 20_000, f"nothing to see in {path.name}"
+    assert may_be_empty or path.stat().st_size > 20_000, f"nothing to see in {path.name}"
 
 
 def install(package):
@@ -135,8 +135,8 @@ def version_of(package):
     return re.match(r"jolt-(.+?)-(macos|windows|linux)-", package.name)[1]
 
 
-def update(serve, package, project, log):
-    """Starts Jolt where there is an update for it."""
+def update(serve, package, project, log, out):
+    """Starts Jolt where there is an update for it. A picture is taken of the window that shows how the update goes."""
     for old_log in CACHES.glob("updates/*/update.log"):
         old_log.unlink()
     server = subprocess.Popen([serve, version_of(package), package], stdout=subprocess.PIPE, text=True)
@@ -145,6 +145,8 @@ def update(serve, package, project, log):
     jolt = subprocess.Popen([PROGRAM, project], env=environment, stdout=log, stderr=log)
     try:
         wait("Jolt has quit for the update", lambda: jolt.poll() is not None)
+        time.sleep(1)
+        picture(out, may_be_empty=True)
         wait("the update is over", lambda: re.search(r" done$", helper_log(), re.MULTILINE) and is_running())
     finally:
         server.terminate()
@@ -164,14 +166,14 @@ def main():
     assert version() == f"Jolt {version_of(old)}", version()
     try_command(project)
     with open(out / "jolt.log", "w") as log:
-        update(serve, new, project, log)
+        update(serve, new, project, log, out / "updating.png")
         assert version() == f"Jolt {version_of(new)}", version()
         time.sleep(3)
         picture(out / "updated.png")
         assert is_running(), "the new version has ended"
         stop()
 
-        update(serve, broken, project, log)
+        update(serve, broken, project, log, out / "updating-broken.png")
         assert version() == f"Jolt {version_of(new)}", version()
         assert "going back" in helper_log()
         time.sleep(3)

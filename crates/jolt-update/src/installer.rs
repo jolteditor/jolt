@@ -31,31 +31,30 @@ pub struct Step {
 impl Step {
     pub fn prepare(install: &Install, package: &Path, update: &Update, state: &State) -> Result<Self> {
         crate::download::check(package, &update.file)?;
-        Ok(Self {
-            installer: package.to_owned(),
-            file: update.file.clone(),
-            program: install.program.clone(),
-            backup: state.path("backup"),
-        })
+        let backup = state.path("backup");
+        remove(&backup)?;
+        copy_folder(&install.root, &backup).context("Cannot keep a copy of the old version")?;
+        Ok(Self { installer: package.to_owned(), file: update.file.clone(), program: install.program.clone(), backup })
     }
 
     /// Puts the new version in place, or leaves the old one there.
-    pub fn apply(&self, root: &Path) -> Result<()> {
+    pub fn apply(&self, root: &Path, note: &dyn Fn(&str)) -> Result<()> {
         crate::download::check(&self.installer, &self.file)?;
-        remove(&self.backup)?;
-        copy_folder(root, &self.backup).context("Cannot keep a copy of the old version")?;
-        self.install(root).inspect_err(|_| {
+        self.install(root, note).inspect_err(|_| {
             _ = self.undo(root);
         })
     }
 
-    fn install(&self, root: &Path) -> Result<()> {
+    fn install(&self, root: &Path, note: &dyn Fn(&str)) -> Result<()> {
         // The installer can't replace a file that is in use.
         retry(|| fs::OpenOptions::new().write(true).open(root.join(&self.program)).map(drop)).context("Jolt is still in use")?;
+        note("Jolt's file is free");
         let mut command = Command::new(&self.installer);
         // NSIS's options: without questions, and the folder, which has to come last and without quotes.
         command.arg("/S").raw_arg(format!("/D={}", root.display()));
-        let status = retry(|| command.status()).context("Cannot start the installer")?;
+        let mut installer = retry(|| command.spawn()).context("Cannot start the installer")?;
+        note("the installer runs");
+        let status = installer.wait()?;
         if !status.success() {
             bail!("The installer failed ({status})");
         }

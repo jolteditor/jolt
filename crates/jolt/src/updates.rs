@@ -117,7 +117,9 @@ pub fn init(cx: &mut App) {
             None => log::info!("updated from {} to {}", outcome.from, outcome.to),
             Some(failure) => {
                 log::error!("not updated to {}: {failure}", outcome.to);
-                failed = Some(format!("{} {} could not be installed: {failure}", product(), outcome.to));
+                if !outcome.told {
+                    failed = Some(format!("{} {} could not be installed: {failure}", product(), outcome.to));
+                }
             }
         }
     }

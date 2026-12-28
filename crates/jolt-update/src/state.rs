@@ -23,6 +23,9 @@ pub struct Outcome {
     pub to: Version,
     /// Why the version is still, or again, the old one.
     pub failure: Option<String>,
+    /// Whether the user has read that already.
+    #[serde(default)]
+    pub told: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

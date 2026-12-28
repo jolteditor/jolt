@@ -4356,6 +4356,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Checks once a day, for canary at each start and every few hours too. Check for Updates in the application's menu and on the
     Updates page of the settings, which can also turn the checks off.
   - Notifications without a toolbar, and when a check, a download or an update fails.
+  - A window while there is no Jolt (`SwingUpdaterUI`, `crates/jolt/src/update_window.rs`): the versions, a progress bar and what is
+    being done. Cancel, the close button and Escape ask first, then the old version opens again; not any more once the new one
+    starts. If the update fails, it says why, and the old version opens after that.
   - A Jolt from apt or dnf shows the command that updates it on the settings page.
 - **Missing:**
   - A release to install. How one is made is ready ([distribution.md](distribution.md#making-a-release)).
@@ -4365,6 +4368,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The window that shows a check from the settings page while it runs; the check goes on without one.
   - Quotes, tables and rules in the notes look as in documentation, not as in IntelliJ's window.
   - Updates of plugins and the offer of the Toolbox App: Jolt has neither.
+- **Differs:** the window looks as Jolt's dialogs do; the updater's in IntelliJ has the system's look, and Escape does nothing in it.
+  The bar doesn't tell how much is done, which an installer doesn't say.
 - **Checked:** whole updates with a stand-in for Jolt on each system (`tests/installing.rs`). With Jolt itself, installed from its
   packages on each system in CI (`packaging/test_update.py`): an update, and one that doesn't start. On macOS one through the
   update window, with the project and its tabs back afterwards.

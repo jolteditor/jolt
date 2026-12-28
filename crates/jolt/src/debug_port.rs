@@ -94,7 +94,21 @@ fn stop_window_animations() {
 }
 
 pub fn start(cx: &mut App) {
-    let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") else { return };
+    if let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") {
+        start_at(path, cx);
+    }
+}
+
+/// For the window of an update, which is there with the new Jolt for a moment: at the next port on Windows, and elsewhere at a
+/// socket with `.update` at the end of its name.
+pub fn start_beside(cx: &mut App) {
+    if let Ok(path) = std::env::var("JOLT_DEBUG_SOCKET") {
+        let next = path.parse::<u16>().ok().filter(|_| cfg!(windows)).map(|port| (port + 1).to_string());
+        start_at(next.unwrap_or_else(|| path + ".update"), cx);
+    }
+}
+
+fn start_at(path: String, cx: &mut App) {
     let listener = match listen(&path) {
         Ok(listener) => listener,
         Err(error) => {

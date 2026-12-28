@@ -33,6 +33,7 @@ on:
       - crates/jolt/src/instance.rs
       - crates/jolt/src/main.rs
       - crates/jolt/src/terminal.rs
+      - crates/jolt/src/update_window.rs
       - crates/jolt/src/updates.rs
       - crates/jolt-command/**
       - crates/jolt-update/**

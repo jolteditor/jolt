@@ -3,7 +3,7 @@
 //! [`Updates::of_running`] tells who updates this install. If that is Jolt, an [`Updater`] looks at the [`feed`], downloads
 //! the new version's package and gets it ready, all while Jolt is open. Then a copy of the running program, the [`helper`],
 //! waits for Jolt to quit, puts the new version in place and starts it. If that one doesn't get as far as showing a window,
-//! the helper puts the old version back.
+//! the helper puts the old version back. Meanwhile another copy shows how far it is, in a [`window`].
 //!
 //! Everything here blocks, so call it away from the UI's thread.
 
@@ -15,6 +15,7 @@ mod install;
 #[cfg_attr(not(windows), path = "folders.rs")]
 mod replace;
 mod state;
+pub mod window;
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -93,7 +94,7 @@ impl Updater {
         // Of an update that was got ready before and not installed.
         helper::clean_up(&self.install, &self.state)?;
         let step = replace::Step::prepare(&self.install, &path, update, &self.state)?;
-        let plan = helper::Plan::new(&self.install, &self.version, &version, step, &self.state);
+        let plan = helper::Plan::new(&self.install, &self.version, &version, step, &self.state)?;
         Ok(Ready { version, lock, plan })
     }
 
