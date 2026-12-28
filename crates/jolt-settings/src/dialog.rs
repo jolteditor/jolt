@@ -260,8 +260,13 @@ impl SettingsDialog {
                 cx,
             )
         });
-        cx.subscribe(&tree_view, |this, _, event: &TreeEvent<&'static str>, cx| match event {
-            TreeEvent::SelectionChanged(Some(id)) => this.select(id, cx),
+        cx.subscribe(&tree_view, |this, tree, event: &TreeEvent<&'static str>, cx| match event {
+            // What is selected now: the event may tell of a selection before that, and selecting it again would never end.
+            TreeEvent::SelectionChanged(_) => {
+                if let Some(id) = tree.read(cx).selected().copied() {
+                    this.select(id, cx);
+                }
+            }
             TreeEvent::ExpansionChanged(_) => cx.notify(),
             _ => {}
         })
@@ -1279,6 +1284,20 @@ impl SettingsDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_last_of_two_pages_selected_at_once_stays(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, window, cx));
+        dialog.update_in(&mut cx, |dialog, _, cx| {
+            dialog.select("preferences.keymap", cx);
+            dialog.select("preferences.lookFeel", cx);
+        });
+        dialog.read_with(&cx, |dialog, cx| {
+            assert_eq!(dialog.selected, "preferences.lookFeel");
+            assert_eq!(dialog.tree_view.read(cx).selected(), Some(&"preferences.lookFeel"));
+        });
+    }
 
     #[gpui::test]
     fn a_pages_path_is_copied_and_finds_it(cx: &mut gpui::TestAppContext) {

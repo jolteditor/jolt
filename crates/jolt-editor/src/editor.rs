@@ -1827,6 +1827,10 @@ impl Editor {
         let (folds, gaps) = (self.synced_folds(source), self.synced_gaps(source));
         self.document = source.document.clone();
         self.diagnostics = source.diagnostics.clone();
+        // `LineStatusTracker`: one for the document, whichever editors mark its changes.
+        if self.line_status.is_some() && source.line_status.is_some() {
+            self.line_status = source.line_status.clone();
+        }
         self.take_names(source);
         self.take_inlay_hints(source);
         self.take_links(source);
@@ -3459,13 +3463,8 @@ impl Editor {
         after: Option<CaretState>,
         cx: &mut Context<Self>,
     ) {
-        // A viewer takes its owner's edits only.
-        if self.viewer && !self.programmatic {
+        if self.refuses_edit(cx) {
             return;
-        }
-        // Whoever changes the text asks first; this is for what doesn't.
-        if !self.programmatic && self.is_write_protected() {
-            return self.ask_for_access(true, cx);
         }
         self.end_command();
         self.leave_renaming(start, end, cx);
@@ -4539,7 +4538,8 @@ impl Editor {
             let line_start =
                 |line| if line < self.document.line_count() { self.document.char_index(line, 0) } else { self.document.len_chars() };
             let start = line_start(first);
-            start..if end > first { line_start(end - 1) + self.document.line_len(end - 1) } else { start }
+            let last = end.min(self.document.line_count());
+            start..if last > first { line_start(last - 1) + self.document.line_len(last - 1) } else { start }
         };
         let projection = self.projection(cx);
         let line_height = f32::from(self.metrics(cx).line_height_px());

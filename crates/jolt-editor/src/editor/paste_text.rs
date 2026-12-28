@@ -264,6 +264,23 @@ mod tests {
     use super::{super::*, text_per_caret};
 
     #[gpui::test]
+    fn a_viewer_takes_no_text_at_several_carets(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            jolt_ui::clipboard::keep_private(Some("x".into()), cx);
+        });
+        let window = cx.add_window(|window, cx| Editor::text_viewer("one\ntwo", window, cx));
+        window
+            .update(cx, |editor, window, cx| {
+                let at = |line, column| Position { line, column };
+                editor.put_carets(vec![(at(0, 1), at(0, 1)), (at(1, 2), at(1, 2))], 1);
+                editor.perform(&PerformAction { id: "$Paste".into() }, window, cx);
+                assert_eq!((editor.text().as_str(), editor.carets().len()), ("one\ntwo", 2));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn a_line_to_copy_is_selected_around_the_caret(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let document = Arc::new(Document::from_text("one\ntwo\nthree"));

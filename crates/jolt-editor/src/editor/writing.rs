@@ -168,6 +168,23 @@ impl Editor {
         }
     }
 
+    /// Whether the text may not be changed now. Where it may be once the user agrees, asks for that.
+    pub(super) fn refuses_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.programmatic {
+            return false;
+        }
+        // A viewer takes its owner's edits only.
+        if self.viewer {
+            return true;
+        }
+        // Whoever changes the text asks first; this is for what doesn't.
+        let is_protected = self.is_write_protected();
+        if is_protected {
+            self.ask_for_access(true, cx);
+        }
+        is_protected
+    }
+
     /// `checkModificationAllowed`: a viewer says that it is one.
     pub(super) fn refuses_as_viewer(&mut self, cx: &mut Context<Self>) -> bool {
         let refuses = self.viewer && !self.one_line && !self.renderer_mode;

@@ -236,6 +236,11 @@ impl Editor {
         let known = change.range.end <= self.document.len_chars() && !Arc::ptr_eq(&self.document, &source.read(cx).document);
         let edits = if known { self.trimmed(&edits) } else { edits };
         let followed = self.before_edits(&edits, cx);
+        if source.read(cx).line_status.is_none()
+            && let Some(ranges) = &mut self.line_status
+        {
+            *ranges = Rc::new(crate::line_status::follow_edit(ranges, change.start.line, change.end.line, change.inserted_lines));
+        }
         self.sync_document(source, cx);
         self.after_edits(followed, cx);
         self.range_markers.follow(change);
@@ -276,6 +281,40 @@ mod tests {
             editor.redo(cx);
             assert_eq!(editor.text(), "a\nx\nc\ny\n");
         });
+    }
+
+    #[gpui::test]
+    fn changed_lines_follow_edits_of_another_editor(cx: &mut gpui::TestAppContext) {
+        use crate::line_status::LineStatusRange;
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        // Another editor of the file marks its changes, a preview of it doesn't.
+        for is_marked in [true, false] {
+            let document = Arc::new(Document::from_text("a\nb\nc\nd\ne\n"));
+            let own = cx.add_window(|window, cx| Editor::new(document.clone(), window, cx));
+            let other = cx.add_window(|window, cx| Editor::new(document, window, cx));
+            let source = other.root(cx).unwrap();
+            let changed = LineStatusRange { line1: 3, line2: 4, vcs_line1: 3, vcs_line2: 4 };
+            own.update(cx, |editor, _, cx| editor.set_line_status(Some(vec![changed.into()]), cx)).unwrap();
+            other.update(cx, |editor, _, cx| editor.set_line_status(is_marked.then(|| vec![changed.into()]), cx)).unwrap();
+            let follow = own.root(cx).unwrap();
+            cx.update(|cx| {
+                let follow = follow.clone();
+                cx.subscribe(&source, move |source, event, cx| {
+                    if let EditorEvent::DocumentChanged(change) = event {
+                        follow.update(cx, |editor, cx| editor.follow_document(&source, change, cx));
+                    }
+                })
+                .detach();
+            });
+            let mut lines_after = |from, to, text: &str| {
+                other.update(cx, |editor, _, cx| editor.replace_text(from, to, text, cx)).unwrap();
+                cx.run_until_parked_with_frame();
+                let ranges = own.update(cx, |editor, _, cx| editor.line_status(cx)).unwrap();
+                ranges.iter().map(|range| (range.line1, range.line2)).collect::<Vec<_>>()
+            };
+            assert_eq!(lines_after(0, 0, "x\ny\n"), [(5, 6)]);
+            assert_eq!(lines_after(0, 14, "\n"), [(2, 2)]);
+        }
     }
 
     #[gpui::test]

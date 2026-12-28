@@ -246,7 +246,7 @@ impl Editor {
         let mut carets: Vec<CaretState> = carets.into_iter().map(Into::into).collect();
         carets.dedup();
         let primary = carets.pop().unwrap();
-        if self.document.text(first, cursor) == value {
+        if self.document.text(first, cursor) == value || self.refuses_edit(cx) {
             return false;
         }
         let goes_on = typing && self.is_still_typing(self.own_caret());
