@@ -1576,7 +1576,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
     right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that
     it isn't loaded.
-  - The field at the top lists all projects. "N closed" lists the closed ones. A click on the computer's name folds its projects.
+  - The field at the top lists all projects, and "N closed" the closed ones; typing filters them by name and path, as in the project
+    widget (`ProjectWidgetSpeedsearchFilter`). A click on the computer's name folds its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
@@ -1584,6 +1585,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     the projects with that text ([speed search](#speed-search)). Find Action has all four.
   - Dragging a project up or down changes the order, which is kept. A line shows where it goes, Escape ends it, and the list scrolls
     near its ends.
+  - A folder dropped on the list opens as a project.
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
@@ -1592,8 +1594,10 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     Project List has no shortcut until one is set in Settings | Keymap.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
-  the same pixel by pixel as without the change.
-- **Not checked:** popups with real focus on the screen; Windows and Linux.
+  the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
+  the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
+  folder from the file manager.
+- **Not checked:** popups with real focus on the Mac's screen; Windows.
 
 #### No project
 
@@ -1614,7 +1618,8 @@ What the window shows without a project (`no_project.rs`), where IntelliJ has it
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
 - **Checked:** dark and light, the three ways of the list, compact, windows 340 to 1400 wide, the Windows header in its three menu
   modes; every click, menu and key above, a folder that is gone, and the restarts.
-- **Not checked:** dropping a real folder; popups with real focus on the screen; Windows and Linux.
+  In Ubuntu 26.04 (GNOME, Wayland) with a real mouse: both screens, opening a project, and a folder dropped from the file manager.
+- **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen; Windows.
 
 #### Clone Repository
 

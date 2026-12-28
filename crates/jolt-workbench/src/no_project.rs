@@ -623,14 +623,7 @@ impl Render for NoProject {
             .capture_any_mouse_down(|_, _, _| jolt_ui::menu_bar::other_pressed())
             .capture_key_down(|_, _, _| jolt_ui::menu_bar::other_pressed())
             .on_key_down(cx.listener(Self::key_down))
-            .on_drop(|files: &ExternalPaths, _, cx| {
-                let paths = files.paths().iter().cloned().map(Into::into).collect();
-                cx.defer(move |cx| {
-                    if let Err(error) = crate::open_external(paths, crate::Origin::FileManager, true, cx) {
-                        crate::show_error(error, cx);
-                    }
-                });
-            })
+            .on_drop(|files: &ExternalPaths, _, cx| projects_window::open_dropped(files, cx))
             .children(shown_rows.into_iter().map(|row| {
                 let show_menu = |this: &mut Self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                     let chosen =

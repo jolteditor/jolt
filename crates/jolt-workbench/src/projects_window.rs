@@ -535,6 +535,18 @@ pub(crate) fn focus_shown(cx: &mut App) {
     with_window(cx, |this, window, cx| this.focus_shown(window, cx));
 }
 
+/// Opens what the user dropped on the window without a project or on the list, as if the file manager had asked for it.
+pub(crate) fn open_dropped(files: &gpui::ExternalPaths, cx: &mut App) {
+    let paths = files.paths().iter().cloned().map(Into::into).collect();
+    // Linux desktops keep the focus where the drag began, and tell in a notification that Jolt wants it.
+    let focus = !cfg!(target_os = "linux");
+    cx.defer(move |cx| {
+        if let Err(error) = crate::open_external(paths, crate::Origin::FileManager, focus, cx) {
+            crate::show_error(error, cx);
+        }
+    });
+}
+
 /// Puts the project at `root` above or `below` another one in the list.
 pub(crate) fn move_project(root: PathBuf, other: PathBuf, below: bool, cx: &mut App) {
     with_window(cx, move |this, _, cx| this.move_project(&root, &other, below, cx));

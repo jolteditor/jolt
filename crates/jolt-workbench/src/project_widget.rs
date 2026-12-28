@@ -11,8 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{App, Bounds, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, Window, div, px};
-use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, PopupWindow};
+use gpui::{App, AppContext as _, Bounds, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, Window, div, px};
+use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListPopup, PopupWindow};
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
@@ -71,14 +71,16 @@ pub(crate) fn open_projects(origin: Point<Pixels>, only_closed: bool, window: &m
     let open = crate::open_project_folders(cx);
     let entries = if only_closed { closed_entries(&open, window, cx) } else { entries(&open, window, cx) };
     let frame = window.window_handle();
-    let chosen = move |id: SharedString, cx: &mut App| {
+    let chosen = move |id: Option<SharedString>, cx: &mut App| {
+        let Some(id) = id else { return };
         if id.as_ref() == "OpenFile" {
             crate::open_project_with_chooser(cx);
         } else if let Some(path) = id.strip_prefix(PROJECT_ROW) {
             crate::reopen_project(PathBuf::from(path), frame, cx);
         }
     };
-    PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx)
+    let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_speed_search());
+    PopupWindow::open_popup(popup, origin, window, chosen, cx)
 }
 
 /// The color of the project at `path`, 1 to 9, as its toolbar has it.
@@ -244,6 +246,8 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
             background: None,
             render: std::rc::Rc::new(render),
         }),
+        // `ProjectWidgetSpeedsearchFilter`: the name and the path as it shows. A project here has no provider's path.
+        indexed: Some(format!("{} {}", project.name, path_to_display(&project.path)).into()),
         ..ListItem::new(format!("{PROJECT_ROW}{}", project.path.display()), project.name.clone())
     })
 }

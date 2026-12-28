@@ -288,6 +288,15 @@ pub(crate) fn this_computer() -> &'static str {
     }
 }
 
+/// The same within a sentence.
+pub(crate) fn this_computer_in_text() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "this Mac",
+        "windows" => "this PC",
+        _ => "this computer",
+    }
+}
+
 /// A project in the list.
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -1117,6 +1126,7 @@ impl Render for ProjectSidebar {
             .flex_none()
             .h_full()
             .w(width(cx))
+            .on_drop(|files: &gpui::ExternalPaths, _, cx| projects_window::open_dropped(files, cx))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.show_state_menu(event.position, window, cx)),

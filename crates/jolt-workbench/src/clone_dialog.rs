@@ -23,7 +23,7 @@ use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 
 use crate::cloning::CloneRequest;
-use crate::project_sidebar::this_computer;
+use crate::project_sidebar::this_computer_in_text;
 use crate::project_widget::path_to_display;
 use crate::projects_window;
 
@@ -195,7 +195,7 @@ impl CloneDialog {
         let (note, color): (SharedString, _) = match &problem {
             Some(Problem::Url) => ("This is not the address of a repository yet.".into(), muted),
             Some(Problem::Folder(problem)) => (problem.clone().into(), theme.color_or("Label.errorForeground", 0xF0717A)),
-            _ => (format!("Git uses the keys and sign-ins it has on {}.", this_computer().replacen("This", "this", 1)).into(), muted),
+            _ => (format!("Git uses the keys and sign-ins it has on {}.", this_computer_in_text()).into(), muted),
         };
         let url = BorderedField::new(self.url.clone(), field).outline((problem == Some(Problem::Url)).then_some(Outline::Warning));
         let this = cx.weak_entity();
