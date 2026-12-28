@@ -369,10 +369,18 @@ impl Scrollbar {
         style == Style::Legacy || (self.track.value() > 0. && self.thumb.value() > 0.)
     }
 
+    /// Whether its pane leaves the bar out, as there is nothing to scroll to (`VERTICAL_SCROLLBAR_AS_NEEDED`): what
+    /// it would lie over has the mouse. An editor always has its vertical one
+    /// (`EditorImpl`'s `VERTICAL_SCROLLBAR_ALWAYS`).
+    fn is_left_out(&self) -> bool {
+        let range = self.range.get();
+        range.content <= range.viewport && !(self.scheme_colors && self.axis == Axis::Vertical)
+    }
+
     /// Whether a press at `position` is the bar's. One on a bar that doesn't show goes to the content under it
     /// (`passMouseEventThroughInvisibleScrollbar`).
     fn takes_press(&self, position: Point<Pixels>, geometry: &Geometry, cx: &App) -> bool {
-        if self.tabs && geometry.thumb.is_none() {
+        if self.is_left_out() || self.tabs && geometry.thumb.is_none() {
             return false;
         }
         let style = style(cx);
@@ -631,6 +639,7 @@ impl Render for Scrollbar {
         let style = style(cx);
         let tabs = self.tabs;
         let whole = self.track_hovered || self.thin;
+        let left_out = self.is_left_out();
         // `ThinMacScrollBarUI.updateStyle`: always an overlay.
         let colors = self.colors(cx.theme(), if self.thin { Style::Overlay } else { style });
         let track_frame = self.track.value();
@@ -653,7 +662,7 @@ impl Render for Scrollbar {
 
                     // `MacScrollBarUI.paintTrack`: always for an opaque bar, else only while both the
                     // track and the thumb show.
-                    if !tabs && (style == Style::Legacy || (track_frame > 0. && thumb_frame > 0.)) {
+                    if !tabs && !left_out && (style == Style::Legacy || (track_frame > 0. && thumb_frame > 0.)) {
                         let fill = mix(colors.track, colors.track_hovered, track_frame);
                         if fill.a > 0. {
                             window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame, style), fill));
@@ -710,7 +719,7 @@ impl Render for Scrollbar {
                                 this.drag(this.along(event.position), geometry.parts(axis), window, cx);
                             }
                             if !this.held.is_dragging() {
-                                this.track_hover(geometry.is_hovered(event.position, tabs) && hover.is_hovered(window), cx);
+                                this.track_hover(!left_out && geometry.is_hovered(event.position, tabs) && hover.is_hovered(window), cx);
                             }
                         });
                     });
@@ -1260,6 +1269,38 @@ mod tests {
         cx.simulate_mouse_down(at(150.), MouseButton::Right, none);
         cx.simulate_mouse_up(at(150.), MouseButton::Right, none);
         assert_eq!(offset(cx), 0.);
+    }
+
+    #[gpui::test]
+    fn a_pane_with_nothing_to_scroll_has_no_bar(cx: &mut TestAppContext) {
+        struct Short(ScrollHandle, Entity<Scrollbar>, Rc<Cell<usize>>);
+        impl Render for Short {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pressed = self.2.clone();
+                let content = div()
+                    .id("content")
+                    .size_full()
+                    .track_scroll(&self.0)
+                    .on_mouse_down(MouseButton::Right, move |_, _, _| pressed.set(pressed.get() + 1));
+                vertical_pane(content, &self.0, &self.1, cx).size_full()
+            }
+        }
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(CurrentStyle { style: Style::Legacy, jumps: false, fixed: true });
+        });
+        let pressed = Rc::new(Cell::new(0));
+        let count = pressed.clone();
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
+            let handle = ScrollHandle::new();
+            Short(handle.clone(), for_handle(&handle, cx), count)
+        });
+        cx.simulate_resize(size(px(300.), px(200.)));
+        cx.run_until_parked_with_frame();
+        cx.simulate_mouse_move(point(px(295.), px(90.)), None, gpui::Modifiers::none());
+        cx.simulate_mouse_down(point(px(295.), px(90.)), MouseButton::Right, gpui::Modifiers::none());
+        assert_eq!(pressed.get(), 1);
+        assert!(!view.read_with(&cx, |view, cx| view.1.read(cx).track_hovered));
     }
 
     /// `isAbsolutePositioning`: the thumb's middle goes to the mouse, and stays with it.
