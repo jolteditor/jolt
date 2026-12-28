@@ -1627,7 +1627,8 @@ impl ComboBox {
         let body = body.bg(crate::current_theme::table::background(cx.theme()));
         if cell.has_border {
             let frame = ring.map(|ring| div().absolute().inset_0().border(px(CELL_BORDER)).border_color(ring));
-            return body.child(fill(above, sides).rounded(radius).bg(background)).children(frame);
+            // `DarculaNewUIUtil.fillInsideComponentBorder`: a little smaller than the insets leave it.
+            return body.child(fill(above + 0.5, sides + 0.5).rounded(radius).bg(background)).children(frame);
         }
         // `getOuterShape`, and the renderer's own background over it (`rectangleForCurrentValue`), as wide as it leaves the arrow's.
         let padding = padding(cx);
