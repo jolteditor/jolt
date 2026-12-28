@@ -1152,7 +1152,9 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
   the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's; cells with several
   lines at three widths in both Islands themes (the same pixels), and where lines break at six widths, in a unit test.
-- **Not checked:** the keys in the Structure, Find and Hierarchy trees; the turning icon beside the reference's.
+- **Checked** by reading both sides: the keys the Structure, Find and Hierarchy trees have of their own. In the Find tree Enter opens
+  a file's row, which a double click folds.
+- **Not checked:** the turning icon beside the reference's.
 
 #### Tree tables
 

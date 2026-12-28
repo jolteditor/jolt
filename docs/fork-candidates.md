@@ -1565,6 +1565,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-editor/src/extend_selection.rs`.
 - **Fork:** always the whole name.
 
+### Usages in the project's own folder are under a row without a name
+
+- **IntelliJ:** `DirectoryGroupingRule.getPresentableGroupText` shows a folder by its path from the project's folder, which is
+  empty for that itself.
+- **Jolt:** `Group::Directory` in `crates/jolt-workbench/src/usage_view/model.rs`.
+- **Fork:** the folder's name.
+
 ### Hungry Backspace does nothing with the caret at the text's start
 
 - **IntelliJ:** `HungryBackspaceAction` returns if the caret is at the start, also where text after it is selected.
