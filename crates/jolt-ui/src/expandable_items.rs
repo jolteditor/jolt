@@ -315,7 +315,7 @@ impl ExpandableItems {
             },
             ..Default::default()
         };
-        let owner_id = hint.owner.window_id();
+        let owner = hint.owner;
         let hint = cx.new(|_| hint);
         let content = hint.clone();
         let task = cx.open_window(options, move |window, cx| {
@@ -326,16 +326,7 @@ impl ExpandableItems {
             crate::drag_image::make_popup(window, None, false, false, cx);
             // `MovablePopup`'s window isn't focusable: a click on the hint leaves the owner active.
             crate::drag_image::make_unfocusable(window);
-            // Closes with its owner, as a `JWindow` goes with the window that owns it.
-            let own = window.window_handle();
-            let owner_closed = cx.on_window_closed(move |cx, closed| {
-                if closed == owner_id {
-                    cx.defer(move |cx| {
-                        own.update(cx, |_, window, _| window.remove_window()).ok();
-                    });
-                }
-            });
-            cx.observe_release(&content, move |_, _| drop(owner_closed)).detach();
+            crate::popup_window::close_with(owner, window, &content, cx);
             content
         });
         let state = Rc::new(RefCell::new(HintWindow { window: None, bounds, placed: bounds, closed: false }));

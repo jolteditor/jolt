@@ -3446,6 +3446,9 @@ dependencies = [
 [[package]]
 name = "jolt-diff"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+]
 
 [[package]]
 name = "jolt-editor"

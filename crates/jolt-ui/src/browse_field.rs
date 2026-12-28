@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
 
 use crate::field_extensions::Extension;
-use crate::form::BorderedField;
+use crate::form::{BorderedField, Outline};
 use crate::help_tooltip::HelpTooltip;
 use crate::path_completion::{PathCompletion, expand_user_home};
 use crate::popup_menu::ActionTexts;
@@ -45,6 +45,22 @@ pub fn choose_paths(
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             cx.update(|window, cx| chosen(paths, window, cx)).ok();
+        })
+        .detach();
+}
+
+/// Opens the system's chooser for a file to save as (`FileSaverDialog`), at first the one in `field`, else in `folder`, and puts
+/// the path chosen into the field.
+pub fn choose_new_path(field: &Entity<TextField>, folder: &Path, window: &mut Window, cx: &mut App) {
+    let path = PathBuf::from(expand_user_home(field.read(cx).text().trim()));
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(folder);
+    let name = path.file_name().map(|name| name.to_string_lossy());
+    let chosen = cx.prompt_for_new_path(folder, name.as_deref());
+    let field = field.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            field.update(cx, |field, cx| field.set_text(&path.display().to_string(), cx)).ok();
         })
         .detach();
 }
@@ -101,16 +117,32 @@ pub(crate) fn button(choose: Option<impl Fn(&mut Window, &mut App) + 'static>, c
     Extension::browse(tooltip, choose)
 }
 
+type Chooser = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 pub struct BrowseField {
     field: Entity<TextField>,
     width: f32,
     what: Browse,
+    choose: Option<Chooser>,
+    outline: Option<Outline>,
 }
 
 impl BrowseField {
     pub fn new(field: Entity<TextField>, width: f32, what: Browse) -> Self {
-        Self { field, width, what }
+        Self { field, width, what, choose: None, outline: None }
+    }
+
+    /// What the button does (`addActionListener`) instead of opening a chooser of what there is.
+    pub fn on_browse(mut self, choose: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.choose = Some(std::rc::Rc::new(choose));
+        self
+    }
+
+    /// The state of the field's validation.
+    pub fn outline(mut self, outline: Option<Outline>) -> Self {
+        self.outline = outline;
+        self
     }
 }
 
@@ -121,9 +153,13 @@ impl RenderOnce for BrowseField {
         window.use_keyed_state(id, cx, |window, cx| PathCompletion::new(field, self.what, true, window, cx));
         let enabled = self.field.read(cx).is_enabled();
         let (field, what) = (self.field.clone(), self.what);
-        let choose = move |window: &mut Window, cx: &mut App| browse(&field, what, None, window, cx, |_, _| {});
+        let own = self.choose;
+        let choose = move |window: &mut Window, cx: &mut App| match &own {
+            Some(choose) => choose(window, cx),
+            None => browse(&field, what, None, window, cx, |_, _| {}),
+        };
         let button = button(enabled.then(|| choose.clone()), cx);
-        let field = BorderedField::new(self.field, self.width).with_extension(button);
+        let field = BorderedField::new(self.field, self.width).outline(self.outline).with_extension(button);
         div()
             .capture_key_down(move |event, window, cx| {
                 if enabled && is_shortcut(event) {
@@ -151,6 +187,45 @@ mod tests {
             let [file, folder] = self.0.clone();
             div().child(BrowseField::new(file, WIDTH, Browse::File)).child(BrowseField::new(folder, WIDTH, Browse::Folder))
         }
+    }
+
+    /// A field for a new file, whose button opens a chooser of its own, in `folder` while the field is empty.
+    struct NewFile {
+        field: Entity<TextField>,
+        folder: PathBuf,
+    }
+
+    impl Render for NewFile {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (field, folder) = (self.field.clone(), self.folder.clone());
+            let choose = move |window: &mut Window, cx: &mut App| choose_new_path(&field, &folder, window, cx);
+            BrowseField::new(self.field.clone(), WIDTH, Browse::Any).on_browse(choose)
+        }
+    }
+
+    #[gpui::test]
+    fn the_button_opens_the_save_chooser(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (view, mut cx) = cx.add_window_view(|_, cx| NewFile { field: cx.new(TextField::new), folder: "/project".into() });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let height = cx.update(|_, cx| field_height(cx));
+        let mut choose = |answer: Option<&str>| {
+            cx.simulate_click(point(px(WIDTH - FIELD_INSETS - 6. - 10.), px(height / 2.)), Modifiers::default());
+            cx.run_until_parked_with_frame();
+            assert!(!cx.platform().did_prompt_for_paths());
+            let answer = answer.map(PathBuf::from);
+            let mut opened = None;
+            cx.platform().simulate_new_path_selection(|folder| {
+                opened = Some(folder.to_path_buf());
+                answer
+            });
+            cx.run_until_parked_with_frame();
+            (opened.unwrap(), view.read_with(cx, |view, cx| view.field.read(cx).text().to_owned()))
+        };
+        assert_eq!(choose(Some("/patches/a.patch")), ("/project".into(), "/patches/a.patch".to_owned()));
+        // It starts at the file the field has, and leaves that if nothing is chosen.
+        assert_eq!(choose(None), ("/patches".into(), "/patches/a.patch".to_owned()));
     }
 
     fn texts(fields: &Entity<Fields>, cx: &mut VisualTestContext) -> [String; 2] {

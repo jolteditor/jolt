@@ -18,6 +18,7 @@ const LAST_MESSAGE: &str = "LAST_COMMIT_MESSAGE";
 const CHUNK_MESSAGE: &str = "LAST_CHUNK_COMMIT_MESSAGE";
 /// The comment of the one change list there is (`LocalChangeList.getComment`), which IntelliJ keeps in `ChangeListManager`.
 const COMMENT: &str = "COMMENT";
+const SHOW_PATCH: &str = "SHOW_PATCH_IN_EXPLORER";
 
 /// What is on or off for a project's commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,15 @@ pub fn set_on(root: &Path, option: CommitOption, on: bool) {
     if is_on(root, option) != on {
         write(root, option.key(), on.into());
     }
+}
+
+/// Whether a patch that was created shows in the system's file manager; none is to ask.
+pub fn shows_created_patch(root: &Path) -> Option<bool> {
+    read(root)[SHOW_PATCH].as_bool()
+}
+
+pub fn set_shows_created_patch(root: &Path, shows: Option<bool>) {
+    write(root, SHOW_PATCH, shows.into());
 }
 
 fn read(root: &Path) -> Value {

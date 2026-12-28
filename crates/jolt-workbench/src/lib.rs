@@ -31,6 +31,7 @@ mod commit_view;
 mod content_chooser;
 mod contents;
 mod context_menus;
+mod create_patch;
 mod date_filter_dialog;
 mod diagnostics;
 mod dialogs;

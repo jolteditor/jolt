@@ -13,6 +13,7 @@ use super::*;
 use crate::context_menus::ChangesContext;
 use crate::main_menu::message;
 use crate::stage_tree::{Kind, Operation};
+use jolt_settings::vcs_configuration;
 use jolt_ui::notification_balloon::NotificationType;
 
 const VCS: &str = "messages.VcsBundle";
@@ -102,6 +103,15 @@ impl Workbench {
             "EditSource" | "ChangesView.EditSource" => self.edit_files(&context.selection.on_disk, window, cx),
             "$Delete" => self.delete_to_trash(context.selection.on_disk.clone(), window, cx),
             "ChangesView.AddUnversioned" | "Git.Add" => self.add_to_vcs(&context.selection.files(), window, cx),
+            context_menus::CREATE_LOCAL_PATCH => {
+                self.create_patch_of_local_changes(true, window, cx);
+            }
+            context_menus::COPY_AS_PATCH => {
+                let changes = self.commit_view.read(cx).selected_changes(cx);
+                // `extractCommitMessage`: that of the change list, if it is selected.
+                let message = context.selection.changelist.then(|| vcs_configuration::change_list_comment(&self.root));
+                self.copy_as_patch(changes, message, window, cx);
+            }
             "Annotate" => {
                 if let Some(lead) = &context.selection.lead {
                     self.annotate(lead.path.clone(), window, cx);
@@ -358,6 +368,15 @@ impl Workbench {
                 self.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Revert, paths, cx));
             }
             "EditSource" => self.edit_files(&context.on_disk, window, cx),
+            context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => {
+                let files: Vec<_> = files.iter().map(|(kind, _, path)| (*kind, path.clone())).collect();
+                let changes = self.commit_view.read(cx).stage_changes(&files);
+                if id == context_menus::CREATE_PATCH {
+                    self.create_patch(changes, None, window, cx);
+                } else {
+                    self.copy_as_patch(changes, None, window, cx);
+                }
+            }
             "Vcs.ShowTabbedFileHistory" => {
                 if let Some((.., path)) = files.first() {
                     let path = self.commit_view.read(cx).absolute_path(path);

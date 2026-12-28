@@ -484,6 +484,8 @@ pub fn comment_list(text: &str, window: &Window, cx: &App) -> (AnyElement, f32, 
 /// A row: `row("Label:") { … }` when it has a label, `row { … }` otherwise.
 pub struct Row {
     pub label: Option<SharedString>,
+    /// A component in the labels' column ([`Row::headed`]).
+    head: Option<Cell>,
     pub cells: Vec<Cell>,
     pub indent: usize,
     pub top_gap: f32,
@@ -510,6 +512,7 @@ impl Row {
     pub fn new(cells: Vec<Cell>) -> Self {
         Self {
             label: None,
+            head: None,
             cells,
             indent: 0,
             top_gap: 0.,
@@ -584,6 +587,12 @@ impl Row {
         Self { label: Some(label.into()), ..Self::new(cells) }
     }
 
+    /// `layout(RowLayout.LABEL_ALIGNED)` of a row without a label: its first component, a radio button for the others, is in the
+    /// labels' column.
+    pub fn headed(head: Cell, cells: Vec<Cell>) -> Self {
+        Self { head: Some(head), ..Self::new(cells) }
+    }
+
     /// `layout(RowLayout.INDEPENDENT)`.
     pub fn independent(mut self) -> Self {
         self.independent = true;
@@ -655,14 +664,20 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         .map(|mut row| {
             row.cells = row.cells.into_iter().map(|cell| cell.sized(cx)).collect();
             let label = row.label.take().map(|text| Cell::label_enabled(text, row.label_enabled, window, cx));
-            (row, label)
+            let head = row.head.take().map(|head| {
+                // `isLabelGap`.
+                let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
+                Cell { right_gap: Some(if to_toggle { DEFAULT_GAP } else { SMALL_GAP }), ..head.sized(cx) }
+            });
+            (row, label.or(head))
         })
         .collect();
     let mut label_columns: Vec<f32> = vec![0.; grids];
     for ((row, label), grid) in rows.iter().zip(&row_grids).filter(|((row, _), _)| !row.independent) {
         let Some(label) = label else { continue };
         let to_toggle = row.cells.first().is_some_and(|cell| cell.is_toggle);
-        label_columns[*grid] = label_columns[*grid].max(label.width + if to_toggle { DEFAULT_GAP } else { SMALL_GAP });
+        let width = label.width - label.padding.left - label.padding.right;
+        label_columns[*grid] = label_columns[*grid].max(width + if to_toggle { DEFAULT_GAP } else { SMALL_GAP });
     }
 
     let mut placed: Vec<(AnyElement, f32, f32, f32, f32)> = Vec::new();
@@ -857,7 +872,24 @@ pub fn layout_dialog(rows: Vec<Row>, window: &Window, cx: &App) -> (AnyElement, 
 
 #[cfg(test)]
 mod tests {
-    use super::box_layout_top;
+    use gpui::{TestAppContext, div};
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_component_can_be_in_the_labels_column(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window().clone();
+        cx.update(|window, cx| {
+            let head = |width: f32| Cell::new(div(), width, 20., Padding::default(), None);
+            let field = || vec![Cell::new(div(), 100., 20., Padding::default(), None)];
+            let width = |rows: Vec<Row>| layout_dialog(rows, window, cx).1;
+            assert_eq!(width(vec![Row::headed(head(50.), field())]), 50. + SMALL_GAP + 100.);
+            // The other rows' fields are at the same place.
+            assert_eq!(width(vec![Row::labeled("A", field()), Row::headed(head(50.), field())]), 50. + SMALL_GAP + 100.);
+            assert_eq!(width(vec![Row::headed(head(50.), field()), Row::headed(head(70.), field())]), 70. + SMALL_GAP + 100.);
+        });
+    }
 
     #[test]
     fn a_box_layout_has_the_middles_of_its_parts_on_a_line() {

@@ -92,6 +92,7 @@ pub(crate) use frame_options::{
 };
 pub use frame_options::{choose_frame_option, frame_option};
 pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
+mod patches;
 mod problems;
 mod process_balloons;
 mod quick_switch;
@@ -540,6 +541,10 @@ impl Workbench {
             crate::log_view::LogRequest::EditFiles(files) => {
                 let files = files.clone();
                 this.edit_files(&files, window, cx);
+            }
+            crate::log_view::LogRequest::CreatePatch { changes, copies } => {
+                let changes = changes.clone();
+                if *copies { this.copy_as_patch(changes, None, window, cx) } else { this.create_patch(changes, None, window, cx) }
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
@@ -2880,6 +2885,10 @@ impl Workbench {
             }
             // `CommonCheckinProjectAction`: the commit tool window, shown and active.
             "CheckinProject" | "Git.Commit.Stage" => self.show_commit_tool_window(window, cx),
+            context_menus::CREATE_LOCAL_PATCH => {
+                let takes_selected = self.commit_view.focus_handle(cx).contains_focused(window, cx);
+                self.create_patch_of_local_changes(takes_selected, window, cx);
+            }
             id => return self.perform_window_action(id, window, cx),
         }
         true
@@ -3630,6 +3639,7 @@ impl Workbench {
             }
             "Vcs.CherryPick" => self.apply_commits(commits, true, window, cx),
             "Git.Revert.In.Log" => self.apply_commits(commits, false, window, cx),
+            context_menus::CREATE_PATCH => self.create_patch_of_commits(commits, window, cx),
             _ => log::info!("action {id} is not ported yet"),
         }
     }
@@ -4411,7 +4421,7 @@ fn log_changes_menu(
                 item.set_enabled(can_perform(&item.id));
                 true
             }
-            "Vcs.ShowDiffWithLocal" | "Vcs.ShowDiffWithLocal.Before" => {
+            "Vcs.ShowDiffWithLocal" | "Vcs.ShowDiffWithLocal.Before" | context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => {
                 item.set_enabled(can_perform(&item.id));
                 true
             }
@@ -4442,7 +4452,7 @@ fn present_commit_action(item: &mut jolt_ui::popup_menu::MenuItem, commits: &[jo
     // `GitRevertAction` doesn't take merge commits.
     let merge = commits.iter().any(|commit| commit.parents.len() > 1);
     match item.id.as_ref() {
-        "Vcs.CopyRevisionNumberAction" => item.set_enabled(true),
+        "Vcs.CopyRevisionNumberAction" | context_menus::CREATE_PATCH => item.set_enabled(true),
         // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle `cherry.pick.action.text`).
         "Vcs.CherryPick" => {
             item.text = "Cherry-Pick".into();

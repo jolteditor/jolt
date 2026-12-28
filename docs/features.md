@@ -726,6 +726,7 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
     the list and the dialog) and when the pointer leaves. It moves with the dialog.
   - Pressing the default button marks every wrong field and gives the first one the focus.
   - A press on a dialog's empty room leaves the focus where it was.
+  - A long word is cut off with "..." where the text wraps.
 - **Missing:** links in the messages; none of Jolt's has one.
 - **Checked** against the reference: Rebase and Pull, their fields and the tooltip, light and dark. In Jolt only: New Branch, Define
   Remote, a number field in the settings.
@@ -4048,7 +4049,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
-  - Marked: Show All Affected Files, Get, Create Patch, Fixup, Squash Into and New Tag.
+  - Marked: Show All Affected Files, Get, Fixup, Squash Into and New Tag.
   - The GPG Signature column; the Console tab.
   - Branches filtered by lately aren't kept.
 
@@ -4551,7 +4552,7 @@ Apache 2.0.
   - Stash tab, partial staging, before-commit checks.
   - Leaving out parts of a file while the staging area is off can't be switched off (the Changelists page).
   - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
-  - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Local History.
+  - In the trees' menus: shelving, stashing files, comparing with a revision or branch, Local History.
   - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.
 - **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do. Rollback's tree opens up to
   17 points further down when the chosen file is far down in it.
@@ -4598,7 +4599,7 @@ Apache 2.0.
   apply them one by one, and the menu hides and disables what IntelliJ's does.
 - **Checked:** the menus' entries.
 - **Missing:**
-  - Disabled: Create Patch, Show Repository at Revision, Compare Versions, Compare with Local,
+  - Disabled: Show Repository at Revision, Compare Versions, Compare with Local,
     Checkout, Reset Current Branch to Here, Undo Commit, Edit Commit Message, Fixup, Squash, Drop,
     Interactive Rebase, Push up to Here, New Branch, New Tag.
   - The branch operations group offers only Rebase onto the commit.
@@ -4623,7 +4624,8 @@ Apache 2.0.
   several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
 - **Missing:**
   - Show Diff Preview and Revert Selected Changes are marked, as are the menu's
-    Cherry-Pick, Extract and Drop Selected Changes, Create Patch, Get from Revision and Show Changes to Parents.
+    Cherry-Pick, Extract and Drop Selected Changes, Get from Revision and Show Changes to Parents.
+  - A merge shows what it changed against its first parent. IntelliJ shows what differs from all its parents, then a group for each.
 
 **Graph**
 
@@ -4796,6 +4798,34 @@ Apache 2.0.
     tab.
   - View opens a diff window, not IntelliJ's Paths Affected dialog.
   - Unstash conflicts stay unresolved (no merge tool).
+
+#### Patches
+
+`patch.rs` in `jolt-diff`, `create_patch.rs` and `workbench/patches.rs` in `jolt-workbench`.
+
+- **Works:**
+  - Create Patch, from the menus of the log's commits, their changed files, a file's history and the staging area; for local changes
+    also from the Commit window and the Git menu. Several commits make one patch.
+  - The "Patch File Settings" dialog: a file or the clipboard, the base path, a reversed patch, the encoding. The file is named after
+    the message, in the folder of the last patch. Wrong values show their error; a file that is there is written over after a question.
+  - Added, deleted, renamed, executable, empty and binary files, and last lines without an end. Documents that aren't saved count
+    with their text; of a file ticked in part, only that part.
+  - Copy as Patch to Clipboard in the Commit window's trees, without the dialog.
+  - Afterwards a question offers to show the file in the file manager.
+- **Checked** against the reference: the dialog in each state, at its least size, with its popups and list; both questions. The files
+  written for an added, changed, moved and deleted text and binary files, a merge, several commits, a reversed patch, and staged,
+  unstaged and both changes of a file: the same byte for byte, apart from the points below. In Jolt only: the copies, the choosers,
+  dark; git applies the patches (a test).
+- **Differs:**
+  - IntelliJ also writes each file's encoding, in lines that git skips.
+  - Binary files are packed by another library, so that their lines differ; they unpack to the same.
+  - A file of which only the old Mac line separators (CR) changed has no patch.
+- **Missing:**
+  - "Create Patch from Local Changes…" goes straight to the settings, with the selected files or all. IntelliJ first shows a commit
+    dialog to choose them in.
+  - The options of the Confirmation page, so that "Don't ask again" can't be taken back.
+  - Apply Patch and Apply Patch from Clipboard; Create Patch in a comparison.
+  - The chooser for the file has no title of its own.
 
 #### Cherry-pick
 

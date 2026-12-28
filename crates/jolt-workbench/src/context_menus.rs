@@ -1107,7 +1107,10 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         }
         "ChangesView.NewChangeList" | "ChangesView.Rename" => return in_changelist,
         "ChangesView.RemoveChangeList" => return *changelist,
-        "ChangesView.CreatePatch" | "ChangesView.CreatePatchToClipboard" | "ChangesView.Shelve" => {}
+        "ChangesView.Shelve" => {}
+        // `AbstractCommitChangesAction.update`: there are changes to commit.
+        CREATE_LOCAL_PATCH => item.set_enabled(!changes.is_empty()),
+        COPY_AS_PATCH => item.set_enabled(count > 0),
         "ChangesView.Refresh" => item.set_enabled(true),
         // `LocalHistoryGroup`.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
@@ -1229,7 +1232,11 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
             item.set_enabled(true);
             return on_disk;
         }
-        "ChangesView.CreatePatchFromChanges" | "ChangesView.CreatePatchToClipboard" => return any,
+        // `GitStageCreatePatchActionProvider`.
+        CREATE_PATCH | COPY_AS_PATCH => {
+            item.set_enabled(true);
+            return context.staged || context.unstaged || context.untracked;
+        }
         "Vcs.ShowTabbedFileHistory" => item.set_enabled(context.has_history),
         // `VIRTUAL_FILE`: the one of the selected files, if there is just one.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
@@ -1275,6 +1282,11 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         "Vcs.Show.Log" | "ChangesView.Refresh" => {
             item.set_enabled(true);
             true
+        }
+        // `CheckinActionUtil.updateCommonCommitAction`: not with the staging area.
+        CREATE_LOCAL_PATCH => {
+            item.set_enabled(!vcs.staging);
+            !vcs.staging
         }
         // `GitFetch`: with a remote.
         "Git.Fetch" => {
@@ -1423,6 +1435,12 @@ fn paste_action(item: &MenuItem) -> Option<MenuItem> {
         _ => None,
     })
 }
+
+/// `CreatePatchAction`, for changes in the work tree.
+pub(crate) const CREATE_LOCAL_PATCH: &str = "ChangesView.CreatePatch";
+/// `CreatePatchFromChangesAction`'s two actions.
+pub(crate) const CREATE_PATCH: &str = "ChangesView.CreatePatchFromChanges";
+pub(crate) const COPY_AS_PATCH: &str = "ChangesView.CreatePatchToClipboard";
 
 /// `RevealFileAction.getActionName`.
 pub(crate) fn reveal_text() -> String {

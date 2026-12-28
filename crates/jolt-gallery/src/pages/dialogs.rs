@@ -137,7 +137,8 @@ pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
 pub fn forms(_: &mut Window, cx: &mut App) -> Content {
     let (name, url) = (text_field("origin", cx), text_field("git@github.com:jolteditor/jolt.git", cx));
     let method = cx.new(|cx| ComboBox::new(vec!["Merge".into(), "Rebase".into()], 0, cx));
-    let (fetch, sign, expanded) = (kept(true), kept(false), kept(true));
+    let file = text_field("changes.patch", cx);
+    let (fetch, sign, expanded, to_clipboard) = (kept(true), kept(false), kept(true), kept(false));
     Content::new(move |window, cx| {
         let checkbox = |id: &'static str, text: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>, window: &Window, cx: &App| {
             let value = value.clone();
@@ -164,13 +165,28 @@ pub fn forms(_: &mut Window, cx: &mut App) -> Content {
             Row::new(vec![checkbox("sign", "Sign commits", &sign, window, cx)]).indent(1),
             Row::new(vec![Cell::link("more", "More settings…", |_, _, cx| say("Pressed More settings…", cx), window, cx)]),
         ];
+        let radio = |id: &'static str, text: &'static str, value: bool| {
+            let kept = to_clipboard.clone();
+            let radio = CheckBox::radio(id, text, to_clipboard.get() == value).on_toggle(move |_, window, _| set(&kept, value, window));
+            Cell::checkbox(radio, CheckBox::width(text, window, cx))
+        };
+        let headed = vec![
+            Row::headed(radio("to-file", "To file:", false), vec![Cell::field(BorderedField::new(file.clone(), short), short)]),
+            Row::new(vec![radio("to-clipboard", "To clipboard", true)]),
+            Row::labeled("Name:", vec![Cell::field(BorderedField::new(name.clone(), short), short)]),
+        ];
+        let (headed, headed_width, headed_height) = form_layout::layout(headed, None, window, cx);
+        let headed = div().relative().w(px(headed_width)).h(px(headed_height)).child(headed);
         let (form, width, height) = form_layout::layout(rows, Some(520.), window, cx);
         let separator = {
             let expanded = expanded.clone();
             CollapsibleSeparator::new("collapsible", "Advanced", expanded.get(), 300., move |on, window, _| set(&expanded, on, window))
         };
         vec![
-            section("Form", vec![still("Rows", div().relative().w(px(width)).h(px(height)).child(form))]),
+            section(
+                "Form",
+                vec![still("Rows", div().relative().w(px(width)).h(px(height)).child(form)), still("A radio button for a label", headed)],
+            ),
             section(
                 "Group titles",
                 vec![

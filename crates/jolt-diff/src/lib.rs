@@ -11,6 +11,7 @@ mod intellij_tests;
 mod iterable;
 mod lcs;
 mod manager;
+pub mod patch;
 mod ranges_builder;
 mod trim;
 

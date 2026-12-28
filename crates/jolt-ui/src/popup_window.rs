@@ -600,6 +600,22 @@ pub fn contains_focus(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
     focus.contains_focused(window, cx) && window.is_window_active()
 }
 
+/// Closes `window`, whose root is `content`, with its owner, as Java disposes of the windows that a window owns.
+pub fn close_with<V: 'static>(owner: AnyWindowHandle, window: &Window, content: &gpui::Entity<V>, cx: &mut App) {
+    let (owner, own) = (owner.window_id(), window.window_handle());
+    let close = move |cx: &mut App| cx.defer(move |cx| drop(own.update(cx, |_, window, _| window.remove_window())));
+    if !cx.windows().iter().any(|window| window.window_id() == owner) {
+        // It closed before this one was open.
+        return close(cx);
+    }
+    let owner_closed = cx.on_window_closed(move |cx, closed| {
+        if closed == owner {
+            close(cx);
+        }
+    });
+    cx.observe_release(content, move |_, _| drop(owner_closed)).detach();
+}
+
 /// `setNormalWindowLevel(true)`: the popup's window lies among the normal ones, behind another
 /// app's that comes to the front, rather than over them all.
 pub fn normal_level(window: &Window) {
@@ -715,6 +731,9 @@ impl PopupHost {
                 configure(window, PopupCornerType::RoundedWindow, border, cx);
                 if !focusable {
                     make_unfocusable(window);
+                }
+                if let Some(owner) = owner {
+                    close_with(owner, window, &content, cx);
                 }
                 content
             });
@@ -934,6 +953,29 @@ mod tests {
         button.update(cx, |button, _| button.popup = None);
         std::thread::sleep(CLOSED_WITHIN);
         assert_eq!(click(cx), 3);
+    }
+
+    #[gpui::test]
+    fn a_popup_closes_with_its_owner(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let open = |cx: &mut gpui::TestAppContext| {
+            let owner = cx.add_window(|_, _| Button::default());
+            let bounds = Bounds::new(point(px(10.), px(10.)), gpui::size(px(50.), px(20.)));
+            let content = cx.new(|_| Button::default());
+            let host = cx.update(|cx| PopupHost::open(content, bounds, Some(owner.into()), cx));
+            (owner, host)
+        };
+        let (owner, _host) = open(cx);
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        owner.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+        // Also if the owner is gone before the popup is there.
+        let (owner, _host) = open(cx);
+        owner.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
     }
 
     /// A toolbar's cell that opens a popup under itself, around a button that is an opener too.

@@ -24,6 +24,7 @@
 // - plugins/git4idea/backend/src/stash/GitStashChangesSaver.java
 // - plugins/git4idea/backend/src/stash/GitStashUtils.kt
 // - platform/vcs-impl/src/com/intellij/vcs/VcsLocaleHelper.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsStatusMerger.kt
 // - plugins/git4idea/backend/src/repo/GitRecentCheckoutBranches.kt
 // - plugins/git4idea/backend/src/commands/GitImplBase.java (looksLikeProgress)
 // - plugins/git4idea/backend/src/config/GitExecutableManager.java
@@ -36,7 +37,7 @@ pub mod ref_name;
 mod file_history;
 mod progress;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -1023,10 +1024,19 @@ impl Repository {
 
     /// Stores a text as the file at `relative` would be, through its filters, and returns its hash (`GitIndexUtil.hashObject`).
     fn hash_object(&self, relative: &str, content: &[u8]) -> Result<String> {
+        self.hash(&["-w", "--path", relative], content)
+    }
+
+    /// The hash that content has as a blob (`BlobIndexUtil.getSha1`), which isn't stored.
+    pub fn blob_hash(&self, content: &[u8]) -> Result<String> {
+        self.hash(&[], content)
+    }
+
+    fn hash(&self, options: &[&str], content: &[u8]) -> Result<String> {
         use std::io::Write as _;
         use std::process::Stdio;
         let mut command = self.git();
-        command.args(["hash-object", "-w", "--stdin", "--path", relative]);
+        command.args(["hash-object", "--stdin"]).args(options);
         let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = spawned.map_err(|error| Error(format!("cannot run git: {error}")))?;
         let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(content));
@@ -1794,7 +1804,29 @@ impl Repository {
     /// The files a commit changed against its first parent (`GitCommittedChangeList`), from
     /// `git show --name-status`.
     pub fn commit_changes(&self, hash: &str) -> Result<Vec<Change>> {
-        let output = self.run(self.git().args(["show", "--format=", "--name-status", "-z", "-M", "--first-parent", "-m", hash]))?;
+        self.name_status(&["show", "--format=", "--name-status", "-z", "-M", "--first-parent", "-m", hash])
+    }
+
+    /// The files a commit changed itself (`VcsFullCommitDetails.getChanges`): for a merge those that differ from all of its
+    /// parents (`VcsStatusMerger.merge`), so that what it only brings together isn't among them.
+    ///
+    /// They are as against the first parent. IntelliJ takes a file that was added or renamed in the eyes of only some parents
+    /// for a modified one of the first, which may not have it.
+    pub fn own_changes(&self, hash: &str, parents: &[String]) -> Result<Vec<Change>> {
+        let mut own = self.commit_changes(hash)?;
+        for parent in parents.iter().skip(1) {
+            if own.is_empty() {
+                break;
+            }
+            let changes = self.name_status(&["diff", "--name-status", "-z", "-M", parent, hash])?;
+            let changed: HashSet<PathBuf> = changes.into_iter().map(|change| change.path).collect();
+            own.retain(|change| changed.contains(&change.path));
+        }
+        Ok(own)
+    }
+
+    fn name_status(&self, args: &[&str]) -> Result<Vec<Change>> {
+        let output = self.run(self.git().args(args))?;
         let text = String::from_utf8_lossy(&output.stdout);
         let mut parts = text.split('\0').filter(|part| !part.is_empty());
         let mut changes = Vec::new();

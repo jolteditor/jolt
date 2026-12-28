@@ -34,20 +34,27 @@ struct ValidationPopup {
     warning: bool,
 }
 
-/// The message's lines and the popup's size (`convertMessage`: wider text wraps at the maximum
-/// width), the HTML line breaks breaking lines.
+/// The message's lines and the popup's size (`convertMessage`), the HTML line breaks breaking lines. Text wider than the maximum
+/// width wraps there, in a `div` that wide.
 fn layout(message: &str, warning: bool, window: &Window, cx: &App) -> (Vec<Line>, f32, f32) {
     let theme = cx.theme();
     let size = theme.ui_font_size;
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let foreground = colors(warning, cx).2;
-    let text = message.replace("<br/>", "\n").replace("<br>", "\n");
+    let with_breaks = |message: &str| message.replace("<br/>", "\n").replace("<br>", "\n");
+    let mut text = with_breaks(message);
     let measure = |line: &str| f32::from(crate::text_metrics::java_string_width(line, &font, size, window));
     let widest = text.lines().map(measure).fold(0., f32::max);
     // A narrower text has no width set, so it never wraps.
-    let wrap = if widest > MAX_WIDTH { MAX_WIDTH } else { f32::MAX };
+    let wraps = widest > MAX_WIDTH;
+    if wraps {
+        // `trimMessage`.
+        let words = message.split_whitespace().map(|word| crate::text_metrics::clip_string(word, MAX_WIDTH, &font, size, window));
+        text = with_breaks(&words.collect::<Vec<_>>().join(" "));
+    }
+    let wrap = if wraps { MAX_WIDTH } else { f32::MAX };
     let lines = wrapped_text::layout(&[Run::new(text, font.clone(), foreground)], wrap, size, true, window, cx);
-    let width = lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max).ceil();
+    let width = if wraps { MAX_WIDTH } else { widest.ceil() };
     let height = wrapped_text::height(&lines);
     // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
     (lines, width + crate::text_metrics::TEXT_PANE_CARET_WIDTH + 2. * INSET_X, height + 2. * INSET_Y)
@@ -268,5 +275,32 @@ impl ValidationTooltip {
         let mut state = self.state.borrow_mut();
         state.dismiss(cx);
         (state.shown, state.keys) = (None, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn long_messages_wrap(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window().clone();
+        cx.update(|window, cx| {
+            let around = crate::text_metrics::TEXT_PANE_CARET_WIDTH + 2. * INSET_X;
+            let (lines, width, _) = layout("Name cannot be empty", false, window, cx);
+            assert_eq!(lines.len(), 1);
+            assert!(width < MAX_WIDTH);
+            // One that wraps is as wide as may be, whatever its lines are.
+            let (lines, width, _) = layout(&"wrapped ".repeat(20), false, window, cx);
+            assert!(lines.len() > 1);
+            assert_eq!(width, MAX_WIDTH + around);
+            // A word that has no room on a line loses its end.
+            let (lines, width, _) = layout(&format!("Cannot find {}", "folder/".repeat(40)), false, window, cx);
+            assert_eq!((lines.len(), width), (2, MAX_WIDTH + around));
+            assert!(lines[1].pieces.last().is_some_and(|piece| piece.text.ends_with("...")));
+        });
     }
 }

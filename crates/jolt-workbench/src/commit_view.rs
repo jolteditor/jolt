@@ -754,6 +754,21 @@ impl CommitView {
         }
     }
 
+    /// The changes that patches of the staging tree's files are made of (`GitStageCreatePatchActionProvider`): those of a file that
+    /// is selected both as staged and as unstaged in one.
+    pub(crate) fn stage_changes(&self, files: &[(Kind, PathBuf)]) -> Vec<crate::change_diff::ChangeRequest> {
+        let (staged, unstaged): (Vec<_>, Vec<_>) = files.iter().partition(|(kind, _)| *kind == Kind::Staged);
+        let request = |(kind, path): &&(Kind, PathBuf)| Some((path.clone(), self.stage_request(*kind, path)?));
+        let mut changes: Vec<_> = staged.iter().filter_map(request).collect();
+        for (path, change) in unstaged.iter().filter_map(request) {
+            match changes.iter_mut().find(|(staged, _)| *staged == path) {
+                Some((_, whole)) => whole.after = change.after,
+                None => changes.push((path, change)),
+            }
+        }
+        changes.into_iter().map(|(_, change)| change).collect()
+    }
+
     /// `RollbackAction` from the Changes toolbar: the selected changes, or all of them when
     /// nothing is selected (`RollbackChangesDialog.rollbackChanges`).
     pub(crate) fn rollback(&mut self, cx: &mut Context<Self>) {
@@ -793,11 +808,21 @@ impl CommitView {
         (chain, index)
     }
 
-    /// A path from the repository root as an absolute path.
+    /// The changes of the files selected in the changes tree, unversioned ones too.
+    pub(crate) fn selected_changes(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+        self.changes_tree.read(cx).selected_files(cx).iter().filter_map(|file| self.change_request(&file.path)).collect()
+    }
+
+    /// The changes of the one change list.
+    pub(crate) fn all_changes(&self) -> Vec<crate::change_diff::ChangeRequest> {
+        self.status.changes.iter().filter_map(|change| self.change_request(&change.path)).collect()
+    }
+
     pub(crate) fn repository(&self) -> Option<&Repository> {
         self.repository.as_ref()
     }
 
+    /// A path from the repository root as an absolute path.
     pub(crate) fn absolute_path(&self, path: &Path) -> PathBuf {
         self.absolute(path)
     }

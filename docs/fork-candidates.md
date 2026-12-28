@@ -371,6 +371,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `CopyableLabel` in `jolt-ui`, and `diff_viewer.rs`.
 - **Fork:** one way, with the whole text in the tooltip.
 
+### Git can't apply every patch
+
+- **IntelliJ:** it writes the lines of a patch with LF and in the patch's encoding, whatever the file has (`UnifiedDiffWriter`), so that
+  `git apply` refuses the patch of a file with CRLF line separators or in another encoding. IntelliJ's own Apply Patch takes it. Such
+  a file that is added comes out with LF.
+- **Jolt:** the same (`patch.rs` in `jolt-diff`).
+- **Fork:** keep each line's own separator and bytes, as `git diff` does.
+
+### A merge makes an empty patch
+
+- **IntelliJ:** Create Patch on a merge commit takes only the files that differ from all parents (`VcsFullCommitDetails.getChanges`). For
+  an ordinary merge there are none, and it writes a file with nothing but the message, and says that it was successful.
+- **Jolt:** the same (`create_patch_of_commits`).
+- **Fork:** disable it for such a merge, or offer the changes against the first parent.
+
 ## Layout
 
 ### Encodings lose their underscore in the popup
@@ -2965,6 +2980,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   what is to the right.
 - **Jolt:** the same (`validation_popup.rs`), except for the New File popup's, which is level with the field in IntelliJ too.
 - **Fork:** level with the field's left edge everywhere (`ValidationTooltip::at_left`).
+
+### A wrong path in a field with a button has no red outline
+
+- **IntelliJ:** in the "Patch File Settings" dialog a warning draws an orange outline around the field, but an error none, because its
+  message is given to the component around the field and its button, which draws no outline
+  (`CreatePatchConfigurationPanel.validateFileName`). Only the popup tells, while the field has the focus.
+- **Jolt:** the same (`create_patch.rs`).
+- **Fork:** the red outline of other wrong fields.
+
+### The name of a file that won't be written can block a dialog
+
+- **IntelliJ:** with "To clipboard" chosen, the "Patch File Settings" dialog's OK button stays disabled while the disabled file field has
+  no valid name, and nothing says why (`CreatePatchConfigurationPanel.isOkToExecute`).
+- **Jolt:** the same (`PatchSettings::is_valid`).
+- **Fork:** only what is used is checked.
 
 ### A spinner's arrows don't react
 

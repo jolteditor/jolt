@@ -117,13 +117,8 @@ pub fn modeless_dialogs(owner: &Window, cx: &App) -> Vec<gpui::AnyWindowHandle> 
 fn enter_modeless<T: 'static>(owner: gpui::AnyWindowHandle, window: &Window, dialog: &Entity<T>, cx: &mut App) {
     let own = window.window_handle();
     cx.default_global::<ModelessWindows>().0.push((owner, own));
-    let owner_closed = cx.on_window_closed(move |cx, closed| {
-        if closed == owner.window_id() {
-            cx.defer(move |cx| _ = own.update(cx, |_, window, _| window.remove_window()));
-        }
-    });
+    crate::popup_window::close_with(owner, window, dialog, cx);
     cx.observe_release(dialog, move |_, cx| {
-        drop(owner_closed);
         cx.default_global::<ModelessWindows>().0.retain(|(_, dialog)| *dialog != own);
     })
     .detach();

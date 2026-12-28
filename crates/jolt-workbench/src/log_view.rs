@@ -30,6 +30,7 @@ use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
 use crate::commit_details_list::CommitDetailsList;
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
+use crate::context_menus;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_changes::{self, LogChange};
 use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
@@ -97,6 +98,11 @@ pub enum LogRequest {
     ShowHistory(PathBuf, String),
     /// Files to edit.
     EditFiles(Vec<PathBuf>),
+    /// `CreatePatchFromChangesAction`: a patch of the changes, right into the clipboard or not.
+    CreatePatch {
+        changes: Vec<crate::change_diff::ChangeRequest>,
+        copies: bool,
+    },
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
@@ -1477,6 +1483,7 @@ impl GitLogView {
             "Vcs.ShowHistoryForRevision" => self.file_and_revision(cx).is_some(),
             "Vcs.ShowDiffWithLocal" => self.chain_with_local(false, cx).is_some(),
             "Vcs.ShowDiffWithLocal.Before" => self.chain_with_local(true, cx).is_some(),
+            context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => !self.selected_changes(cx).is_empty(),
             _ => false,
         }
     }
@@ -1501,6 +1508,9 @@ impl GitLogView {
                 }
             }
             "Vcs.EditSource" | "EditSource" => cx.emit(LogRequest::EditFiles(self.files_to_edit(cx))),
+            context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => {
+                cx.emit(LogRequest::CreatePatch { changes: self.selected_changes(cx), copies: id == context_menus::COPY_AS_PATCH })
+            }
             "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
             "Vcs.ShowHistoryForRevision" => {
                 if let Some((path, hash)) = self.file_and_revision(cx) {
