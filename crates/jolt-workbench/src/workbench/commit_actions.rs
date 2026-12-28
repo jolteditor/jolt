@@ -140,6 +140,9 @@ fn push_source(refs: &LogRefs, containing: &[String], hash: String) -> PushSourc
     }
 }
 
+const COMPARE_REVISIONS: &str = "Vcs.Log.CompareRevisions";
+const COMPARE_WITH_LOCAL: &str = "Vcs.ShowDiffWithLocal";
+
 /// How the log's and a history's menus show an action that takes the selected `commits`.
 pub(super) fn present_commit_action(item: &mut MenuItem, commits: &[Commit]) {
     // `GitRevertAction` doesn't take merge commits.
@@ -178,7 +181,7 @@ impl Workbench {
                 id if id == CHECKOUT_REVISION || id == "DefaultActionGroup" || parse_ref_action(id).is_some() => {}
                 // `GitSingleCommitEditingAction`s (`Prohibited` unless one commit is selected) and Compare with Local
                 // (`ShowDiffAfterWithLocalAction`'s log provider) hide for several commits.
-                "Vcs.ShowDiffWithLocal"
+                COMPARE_WITH_LOCAL
                 | "Git.Uncommit"
                 | "Git.Reword.Commit"
                 | "Git.Fixup.To.Commit"
@@ -190,8 +193,9 @@ impl Workbench {
                 }
                 // The first commit has nothing to go back to: IntelliJ fails there.
                 "Git.Uncommit" => item.set_enabled(editable && is_head && !commit.parents.is_empty()),
-                // `VcsLogCompareRevisionsAction`: two commits.
-                "Vcs.Log.CompareRevisions" => return count == 2,
+                // `CompareRevisionsFromLogAction`: two commits.
+                COMPARE_REVISIONS if count != 2 => return false,
+                COMPARE_REVISIONS | COMPARE_WITH_LOCAL => item.set_enabled(true),
                 // `GitSquashLogAction`: hidden for one commit once the commits can be edited.
                 "Git.Squash.Commits" => return !(editable && single),
                 // `GitDropLogAction`: `rebase.log.drop.action.custom.text` once the commits can be edited, else the
@@ -248,6 +252,7 @@ impl Workbench {
             "Vcs.CherryPick" => return self.apply_commits(commits, true, window, cx),
             "Git.Revert.In.Log" => return self.apply_commits(commits, false, window, cx),
             context_menus::CREATE_PATCH => return self.create_patch_of_commits(commits, window, cx),
+            COMPARE_REVISIONS | COMPARE_WITH_LOCAL => return self.compare_commits(&commits, cx),
             _ => {}
         }
         let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root)) else { return };

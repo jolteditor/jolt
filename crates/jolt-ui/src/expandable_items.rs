@@ -417,6 +417,8 @@ pub struct ExpandableItemsHandler<K> {
     was_focused: bool,
     /// Its window never has the focus, so that it isn't needed (`CompletionExtender.onFocusLost`).
     ignores_focus: bool,
+    /// See [`Self::ignore_selection`].
+    ignores_selection: bool,
     /// Tells when the owner is no longer drawn.
     drawn: Option<(gpui::EntityId, gpui::Subscription)>,
 }
@@ -453,6 +455,7 @@ impl<K> Default for ExpandableItemsHandler<K> {
             enabled: true,
             was_focused: false,
             ignores_focus: false,
+            ignores_selection: false,
             drawn: None,
         }
     }
@@ -461,6 +464,11 @@ impl<K> Default for ExpandableItemsHandler<K> {
 impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
     pub fn ignoring_focus() -> Self {
         Self { ignores_focus: true, ..Self::default() }
+    }
+
+    /// Only the mouse shows hints, which don't follow their items either (`IGNORE_ITEM_SELECTION`).
+    pub fn ignore_selection(&mut self) {
+        self.ignores_selection = true;
     }
 
     /// The key (`myKey`).
@@ -554,6 +562,7 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        let key = if self.ignores_selection && !process_if_unfocused { self.key.clone() } else { key };
         // `isHandleSelectionEnabled`.
         if key.is_none() || !self.enabled || !(process_if_unfocused || focused) {
             self.hide_hint(cx);
@@ -621,7 +630,11 @@ impl<K: Clone + PartialEq + 'static> ExpandableItemsHandler<K> {
                 let this = handler(view);
                 let place = this.seen.borrow().as_ref().map(|(_, place)| (window.bounds().origin, *place));
                 if this.expanded.is_some() && place != this.placed {
-                    Self::show(view, handler, details, window, cx);
+                    if this.ignores_selection {
+                        this.hide_hint(cx);
+                    } else {
+                        Self::show(view, handler, details, window, cx);
+                    }
                 }
             });
         }
@@ -792,6 +805,48 @@ mod tests {
         hint.simulate_mouse_move(point(px(60.), px(90.)), None, gpui::Modifiers::default());
         cx.run_until_parked_with_frame();
         assert_eq!(key(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_selection_shows_its_hint_unless_that_is_ignored(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        for ignored in [false, true] {
+            let (rows, mut cx) = cx.add_window_view(|_, _| {
+                let (scroll, mut expandable) = (ScrollHandle::new(), ExpandableItemsHandler::default());
+                if ignored {
+                    expandable.ignore_selection();
+                }
+                Rows { scroll, width: 100., expandable, pressed: None, edges: None }
+            });
+            let cx = &mut cx;
+            cx.update(|window, _| window.activate_window());
+            let settle = |cx: &mut VisualTestContext| {
+                cx.advance_clock(SHOW_DELAY);
+                cx.run_until_parked_with_frame();
+                cx.update(|window, cx| window.run_next_frame_callbacks(cx));
+                cx.run_until_parked_with_frame();
+            };
+            let select = |row: usize, cx: &mut VisualTestContext| {
+                rows.update_in(cx, |rows, window, cx| {
+                    rows.expandable.selection_change(Some(row), false, true, |this| &mut this.expandable, Rows::details, window, cx);
+                    cx.notify();
+                });
+                settle(cx);
+            };
+            let key = |cx: &mut VisualTestContext| rows.read_with(cx, |rows, _| rows.expandable.expanded().copied());
+            // The mouse starts in the first row.
+            select(1, cx);
+            assert_eq!(key(cx), Some(if ignored { 0 } else { 1 }));
+            let position = point(px(50.), px(50.));
+            cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+            settle(cx);
+            assert_eq!(key(cx), Some(2));
+            select(3, cx);
+            assert_eq!(key(cx), Some(if ignored { 2 } else { 3 }));
+            cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-4.))), ..Default::default() });
+            cx.run_until_parked_with_frame();
+            assert_eq!(key(cx), (!ignored).then_some(3));
+        }
     }
 
     #[gpui::test]

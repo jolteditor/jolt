@@ -118,8 +118,9 @@ impl Workbench {
         let active = tool(self.active_tool_window(window, cx));
         let last = tool(self.last_active_tool_window(cx));
         let open = self.tool_windows.iter().any(|tool| self.is_docked_open(tool));
-        // `HierarchyBrowserManager` registers its tool window with its first tab.
-        let registered = |tool: &&ToolWindowInfo| self.available(tool) && (tool.id != layout::HIERARCHY || self.has_window(tool, cx));
+        let registered = |tool: &&ToolWindowInfo| {
+            if layout::is_registered_with_tab(tool.id) { self.has_window(tool, cx) } else { self.available(tool) }
+        };
         let mut windows: Vec<&ToolWindowInfo> = self.tool_windows.iter().filter(registered).collect();
         // `ToolWindowsGroup.getActionComparator`: by the ⌘ digit, then the id.
         windows.sort_by_cached_key(|tool| (tool_window_digit(&activate_action(tool.id), cx), tool.id.to_lowercase()));

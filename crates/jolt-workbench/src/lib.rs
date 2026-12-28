@@ -31,6 +31,7 @@ mod commit_message;
 mod commit_signatures;
 mod commit_table;
 mod commit_view;
+mod compared_changes;
 mod content_chooser;
 mod contents;
 mod context_menus;

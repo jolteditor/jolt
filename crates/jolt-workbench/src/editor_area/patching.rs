@@ -151,6 +151,12 @@ impl EditorArea {
             return Ok(ApplyStatus::Success);
         };
         let path = before.unwrap_or_else(|| after.clone());
+        // On a disk that ignores case, it may be the file itself.
+        let real = |path: &Path| dunce::canonicalize(path).ok();
+        if path != after && (after.is_symlink() || after.exists()) && real(&path) != real(&after) {
+            // IdeCoreBundle `vfs.target.already.exists.error`.
+            return Err(Some(format!("Target \"{}\" already exists", after.display())));
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if path.is_dir() && !path.is_symlink() {
             return Err(Some(message(VCS, "patch.apply.file.type.directory.error", &[&name], cx)));
@@ -265,6 +271,7 @@ mod tests {
     use super::*;
     use crate::change_diff::{ChangeRequest, Revision};
     use crate::change_patches;
+    use crate::change_patches::WantedVersion;
     use crate::log_changes::CommitChanges;
 
     struct Project {
@@ -500,6 +507,7 @@ mod tests {
             (at("made/text"), None),
             (at("never"), None),
         ];
+        let files = files.map(|(path, version)| WantedVersion::in_place(path, version));
         let patches = change_patches::of_versions(&repository, &files, &project.root).unwrap();
         assert_eq!(patches.len(), 5);
         let files = project.files();
@@ -514,5 +522,35 @@ mod tests {
         assert_eq!(project.text("windows", cx), "one\ntwo\n");
         project.repeat(false, cx);
         assert_eq!(project.files(), files);
+    }
+
+    #[gpui::test]
+    fn a_file_goes_back_to_where_a_commit_has_it(cx: &mut gpui::TestAppContext) {
+        let (project, commit, [before, _]) = changed("moved-back", cx);
+        let repository = Repository::discover(&project.root).unwrap();
+        let at = |path: &str| project.root.join(path);
+        let version = Some((Revision::Commit(format!("{commit}^")), at("old")));
+        let wanted = [WantedVersion { path: at("in/a/new"), version, moves_back: true }];
+        let files = project.files();
+        let patches = change_patches::of_versions(&repository, &wanted, &project.root).unwrap();
+        let done = project.apply(patches.clone(), cx);
+        assert_eq!((done.status, done.messages), (Some(ApplyStatus::Success), Vec::new()));
+        assert_eq!(project.files()[&at("old")], before[&at("old")]);
+        assert!(!at("in/a/new").exists());
+        project.repeat(false, cx);
+        assert_eq!(project.files(), files);
+        // Another file that is there now stays.
+        project.write("old", "mine\n");
+        let files = project.files();
+        for is_there in [true, false] {
+            if !is_there {
+                std::fs::remove_file(at("in/a/new")).unwrap();
+            }
+            let patches = change_patches::of_versions(&repository, &wanted, &project.root).unwrap();
+            let done = project.apply(patches, cx);
+            assert_eq!((done.status, done.command), (Some(ApplyStatus::Failure), None));
+            assert_eq!(done.messages, [format!("Target \"{}\" already exists", at("old").display())]);
+            assert_eq!(project.files()[&at("old")], files[&at("old")]);
+        }
     }
 }

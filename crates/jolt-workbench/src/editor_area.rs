@@ -143,6 +143,8 @@ pub(crate) enum DiffSource {
     Commit,
     /// The Git log's changes (`VcsLogEditorDiffPreview`).
     Log,
+    /// The Changes tool window's changes (`ChangesBrowserToolWindowTreeEditorDiffPreview`).
+    Changes,
     /// The changes of a file in its history (`FileHistoryEditorDiffPreview`), each history having a preview of its own, with
     /// the name of the history's file.
     History(gpui::EntityId, SharedString),
@@ -156,6 +158,8 @@ impl DiffSource {
         match self {
             Self::Commit => Some("Commit"),
             Self::Log => Some("Repository Diff"),
+            // VcsBundle `changes.editor.diff.preview.title`.
+            Self::Changes => Some("Changes"),
             // VcsLogBundle `file.history.diff.preview.editor.tab.name`.
             Self::History(..) => Some("History"),
             Self::Chain => None,
@@ -184,7 +188,7 @@ impl DiffSource {
 
     /// Whether the preview gets other files (`isNavigationEnabled`), which a file's history doesn't.
     fn has_other_files(&self) -> bool {
-        matches!(self, Self::Commit | Self::Log)
+        matches!(self, Self::Commit | Self::Log | Self::Changes)
     }
 }
 
@@ -603,6 +607,15 @@ impl EditorArea {
             }
         } else if self.keep_comparison(&key, chain, index, cx).is_none() {
             self.load_change_diff(key, source, chain.clone(), index, None, false, window, cx);
+        }
+    }
+
+    /// `EditorTabDiffPreview.dispose`: with the tree that it follows a preview's tab goes too.
+    pub(crate) fn close_preview(&mut self, source: &DiffSource, cx: &mut Context<Self>) {
+        let index = source.preview_key().and_then(|key| self.tabs.iter().position(|tab| tab.path == key));
+        if let Some(index) = index {
+            self.close(index, cx);
+            cx.notify();
         }
     }
 

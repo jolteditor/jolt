@@ -54,6 +54,7 @@ impl Workbench {
     ) -> gpui::Div {
         let contents = manager.read(cx).contents();
         let (count, selected) = (contents.tabs.len(), contents.selected);
+        let simplified = count == 1 && manager.read(cx).simplifies_only_tab();
         let tab = |(index, tab): (usize, &Content<M::View>)| {
             let (click, close, hide, view) = (manager.downgrade(), manager.downgrade(), manager.downgrade(), tab.view.clone());
             let pinned = tab.pinned;
@@ -74,6 +75,7 @@ impl Workbench {
                         .selected(index == selected)
                         .active(active)
                         .multiple(count > 1)
+                        .simplified(simplified)
                         .closeable(pinned, move |event, _, cx| {
                             // Alt closes the others, here too (`ContentTabLabel.handleMouseClick`).
                             let others = event.modifiers().alt;
@@ -127,6 +129,7 @@ impl Workbench {
         match tool {
             layout::FIND => of(&self.usage_views, cx),
             layout::HIERARCHY => of(&self.hierarchy_views, cx),
+            layout::CHANGES => of(&self.compared_changes, cx),
             layout::PROBLEMS => self.problems_header_tabs(cx),
             VCS_TOOL_WINDOW => self.vcs_header_tabs(cx),
             _ => (Vec::new(), 0),
@@ -138,6 +141,7 @@ impl Workbench {
         match tool {
             layout::FIND => Some(&self.usage_views.read(cx).contents().strip),
             layout::HIERARCHY => Some(&self.hierarchy_views.read(cx).contents().strip),
+            layout::CHANGES => Some(&self.compared_changes.read(cx).contents().strip),
             layout::PROBLEMS => Some(&self.problems_tab_strip),
             VCS_TOOL_WINDOW => Some(&self.vcs_tab_strip),
             _ => None,
@@ -149,6 +153,7 @@ impl Workbench {
         match tool {
             layout::FIND => self.usage_views.update(cx, |views, cx| views.select(index, cx)),
             layout::HIERARCHY => self.hierarchy_views.update(cx, |views, cx| views.select(index, cx)),
+            layout::CHANGES => self.compared_changes.update(cx, |views, cx| views.select(index, cx)),
             layout::PROBLEMS => self.select_problems_tab(index, cx),
             VCS_TOOL_WINDOW => self.history_shown = index > 0,
             _ => return,
@@ -263,6 +268,7 @@ impl Workbench {
             _ => match tool {
                 layout::FIND => perform(&self.usage_views, index, action, cx),
                 layout::HIERARCHY => perform(&self.hierarchy_views, index, action, cx),
+                layout::CHANGES => perform(&self.compared_changes, index, action, cx),
                 VCS_TOOL_WINDOW => self.perform_on_vcs_tab(index, action, window, cx),
                 _ => return false,
             },

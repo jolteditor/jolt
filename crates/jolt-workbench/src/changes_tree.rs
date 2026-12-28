@@ -266,6 +266,12 @@ impl ChangesTree {
             if !options.opens {
                 tree.leave_enter_to_dialog();
             }
+            // DiffBundle `diff.count.differences.status.text` for none.
+            tree.set_empty_text(Some("No differences".into()), cx);
+            // `TreeHandlerEditorDiffPreview`.
+            if options.actions.contains(&OPEN_PREVIEW) {
+                tree.hints_ignore_selection();
+            }
             // `HoverChangesTree`.
             if kind == TreeKind::Staging {
                 tree.set_hover_icon(move |id, cx| button_view.upgrade()?.read(cx).hover_icon(id, button_view.clone(), cx));
@@ -330,6 +336,27 @@ impl ChangesTree {
         } else {
             self.rebuild_keeping_state(cx);
         }
+        cx.notify();
+    }
+
+    /// The same, the tree keeping its state unless there is none (`ChangesTree.KEEP_NON_EMPTY`).
+    pub fn set_nodes_keeping_state(
+        &mut self,
+        place: Place,
+        build: impl Fn(&Place, Grouping) -> Vec<Node> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        (self.place, self.build) = (place, Box::new(build));
+        let tree = self.tree.read(cx);
+        let state = TreeState::new(&self.nodes, tree.expanded(), &tree.selection_order());
+        let roots = self.replace_nodes();
+        let (expanded, selected) = state.apply(&self.nodes, true);
+        let before = self.tree.read(cx).selection_order();
+        self.tree.update(cx, |tree, cx| tree.set_state(roots, expanded, selected, cx));
+        if state.is_empty() {
+            self.reset_state(cx);
+        }
+        self.selection_rebuilt = self.tree.read(cx).selection_order() != before;
         cx.notify();
     }
 
@@ -729,19 +756,28 @@ pub(crate) fn browser_panel(
     window: &Window,
     cx: &App,
 ) -> gpui::Div {
+    let pane = div().flex_1().min_h_0().child(jolt_ui::scrollbar::pane_border(tree.clone(), window, cx));
+    div().size_full().flex().flex_col().child(browser_toolbar(toolbar, tree, place, cx)).child(pane)
+}
+
+/// That toolbar.
+pub(crate) fn browser_toolbar(toolbar: ActionToolbar, tree: &Entity<ChangesTree>, place: Option<&'static str>, cx: &App) -> ActionToolbar {
     let has_rows = tree.read(cx).has_rows(cx);
     let button = |id: &'static str, icon: &'static str, action: &'static str, act: fn(&mut ChangesTree, &mut Context<ChangesTree>)| {
         let tree = tree.downgrade();
         ActionButton::new(id, icon).action(action, place).disabled(!has_rows).on_click(move |_, _, cx| _ = tree.update(cx, act))
     };
     let view_options = ActionButton::new("group-by", "expui/general/show.svg").action("ChangesView.GroupBy", place);
-    let toolbar = toolbar
+    toolbar
         .button(with_view_options(view_options, tree))
         .spacer()
         .button(button("expand-all", general::EXPAND_ALL, "ExpandAll", ChangesTree::expand_all))
-        .button(button("collapse-all", general::COLLAPSE_ALL, "CollapseAll", ChangesTree::collapse_all));
-    let pane = div().flex_1().min_h_0().child(jolt_ui::scrollbar::pane_border(tree.clone(), window, cx));
-    div().size_full().flex().flex_col().child(toolbar).child(pane)
+        .button(button("collapse-all", general::COLLAPSE_ALL, "CollapseAll", ChangesTree::collapse_all))
+}
+
+/// A tree in a scroll pane with only a `ScrollableContentBorder` along the top (`hideViewerBorder`).
+pub(crate) fn under_toolbar(tree: impl IntoElement, is_scrolled: bool, theme: &jolt_ui::Theme) -> gpui::Div {
+    div().flex_1().min_h_0().border_t_1().border_color(jolt_ui::scrollbar::content_border(is_scrolled, theme)).child(tree)
 }
 
 /// Has `button` show the tree's view options (`ChangesView.GroupBy` and the groups around it), a popup group: it has the dropdown mark,

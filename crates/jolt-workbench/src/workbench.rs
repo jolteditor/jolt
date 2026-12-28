@@ -62,6 +62,8 @@ use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
 use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
+use crate::change_patches::WantedVersion;
+use crate::compared_changes::ComparedChangesViews;
 use crate::contents::ContentManager as _;
 use crate::hierarchy_view::HierarchyViews;
 use crate::usage_view::UsageViewEvent;
@@ -72,6 +74,7 @@ mod applying;
 mod bookmarks;
 mod changes;
 mod commit_actions;
+mod compared_changes;
 mod comparing_branches;
 mod content_tabs;
 mod custom_layouts;
@@ -218,6 +221,7 @@ pub struct Workbench {
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
+    pub(crate) compared_changes: Entity<ComparedChangesViews>,
     /// Recent Files or the Switcher, while it shows.
     switcher: Option<Entity<crate::switcher::Switcher>>,
     recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
@@ -438,6 +442,9 @@ impl Workbench {
         let hierarchy_views = cx.new(|cx| HierarchyViews::new(&root, cx));
         cx.observe(&hierarchy_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&hierarchy_views, window, Self::hierarchy_views_event).detach();
+        let compared_changes = cx.new(|cx| ComparedChangesViews::new(&root, cx));
+        cx.observe(&compared_changes, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&compared_changes, window, Self::compared_changes_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
@@ -561,8 +568,8 @@ impl Workbench {
                 let path = |change: &crate::change_diff::ChangeRequest| {
                     change.after.as_ref().or(change.before.as_ref()).map(|(_, path)| path.clone()).unwrap_or_default()
                 };
-                let files = changes.iter().map(|change| (path(change), change.after.clone())).collect();
-                this.get_versions(root, files, window, cx);
+                let files = changes.iter().map(|change| WantedVersion::in_place(path(change), change.after.clone())).collect();
+                this.get_versions(root, files, |_, _, _| {}, window, cx);
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
@@ -686,11 +693,13 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
                 DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.select_shown(request, cx)),
+                DiffSource::Changes => this.compared_changes.update(cx, |views, cx| views.select_shown(request, cx)),
                 DiffSource::History(..) | DiffSource::Chain => {}
             },
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
                 DiffSource::Commit => this.activate("Commit", window, cx),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.focus_changes(window, cx)),
+                DiffSource::Changes => this.show_tool_window(layout::CHANGES, window, cx),
                 DiffSource::History(..) => this.activate(VCS_TOOL_WINDOW, window, cx),
                 DiffSource::Chain => {}
             },
@@ -826,6 +835,7 @@ impl Workbench {
             got_it_tooltips: cx.new(|cx| jolt_ui::got_it_tooltip::GotItTooltips::new(window, cx)),
             usage_views,
             hierarchy_views,
+            compared_changes,
             switcher: None,
             recent_locations: None,
             line_bookmarks: None,
@@ -3572,6 +3582,8 @@ impl Workbench {
             self.usage_views.read(cx).focus_handle(cx)
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.read(cx).focus_handle(cx)
+        } else if id == layout::CHANGES {
+            self.compared_changes.read(cx).focus_handle(cx)
         } else if id == layout::PROBLEMS {
             Some(self.problems_view.focus_handle(cx))
         } else if id == layout::STRUCTURE {
@@ -3905,6 +3917,7 @@ impl Workbench {
                                     }),
                                 ))
                             })
+                            .when(layout::hides_title(id), |label| label.hidden())
                             .when(is_project, |d| {
                                 jolt_ui::on_press_with_bounds(
                                     d.h_full(),
@@ -3952,6 +3965,16 @@ impl Workbench {
                     .when(id == layout::FIND, |header| header.child(self.content_tabs(layout::FIND, &self.usage_views, active, cx)))
                     .when(id == layout::HIERARCHY, |header| {
                         header.child(self.content_tabs(layout::HIERARCHY, &self.hierarchy_views, active, cx))
+                    })
+                    .when(id == layout::CHANGES, |header| {
+                        // `IslandsUICustomization.getTabLayoutStart` without the title.
+                        const TAB_LAYOUT_START: Pixels = px(4.);
+                        header.child(div().flex_none().w(TAB_LAYOUT_START)).child(self.content_tabs(
+                            layout::CHANGES,
+                            &self.compared_changes,
+                            active,
+                            cx,
+                        ))
                     })
                     .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx)))
                     // `WestPanel`, as far as the title and the tabs leave it empty.
@@ -4112,6 +4135,8 @@ impl Workbench {
             self.usage_views.clone().into_any_element()
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.clone().into_any_element()
+        } else if id == layout::CHANGES {
+            self.compared_changes.clone().into_any_element()
         } else if id == layout::PROBLEMS {
             self.problems_view.clone().into_any_element()
         } else if id == layout::STRUCTURE {
@@ -5286,7 +5311,7 @@ impl Workbench {
         let layout = window_layout::WindowLayout::from_json(&data, self.window_layout());
         self.layout_to_restore = data.get("restore").map(|restore| window_layout::WindowLayout::from_json(restore, self.window_layout()));
         self.start_with_layout(layout, window, cx);
-        for tool in self.tool_windows.iter_mut().filter(|t| matches!(t.id, layout::FIND | layout::HIERARCHY)) {
+        for tool in self.tool_windows.iter_mut().filter(|tool| layout::needs_tab(tool.id)) {
             tool.on_stripe = false;
         }
         // Saved before floating was kept per tool window: the floating ones, then shown.

@@ -280,18 +280,19 @@ async fn choose(
 impl Workbench {
     /// `VcsVFSListener.commandFinished`.
     pub(super) fn tell_git(&mut self, events: FileEvents, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell_git_with(events, false, window, cx);
+        self.tell_git_with(events, false, window, cx).detach();
     }
 
     /// What a patch did (`TriggerAdditionOrDeletion`): files that it made are added, and those that it deleted taken out, unasked.
-    pub(super) fn tell_git_of_patch(&mut self, events: FileEvents, window: &mut Window, cx: &mut Context<Self>) {
+    /// The task ends once git knows.
+    pub(super) fn tell_git_of_patch(&mut self, events: FileEvents, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         self.refresh_vcs(cx);
-        self.tell_git_with(events, true, window, cx);
+        self.tell_git_with(events, true, window, cx)
     }
 
-    fn tell_git_with(&mut self, events: FileEvents, is_silent: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn tell_git_with(&mut self, events: FileEvents, is_silent: bool, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         if events.is_empty() || !self.trusted {
-            return;
+            return Task::ready(());
         }
         // `saveUnsavedVcsIgnoreFiles`.
         self.editors.update(cx, |editors, cx| editors.save_files_named(".gitignore", window, cx));
@@ -303,7 +304,6 @@ impl Workbench {
                 process(&this, pending, is_silent, cx).await;
             }
         })
-        .detach();
     }
 
     /// Adds files that something else made in the project (`ExternallyAddedFilesProcessorImpl`).

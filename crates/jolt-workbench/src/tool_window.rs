@@ -123,9 +123,27 @@ pub const STRUCTURE: &str = "Structure";
 /// `ToolWindowId.BOOKMARKS`.
 pub const BOOKMARKS: &str = "Bookmarks";
 
+/// `ChangesBrowserToolWindow.TOOLWINDOW_ID`.
+pub const CHANGES: &str = "VcsChanges";
+
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE | BOOKMARKS)
+    matches!(id, PROJECT | "Commit" | CHANGES | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE | BOOKMARKS)
+}
+
+/// Whether it isn't available without a tab (`ContentManagerWatcher`).
+pub fn needs_tab(id: &str) -> bool {
+    id == FIND || is_registered_with_tab(id)
+}
+
+/// Whether it isn't known before its first tab, which registers it (`HierarchyBrowserManager`, `ChangesBrowserToolWindow`).
+pub fn is_registered_with_tab(id: &str) -> bool {
+    matches!(id, HIERARCHY | CHANGES)
+}
+
+/// `ToolWindowContentUi.HIDE_ID_LABEL`: the header has only the tabs.
+pub fn hides_title(id: &str) -> bool {
+    id == CHANGES
 }
 
 /// The default New UI layout (`addPlatformDefaultsV2`), limited to the tool windows that ship
@@ -135,6 +153,8 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
     vec![
         ToolWindowInfo::new(PROJECT, "Project", toolwindows::PROJECT, Left).quarter().visible(),
         ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).quarter().empty_text("No changes").top_toolbar(),
+        // `ChangesBrowserToolWindow` registers it, with VcsBundle `ChangesBrowserToolWindow.toolwindow.name`.
+        ToolWindowInfo::new(CHANGES, "Changes", "expui/toolwindows/changes@20x20.svg", Left).off_stripe().top_toolbar(),
         ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).quarter().split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).quarter().empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),

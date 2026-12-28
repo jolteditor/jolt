@@ -279,6 +279,9 @@ platform/icons/src/expui/hierarchy/subtypes.svg
 platform/icons/src/expui/hierarchy/supertypes.svg
 platform/icons/src/expui/toolwindows/hierarchy.svg
 platform/icons/src/expui/toolwindows/hierarchy@20x20.svg
+platform/icons/src/expui/toolwindows/changes.svg
+platform/icons/src/expui/toolwindows/changes@20x20.svg
+platform/icons/src/expui/general/download.svg
 
 # Quick Definition's toolbar
 platform/icons/src/expui/actions/playBack.svg

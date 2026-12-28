@@ -42,7 +42,7 @@ use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::{ChangePreview, ChangePreviewEvent};
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPEN_PREVIEW, TreeKind, under_toolbar};
 use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
 use crate::commit_view::PreviewChange;
@@ -346,7 +346,7 @@ impl GitLogView {
             icon: commit_file_icon,
             inclusion: None,
             // `ChangesBrowserBase` registers Show Diff's shortcut on itself, and Edit Source has its own in its menu.
-            actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff", "EditSource"],
+            actions: &["Diff.ShowDiff", OPEN_PREVIEW, "Diff.ShowStandaloneDiff", "EditSource"],
             opens: true,
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
@@ -378,6 +378,7 @@ impl GitLogView {
         cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::ContextMenu(position) => cx.emit(LogRequest::ChangesMenu(*position)),
             ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::Perform(id) if id == OPEN_PREVIEW => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => this.perform_on_changes(id, cx),
             // The toolbar's actions follow the selection, too.
             ChangesTreeEvent::SelectionChanged { .. } => {
@@ -1691,6 +1692,11 @@ impl GitLogView {
         (files.filter_map(|file| Some((file.kind, *changes.get(&(file.kind, file.path.clone()))?))).collect(), index)
     }
 
+    /// `VcsLogUtil.getAffectedPaths`: what a comparison of whole commits is limited to.
+    pub(crate) fn compared_paths(&self) -> Option<Vec<String>> {
+        self.filter.set.paths.clone().filter(|_| self.only_affected)
+    }
+
     /// The changes shown, each with the kind of its node.
     fn changes_by_kind(&self) -> impl Iterator<Item = (Kind, &LogChange)> {
         self.shown_changes.all().map(|(parent, change)| (parent.map_or(Kind::Committed, Kind::ToParent), change))
@@ -1925,11 +1931,6 @@ impl GitLogView {
         let least = log_layout::least_with_toolbar(jolt_ui::action_toolbar::height(cx.theme()));
         log_layout::with_details("log-details-splitter", browser, least, &self.details).into_any_element()
     }
-}
-
-/// A tree in a scroll pane with a `ScrollableContentBorder` along the top.
-fn under_toolbar(tree: impl IntoElement, is_scrolled: bool, theme: &jolt_ui::Theme) -> gpui::Div {
-    div().flex_1().min_h_0().border_t_1().border_color(jolt_ui::scrollbar::content_border(is_scrolled, theme)).child(tree)
 }
 
 impl Render for GitLogView {

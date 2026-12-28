@@ -154,23 +154,38 @@ fn file_patch(before: Option<Version>, after: Option<Version>, project: &Path) -
     })
 }
 
-/// `GetVersionAction`'s files, each to be as a commit has it, there or at another path; one without such a version is to go.
-pub(crate) fn of_versions(
-    repository: &Repository,
-    files: &[(PathBuf, Option<(Revision, PathBuf)>)],
-    project: &Path,
-) -> Result<Vec<FilePatch>, String> {
-    let reader = Reader::new(repository, files.iter().filter_map(|(_, version)| version.as_ref()))?;
+/// A file that is to be as a commit has it (`GetVersionAction.FileRevisionProvider`).
+#[derive(Clone, Debug)]
+pub(crate) struct WantedVersion {
+    pub path: PathBuf,
+    /// The commit and the file's path there; without one the file is to go.
+    pub version: Option<(Revision, PathBuf)>,
+    /// Whether it is to go back to that path too (`FileRevisionContent.oldFilePath`).
+    pub moves_back: bool,
+}
+
+impl WantedVersion {
+    /// One that stays where it is.
+    pub fn in_place(path: PathBuf, version: Option<(Revision, PathBuf)>) -> Self {
+        Self { path, version, moves_back: false }
+    }
+}
+
+/// What makes the files as they are wanted.
+pub(crate) fn of_versions(repository: &Repository, files: &[WantedVersion], project: &Path) -> Result<Vec<FilePatch>, String> {
+    let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()))?;
     let mut patches = Vec::new();
-    for (path, version) in files {
+    for WantedVersion { path, version, moves_back } in files {
         let place = in_project(path, project);
-        let is_there = is_there(&place);
+        let target = version.as_ref().filter(|_| *moves_back).map_or_else(|| place.clone(), |(_, path)| in_project(path, project));
+        // A file isn't made over another: the patch then says so.
+        let is_there = is_there(&place) || target != place && is_there(&target);
         let version = version.as_ref().map(|version| reader.read(version)).transpose()?;
         match version {
             Some(None) => {}
             Some(Some(version)) => patches.push(FilePatch {
-                before: is_there.then(|| place.clone()),
-                after: Some(place),
+                before: is_there.then_some(place),
+                after: Some(target),
                 // What the file can be used for stays its own.
                 executable: (!is_there && version.mode == EXECUTABLE).then_some(true),
                 change: ContentChange::Whole(version.contents()),

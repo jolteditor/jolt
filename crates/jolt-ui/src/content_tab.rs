@@ -45,6 +45,7 @@ pub struct ContentTab {
     pinned: bool,
     /// The tab stands for several contents (`TabbedContentTabLabel`), of which a click shows the list.
     has_choices: bool,
+    simplified: bool,
     on_close: Option<ClickHandler>,
     on_click: Option<ClickHandler>,
     on_click_bounds: Option<BoundsHandler>,
@@ -69,6 +70,7 @@ impl ContentTab {
             multiple: false,
             pinned: false,
             has_choices: false,
+            simplified: false,
             on_close: None,
             on_click: None,
             on_click_bounds: None,
@@ -98,6 +100,12 @@ impl ContentTab {
     /// as an underlined tab's (`getActiveFg`, `getPassiveFg`).
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.multiple = multiple;
+        self
+    }
+
+    /// Draws only its text and buttons (`Content.SIMPLIFIED_TAB_RENDERING_KEY`, for a tool window's only tab).
+    pub fn simplified(mut self, simplified: bool) -> Self {
+        self.simplified = simplified;
         self
     }
 
@@ -257,7 +265,7 @@ impl RenderOnce for ContentTab {
             .items_center()
             .pl(insets.left)
             .pr(insets.right + px(icons))
-            .child(islands_tab::pill(height, false, self.active, self.selected, None, group, theme))
+            .when(!self.simplified, |tab| tab.child(islands_tab::pill(height, false, self.active, self.selected, None, group, theme)))
             .child(titled(title, self.table, self.counter, foreground, theme).relative())
             .children(arrow)
             .children(close)

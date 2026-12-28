@@ -47,7 +47,9 @@ pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Reposito
 /// Commits the files with all else that has changed.
 pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
     for (name, text) in files {
-        std::fs::write(folder.join(name), text).expect("written");
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+        std::fs::write(path, text).expect("written");
     }
     git(folder, &["add", "-A"]);
     git(folder, &["commit", "-q", "-m", message]);

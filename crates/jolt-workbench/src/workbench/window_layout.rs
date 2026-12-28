@@ -122,8 +122,8 @@ impl Workbench {
         let mut shown = Vec::new();
         for tool in self.tool_windows.iter_mut().filter(is_shown) {
             tool.visible = false;
-            // These aren't available before they have a tab, whether they were shown or not.
-            if !matches!(tool.id, layout::FIND | layout::HIERARCHY) {
+            // Some aren't available before they have a tab, whether they were shown or not.
+            if !layout::needs_tab(tool.id) {
                 shown.push(tool.id);
             }
         }
@@ -195,12 +195,13 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `ToolWindow.isAvailable`: these two aren't before they have a tab.
+    /// `ToolWindow.isAvailable`.
     pub(super) fn has_window(&self, tool: &ToolWindowInfo, cx: &App) -> bool {
         self.available(tool)
             && match tool.id {
                 layout::FIND => !self.usage_views.read(cx).contents().tabs.is_empty(),
                 layout::HIERARCHY => !self.hierarchy_views.read(cx).contents().tabs.is_empty(),
+                layout::CHANGES => !self.compared_changes.read(cx).contents().tabs.is_empty(),
                 _ => true,
             }
     }

@@ -312,7 +312,9 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.annotate_version(version, window, cx));
             }
             // `GetVersionFromHistoryAction`: into the file that the history is of, wherever it was then.
-            ("Vcs.GetVersion", Some(version)) => self.get_versions(version.root, vec![(local, version.after)], window, cx),
+            ("Vcs.GetVersion", Some(version)) => {
+                self.get_versions(version.root, vec![WantedVersion::in_place(local, version.after)], |_, _, _| {}, window, cx)
+            }
             ("Vcs.Log.SelectInLog", _) => {
                 let Some(commit) = commits.first() else { return };
                 self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: commit.hash.clone(), path: None }, window, cx);

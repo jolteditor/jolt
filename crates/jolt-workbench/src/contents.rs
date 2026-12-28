@@ -61,6 +61,10 @@ pub(crate) trait ContentManager: Sized + 'static {
     fn closed(&mut self, _: Content<Self::View>, _: &mut Context<Self>) {}
     /// The last tab was closed: the tool window goes.
     fn emptied(&mut self, cx: &mut Context<Self>);
+    /// Whether an only tab is drawn as nothing but its text (`SIMPLIFIED_TAB_RENDERING_KEY`).
+    fn simplifies_only_tab(&self) -> bool {
+        false
+    }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.contents().tabs.len() {

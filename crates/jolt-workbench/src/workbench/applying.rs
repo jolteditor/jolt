@@ -24,7 +24,7 @@ use jolt_ui::multi_line_label::MultiLineLabel;
 use jolt_ui::notification_balloon::{Notification, NotificationType};
 
 use super::*;
-use crate::change_diff::{ChangeRequest, Revision};
+use crate::change_diff::ChangeRequest;
 use crate::change_patches::{self, Checked, Obstacle};
 use crate::changes_tree::{ChangesTree, browser_size, pane_size};
 use crate::editor_area::{FilePatch, Patched, SaveReason};
@@ -148,14 +148,16 @@ impl Workbench {
     }
 
     /// `GetVersionAction.doGet`: has each file as a commit has it, of the same path or another; one that has no version there goes.
+    /// `finished` comes once that was tried.
     pub(super) fn get_versions(
         &mut self,
         root: PathBuf,
-        files: Vec<(PathBuf, Option<(Revision, PathBuf)>)>,
+        files: Vec<WantedVersion>,
+        finished: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let there: Vec<PathBuf> = files.iter().map(|(path, _)| path.clone()).filter(|path| path.exists()).collect();
+        let there: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).filter(|path| path.exists()).collect();
         let unsaved = self.editors.read(cx).unsaved_paths();
         let is_modified = |path: &&PathBuf| unsaved.contains(path) || FileStatuses::of(path, cx).is_some();
         let modified: Vec<PathBuf> = there.iter().filter(is_modified).cloned().collect();
@@ -187,6 +189,7 @@ impl Workbench {
             // Its handler has told what can't be written.
             if this_can_write(&this, there, cx).await.is_ok() {
                 get(&this, root, files, cx).await;
+                this.update_in(cx, finished).ok();
             }
         })
         .detach();
@@ -317,19 +320,14 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
         }
     }
     this.update_in(cx, |this, window, cx| {
-        this.tell_git_of_patch(events, window, cx);
+        this.tell_git_of_patch(events, window, cx).detach();
         notify_applied(status, window, cx);
     })
     .ok()
 }
 
 /// `GetVersionAction.MyWriteVersionTask`.
-async fn get(
-    this: &WeakEntity<Workbench>,
-    root: PathBuf,
-    files: Vec<(PathBuf, Option<(Revision, PathBuf)>)>,
-    cx: &mut AsyncWindowContext,
-) -> Option<()> {
+async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersion>, cx: &mut AsyncWindowContext) -> Option<()> {
     let load = this.update(cx, |this, cx| {
         let project = this.root.clone();
         let work = move || change_patches::of_versions(&repository_at(&root)?, &files, &project);
@@ -345,13 +343,13 @@ async fn get(
         }
     };
     let name = cx.update(|_, cx| message(VCS, "message.title.get.version", &[], cx)).ok()?;
-    let messages = this
+    let (messages, told) = this
         .update_in(cx, |this, window, cx| {
             let patched = this.editors.update(cx, |editors, cx| editors.apply_patches(&name, patches, window, cx));
-            this.tell_git_of_patch(patched.events, window, cx);
-            patched.messages
+            (patched.messages, this.tell_git_of_patch(patched.events, window, cx))
         })
         .ok()?;
+    told.await;
     if !messages.is_empty() {
         let text = cx.update(|_, cx| message(VCS, "message.text.cannot.save.content", &[&messages.join("\n")], cx)).ok()?;
         tell(this, title, text, AlertIcon::Error, cx).await;

@@ -1281,7 +1281,8 @@ Settings are one.
 #### Tool windows
 
 - **Works:**
-  - Project, Commit, Git, Find, Problems, Structure, Hierarchy and Bookmarks have content; the others are empty and marked.
+  - Project, Commit, Git, Find, Problems, Structure, Hierarchy, Bookmarks and Changes have content; the others are empty and marked.
+  - Changes ([Comparing commits](#comparing-commits)) is only there, in the bar and the menu, while it has a tab.
   - Gear, header, tab and stripe menus list IntelliJ's entries: Dock Pinned, Float, Move to and Hide
     work.
   - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS), its menus and the rows',
@@ -4091,7 +4092,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Previous and Next Difference by the current side's caret, going on to the next file on a second
     press, from its first or last change, as a hint says after the first press. A setting turns that off: then both hide where
     there is nothing to go to. The viewer opens at its first change.
-  - Keys: F7 and ⇧F7 for differences (F7 in the Commit window's trees opens the comparison), ⌃⇧→ and ⌃⇧← for files, F4 and ⌘↓ for Jump
+  - Keys: F7 and ⇧F7 for differences (F7 in the changed files of the Commit window,
+    the log and the Changes window opens the comparison), ⌃⇧→ and ⌃⇧← for files, F4 and ⌘↓ for Jump
     to Source, ⌃⇧Tab to the other side, ⌃⌘→ and ⌃⌘← to copy the changes at the carets or in the selection. Appending them and
     going to the other side at the same line have no key of their own, as in IntelliJ.
   - The arrows' tooltips with the shortcut; with Control held they append the text instead of replacing it.
@@ -4878,6 +4880,7 @@ Apache 2.0.
     them under "Branches" or "Tags" when there are many.
   - New Branch, with a name suggested from a remote branch there; New Tag, signed where the settings of Git say so.
   - Go to Parent or Child Commit. With several a numbered popup asks which one.
+  - Compare Versions of two commits, and Compare with Local: see [Comparing commits](#comparing-commits).
 - **Checked** against the reference: the entries for plain commits, the newest, ones with a long, a local, a remote and seven
   branches and with tags; the dialogs of Reset, New Branch, New Tag and Push, light and dark; the parents' popup; the question about
   local changes, also narrow. In Jolt only, in a repository made for it: each action, each kind of reset with changes in the way,
@@ -4885,8 +4888,7 @@ Apache 2.0.
 - **Differs:**
   - Undo Commit is disabled for a branch's first commit, where IntelliJ fails, and brings the message back only when it worked.
 - **Missing:**
-  - Disabled: Show Repository at Revision, Compare Versions, Compare with Local, Edit Commit Message, Fixup, Squash, Drop,
-    Interactive Rebase.
+  - Disabled: Show Repository at Revision, Edit Commit Message, Fixup, Squash, Drop, Interactive Rebase.
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
   - Go to Ref and graph options do nothing.
@@ -5089,6 +5091,25 @@ Apache 2.0.
 - **Works:** "No changes committed." with Commit Local Changes and its shortcut, "Loading commits…"
   while loading.
 - **Checked:** pixel for pixel.
+
+#### Comparing commits
+
+- **Works** (`compared_changes.rs`): the files that differ between two commits, or between a commit and those on the disk, in the
+  Changes tool window at the left.
+  - One comparison at a time. Another one takes its place, and the tab of its files' comparison closes. Closing the tab takes the
+    window away.
+  - While the log is filtered by paths only files below them are compared, and the title tells the paths.
+  - Show Diff (⌘D, F7, Enter, a double click) in a tab that follows the selection, Show Diff in a New Tab, Create Patch….
+  - With the files on the disk also Get, which brings files back as the commit has them, a renamed one under its old name, and Refresh
+    (⌘R). Unsaved files are saved first.
+  - Grouping (the eye), Expand All, Collapse All, speed search. Refreshing, also after Get, keeps the selection and what is open.
+- **Checked** against the reference, light and dark: one and two commits, without differences, a row selected and hovered, the tab
+  hovered, tooltips, the eye's popup, the files' menu, the comparison's tab. In Jolt only: Get of a changed, an added and a renamed
+  file, canceled and confirmed; Refresh; Create Patch…; hiding the window and closing its tab; a narrow window.
+- **Differs:**
+  - Get never writes over another file that is where the renamed one was.
+- **Not checked:** the error's text on screen, paths in the title on screen.
+- **Missing:** Show All Affected Files and a branch's Show Diff with Working Tree, which IntelliJ shows in this window too.
 
 #### Branches
 

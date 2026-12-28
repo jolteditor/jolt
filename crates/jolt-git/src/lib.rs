@@ -1795,6 +1795,15 @@ impl Repository {
         parents.iter().map(|parent| self.name_status(&["diff", "--name-status", "-z", "-M", parent, hash])).collect()
     }
 
+    /// The files that differ between two commits, or between a commit and the work tree (`GitChangeUtils.getDiff`,
+    /// `getDiffWithWorkingDir`): those at or under `paths`, or all if there are none.
+    pub fn differences(&self, from: &str, to: Option<&str>, paths: &[String]) -> Result<Vec<Change>> {
+        let revisions = to.map_or_else(|| from.to_owned(), |to| format!("{from}..{to}"));
+        let mut command = self.git();
+        command.args(["diff", "--name-status", "--diff-filter=ADCMRUXT", "-z", "-M", &revisions, "--"]).args(paths.iter().map(literal));
+        self.read_name_status(&mut command)
+    }
+
     /// The commits' subjects, in their order.
     pub fn subjects(&self, commits: &[String]) -> Result<Vec<String>> {
         let output = self.run(self.git().args(["show", "-s", "-z", "--format=%H %s"]).args(commits))?;
@@ -1804,7 +1813,11 @@ impl Repository {
     }
 
     fn name_status(&self, args: &[&str]) -> Result<Vec<Change>> {
-        let output = self.run(self.git().args(args))?;
+        self.read_name_status(self.git().args(args))
+    }
+
+    fn read_name_status(&self, command: &mut Command) -> Result<Vec<Change>> {
+        let output = self.run(command)?;
         let text = String::from_utf8_lossy(&output.stdout);
         let mut parts = text.split('\0').filter(|part| !part.is_empty());
         let mut changes = Vec::new();
@@ -2733,5 +2746,46 @@ mod push_tests {
         assert!(results[1].is_non_ff());
         assert_eq!(results[1].reason.as_deref(), Some("fetch first"));
         assert_eq!(results[2].kind, PushRefType::UpToDate);
+    }
+}
+
+#[cfg(test)]
+mod difference_tests {
+    use super::*;
+
+    #[test]
+    fn tells_what_differs() {
+        let (folder, repository) = checkout::tests::repository();
+        let (root, git) = (folder.path(), |args: &[&str]| checkout::tests::git(folder.path(), args));
+        std::fs::create_dir(root.join("[in]")).unwrap();
+        for (name, text) in [("[in]/a", "a\n"), ("i", "i\n"), ("moves", "1\n2\n3\n4\n5\n"), ("goes", "goes\n")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "files"]);
+        let first = repository.head().unwrap();
+        std::fs::write(root.join("[in]/a"), "b\n").unwrap();
+        std::fs::write(root.join("i"), "j\n").unwrap();
+        git(&["mv", "moves", "moved"]);
+        git(&["commit", "-qam", "changes"]);
+        let second = repository.head().unwrap();
+        std::fs::remove_file(root.join("goes")).unwrap();
+        std::fs::write(root.join("new"), "new\n").unwrap();
+        let of = |from: &str, to: Option<&str>, paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            let changes = repository.differences(from, to, &paths).unwrap();
+            let text = |change: Change| {
+                let from = change.old_path.map(|path| format!("{}>", path.display())).unwrap_or_default();
+                format!("{from}{} {:?}", change.path.display(), change.status)
+            };
+            changes.into_iter().map(text).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(of(&first, Some(&second), &[]), "[in]/a Modified, i Modified, moves>moved Modified");
+        assert_eq!(of(&second, Some(&first), &["moves"]), "moves Added");
+        // A path isn't a pattern.
+        assert_eq!(of(&first, Some(&second), &["[in]"]), "[in]/a Modified");
+        assert_eq!(of(&second, None, &[]), "goes Deleted", "git doesn't know the new one");
+        assert_eq!(of(&first, None, &["goes", "i"]), "goes Deleted, i Modified");
+        assert!(repository.differences("nothing", None, &[]).is_err());
     }
 }
