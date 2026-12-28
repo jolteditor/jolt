@@ -8,6 +8,7 @@ pub mod action_toolbar;
 pub mod alert_dialog;
 pub mod animator;
 pub mod application_activation;
+pub mod avatar_icon;
 pub mod badge;
 pub mod balloon;
 pub mod bookmark_icon;

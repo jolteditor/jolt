@@ -1030,8 +1030,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   but a Java `Font` turns bold only from `WEIGHT_BOLD`, so the initials draw in the regular face.
   `generateColoredAvatar` draws them into a `BufferedImage`, where macOS doesn't smooth text, so they
   are also thinner than any text drawn on screen.
-- **Jolt:** `project_avatar` in `main_toolbar.rs` uses the regular face and `fonts::image_text_font`,
-  which rasterizes it without smoothing.
+- **Jolt:** `AvatarIcon` in `avatar_icon.rs` draws the regular face into an image too, as text of an SVG document.
 - **Fork:** draw the initials in the demibold face it asks for, smoothed as the rest of the UI.
 
 ### Notification content wraps at 312 pixels

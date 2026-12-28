@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, FocusHandle, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
+use jolt_ui::avatar_icon::AvatarIcon;
 use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -220,6 +221,10 @@ pub fn icons(_: &mut Window, _: &mut App) -> Content {
         ];
         let shown = names.iter().map(|name| still(*name, icon(format!("expui/{name}.svg")))).collect();
         let text = |text: &'static str| TextIcon::new(text, px(11.), gpui::white(), accent).insets(2.).round(6.);
+        let avatar = |name: &'static str, color: usize, size: i32| {
+            let end = |end: &str| theme.color_or(&format!("RecentProject.Color{color}.Avatar.{end}"), 0xCE443C);
+            AvatarIcon::new(name, (end("Start"), end("End")), size).arc_ratio(0.4)
+        };
         vec![
             section(
                 "Looks",
@@ -237,6 +242,9 @@ pub fn icons(_: &mut Window, _: &mut App) -> Content {
                 "Made of text",
                 vec![
                     still("Text icon", text("42")),
+                    still("Project", avatar("my-project", 1, 20)),
+                    still("Project, inactive window", div().opacity(0.5).child(avatar("my-project", 1, 20))),
+                    still("Larger", avatar("MyProject", 5, 32)),
                     still("Bookmark", BookmarkIcon::new(None, BookmarkIconSize::Regular)),
                     still("Bookmark with a digit", BookmarkIcon::new(Some('1'), BookmarkIconSize::Regular)),
                     still("Bookmark with a letter", BookmarkIcon::new(Some('A'), BookmarkIconSize::Regular)),

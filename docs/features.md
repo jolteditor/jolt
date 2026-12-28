@@ -1674,7 +1674,7 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 - **Missing:** line numbers in the text's color on lines with a background of their own; the advanced setting for the margin; the
   window buttons that IntelliJ draws into its toolbar in full screen on macOS (Jolt leaves their place empty, and the system shows
   its own at the screen's top).
-- **Differs:** the project's icon in a dimmed toolbar is a shade off; the text is centered a frame late while the window is resized; the
+- **Differs:** the text is centered a frame late while the window is resized; the
   pale text over the editors is a little darker in the light theme.
 - **Checked:** the same pixels as the reference, dark and light: the mode with a text file, a Markdown file, four widths, a split, the
   Annotate column, line numbers and gutter icons turned on; the toolbar off; the frame dimmed and not. The View Mode popup.

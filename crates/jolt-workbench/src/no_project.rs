@@ -447,7 +447,7 @@ impl NoProject {
         const BRANCH_WIDTH: f32 = 120.;
         const WHEN_WIDTH: f32 = 76.;
         let shown = match row.color {
-            Some(color) => main_toolbar::project_avatar(&row.name, color, ROW_ICON as i32, window, cx).into_any_element(),
+            Some(color) => main_toolbar::project_avatar(&row.name, color, ROW_ICON as i32, cx.theme()).into_any_element(),
             None => icon(nodes::FOLDER).size(px(16.)).into_any_element(),
         };
         let theme = cx.theme();

@@ -377,19 +377,21 @@ fn path_data(segments: &[Segment], scale: f32, origin: (f32, f32), normalize_poi
     d
 }
 
+/// A color as SVG has it, and its opacity.
+pub(crate) fn svg_color(color: Hsla) -> (String, f32) {
+    let rgba = color.to_rgb();
+    let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    (format!("#{:02X}{:02X}{:02X}", channel(rgba.r), channel(rgba.g), channel(rgba.b)), rgba.a.clamp(0., 1.))
+}
+
 fn svg_document(fill_d: &str, stroke_d: &str, width: i32, height: i32, paint: Paint, scale: f32) -> String {
-    let color = |color: Hsla| {
-        let rgba = color.to_rgb();
-        let channel = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-        (format!("#{:02X}{:02X}{:02X}", channel(rgba.r), channel(rgba.g), channel(rgba.b)), rgba.a.clamp(0., 1.))
-    };
     let mut svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#);
     if let Some(fill) = paint.fill {
-        let (fill, opacity) = color(fill);
+        let (fill, opacity) = svg_color(fill);
         write!(svg, r#"<path d="{fill_d}" fill="{fill}" fill-opacity="{opacity}"/>"#).ok();
     }
     if let Some(stroke) = paint.stroke {
-        let (color, opacity) = color(stroke.color);
+        let (color, opacity) = svg_color(stroke.color);
         let cap = match stroke.cap {
             Cap::Butt => "butt",
             Cap::Round => "round",
@@ -421,7 +423,8 @@ impl Global for ShapeCache {}
 /// The most shapes kept; the cache starts over past it.
 const CACHE_LIMIT: usize = 512;
 
-fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<RenderImage>> {
+/// What an SVG document draws, `width` by `height` pixels large, kept for the next time.
+pub(crate) fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<RenderImage>> {
     if let Some(image) = cx.default_global::<ShapeCache>().0.get(&svg) {
         return image.clone();
     }

@@ -166,7 +166,7 @@ pub const PAGES: &[Page] = &[
         text::text
     ),
     page!("software-list", "List of software", TEXT, ["software_list"], text::software_list),
-    page!("icons", "Icons", TEXT, ["icon", "bookmark_icon", "text_icon", "badge"], text::icons),
+    page!("icons", "Icons", TEXT, ["icon", "bookmark_icon", "text_icon", "avatar_icon", "badge"], text::icons),
     page!("colors", "Colors", THEME, ["theme", "current_theme"], theme::colors),
     page!("shadows", "Shadows", THEME, ["shadow"], theme::shadows),
 ];

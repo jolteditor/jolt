@@ -20,8 +20,8 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Result;
 use gpui::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla, LineLayout, MissingGlyphSink, Pixels, PlatformTextSystem,
-    RenderGlyphParams, ShapedGlyphs, Size, TextRenderingMode, px,
+    Bounds, DevicePixels, Font, FontData, FontId, FontMetrics, FontRun, GenericFontFamily, GlyphId, Hsla, LineLayout, MissingGlyphSink,
+    Pixels, PlatformTextSystem, RenderGlyphParams, ShapedGlyphs, SharedString, Size, TextRenderingMode, px,
 };
 
 use crate::fonts::{fractional_ui_font_features, image_text_mark, integer_ui_font_features, ui_font_features};
@@ -122,6 +122,18 @@ impl PlatformTextSystem for IntegerMetricsTextSystem {
             self.ui_fonts.write().unwrap().insert(id, metrics);
         }
         Ok(id)
+    }
+
+    fn generic_font_family(&self, family: GenericFontFamily) -> Option<SharedString> {
+        self.inner.generic_font_family(family)
+    }
+
+    fn font_data(&self, font_id: FontId) -> Option<FontData> {
+        self.inner.font_data(font_id)
+    }
+
+    fn fallback_font(&self, font_id: FontId, character: char, excluded: &[FontId]) -> Option<FontId> {
+        self.inner.fallback_font(font_id, character, excluded)
     }
 
     fn prewarm_fonts(&self, font_ids: &[FontId]) {

@@ -184,7 +184,7 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
     let color = color_of(&project.path);
     let (name, branch) = (SharedString::from(project.name.clone()), project.branch.clone().map(SharedString::from));
     let path: SharedString = path.into();
-    let render = move |selected: bool, window: &mut Window, cx: &mut App| {
+    let render = move |selected: bool, _: &mut Window, cx: &mut App| {
         let theme = cx.theme();
         let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let medium = FontMetrics::new(&theme.ui_font_family, medium_size, FontWeight::NORMAL, cx);
@@ -213,8 +213,7 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
                 &name,
                 color,
                 PROJECT_ICON_SIZE as i32,
-                window,
-                cx,
+                theme,
             )))
             .child(line(name.clone(), top + ROW_GAP, &label, theme.ui_font_size, name_color).left(px(text_x)))
             .child(line(path.clone(), path_row + ROW_GAP, &medium, medium_size, info).left(px(text_x)))

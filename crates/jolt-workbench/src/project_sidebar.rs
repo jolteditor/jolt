@@ -800,7 +800,7 @@ impl ProjectSidebar {
     }
 
     fn render_row(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = project_avatar(&row.name, row.color, ROW_ICON, window, cx);
+        let avatar = project_avatar(&row.name, row.color, ROW_ICON, cx.theme());
         let theme = cx.theme();
         let group = SharedString::from(format!("project-row-{index}"));
         let muted = HighlightStyle { color: Some(window_theme::info_foreground(theme)), ..Default::default() };
@@ -822,7 +822,7 @@ impl ProjectSidebar {
 
     /// A project that is being cloned, with how far it is.
     fn render_clone(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = project_avatar(&row.name, row.color, ROW_ICON, window, cx);
+        let avatar = project_avatar(&row.name, row.color, ROW_ICON, cx.theme());
         let theme = cx.theme();
         let group = SharedString::from(format!("clone-row-{index}"));
         let color = match row.state {
@@ -920,7 +920,7 @@ impl ProjectSidebar {
     }
 
     fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
+        let avatar = project_avatar(&row.name, row.color, CELL_ICON, cx.theme());
         let cell = cell(("project", index), row.in_front, cx.theme()).child(avatar);
         let cell = self.on_project(cell, row, cx);
         let cell = cell.children(self.lead_ring(index, toolbar_theme::button_radius(cx.theme()), window, cx));
@@ -929,7 +929,7 @@ impl ProjectSidebar {
     }
 
     fn render_clone_cell(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
+        let avatar = project_avatar(&row.name, row.color, CELL_ICON, cx.theme());
         let cell = cell(("clone", index), row.in_front, cx.theme()).child(avatar);
         let cell = self.on_clone(cell, index, row.cloning.entity_id(), cx);
         let line = self.rows.len() + index;

@@ -1,6 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - platform/util/ui/src/com/intellij/util/ui/AvatarUtils.kt (project initials and avatar)
+// - platform/platform-impl/src/com/intellij/ide/RecentProjectIconHelper.kt (the project's icon)
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsGradientPainter.kt
 // - platform/platform-impl/src/com/intellij/ide/ProjectWindowCustomizerService.kt (gradient colors)
 // - platform/platform-impl/src/com/intellij/ide/ProjectColorInfoManager.kt (the stored color)
@@ -23,6 +23,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use jolt_settings::{AppearanceOptions, MainMenuMode};
+use jolt_ui::avatar_icon::AvatarIcon;
 use jolt_ui::current_theme::{main_toolbar, popup, run_widget, window as window_theme};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::icons::{general, run};
@@ -541,7 +542,7 @@ pub fn render(
         .flex()
         .items_center()
         // The left toolbar (`MainToolbarLeft`), its widgets side by side.
-        .child(project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project, cx), window, cx))
+        .child(project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project, cx), cx))
         .children(branch)
         // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
         // is right of it runs out of the window.
@@ -722,7 +723,7 @@ pub(crate) fn render_without_project(
     let (menu, open_menu) = menu.unzip();
     let project = project.map(|model| {
         let texts = compressed_texts(model, window.viewport_size().width - room.right - px(left), window, cx);
-        project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project), window, cx)
+        project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project), cx)
     });
     let presses = open_settings.map(|press| (ToolbarWidget::Settings, press)).into_iter();
     let presses = presses.chain(open_menu.map(|press| (ToolbarWidget::MainMenu, press))).chain(list.presses);
@@ -765,18 +766,11 @@ fn has_settings(cx: &App) -> bool {
 }
 
 /// `ProjectToolbarWidgetAction`, its text `width` wide.
-fn project_combo(
-    model: &MainToolbarModel,
-    width: i32,
-    on_click: &WidgetClick,
-    focus: FocusHandle,
-    window: &Window,
-    cx: &App,
-) -> ToolbarCombo {
+fn project_combo(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> ToolbarCombo {
     let theme = cx.theme();
     let size = main_toolbar::icon_size(theme);
     let widget = ToolbarCombo::button("project-widget", model.project_name.clone())
-        .left_icon(project_avatar(&model.project_name, model.color_index(), size, window, cx), size)
+        .left_icon(project_avatar(&model.project_name, model.color_index(), size, theme), size)
         // The projects are in the list beside it.
         .chevron(has_settings(cx));
     combo(widget, ToolbarWidget::Project, width, model, on_click, focus, theme)
@@ -1384,95 +1378,14 @@ fn main_toolbar_action(id: &'static str, path: &'static str, gradient: bool, the
         .pressed_background(main_toolbar::icon_pressed_background(theme, gradient))
 }
 
-/// The project icon (`AvatarUtils.generateColoredAvatar`): a square with corners of 0.4 of its
-/// size, a diagonal gradient from the bottom left (the palette's end color) to the top right (its
-/// start color), and the initials in white monospace at 13/20 of the size.
-pub(crate) fn project_avatar(name: &str, color: usize, size: i32, window: &Window, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let start = theme.color_or(&format!("RecentProject.Color{color}.Avatar.Start"), 0xCE443C);
-    let end = theme.color_or(&format!("RecentProject.Color{color}.Avatar.End"), 0xE77E41);
-    let size = size as f32;
-    // `AvatarUtils.generateColoredAvatar`: JetBrains Mono at 13/20 of the size (`getNewUiFont`),
-    // with fractional metrics (`applyQualityRenderingHints`), placed by
-    // `UIUtil.drawCenteredString`: its width less a pixel centered, the baseline two fifths of the
-    // ascent below the middle, each halved as an integer. `getNewUiFont` asks for
-    // `WEIGHT_DEMIBOLD`, but a Java `Font` is bold only from `WEIGHT_BOLD`, so the regular face
-    // draws it.
-    let font_size = px((13. * size / 20.).floor());
-    // Drawn into the avatar's image (a `BufferedImage`), so without the font smoothing of text on
-    // screen.
-    let font = jolt_ui::fonts::image_text_font(gpui::Font {
-        weight: FontWeight::NORMAL,
-        ..jolt_ui::fonts::fractional_ui_font(&theme.editor_font_family)
-    });
-    let metrics = jolt_ui::FontMetrics::new(&theme.editor_font_family, font_size, FontWeight::NORMAL, cx);
-    let text = initials(name);
-    let text_width = f32::from(jolt_ui::text_metrics::fractional_string_width(&text, &font, font_size, window)) as i32 - 1;
-    let x = ((size as i32 - text_width) / 2).max(0);
-    let baseline = (size as i32 / 2 + metrics.ascent * 2 / 5).max(0);
-    div()
-        .size(px(size))
-        .flex_none()
-        .relative()
-        .rounded(px(size * 0.4 / 2.))
-        .bg(jolt_ui::java2d::gradient_paint((size, size), (0., size), end, (size, 0.), start))
-        .child(
-            div()
-                .absolute()
-                .left(px(x as f32))
-                .top(metrics.top_for_baseline(baseline))
-                .line_height(metrics.line_height())
-                .whitespace_nowrap()
-                .text_color(gpui::white())
-                .font(font)
-                .text_size(font_size)
-                .child(text),
-        )
+/// The icon of the project `name`, with the project's color.
+pub(crate) fn project_avatar(name: &str, color: usize, size: i32, theme: &Theme) -> AvatarIcon {
+    let color = |end: &str, default| theme.color_or(&format!("RecentProject.Color{color}.Avatar.{end}"), default);
+    AvatarIcon::new(name, (color("Start", 0xCE443C), color("End", 0xE77E41)), size).arc_ratio(PROJECT_ARC)
 }
 
-/// Port of `AvatarUtils.initials`: two camel-case initials (`MyProject` is `MP`), else the first
-/// letters of the first and last words split on spaces, commas, dashes, underscores or dots
-/// (`intellij-community` is `IC`), else the single initial (`jolt` is `J`).
-fn initials(text: &str) -> String {
-    let filtered = text.trim();
-    let camel_case = from_camel_case(text);
-    if camel_case.chars().count() == 2 {
-        return camel_case;
-    }
-    let delimiters: [&[char]; 6] = [&[' '], &[','], &['-'], &['_'], &['.'], &['`', '\'', '"']];
-    let words = delimiters.iter().find_map(|delimiters| split_at_least_two_non_empty(filtered, delimiters));
-    match words {
-        Some(words) => {
-            let first = words.first().and_then(|w| w.chars().next());
-            let last = words.last().and_then(|w| w.chars().next());
-            first.into_iter().chain(last).collect::<String>().to_uppercase()
-        }
-        None => camel_case,
-    }
-}
-
-fn split_at_least_two_non_empty(text: &str, delimiters: &[char]) -> Option<Vec<String>> {
-    let words: Vec<String> = text
-        .split(delimiters)
-        .map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
-        .filter(|word| !word.is_empty())
-        .collect();
-    (words.len() >= 2).then_some(words)
-}
-
-/// `generateFromCamelCase`: from the first letter, the run of letters and digits, keeping the
-/// first character and the upper-case ones, at most two.
-fn from_camel_case(text: &str) -> String {
-    text.chars()
-        .skip_while(|c| !c.is_alphabetic())
-        .take_while(|c| c.is_alphanumeric())
-        .enumerate()
-        .filter(|(index, c)| *index == 0 || c.is_uppercase())
-        .map(|(_, c)| c)
-        .take(2)
-        .collect::<String>()
-        .to_uppercase()
-}
+/// `RecentProjectIconHelper`'s ratio of the arc to the icon's size.
+const PROJECT_ARC: f32 = 0.4;
 
 #[cfg(test)]
 mod tests {
@@ -1490,15 +1403,6 @@ mod tests {
         assert_eq!(fitting(&widths, 30., -50.), 1);
         assert_eq!(fitting(&[], 30., 10.), 0);
         assert_eq!(fitting(&[], 30., -10.), 0);
-    }
-
-    #[test]
-    fn initials_follow_avatar_utils() {
-        assert_eq!(initials("jolt"), "J");
-        assert_eq!(initials("MyProject"), "MP");
-        assert_eq!(initials("intellij-community"), "IC");
-        assert_eq!(initials("John-Smith-Harris"), "JH");
-        assert_eq!(initials("My-Project"), "MP");
     }
 
     #[test]
