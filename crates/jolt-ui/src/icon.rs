@@ -88,7 +88,7 @@ fn scratch_svg(main: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     Some(svg.into_bytes())
 }
 
-/// Rendered icons by path, scale factor and style, for one theme generation.
+/// Rendered icons by path (or what draws them, see [`drawn`]), scale factor and style, for one theme generation.
 #[derive(Default)]
 struct IconCache {
     generation: u64,
@@ -106,6 +106,7 @@ fn icon_svg(path: &str, style: Style, cx: &App) -> Option<Vec<u8>> {
     let svg: std::borrow::Cow<'static, [u8]> = match style.stroke {
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
         None if let Some(main) = scratch => scratch_svg(main, style, cx).map(Into::into),
+        None if path.starts_with("<svg") => Some(path.as_bytes().to_vec().into()),
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id, switches the colors their elements
         // name; other icons by color.
@@ -362,6 +363,11 @@ pub struct Icon {
     path: SharedString,
     size: gpui::Size<Pixels>,
     style: Style,
+}
+
+/// What `svg` draws, in its own colors.
+pub(crate) fn drawn(svg: String) -> Icon {
+    icon(svg)
 }
 
 pub fn icon(path: impl Into<SharedString>) -> Icon {

@@ -9,7 +9,7 @@
 
 use gpui::{Bounds, Hsla, Pixels, Window, point, px};
 
-use crate::log_graph::{self, GraphElement, Row as GraphRow};
+use crate::log_graph::{self, EdgeHalf, EdgeKind, GraphElement, Row as GraphRow};
 
 /// The graph's unaligned lane width and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
 /// sizes).
@@ -110,21 +110,50 @@ fn dashes(length: f32, edge_length: f32, row_height: f32) -> Vec<(f32, f32)> {
     stretches
 }
 
+/// What of a row's graph a point is on (`PrintElement`): its node, or one of its halves of edges, by its place among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrintElement {
+    Node,
+    Half(usize),
+}
+
+impl PrintElement {
+    /// The element of the graph that it is of (`GraphPrintElement.getGraphElement`), the row's place being `index`.
+    pub(crate) fn graph_element(self, row: &GraphRow, index: usize) -> GraphElement {
+        match self {
+            Self::Node => GraphElement::Node(index),
+            Self::Half(half) => GraphElement::Edge(row.edges[half].edge),
+        }
+    }
+}
+
 /// `SimpleGraphCellPainter.getElementUnderCursor`: the row's node when the point is within its
 /// circle (`isOverNode`), else the first edge half it is on (`isOverEdge`: the way to the half's
 /// ends through the point at most a line's width longer than the half).
-pub(crate) fn graph_element_at(row: &GraphRow, index: usize, x: f32, y: f32, m: &GraphMetrics) -> Option<GraphElement> {
+pub(crate) fn print_element_at(row: &GraphRow, x: f32, y: f32, m: &GraphMetrics) -> Option<PrintElement> {
     let center = |position: usize| f64::from(m.element_width * position as f32 + m.element_center);
     let (x, y, row_center) = (f64::from(x), f64::from(y), f64::from(m.row_center));
     if (center(row.node) - x).hypot(row_center - y) <= f64::from(m.circle_radius) {
-        return Some(GraphElement::Node(index));
+        return Some(PrintElement::Node);
     }
-    row.edges.iter().find_map(|edge| {
+    let half = row.edges.iter().position(|edge| {
         let (x1, y1) = (center(edge.from), row_center);
         let x2 = center(edge.to);
         let y2 = if edge.down { f64::from(m.row_height) + row_center } else { row_center - f64::from(m.row_height) };
-        let over = (x1 - x).hypot(y1 - y) + (x2 - x).hypot(y2 - y) < (x1 - x2).hypot(y1 - y2) + f64::from(m.line);
-        over.then_some(GraphElement::Edge(edge.nodes.0, edge.nodes.1, edge.dotted))
+        (x1 - x).hypot(y1 - y) + (x2 - x).hypot(y2 - y) < (x1 - x2).hypot(y1 - y2) + f64::from(m.line)
+    });
+    half.map(PrintElement::Half)
+}
+
+/// The ends of an arrow's two strokes, `length` from its tip at `tip`, for a line from `from` (`SimpleGraphCellPainter.rotate`).
+fn arrow_ends(from: (f32, f32), tip: (f32, f32), length: f32) -> [(f32, f32); 2] {
+    const ARROW_ANGLE_COS2: f64 = 0.7;
+    let (x, y) = (f64::from(from.0 - tip.0), f64::from(from.1 - tip.1));
+    let scale = f64::from(length) / x.hypot(y);
+    let (cos, sin) = (ARROW_ANGLE_COS2.sqrt(), (1. - ARROW_ANGLE_COS2).sqrt());
+    [sin, -sin].map(|sin| {
+        let (rotated_x, rotated_y) = (x * cos - y * sin, x * sin + y * cos);
+        (tip.0 + (rotated_x * scale) as f32, tip.1 + (rotated_y * scale) as f32)
     })
 }
 
@@ -158,14 +187,20 @@ pub(crate) fn paint_graph_row(
     let top = f32::from(bounds.origin.y);
     let x = |position: usize| left + m.element_width * position as f32 + m.element_center;
     let center = top + m.row_center;
-    let paint_edge = |edge: &log_graph::EdgeHalf, color: Hsla, highlighted: bool, window: &mut Window| {
+    let paint_edge = |edge: &EdgeHalf, color: Hsla, highlighted: bool, window: &mut Window| {
         let (x1, y1) = (x(edge.from), center);
         let (x2, y2) = if edge.from == edge.to {
-            (x1, if edge.down { top + m.row_height } else { top })
+            // `arrowGap`.
+            let gap = if edge.terminal { m.circle_radius / 2. + 1. } else { 0. };
+            (x1, if edge.down { top + m.row_height - gap } else { top + gap })
         } else {
             // Slanted halves reach the other row's center, clipped by the row.
             (x(edge.to), if edge.down { center + m.row_height } else { center - m.row_height })
         };
+        // The arrow is at the edge between the rows.
+        let tip = if edge.from == edge.to { (x2, y2) } else { ((x1 + x2) / 2., (y1 + y2) / 2.) };
+        const ARROW_LENGTH: f32 = 0.3;
+        let ends = edge.arrow.then(|| arrow_ends((x1, y1), tip, ARROW_LENGTH * m.row_height));
         let (x1, y1, x2, y2) = (normalize(x1), normalize(y1), normalize(x2), normalize(y2));
         // `getOrdinaryStroke` and `getDashedStroke` (`selectedStroke`, `getSelectedDashedStroke`
         // highlighted): round caps, bevel joins.
@@ -176,7 +211,7 @@ pub(crate) fn paint_graph_row(
             line_join: gpui::LineJoin::Bevel,
             ..Default::default()
         }));
-        if edge.dotted {
+        if edge.edge.kind == EdgeKind::Dotted && !edge.arrow {
             // Dashes starting half a dash in, sized by `getDashLength` so that a whole number of
             // them spans the edge (a vertical half counts the row's height).
             let length = (x2 - x1).hypot(y2 - y1);
@@ -189,6 +224,10 @@ pub(crate) fn paint_graph_row(
             // Each half within its row's clip.
             path.move_to(point(px(x1), px(y1)));
             path.line_to(point(px(x2), px(y2)));
+        }
+        for (x, y) in ends.into_iter().flatten() {
+            path.move_to(point(px(normalize(tip.0)), px(normalize(tip.1))));
+            path.line_to(point(px(normalize(x)), px(normalize(y))));
         }
         if let Ok(path) = path.build() {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| window.paint_path(path, color));

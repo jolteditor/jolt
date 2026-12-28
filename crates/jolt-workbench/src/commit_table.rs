@@ -31,20 +31,24 @@ use gpui::{
 use jolt_git::{Commit, RefKind};
 use jolt_settings::{LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
-use jolt_ui::date_format::pretty_date;
+use jolt_ui::date_format::{self, pretty_date};
+use jolt_ui::ide_tooltip::{TipText, TooltipLook};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
+use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::status_text::StatusLine;
+use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 
 use crate::log_filters;
-use crate::log_graph::{self, GraphElement, Row as GraphRow};
+use crate::log_graph::{self, EdgeKind, EdgesDown, GraphElement, Row as GraphRow};
 use crate::log_refs::LogRefs;
+use crate::main_menu::log_message;
 use crate::repository_colors;
 use cells::{
     ADDITIONAL_GAP, CELL_PADDING, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
     row_height, shown_time,
 };
-use graph_painter::{GraphMetrics, graph_width};
+use graph_painter::{GraphMetrics, PrintElement, graph_width};
 use labels::label_width;
 
 /// `VcsLogGraphTable.BORDER_THICKNESS`: how near a column's edge a double click resets its width.
@@ -106,8 +110,8 @@ pub(crate) struct CommitRows {
     pub(crate) graph: Vec<GraphRow>,
     /// The shown graph as its actions walk it (`LinearGraph`): each row's edges, dotted ones too.
     pub(crate) lite_graph: log_graph::LiteGraph,
-    /// Each shown row's parents (row, dotted) as the graph has them.
-    pub(crate) graph_parents: Vec<Vec<(usize, bool)>>,
+    /// Each shown row's edges down as the graph has them.
+    pub(crate) graph_parents: EdgesDown,
     /// The graph's recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     pub(crate) recommended_width: usize,
     /// Whether clicks on the graph collapse it (`CollapsedController`), and the edges that stand
@@ -138,7 +142,47 @@ pub(crate) enum HighlightedRows {
     Revision(HashSet<usize>),
 }
 
+/// Where an arrow of the graph leads (`GraphAnswer.getCommitToJump`).
+enum ArrowTarget<'a> {
+    Row(usize),
+    /// A commit that wasn't read, by its hash.
+    NotRead(&'a str),
+}
+
 impl CommitRows {
+    /// The rows that the edges down from `row` lead to (`RowInfo.getAdjacentRows`).
+    pub(crate) fn parent_rows(&self, row: usize) -> impl Iterator<Item = usize> {
+        let edges = self.graph_parents.get(row).into_iter().flatten();
+        edges.filter(|(_, kind)| *kind != EdgeKind::NotRead).map(|&(parent, _)| parent)
+    }
+
+    fn arrow_target(&self, row: usize, half: usize) -> ArrowTarget<'_> {
+        let half = &self.graph[row].edges[half];
+        match half.edge.kind {
+            EdgeKind::NotRead => ArrowTarget::NotRead(&self.commits[half.edge.up].parents[half.edge.down]),
+            _ if half.down => ArrowTarget::Row(half.edge.down),
+            _ => ArrowTarget::Row(half.edge.up),
+        }
+    }
+
+    /// What the tooltip of an arrow says, as HTML (`GraphCommitCellController.getArrowTooltipText`).
+    fn arrow_text(&self, row: usize, half: usize, cx: &App) -> String {
+        let row = match self.arrow_target(row, half) {
+            ArrowTarget::Row(row) => row,
+            ArrowTarget::NotRead(hash) => {
+                let hash = crate::change_diff::short_hash(hash);
+                return log_message("vcs.log.graph.arrow.tooltip.jump.to.hash", &[hash], cx).into();
+            }
+        };
+        const LONGEST_SUBJECT: usize = 50;
+        let commit = &self.commits[row];
+        let subject = shorten_text_with_symbol(&commit.subject, LONGEST_SUBJECT, 0, "...");
+        let subject = format!("<b>{}</b>", escape_html(&format!("\"{subject}\"")));
+        let (date, time) = (date_format::date(commit.author_time), date_format::time(commit.author_time));
+        let args = [subject.as_str(), &author_presentation(commit), &date, &time];
+        log_message("vcs.log.graph.arrow.tooltip.jump.to.subject.author.date.time", &args, cx).into()
+    }
+
     /// The background that the row has unless it is selected.
     fn highlight_background(&self, row: usize, theme: &jolt_ui::Theme) -> Option<Hsla> {
         match &self.highlighted {
@@ -159,7 +203,7 @@ impl Default for CommitRows {
         Self {
             commits: Vec::new(),
             graph: Vec::new(),
-            lite_graph: log_graph::LiteGraph::new(&[]),
+            lite_graph: log_graph::LiteGraph::new(&Vec::new()),
             graph_parents: Vec::new(),
             recommended_width: 0,
             collapsible: false,
@@ -192,17 +236,60 @@ pub(crate) enum CommitTableEvent {
 /// The lines of the table's empty text, asked for while it has no rows.
 type EmptyText = Rc<dyn Fn(&App) -> Vec<StatusLine>>;
 
+/// What of the graph the pointer highlights (`PrintElementPresentationManagerImpl.Selection`).
+#[derive(Clone, Debug, PartialEq)]
+enum GraphSelection {
+    /// The nodes of these rows with the edges between them (`FromNodeIds`).
+    Nodes(HashSet<usize>),
+    /// One half of an edge, the one with an arrow under the pointer: its row, and its place there (`FromPrintElement`).
+    Half(usize, usize),
+}
+
+impl Default for GraphSelection {
+    fn default() -> Self {
+        Self::Nodes(HashSet::new())
+    }
+}
+
+/// A tooltip of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tip {
+    /// The labels of a row's commit.
+    Labels(usize),
+    /// An arrow, by its row and its half of an edge there.
+    Arrow(usize, usize),
+}
+
+impl Tip {
+    /// How many halves of edges a row's keys are for.
+    const HALVES: u64 = 1 << 16;
+
+    fn key(self) -> u64 {
+        match self {
+            Self::Labels(row) => row as u64 * Self::HALVES,
+            Self::Arrow(row, half) => row as u64 * Self::HALVES + half as u64 + 1,
+        }
+    }
+
+    fn of_key(key: u64) -> Self {
+        let row = (key / Self::HALVES) as usize;
+        match (key % Self::HALVES) as usize {
+            0 => Self::Labels(row),
+            half => Self::Arrow(row, half - 1),
+        }
+    }
+}
+
 pub(crate) struct CommitTable {
     rows: CommitRows,
     empty_text: EmptyText,
-    /// The rows of the graph's nodes the pointer highlights, with the edges between them
-    /// (`PrintElementPresentationManagerImpl`'s selection, `Selection.FromNodeIds`).
-    graph_selection: HashSet<usize>,
+    graph_selection: GraphSelection,
     /// The pointer is on an element of the graph (`LinearGraphUtils.getCursor(true)`).
     graph_hand: bool,
     /// Where the left button went down on the commit column, for `mouseClicked`.
     graph_press: Option<gpui::Point<Pixels>>,
-    /// The labels' tooltip (`GraphCommitCellController.showTooltip`), keyed by its row.
+    /// The tooltip of a commit's labels, or of an arrow of the graph (`GraphCommitCellController.showTooltip`), by its
+    /// [`Tip::key`].
     label_tooltip: jolt_ui::ide_tooltip::IdeTooltips,
     /// The selected rows (`VcsLogGraphTable`'s selection model, which selects intervals).
     selection: ListSelection,
@@ -272,7 +359,7 @@ impl CommitTable {
         Self {
             rows: CommitRows::default(),
             empty_text: Rc::new(empty_text),
-            graph_selection: HashSet::new(),
+            graph_selection: Default::default(),
             graph_hand: false,
             graph_press: None,
             label_tooltip: Default::default(),
@@ -344,7 +431,7 @@ impl CommitTable {
     pub(crate) fn set_rows(&mut self, rows: CommitRows, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
         let snapshot = self.scroll_snapshot(cx);
         let old = std::mem::replace(&mut self.rows, rows);
-        self.graph_selection.clear();
+        self.graph_selection = Default::default();
         self.carry_selection(&old.commits, cx);
         if scroll {
             self.restore_scroll(snapshot, permanent_changed, cx);
@@ -363,15 +450,35 @@ impl CommitTable {
         self.set_selection(ListSelection::single(row), cx);
     }
 
-    /// A click on the graph (`GraphCommitCellController.performMouseClick`), which the owner of
-    /// the rows answers.
+    /// A click on the graph (`GraphCommitCellController.performMouseClick`): an arrow leads to its commit, all else is for the
+    /// owner of the rows.
     fn graph_click(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rows.collapsible
-            && let Some((row, x, y)) = self.point_in_commit_cell(position, window, cx)
-            && let Some(element) = self.graph_element_at(row, x, y, window, cx)
+        let Some((row, x, y)) = self.point_in_commit_cell(position, window, cx) else { return };
+        let Some(element) = self.print_element_at(row, x, y, window, cx) else { return };
+        if let PrintElement::Half(half) = element
+            && self.rows.graph[row].edges[half].arrow
         {
-            cx.emit(CommitTableEvent::GraphClicked(element));
+            self.graph_selection = Default::default();
+            self.graph_hand = false;
+            match self.rows.arrow_target(row, half) {
+                // `jumpToGraphRow` with the focus.
+                ArrowTarget::Row(target) => {
+                    self.jump_to_row(target, cx);
+                    window.focus(&self.table_focus, cx);
+                }
+                ArrowTarget::NotRead(_) => self.show_arrow_tooltip(row, half, position, window, cx),
+            }
+            cx.notify();
+        } else if self.rows.collapsible {
+            cx.emit(CommitTableEvent::GraphClicked(element.graph_element(&self.rows.graph[row], row)));
         }
+    }
+
+    /// `VcsLogUiUtil.showTooltip` for an arrow: beside the pointer, once it has rested there.
+    fn show_arrow_tooltip(&mut self, row: usize, half: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let size = TipText::new(&self.rows.arrow_text(row, half, cx), window, cx).size();
+        let (at, key) = (position + gpui::point(px(5.), px(0.)), Tip::Arrow(row, half).key());
+        self.label_tooltip.show_with(key, at, size, TooltipLook::at_right, |this: &mut Self| &mut this.label_tooltip, window, cx);
     }
 
     /// `SelectionSnapshot`'s scrolling: whether the table is at its top, and the commit to keep in
@@ -761,7 +868,7 @@ impl CommitTable {
         // `RootCellRenderer.getTooltipText`.
         let key =
             if self.path_names { "vcs.log.click.to.collapse.paths.column.tooltip" } else { "vcs.log.click.to.expand.paths.column.tooltip" };
-        let click = jolt_ui::popup_menu::ActionTexts::message("messages.VcsLogBundle", key, &[], cx).unwrap_or_default();
+        let click = log_message(key, &[], cx);
         let tooltip = match path {
             Some(index) => format!("<html><b>{}</b><br/>{click}</html>", paths.paths[index].display()),
             None => click.to_string(),
@@ -978,9 +1085,9 @@ impl CommitTable {
         Some((row, x - gap, y - row as f32 * row_height(cx)))
     }
 
-    /// `GraphCommitCellController.findPrintElement`: the graph's element under the point.
-    fn graph_element_at(&self, row: usize, x: f32, y: f32, window: &Window, cx: &App) -> Option<GraphElement> {
-        graph_painter::graph_element_at(self.rows.graph.get(row)?, row, x, y, &GraphMetrics::new(window.scale_factor(), row_height(cx)))
+    /// `GraphCommitCellController.findPrintElement`: what of the row's graph is under the point.
+    fn print_element_at(&self, row: usize, x: f32, y: f32, window: &Window, cx: &App) -> Option<PrintElement> {
+        graph_painter::print_element_at(self.rows.graph.get(row)?, x, y, &GraphMetrics::new(window.scale_factor(), row_height(cx)))
     }
 
     /// The shown rows a fragment can't pass through (`PermanentGraphInfo.getBranchNodeIds`, the
@@ -999,17 +1106,18 @@ impl CommitTable {
             self.rows.collapsed_edges.iter().any(|(a, b)| a == up && b == down)
         };
         let edge = match element {
-            GraphElement::Edge(up, down, true) => Some((up, down)),
-            GraphElement::Edge(..) => None,
+            GraphElement::Edge(edge) => (edge.kind == EdgeKind::Dotted).then_some((edge.up, edge.down)),
             GraphElement::Node(node) => {
-                let above = (0..node).find(|&up| self.rows.graph_parents[up].contains(&(node, true))).map(|up| (up, node));
-                above.or_else(|| self.rows.graph_parents[node].iter().find(|(_, dotted)| *dotted).map(|&(down, _)| (node, down)))
+                let parents = &self.rows.graph_parents;
+                let above = (0..node).find(|&up| parents[up].contains(&(node, EdgeKind::Dotted))).map(|up| (up, node));
+                above.or_else(|| parents[node].iter().find(|(_, kind)| *kind == EdgeKind::Dotted).map(|&(down, _)| (node, down)))
             }
         }?;
         mine(edge.0, edge.1).then_some(edge)
     }
 
-    /// `GraphCommitCellController.performMouseMove`: the pointer over the graph highlights what a
+    /// `GraphCommitCellController.performMouseMove`: the pointer over an arrow highlights it and tells where it leads
+    /// (`VisibleGraphImpl.performArrowAction`); elsewhere on the graph it highlights what a
     /// click there would collapse or expand (`LINEAR_EXPAND_CASE`, `LINEAR_COLLAPSE_CASE` with
     /// `getPartLongFragment`), with the hand cursor; elsewhere nothing.
     fn graph_mouse_move(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1026,30 +1134,37 @@ impl CommitTable {
         };
         // `performMouseMove` with no graph element there: the labels' tooltip when the point is
         // on them and no cell shows expanded, else the tooltip may hide.
-        if self.graph_element_at(row, x, y, window, cx).is_none() {
+        let element = self.print_element_at(row, x, y, window, cx);
+        if element.is_none() {
             if self.expandable.expanded().is_none() && self.on_labels(row, x, window, cx) {
                 let size = labels::refs_tooltip_size(&self.rows.refs.refs_tooltip_lines(&self.rows.commits[row].hash), window, cx);
                 // `showTooltip`: the expandable items handler goes off, its hint with it, so the
                 // cell doesn't expand under the labels while their tooltip shows.
                 self.expandable.set_enabled(false, cx);
-                self.label_tooltip.show(row as u64, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                let key = Tip::Labels(row).key();
+                self.label_tooltip.show(key, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
             } else {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
             }
         }
-        let element = self.graph_element_at(row, x, y, window, cx).filter(|_| self.rows.collapsible);
-        let (selection, hand) = match element {
-            Some(element) => {
-                if let Some((up, down)) = self.collapse_edge(element) {
-                    (HashSet::from([up, down]), true)
-                } else if let Some((up, down)) = self.rows.lite_graph.part_long_fragment(element, &self.pinned_rows()) {
-                    (self.rows.lite_graph.middle_nodes(up, down, false), true)
-                } else {
-                    (HashSet::new(), false)
-                }
-            }
-            None => (HashSet::new(), false),
+        let arrow = element.and_then(|element| match element {
+            PrintElement::Half(half) if self.rows.graph[row].edges[half].arrow => Some(half),
+            _ => None,
+        });
+        let element = element.filter(|_| self.rows.collapsible).map(|element| element.graph_element(&self.rows.graph[row], row));
+        let nodes = |nodes| (GraphSelection::Nodes(nodes), true);
+        let (selection, hand) = if let Some(half) = arrow {
+            (GraphSelection::Half(row, half), true)
+        } else if let Some((up, down)) = element.and_then(|element| self.collapse_edge(element)) {
+            nodes(HashSet::from([up, down]))
+        } else if let Some((up, down)) = element.and_then(|element| self.rows.lite_graph.part_long_fragment(element, &self.pinned_rows())) {
+            nodes(self.rows.lite_graph.middle_nodes(up, down, false))
+        } else {
+            Default::default()
         };
+        if let Some(half) = arrow {
+            self.show_arrow_tooltip(row, half, position, window, cx);
+        }
         if selection != self.graph_selection || hand != self.graph_hand {
             self.graph_selection = selection;
             self.graph_hand = hand;
@@ -1125,9 +1240,15 @@ impl CommitTable {
         let graph = self.rows.graph.get(index).cloned();
         // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
         let graph_selected = graph.as_ref().map_or((false, Vec::new()), |graph| {
-            let selected = &self.graph_selection;
-            let edges = graph.edges.iter().map(|edge| selected.contains(&edge.nodes.0) && selected.contains(&edge.nodes.1)).collect();
-            (selected.contains(&index), edges)
+            let halves = graph.edges.iter().enumerate();
+            match &self.graph_selection {
+                GraphSelection::Nodes(nodes) => {
+                    let ends_in = |edge: log_graph::Edge| nodes.contains(&edge.up) && nodes.contains(&edge.down);
+                    let selected = halves.map(|(_, half)| half.edge.kind != EdgeKind::NotRead && ends_in(half.edge));
+                    (nodes.contains(&index), selected.collect())
+                }
+                GraphSelection::Half(row, selected) => (false, halves.map(|(half, _)| *row == index && half == *selected).collect()),
+            }
         });
         let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.rows.recommended_width, row_height(cx)));
         CellData {
@@ -1313,7 +1434,7 @@ impl CommitTable {
                             return;
                         }
                         if let Some((row, x, y)) = this.point_in_commit_cell(event.position, window, cx)
-                            && this.graph_element_at(row, x, y, window, cx).is_some()
+                            && this.print_element_at(row, x, y, window, cx).is_some()
                         {
                             this.selecting = None;
                             return;
@@ -1398,12 +1519,17 @@ impl CommitTable {
             let owner = gpui::size(self.root_width + table_width, self.table_viewport(cx).height);
             jolt_ui::status_text::status_lines((self.empty_text)(cx), owner, true, window, cx)
         });
-        let refs_tooltip = self
-            .label_tooltip
-            .painted()
-            .and_then(|row| self.rows.commits.get(row as usize))
-            .map(|commit| labels::refs_tooltip(self.rows.refs.refs_tooltip_lines(&commit.hash), window, cx));
-        let tooltip = refs_tooltip.and_then(|content| self.label_tooltip.render(content, window, cx));
+        let tip = self.label_tooltip.painted().and_then(|key| match Tip::of_key(key) {
+            Tip::Labels(row) => {
+                let commit = self.rows.commits.get(row)?;
+                Some(labels::refs_tooltip(self.rows.refs.refs_tooltip_lines(&commit.hash), window, cx))
+            }
+            Tip::Arrow(row, half) => {
+                self.rows.graph.get(row)?.edges.get(half)?;
+                Some(TipText::new(&self.rows.arrow_text(row, half, cx), window, cx).render(cx))
+            }
+        });
+        let tooltip = tip.and_then(|content| self.label_tooltip.render(content, window, cx));
         let view = cx.entity();
         // The table's keys (`TABLE_KEY_CONTEXT`'s keymap actions, then `ScrollingUtil`'s, then
         // the table's own), each context around the one before.

@@ -55,8 +55,7 @@ pub(crate) fn style(fill: Hsla, border: Hsla, insets: (f32, f32, f32, f32), line
         arc: corner_radius(PopupCornerType::RoundedMultilineTooltip, cx),
         insets,
         // `LightweightHint.showAwtTooltip`.
-        pointer_width: 16.,
-        pointer_length: 8.,
+        pointer: Some((16., 8.)),
         pointer_place: PointerPlace::Start,
         // `HintManagerImpl.createHintHint`.
         callout_shift: (line_height * 0.1).trunc(),

@@ -36,6 +36,7 @@ use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_data::{LogData, LogDataEvent, WholeLog};
+use crate::main_menu::log_message;
 use crate::table_properties::TableProperties;
 
 /// The splitters' default proportions: `vcs.log.history.details.splitter.proportion` and `vcs.history.diff.splitter.proportion`.
@@ -121,13 +122,9 @@ pub(crate) struct FileHistoryView {
 
 impl gpui::EventEmitter<HistoryRequest> for FileHistoryView {}
 
-fn message(key: &str, args: &[&str], cx: &App) -> SharedString {
-    ActionTexts::message("messages.VcsLogBundle", key, args, cx).unwrap_or_default()
-}
-
 /// `ShowCommitInLogAction.getActionText`, for git.
 pub(crate) fn show_in_log_text(cx: &App) -> SharedString {
-    message("action.Vcs.Log.SelectInLog.text.template", &["Git"], cx)
+    log_message("action.Vcs.Log.SelectInLog.text.template", &["Git"], cx)
 }
 
 impl FileHistoryView {
@@ -354,18 +351,18 @@ impl FileHistoryView {
                 });
                 vec![
                     StatusLine::text(shortened(&text), cx),
-                    StatusLine::link(message("file.history.reset.filters.status.action", &[], cx), reset, cx),
+                    StatusLine::link(log_message("file.history.reset.filters.status.action", &[], cx), reset, cx),
                 ]
             }
             Some(HistoryError::Git(error)) => {
                 let refresh = action(|this, cx| this.perform(REFRESH, cx));
                 vec![
                     StatusLine::text(shortened(error), cx),
-                    StatusLine::link(message("vcs.log.refresh.status.action", &[], cx), refresh, cx),
+                    StatusLine::link(log_message("vcs.log.refresh.status.action", &[], cx), refresh, cx),
                 ]
             }
-            None if !this.is_read => vec![StatusLine::text(message("vcs.log.loading.status", &[], cx), cx)],
-            None => vec![StatusLine::text(message("file.history.empty.status", &[], cx), cx)],
+            None if !this.is_read => vec![StatusLine::text(log_message("vcs.log.loading.status", &[], cx), cx)],
+            None => vec![StatusLine::text(log_message("file.history.empty.status", &[], cx), cx)],
         }
     }
 
@@ -408,17 +405,18 @@ impl FileHistoryView {
         if group.is_some() {
             return vec![entry("Vcs.Log.MoveDiffPreviewToBottom", at_the_bottom), entry("Vcs.Log.MoveDiffPreviewToRight", !at_the_bottom)];
         }
-        let column = |column: LogColumn, id: &'static str| toggle_entry(id, message(id, &[], cx), self.properties.is_visible(column), cx);
+        let column =
+            |column: LogColumn, id: &'static str| toggle_entry(id, log_message(id, &[], cx), self.properties.is_visible(column), cx);
         let group = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
         let location = jolt_ui::list_popup::ListItem::new(PREVIEW_LOCATION, group(PREVIEW_LOCATION)).submenu(true);
         vec![
-            ListEntry::Header(message("action.vcs.log.show.separator", &[], cx)),
+            ListEntry::Header(log_message("action.vcs.log.show.separator", &[], cx)),
             entry(COMMIT_TIMESTAMP, LogOption::CommitDate.is_on(cx)),
             ListEntry::Header(group("Vcs.Log.ToggleColumns")),
             column(LogColumn::Author, AUTHOR),
             column(LogColumn::Hash, HASH),
             column(LogColumn::Date, DATE),
-            ListEntry::Header(message("group.Vcs.Log.LayoutConfiguration.separator.text", &[], cx)),
+            ListEntry::Header(log_message("group.Vcs.Log.LayoutConfiguration.separator.text", &[], cx)),
             entry("Vcs.Log.ShowDetailsAction", self.is_on(SHOW_DETAILS)),
             entry("Vcs.Log.ShowDiffPreview", self.is_on(SHOW_PREVIEW)),
             ListEntry::Item(location),
@@ -463,7 +461,7 @@ impl FileHistoryView {
     /// What Show Diff is called with several commits (`CompareRevisionsFromFileHistoryActionProvider.setTextAndDescription`).
     pub(crate) fn compare_text(&self, cx: &App) -> Option<SharedString> {
         let key = "action.presentation.CompareRevisionsFromFileHistoryActionProvider.text.compare";
-        (self.table.read(cx).selection().rows().count() > 1).then(|| message(key, &[], cx))
+        (self.table.read(cx).selection().rows().count() > 1).then(|| log_message(key, &[], cx))
     }
 
     /// The buttons of an action group of the toolbar.

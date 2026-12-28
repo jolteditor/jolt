@@ -10,6 +10,7 @@ use jolt_ui::button::Button;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
+use jolt_ui::expand_stripe_button::ExpandStripeButton;
 use jolt_ui::hover::Hover;
 use jolt_ui::inline_banner::InlineBanner;
 use jolt_ui::list_popup::{ListEntry, ListItem};
@@ -150,6 +151,11 @@ pub fn splitter(_: &mut Window, _: &mut App) -> Content {
     Content::new(move |_, cx| {
         let line = current_theme::window::separator(cx.theme());
         let side = |name: &'static str| div().size_full().flex().items_center().justify_center().child(name);
+        let stripe = |id: &'static str, text: &'static str| {
+            let width = jolt_ui::action_toolbar::vertical_width(cx.theme());
+            let stripe = ExpandStripeButton::new(id, "expui/general/chevronRight.svg", text, width);
+            div().h(px(140.)).border_1().border_color(line).child(stripe.on_click(move |_, _, cx| say(format!("Opened {text}"), cx)))
+        };
         let split = |id: &'static str, vertical: bool, share: &std::rc::Rc<std::cell::Cell<f32>>| {
             let (proportion, share) = (share.get(), share.clone());
             let split = Splitter::new(id, vertical, proportion, side("First"), side("Second"));
@@ -165,6 +171,10 @@ pub fn splitter(_: &mut Window, _: &mut App) -> Content {
                 vec![still("Side by side", split("across", false, &across)), still("One over the other", split("down", true, &down))],
             )
             .note("Drag the line, or double-click it for equal halves."),
+            section(
+                "What a folded panel leaves",
+                vec![still("Branches", stripe("branches", "Branches")), still("A longer text", stripe("longer", "Text Typed Along"))],
+            ),
         ]
     })
 }

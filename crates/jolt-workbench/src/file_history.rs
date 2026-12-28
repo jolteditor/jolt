@@ -110,7 +110,7 @@ impl HistoryQuery {
         let mut revisions = revisions;
         revisions.sort_by_key(|revision| graph.rows[revision.commit.hash.as_str()]);
         let (commits, files) = split(revisions);
-        let mut rows = graph.visible_rows(commits, &log.refs, None);
+        let mut rows = graph.visible_rows(commits, &log.refs, None, false);
         self.finish(&mut rows, &files, &graph);
         drop(graph);
         Ok(History { rows, files, has_graph: true, log })
@@ -119,7 +119,7 @@ impl HistoryQuery {
     fn without_graph(&self, revisions: Vec<FileRevision>, log: WholeLog) -> History {
         let (commits, files) = split(revisions);
         let graph = PermanentGraph::without_edges(&commits);
-        let mut rows = graph.visible_rows(commits.clone(), &log.refs, None);
+        let mut rows = graph.visible_rows(commits.clone(), &log.refs, None, false);
         self.finish(&mut rows, &files, &graph);
         History { rows, files, has_graph: false, log }
     }
@@ -159,7 +159,7 @@ fn split(revisions: Vec<FileRevision>) -> (Vec<Commit>, Vec<FileState>) {
 pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph: bool, selected: &[usize]) -> Option<LogChange> {
     let row = *selected.first()?;
     let parents: Vec<usize> = match selected {
-        [_] if has_graph => rows.graph_parents.get(row)?.iter().map(|(parent, _)| *parent).collect(),
+        [_] if has_graph => rows.parent_rows(row).collect(),
         [_] => Some(row + 1).filter(|next| *next < rows.commits.len()).into_iter().collect(),
         _ => selected.last().copied().into_iter().collect(),
     };
@@ -204,7 +204,7 @@ mod tests {
                 message: String::new(),
             })
             .collect();
-        let graph_parents = parents.iter().map(|parents| parents.iter().map(|parent| (*parent, false)).collect()).collect();
+        let graph_parents = crate::log_graph::usual_edges(&parents.iter().map(|parents| parents.to_vec()).collect::<Vec<_>>());
         let files = files.iter().map(|(path, is_deleted)| FileState { path: path.into(), is_deleted: *is_deleted }).collect();
         (CommitRows { commits, graph_parents, ..Default::default() }, files)
     }

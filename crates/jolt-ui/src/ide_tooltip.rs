@@ -12,9 +12,11 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, App, Context, Pixels, Point, Window};
+use gpui::{AnyElement, App, Context, IntoElement as _, ParentElement as _, Pixels, Point, Styled as _, Window, div, px};
 
 use crate::balloon::{self, BalloonStyle, Placement, Position};
+use crate::html::{self, HtmlStyle};
+use crate::wrapped_text::{self, Line, Run, WrappedText};
 
 /// registry.properties: `ide.tooltip.initialDelay`, `ide.tooltip.initialReshowDelay`,
 /// `ide.tooltip.reshowDelay`, `ide.tooltip.autoDismissDeadZone` and `ide.tooltip.animationCycle`.
@@ -23,6 +25,54 @@ const INITIAL_RESHOW_DELAY: Duration = Duration::from_millis(500);
 const RESHOW_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const AUTO_DISMISS_DEAD_ZONE: Duration = Duration::from_millis(300);
 const ANIMATION_CYCLE: Duration = Duration::from_millis(150);
+
+/// A tooltip's text as `IdeTooltipManager.initPane` lays it out for a component's (`HintHint.setAwtTooltip`): simple HTML, on
+/// lines of its own only where it is wider than most of the window.
+pub struct TipText {
+    runs: Vec<Run>,
+    lines: Vec<Line>,
+    width: f32,
+}
+
+impl TipText {
+    /// `IdeTooltip.myComponentBorder`: the space at the top, left, bottom and right.
+    const BORDER: (f32, f32, f32, f32) = (1., 3., 2., 3.);
+
+    pub fn new(html: &str, window: &Window, cx: &App) -> Self {
+        /// `LimitedWidthJBHtmlPane.getPreferredSize`.
+        const WIDEST: f32 = 0.8;
+        let theme = crate::ActiveTheme::theme(cx);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let style = HtmlStyle {
+            bold: font.clone().bold(),
+            font,
+            color: theme.color_or("ToolTip.foreground", 0xBFBFBF),
+            link: theme.color_or("Link.activeForeground", 0x548AF7),
+        };
+        let runs: Vec<Run> = html::runs(html, &style).into_iter().map(|part| part.run).collect();
+        let size = theme.ui_font_size;
+        let widest = (f32::from(window.viewport_size().width) * WIDEST).trunc();
+        let width = wrapped_text::natural_width(&runs, size, window, cx).min(widest);
+        let lines = wrapped_text::layout(&runs, width, size, false, window, cx);
+        Self { runs, lines, width }
+    }
+
+    /// The content's size, for [`IdeTooltips::show_with`].
+    pub fn size(&self) -> (f32, f32) {
+        let (top, left, bottom, right) = Self::BORDER;
+        // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
+        let width = self.width + crate::text_metrics::TEXT_PANE_CARET_WIDTH;
+        (width + left + right, wrapped_text::height(&self.lines) + top + bottom)
+    }
+
+    pub fn render(self, cx: &App) -> AnyElement {
+        let (width, height) = self.size();
+        let (top, left, ..) = Self::BORDER;
+        let size = crate::ActiveTheme::theme(cx).ui_font_size;
+        let text = WrappedText::new(self.runs, self.width, size).laid_out(self.lines);
+        div().w(px(width)).h(px(height)).pt(px(top)).pl(px(left)).child(text).into_any_element()
+    }
+}
 
 /// How a tooltip looks and where it is from its point.
 #[derive(Clone, Copy)]
@@ -35,6 +85,11 @@ impl TooltipLook {
     /// A component's custom tooltip, below its point.
     fn custom(cx: &App) -> Self {
         Self { style: BalloonStyle::tooltip(crate::ActiveTheme::theme(cx)), position: Position::Below }
+    }
+
+    /// The same at the right of its point.
+    pub fn at_right(cx: &App) -> Self {
+        Self { position: Position::AtRight, ..Self::custom(cx) }
     }
 }
 

@@ -16,7 +16,7 @@ use jolt_git::{Commit, Repository};
 
 use crate::commit_table::CommitRows;
 use crate::log_filters;
-use crate::log_graph;
+use crate::log_graph::{self, EdgeKind, EdgesDown};
 use crate::log_refs::LogRefs;
 
 /// How many commits are read at first.
@@ -46,14 +46,26 @@ pub(crate) struct PermanentGraph<'a> {
     pub(crate) rows: HashMap<&'a str, usize>,
     /// Each commit's parents, by row, as far as they are among these commits.
     pub(crate) parents: Vec<Vec<usize>>,
+    /// Which of each commit's parents aren't.
+    not_read: Vec<Vec<usize>>,
 }
 
 impl<'a> PermanentGraph<'a> {
     fn new<P: Iterator<Item = &'a str>>(commits: impl Iterator<Item = (&'a str, P)>) -> Self {
         let (hashes, parents): (Vec<&str>, Vec<P>) = commits.unzip();
         let rows: HashMap<&str, usize> = hashes.iter().enumerate().map(|(row, hash)| (*hash, row)).collect();
-        let parents = parents.into_iter().map(|parents| parents.filter_map(|parent| rows.get(parent).copied()).collect()).collect();
-        Self { hashes, rows, parents }
+        let in_rows = |parents: P| {
+            let (mut read, mut not_read) = (Vec::new(), Vec::new());
+            for (index, parent) in parents.enumerate() {
+                match rows.get(parent) {
+                    Some(&row) => read.push(row),
+                    None => not_read.push(index),
+                }
+            }
+            (read, not_read)
+        };
+        let (parents, not_read) = parents.into_iter().map(in_rows).unzip();
+        Self { hashes, rows, parents, not_read }
     }
 
     /// The commits alone, as if none was another's parent.
@@ -79,8 +91,14 @@ impl<'a> PermanentGraph<'a> {
     }
 
     /// The rows of `commits`, some of these in their order, with their graph (`createVisibleGraph`); `collapsed` for a graph
-    /// whose clicks collapse.
-    pub(crate) fn visible_rows(&self, commits: Vec<Commit>, refs: &Arc<LogRefs>, collapsed: Option<&Collapsed>) -> CommitRows {
+    /// whose clicks collapse, and long edges whole or only at their ends (`ActionController.setLongEdgesHidden`).
+    pub(crate) fn visible_rows(
+        &self,
+        commits: Vec<Commit>,
+        refs: &Arc<LogRefs>,
+        collapsed: Option<&Collapsed>,
+        show_long_edges: bool,
+    ) -> CommitRows {
         let rows: HashMap<&str, usize> = commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
         // The whole graph's layout and colors (`PermanentGraphInfo`), which the shown rows keep.
         let (heads, head_refs) = refs.graph_heads(&self.rows);
@@ -101,18 +119,22 @@ impl<'a> PermanentGraph<'a> {
             }
         }
         let shown_row: HashMap<usize, usize> = shown.iter().enumerate().map(|(row, &all)| (all, row)).collect();
-        let mut parents: Vec<Vec<(usize, bool)>> = shown
+        let mut parents: EdgesDown = shown
             .iter()
             .map(|&all| {
                 let parents = self.parents.get(all).into_iter().flatten();
-                parents.filter_map(|parent| shown_row.get(parent).map(|&row| (row, false))).collect()
+                let not_read = self.not_read.get(all).into_iter().flatten();
+                parents
+                    .filter_map(|parent| shown_row.get(parent).map(|&row| (row, EdgeKind::Usual)))
+                    .chain(not_read.map(|&parent| (parent, EdgeKind::NotRead)))
+                    .collect()
             })
             .collect();
         // A dotted edge also where a shown one joins the same commits: the `CollapsedGraph`
         // keeps both, side by side.
         for (up, down) in log_graph::dotted_edges(&self.parents, &visible) {
             if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down)) {
-                parents[up].push((down, true));
+                parents[up].push((down, EdgeKind::Dotted));
             }
         }
         // `CollapsedGraph`'s additional edges.
@@ -120,16 +142,16 @@ impl<'a> PermanentGraph<'a> {
         for (up, down) in &collapsed_edges {
             let row = |hash: &String| self.rows.get(hash.as_str()).and_then(|all| shown_row.get(all)).copied();
             if let (Some(up), Some(down)) = (row(up), row(down)) {
-                parents[up].push((down, true));
+                parents[up].push((down, EdgeKind::Dotted));
             }
         }
         let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
         let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
-        let graph = log_graph::rows(&parents, &layout, &colors);
+        let graph = log_graph::rows(&parents, &layout, &colors, show_long_edges);
         let on_current_branch = refs.head.as_deref().map(|head| self.rows_reached_from(head, &rows)).unwrap_or_default();
         CommitRows {
             lite_graph: log_graph::LiteGraph::new(&parents),
-            recommended_width: log_graph::recommended_width(&graph),
+            recommended_width: log_graph::recommended_width(&parents, show_long_edges),
             graph,
             graph_parents: parents,
             collapsible: collapsed.is_some(),

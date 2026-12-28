@@ -53,6 +53,16 @@ pub fn date_time(time: i64) -> String {
     format!("{}, {}", date.format("%d/%m/%Y"), date.format(TIME_FORMAT))
 }
 
+/// `DateFormatUtil.formatDate`.
+pub fn date(time: i64) -> String {
+    Local.timestamp_opt(time, 0).single().map(|date| date.format("%d/%m/%Y").to_string()).unwrap_or_default()
+}
+
+/// `DateFormatUtil.formatTime`: the hour and the minute.
+pub fn time(time: i64) -> String {
+    Local.timestamp_opt(time, 0).single().map(|date| date.format(TIME_FORMAT).to_string()).unwrap_or_default()
+}
+
 /// `DateFormatUtil.formatDate` and `formatTimeWithSeconds` after it.
 pub fn date_time_with_seconds(time: i64) -> String {
     let Some(date) = Local.timestamp_opt(time, 0).single() else { return String::new() };

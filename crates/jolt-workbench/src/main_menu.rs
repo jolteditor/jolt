@@ -55,6 +55,11 @@ pub(crate) fn git_message(key: &str, cx: &App) -> String {
     message("messages.GitBundle", key, &[], cx)
 }
 
+/// A text of the log, as it is: what `args` bring may have ampersands of its own.
+pub(crate) fn log_message(key: &str, args: &[&str], cx: &App) -> SharedString {
+    ActionTexts::message("messages.VcsLogBundle", key, args, cx).unwrap_or_default()
+}
+
 /// The text of a control, with its mnemonic marked (`jolt_ui::mnemonic::MNEMONIC`).
 pub(crate) fn control_text(bundle: &str, key: &str, args: &[&str], cx: &App) -> SharedString {
     jolt_ui::mnemonic::replace_mnemonic_ampersand(&ActionTexts::message(bundle, key, args, cx).unwrap_or_default()).into()

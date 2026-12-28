@@ -49,6 +49,7 @@ pub mod drop_down_link;
 mod drop_target;
 pub mod editor_notification_panel;
 pub mod elements_chooser;
+pub mod expand_stripe_button;
 pub mod expandable_field;
 pub mod expandable_items;
 pub mod field_extensions;

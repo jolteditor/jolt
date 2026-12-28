@@ -1830,6 +1830,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork** could draw the dotted edge only where no shown one joins the same commits, or order the
   two by type.
 
+### What the mouse highlighted in the log's graph stays so
+
+- **IntelliJ:** only a move over the table sets what is highlighted (`GraphCommitCellController.performMouseMove`), so an arrow or
+  a stretch of the graph stays highlighted once the mouse has left the table from there.
+- **Jolt:** `CommitTable::graph_mouse_move`.
+- **Fork:** take the highlight away as the mouse leaves.
+
 ### The graph's recommended width rounds from NaN
 
 - **IntelliJ:** `PrintElementGeneratorImpl.calculateRecommendedWidth` adds the weighted standard

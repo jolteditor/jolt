@@ -29,7 +29,7 @@ use jolt_git::{FileStatus, StatusRecord};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree, window};
 use jolt_ui::icons::nodes;
-use jolt_ui::strings::format_int;
+use jolt_ui::strings::{format_int, shorten_text_with_symbol};
 use jolt_ui::tree::Tree;
 use jolt_ui::tree_state::StateNode;
 
@@ -374,11 +374,7 @@ pub(crate) fn merge_changes(changes: &CommitChanges, place: &Place, grouping: Gr
 fn to_parent_text(parent: &ChangesToParent) -> String {
     const LONGEST_SUBJECT: usize = 50;
     let hash = crate::change_diff::short_hash(&parent.hash);
-    let mut subject = parent.subject.clone();
-    // `StringUtil.shortenTextWithEllipsis`.
-    if subject.chars().count() > LONGEST_SUBJECT {
-        subject = subject.chars().take(LONGEST_SUBJECT - 3).chain("...".chars()).collect();
-    }
+    let subject = shorten_text_with_symbol(&parent.subject, LONGEST_SUBJECT, 0, "...");
     format!("Changes to {hash} {subject}")
 }
 

@@ -63,8 +63,7 @@ pub struct BalloonLink {
 const BORDER_INSETS: (f32, f32, f32, f32) = (9., 7., 11., 7.);
 const PADDING_Y: f32 = 2.;
 const PADDING_X: f32 = 4.;
-const POINTER_WIDTH: f32 = 16.;
-const POINTER_LENGTH: f32 = 8.;
+const POINTER: (f32, f32) = (16., 8.);
 const ARC: f32 = 8.;
 /// The icon's size, and `(int)(JLabel.getIconTextGap() * 1.5)`.
 const ICON_SIZE: f32 = 16.;
@@ -200,8 +199,7 @@ fn style(fill: Hsla, border: Hsla) -> BalloonStyle {
         border,
         arc: ARC,
         insets: BORDER_INSETS,
-        pointer_width: POINTER_WIDTH,
-        pointer_length: POINTER_LENGTH,
+        pointer: Some(POINTER),
         shadow: balloon::SHADOW_SIZE,
         container_insets: balloon::CONTAINER_INSETS,
         callout_shift: 0.,

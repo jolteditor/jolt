@@ -56,8 +56,8 @@ pub struct BalloonStyle {
     /// Around the content (`myBorderInsets`): top, left, bottom, right.
     pub insets: (f32, f32, f32, f32),
     /// The pointer's base and length (`getPointerWidth`, `getPointerLength`).
-    pub pointer_width: f32,
-    pub pointer_length: f32,
+    /// The pointer's width and length where the builder was given them (`myPointerSize`).
+    pub pointer: Option<(f32, f32)>,
     /// The room for the shadow around the balloon (`ide.balloon.shadow.size`), 0 without one.
     pub shadow: f32,
     /// How far the balloon keeps from the pane's edges (`myContainerInsets`).
@@ -73,11 +73,10 @@ pub struct BalloonStyle {
     pub blocks_clicks: bool,
 }
 
-/// `BalloonImpl`'s pointer for a top or bottom edge (`TOPBOTTOM_POINTER_WIDTH`,
-/// `TOPBOTTOM_POINTER_LENGTH`), and the border insets a builder given none uses
-/// (`JBInsets.create(5, 8)`).
-pub const TOPBOTTOM_POINTER_WIDTH: f32 = 14.;
-pub const TOPBOTTOM_POINTER_LENGTH: f32 = 10.;
+/// `BalloonImpl`'s pointer at a top or bottom edge, and at a side: its width and its length.
+const TOPBOTTOM_POINTER: (f32, f32) = (14., 10.);
+const SIDE_POINTER: (f32, f32) = (11., 8.);
+/// The border insets a builder given none uses (`JBInsets.create(5, 8)`).
 pub const DEFAULT_INSETS: (f32, f32, f32, f32) = (5., 8., 5., 8.);
 /// `ide.balloon.shadow.size`.
 pub const SHADOW_SIZE: f32 = 24.;
@@ -95,8 +94,7 @@ impl BalloonStyle {
             border: theme.color_or("ToolTip.borderColor", 0x636569),
             arc: theme.int("ToolTip.borderCornerRadius", 4) as f32,
             insets: DEFAULT_INSETS,
-            pointer_width: TOPBOTTOM_POINTER_WIDTH,
-            pointer_length: TOPBOTTOM_POINTER_LENGTH,
+            pointer: None,
             shadow: SHADOW_SIZE,
             container_insets: CONTAINER_INSETS,
             callout_shift: 4.,
@@ -105,6 +103,23 @@ impl BalloonStyle {
             pointer_fill: None,
             blocks_clicks: false,
         }
+    }
+
+    fn pointer_size(&self, position: Position) -> (f32, f32) {
+        self.pointer.unwrap_or(match position {
+            Position::Below | Position::Above => TOPBOTTOM_POINTER,
+            Position::AtLeft | Position::AtRight => SIDE_POINTER,
+        })
+    }
+
+    /// `getPointerLength`.
+    pub fn pointer_length(&self, position: Position) -> f32 {
+        self.pointer_size(position).1
+    }
+
+    /// The half of `getPointerWidth`, in Java's integers.
+    fn half_pointer_width(&self, position: Position) -> f32 {
+        (self.pointer_size(position).0 as i32 / 2) as f32
     }
 
     /// The size of a balloon without a pointer around content of `content` size (`getPointlessBorder`), without the shadow.
@@ -118,8 +133,8 @@ impl BalloonStyle {
     pub fn size(&self, content: (f32, f32), position: Position) -> (f32, f32) {
         let (width, height) = self.body(content);
         match position {
-            Position::AtLeft | Position::AtRight => (width + self.pointer_length, height),
-            Position::Below | Position::Above => (width, height + self.pointer_length),
+            Position::AtLeft | Position::AtRight => (width + self.pointer_length(position), height),
+            Position::Below | Position::Above => (width, height + self.pointer_length(position)),
         }
     }
 }
@@ -141,13 +156,13 @@ impl Placement {
     /// The content's origin in the pane (`createBorder`: the insets, the pointer's length on
     /// the target's side).
     pub fn content_origin(&self, style: &BalloonStyle) -> (f32, f32) {
-        let pointer = |position| if self.pointer && self.position == position { style.pointer_length } else { 0. };
+        let pointer = |position| if self.pointer && self.position == position { style.pointer_length(position) } else { 0. };
         (self.x + style.insets.1 + pointer(Position::AtRight), self.y + style.insets.0 + pointer(Position::Below))
     }
 
     /// Whether a point is on the balloon or its pointer, not on the shadow (`MyComponent.contains`).
     pub fn contains(&self, style: &BalloonStyle, (x, y): (f32, f32)) -> bool {
-        let length = if self.pointer { style.pointer_length } else { 0. };
+        let length = if self.pointer { style.pointer_length(self.position) } else { 0. };
         // How far the point is into the balloon from the side its pointer is on, and beside the pointer's tip.
         let (depth, beside) = match self.position {
             Position::Below => (y - self.y, x - self.target.0),
@@ -156,7 +171,7 @@ impl Placement {
             Position::AtRight => (x - self.x, y - self.target.1),
         };
         let in_bounds = (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y);
-        let half = ((style.pointer_width as i32) / 2) as f32;
+        let half = style.half_pointer_width(self.position);
         in_bounds && (depth >= length || beside.abs() <= half * depth / length)
     }
 
@@ -225,7 +240,7 @@ fn updated_bounds(
         PointerPlace::Middle | PointerPlace::Start => center,
         // `getDistance`: no nearer to either corner than there is room for the pointer.
         PointerPlace::FromCorner(distance) => {
-            let indent = style.arc + ((style.pointer_width as i32) / 2) as f32;
+            let indent = style.arc + style.half_pointer_width(position);
             at - if distance < indent { indent } else { distance.min(length - indent) }
         }
     };
@@ -255,7 +270,7 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
     if x < target.0 && x + w > target.0 && y < target.1 && y + h > target.1 {
         return false;
     }
-    let length = style.pointer_length;
+    let length = style.pointer_length(position);
     let distance = match position {
         Position::Below => (y + length) - target.1,
         Position::Above => target.1 - (y + h - length),
@@ -265,7 +280,7 @@ fn ok_to_have_pointer(style: &BalloonStyle, position: Position, target: (f32, f3
     if distance < length - 1. || distance > 2. * length {
         return false;
     }
-    let half = ((style.pointer_width as i32) / 2) as f32;
+    let half = style.half_pointer_width(position);
     let beside = matches!(position, Position::AtLeft | Position::AtRight);
     let (start, length, at) = if beside { (y, h, target.1) } else { (x, w, target.0) };
     let (from, to) = (start + style.arc - 1., start + length - style.arc + 1.);
@@ -378,8 +393,8 @@ pub fn shape(style: &BalloonStyle, placement: &Placement) -> Vec<Segment> {
         return java2d::round_rectangle(x, y, width - 1., height - 1., 2. * arc, 2. * arc);
     }
     let (max_x, max_y) = ((x + width).trunc(), (y + height).trunc());
-    let half = ((style.pointer_width as i32) / 2) as f32;
-    let length = style.pointer_length;
+    let half = style.half_pointer_width(position);
+    let length = style.pointer_length(position);
     let quad = |from: (f32, f32), control: (f32, f32), to: (f32, f32)| java2d::quad(from, control, to);
     let mut path: Vec<Segment> = Vec::new();
     let mut current;
@@ -657,7 +672,7 @@ pub fn render(
             };
             // The shape without its pointless part, which starts a pixel past the pointer.
             java2d::paint_path(&outline, Paint { stroke: None, ..paint }, bounds, window, cx);
-            let reach = style.pointer_length + 1.;
+            let reach = style.pointer_length(moved.position) + 1.;
             let (x, y, w, h) = (moved.x, moved.y, moved.width, moved.height);
             let part = match moved.position {
                 Position::Below => (x, y, w, reach),
@@ -678,7 +693,7 @@ pub fn render(
     // The balloon without its pointer (`getPointlessContentRec`).
     let (mut body_width, mut body_height) = (px(local.width), px(local.height));
     let (mut body_x, mut body_y) = (px(local.x), px(local.y));
-    let length = px(if local.pointer { style.pointer_length } else { 0. });
+    let length = px(if local.pointer { style.pointer_length(local.position) } else { 0. });
     match local.position {
         Position::Below => (body_y, body_height) = (body_y + length, body_height - length),
         Position::Above => body_height -= length,
@@ -717,8 +732,7 @@ mod tests {
             border: gpui::black(),
             arc: 8.,
             insets: (12., 12., 14., 12.),
-            pointer_width: 16.,
-            pointer_length: 8.,
+            pointer: Some((16., 8.)),
             shadow: 0.,
             container_insets: 2.,
             callout_shift: 0.,

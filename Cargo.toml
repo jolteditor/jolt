@@ -24,6 +24,7 @@ jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
 jolt-update = { path = "crates/jolt-update" }
 jolt-workbench = { path = "crates/jolt-workbench" }
+ttf-parser = "0.25"
 
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

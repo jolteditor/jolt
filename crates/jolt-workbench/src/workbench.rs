@@ -3869,9 +3869,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = |key: &str, args: &[&str]| {
-            jolt_ui::popup_menu::ActionTexts::message("messages.VcsLogBundle", key, args, cx).unwrap_or_default()
-        };
+        let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
         let commit = text("vcs.log.commit.or.reference.prefix", &[crate::change_diff::short_hash(&target.hash)]);
         let message = text(if filtered_out { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
         let log = self.log_view.downgrade();
@@ -4126,15 +4124,11 @@ impl Workbench {
                                 .child(
                                     ActionButton::new("vcs-add-tab", general::ADD)
                                         // `OpenAnotherLogTabAction`: the log's VCS by name.
-                                        .help(HelpTooltip::new(
-                                            ActionTexts::message(
-                                                "messages.VcsLogBundle",
-                                                "vcs.log.action.open.new.tab.with.log",
-                                                &["Git"],
-                                                cx,
-                                            )
-                                            .unwrap_or_default(),
-                                        ))
+                                        .help(HelpTooltip::new(crate::main_menu::log_message(
+                                            "vcs.log.action.open.new.tab.with.log",
+                                            &["Git"],
+                                            cx,
+                                        )))
                                         .unported(),
                                 )
                                 .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),

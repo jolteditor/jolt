@@ -4779,13 +4779,16 @@ Apache 2.0.
   - A filtered graph keeps the whole graph's layout and colors and joins shown commits through
     hidden ones with dotted edges (`FilteredController`).
   - Edges stroked as Java2D strokes them (pixel centers, round caps).
+  - Edges of 30 rows and more show only at their ends, with arrows; one to a commit that isn't among those read has an arrow, too.
+  - An arrow under the mouse is highlighted alone and has a tooltip that says where it leads; a click selects that commit in the
+    middle of the list.
   - While only branches filter the log: hovering a node or edge highlights the linear stretch a
     click would collapse, with the hand cursor; a click collapses or expands it, keeping
     selection and scroll; collapses last until the log reloads.
 - **Checked:** filtered and unfiltered edges, hovered nodes and edges, a branch head, a fork, a
-  collapse and its expansion, pixel for pixel.
-- **Missing:** long edges cut with arrows (`Graph.ShowLongEdges`, off by default) and their clicks
-  and tooltips; Collapse/Expand Linear Branches; Linear Bek merge collapsing.
+  collapse and its expansion, arrows, one of them hovered, its tooltip and its click, pixel for pixel.
+- **Missing:** the option to show long edges (`Graph.ShowLongEdges`); Collapse/Expand Linear Branches; Linear Bek merge
+  collapsing.
 
 **Labels**
 
@@ -4877,13 +4880,14 @@ Apache 2.0.
     one selected, red when nothing matches.
   - Toolbar: New Branch, Delete, Toggle Favorite, Navigate Log to Branch, Expand and Collapse All.
   - Its right-click menu runs the branches popup's actions.
+  - Hide Branches folds it to a stripe with a "Branches" button, which is kept for the project.
   - Order: current branch, favorites, folders with favorites, other folders, other refs.
   - An empty repository's current branch shows before its first commit.
-- **Checked:** a branch selected, a favorite toggled, navigating.
+- **Checked:** a branch selected, a favorite toggled, navigating, folded, the stripe hovered and clicked.
 - **Differs:** the branch node icon's line sits half a pixel higher (IntelliJ recolors the light
   artwork; the rule is still to be found).
-- **Missing:** Compare with Current (enabled, not ported); Hide Branches, Show My Branches and
-  settings are marked; selecting a branch does nothing (as IntelliJ by default).
+- **Missing:** Compare with Current (enabled, not ported); Show My Branches and settings are
+  marked; Hide Branches isn't in Find Action; selecting a branch does nothing (as IntelliJ by default).
 
 **Empty repository**
 

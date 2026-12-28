@@ -3649,6 +3649,7 @@ dependencies = [
  "regex",
  "smallvec",
  "tempfile",
+ "ttf-parser",
  "unicode-properties",
  "windows-sys 0.61.2",
  "x11rb",

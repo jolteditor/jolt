@@ -157,6 +157,11 @@ pub fn underline_metrics(family: &str, weight: gpui::FontWeight) -> Option<(f32,
     Some((if offset.abs() > 2. { 0.1 } else { offset }, thickness))
 }
 
+/// The file of the font whose outlines stand for those of `family`: its own if it is bundled, else the interface's.
+pub(crate) fn outlines(family: &str, weight: gpui::FontWeight) -> &'static [u8] {
+    bundled(family, weight).unwrap_or(FONTS[0])
+}
+
 /// The bundled font of `family` nearest `weight`.
 fn bundled(family: &str, weight: gpui::FontWeight) -> Option<&'static [u8]> {
     if family == UI_FONT_FAMILY {

@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/MainFrame.java
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesTreeModel.kt
+// - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesInGitLogUiFactoryProvider.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/EditSourceFromChangesBrowserAction.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ShowDiffWithLocalAction.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangesBrowser.kt
@@ -20,8 +21,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
-    Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    SharedString, Styled, Window, div, px,
 };
 use jolt_git::{Commit, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
@@ -30,8 +31,9 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::{ActionButton, ActiveTheme};
 
-use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::expand_stripe_button::ExpandStripeButton;
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::change_diff::ChangeRequest;
@@ -44,19 +46,18 @@ use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement};
-use crate::main_menu::message;
+use crate::main_menu::{git_message, log_message};
 use crate::stage_tree::{self, Kind, Place};
 use crate::table_properties::TableProperties;
-use jolt_settings::{LogOption, LogOptions, ProjectProperties};
+use jolt_settings::{LogOption, LogOptions};
 use jolt_ui::status_text::StatusLine;
 
 /// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
-const SHOW_DETAILS: &str = "Vcs.Log.SHOW_DETAILS";
+const SHOW_DETAILS: &str = "SHOW_DETAILS";
 /// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
-const SHOW_ONLY_AFFECTED: &str = "Vcs.Log.SHOW_ONLY_AFFECTED_CHANGES";
+const SHOW_ONLY_AFFECTED: &str = "SHOW_ONLY_AFFECTED_CHANGES";
 /// `vcs.log.max.changes.shown`.
 const SHOWN_CHANGES_LIMIT: usize = 50_000;
-const LOG_BUNDLE: &str = "messages.VcsLogBundle";
 /// How many commits' changes stay loaded.
 const CHANGES_CACHE_SIZE: usize = 1000;
 /// The splitters' default proportions: the branches beside the log
@@ -64,6 +65,8 @@ const CHANGES_CACHE_SIZE: usize = 1000;
 /// the details and the changes over the commit details (`MainFrame`, `CHANGES_SPLITTER_PROPORTION`
 /// and `DETAILS_SPLITTER_PROPORTION`).
 const BRANCHES_PROPORTION: f32 = 0.3;
+/// `SHOW_GIT_BRANCHES_LOG_PROPERTY`.
+const SHOW_BRANCHES: &str = "Show.Git.Branches";
 const CHANGES_PROPORTION: f32 = 0.7;
 const DETAILS_PROPORTION: f32 = 0.7;
 /// The log toolbar's row, under which the table's 1 pixel border runs.
@@ -196,6 +199,7 @@ pub struct GitLogView {
     regex: bool,
     match_case: bool,
     project_root: PathBuf,
+    properties: TableProperties,
     /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
     branches_tree: Entity<Tree<String>>,
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
@@ -257,13 +261,14 @@ impl GitLogView {
         });
         let properties = TableProperties::of_log(&root);
         properties.apply(&table, cx);
+        let kept = properties.clone();
         cx.subscribe(&table, move |this: &mut Self, table, event: &CommitTableEvent, cx| match event {
             CommitTableEvent::SelectionChanged => this.selection_changed(cx),
             CommitTableEvent::ContextMenu(position) => cx.emit(LogRequest::ContextMenu(*position)),
             CommitTableEvent::GraphClicked(element) => this.graph_clicked(*element, cx),
             CommitTableEvent::DoubleClicked => {}
             CommitTableEvent::Perform(id) => this.perform_on_changes(id, cx),
-            CommitTableEvent::LayoutChanged => properties.keep(table.read(cx)),
+            CommitTableEvent::LayoutChanged => kept.keep(table.read(cx)),
         })
         .detach();
         let branches_layout = TreeLayout::from_theme(cx);
@@ -343,8 +348,7 @@ impl GitLogView {
             _ => {}
         })
         .detach();
-        let is_on = |property, default| ProjectProperties::get(&root, property).and_then(|value| value.as_bool()).unwrap_or(default);
-        let (show_details, only_affected) = (is_on(SHOW_DETAILS, true), is_on(SHOW_ONLY_AFFECTED, false));
+        let (show_details, only_affected) = (properties.is_on(SHOW_DETAILS, true), properties.is_on(SHOW_ONLY_AFFECTED, false));
         let mut to_parents = LogOption::ChangesToParents.is_on(cx);
         cx.observe_global::<LogOptions>(move |this: &mut Self, cx| {
             let now = LogOption::ChangesToParents.is_on(cx);
@@ -359,6 +363,7 @@ impl GitLogView {
         text_history.update(cx, |history, _| history.remember_on_blur(false));
         let mut view = Self {
             project_root: root,
+            properties,
             data,
             log: WholeLog::default(),
             table,
@@ -519,7 +524,7 @@ impl GitLogView {
                 .then_some(HighlightedRows::CurrentBranch)
                 .unwrap_or_default(),
             grays_merges: true,
-            ..self.log.graph().visible_rows(commits, &self.log.refs, self.collapsible().then_some(&self.collapsed))
+            ..self.log.graph().visible_rows(commits, &self.log.refs, self.collapsible().then_some(&self.collapsed), false)
         };
         self.table.update(cx, |table, cx| table.set_rows(rows, permanent_changed, scroll, cx));
         // `VcsLogAsyncChangesTreeModel.affectedPaths`.
@@ -839,10 +844,7 @@ impl GitLogView {
                         view.update(cx, |this, cx| this.set_only_affected(false, cx)).ok();
                     }
                 };
-                vec![
-                    StatusLine::text(message(LOG_BUNDLE, text, &[], cx), cx),
-                    StatusLine::link(message(LOG_BUNDLE, action, &[], cx), act, cx),
-                ]
+                vec![StatusLine::text(log_message(text, &[], cx), cx), StatusLine::link(log_message(action, &[], cx), act, cx)]
             };
             tree.set_empty_lines(lines, cx);
         });
@@ -863,8 +865,8 @@ impl GitLogView {
             };
             let (commits, most) = (commits.to_string(), jolt_ui::strings::format_int(most));
             vec![
-                StatusLine::text(message(LOG_BUNDLE, "vcs.log.changes.too.many.status", &[&commits, &most], cx), cx),
-                StatusLine::link(message(LOG_BUNDLE, "vcs.log.changes.too.many.show.anyway.status.action", &[], cx), act, cx),
+                StatusLine::text(log_message("vcs.log.changes.too.many.status", &[&commits, &most], cx), cx),
+                StatusLine::link(log_message("vcs.log.changes.too.many.show.anyway.status.action", &[], cx), act, cx),
             ]
         };
         self.changes_tree.update(cx, |tree, cx| tree.set_empty_lines(lines, cx));
@@ -873,7 +875,7 @@ impl GitLogView {
     /// `ShowOnlyAffectedChangesAction`.
     fn set_only_affected(&mut self, on: bool, cx: &mut Context<Self>) {
         self.only_affected = on;
-        ProjectProperties::set(&self.project_root, SHOW_ONLY_AFFECTED, on.into());
+        self.properties.turn(SHOW_ONLY_AFFECTED, on);
         self.rebuild_changes(cx);
     }
 
@@ -904,10 +906,6 @@ impl GitLogView {
         self.changes_cache.insert(hash, changes);
     }
 
-    /// The branches panel's toolbar (`BranchesInGitLogUiFactoryProvider`: Hide Branches, then
-    /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
-    /// behind the expand icon at its bottom. The branch actions wait for a selected branch; Update
-    /// Selected shows only with remotes, and Fetch waits for one.
     /// The branches tree's selection (`BranchesTreeSelection`): the refs selected, and whether HEAD
     /// is.
     fn branch_selection(&self, cx: &App) -> (Vec<(RefKind, String)>, bool) {
@@ -949,6 +947,26 @@ impl GitLogView {
         });
     }
 
+    /// Whether the branches show beside the log (`SHOW_GIT_BRANCHES_LOG_PROPERTY`).
+    fn shows_branches(&self) -> bool {
+        self.properties.is_on(SHOW_BRANCHES, true)
+    }
+
+    /// `HideBranchesAction`, and the button that brings them back. The focus goes on to what can have it.
+    fn show_branches(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.properties.turn(SHOW_BRANCHES, shown);
+        if shown {
+            window.focus(&self.branches_tree.focus_handle(cx), cx);
+        } else if self.branches_tree.focus_handle(cx).contains_focused(window, cx) {
+            window.focus(&self.table.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// The branches panel's toolbar (`BranchesInGitLogUiFactoryProvider`: Hide Branches, then
+    /// `BranchesDashboardTreeComponent.createActionGroup`), a vertical toolbar whose overflow hides
+    /// behind the expand icon at its bottom. The branch actions wait for a selected branch; Update
+    /// Selected shows only with remotes, and Fetch waits for one. While the branches are hidden, the button that shows them.
     fn render_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         // The actions' states for the tree's selection (`BranchesActionBase` and `RefActionBase`:
         // something selected; New Branch for HEAD or one branch, Delete for refs none of which
@@ -970,12 +988,18 @@ impl GitLogView {
                 cx.emit(LogRequest::BranchToolbar { action, refs: refs.clone(), head });
             })
         };
+        let show = |shown| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| this.show_branches(shown, window, cx));
+        if !self.shows_branches() {
+            let (text, width) = (git_message("action.Git.Log.Show.Branches.text", cx), action_toolbar::vertical_width(cx.theme()));
+            let button = ExpandStripeButton::new("log-show-branches", "expui/general/chevronRight.svg", text, width);
+            return button.on_click(show(true)).into_any_element();
+        }
         let toolbar = ActionToolbar::new("log-branches-toolbar")
             .vertical()
             .button(
                 ActionButton::new("Git.Log.Hide.Branches", "expui/general/chevronLeft.svg")
                     .action("Git.Log.Hide.Branches", None)
-                    .unported(),
+                    .on_click(show(false)),
             )
             .separator()
             .button(
@@ -1432,10 +1456,8 @@ impl GitLogView {
         if let Some((up, down)) = table.collapse_edge(element) {
             let (up_hash, down_hash) = (rows.commits[up].hash.clone(), rows.commits[down].hash.clone());
             let graph = self.log.graph();
-            let all_parents: Vec<Vec<(usize, bool)>> =
-                graph.parents.iter().map(|parents| parents.iter().map(|row| (*row, false)).collect()).collect();
             let (Some(&up), Some(&down)) = (graph.rows.get(up_hash.as_str()), graph.rows.get(down_hash.as_str())) else { return };
-            let middle = log_graph::LiteGraph::new(&all_parents).middle_nodes(up, down, true);
+            let middle = log_graph::LiteGraph::new(&log_graph::usual_edges(&graph.parents)).middle_nodes(up, down, true);
             for row in middle {
                 self.collapsed.hidden.remove(&self.log.commits[row].hash);
             }
@@ -1751,7 +1773,7 @@ impl GitLogView {
                         // `ShowDetailsAction`.
                         if id == "Vcs.Log.ShowDetailsAction" {
                             this.show_details = !this.show_details;
-                            ProjectProperties::set(&this.project_root, SHOW_DETAILS, this.show_details.into());
+                            this.properties.turn(SHOW_DETAILS, this.show_details);
                             cx.notify();
                         }
                     };
@@ -1795,30 +1817,22 @@ impl Render for GitLogView {
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
         let strip = self.render_strip(cx);
-        let branches = self.render_branches(cx);
+        let branches = self.shows_branches().then(|| self.render_branches(cx));
         let filters = self.render_filters(window, cx);
         let details = self.render_details(cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.
-        let branches = div()
-            .size_full()
-            .flex()
-            .child(div().flex_none().w(px(1.)).h_full().bg(divider))
-            .child(div().flex_1().min_w_0().child(branches));
+        let panel = |branches| {
+            let line = div().flex_none().w(px(1.)).h_full().bg(divider);
+            div().size_full().flex().child(line).child(div().flex_1().min_w_0().child(branches))
+        };
         let log = div().size_full().flex().flex_col().child(filters).child(self.table.clone());
         let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details);
-        div()
-            .size_full()
-            .flex()
-            .child(strip)
-            .child(div().flex_1().min_w_0().h_full().child(Splitter::new(
-                "log-branches-splitter",
-                false,
-                BRANCHES_PROPORTION,
-                branches,
-                main,
-            )))
-            .into_any_element()
+        let beside = match branches {
+            Some(branches) => Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, panel(branches), main).into_any_element(),
+            None => main.into_any_element(),
+        };
+        div().size_full().flex().child(strip).child(div().flex_1().min_w_0().h_full().child(beside)).into_any_element()
     }
 }
 
@@ -1911,7 +1925,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jolt-log-merge-{}", std::process::id()));
         let (repository, hash, _) = log_changes::tests::merge(&dir);
         let root = repository.root().to_path_buf();
-        ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let view = cx.new(|cx| GitLogView::new(root, cx));
         view.update(cx, |view, cx| view.refresh(cx));

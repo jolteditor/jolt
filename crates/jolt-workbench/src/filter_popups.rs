@@ -120,7 +120,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
             FilterKind::User => log_filters::localized_users(self.filter().set.user.as_ref()?).join(", "),
             FilterKind::Date => return None,
             FilterKind::Paths => {
-                let title = crate::main_menu::message("messages.VcsLogBundle", "vcs.log.filter.tooltip.folders", &[], cx);
+                let title = crate::main_menu::log_message("vcs.log.filter.tooltip.folders", &[], cx);
                 log_filters::paths_tooltip(&title, self.filter().set.paths.as_ref()?)
             }
         };
