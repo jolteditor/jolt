@@ -249,6 +249,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`push_dialog.rs`, `selection_changed`).
 - **Fork:** show the files of all the commits that get pushed.
 
+### The push dialog suggests the same name once per remote
+
+- **IntelliJ:** the target's field suggests the branches of all remotes, though the text only names a branch of the chosen remote. A
+  name that two remotes have is in the list twice, without telling which remote is meant; both do the same.
+  `GitPushTargetCompletionProvider.getRemoteBranchNames`.
+- **Jolt:** the same, in `push_targets.rs`.
+- **Fork:** the chosen remote's branches first, then the other names once, with the remotes that have them at the right.
+
+### The push dialog's suggestions have an empty tip
+
+- **IntelliJ:** the line under a list of suggestions shows one of several tips. A field whose list has no tip of its own gives an empty
+  text instead of none (`TextCompletionProviderBase.getAdvertisement`), so that every third time only "Next Tip" is there.
+- **Jolt:** the same, `ValuesKind::Several`'s `tip` in `push_dialog.rs`.
+- **Fork:** leave the empty one out.
+
 ### The push dialog's speed search marks no matches, and matches its "..." row by a class name
 
 - **IntelliJ:** `PushLog`'s renderer (`CheckboxTreeCellRenderer`) runs its text renderer's

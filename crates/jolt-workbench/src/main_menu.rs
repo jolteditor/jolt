@@ -51,7 +51,8 @@ pub(crate) fn message(bundle: &str, key: &str, args: &[&str], cx: &App) -> Strin
     const AMPERSAND: &str = "\u{E000}";
     let args: Vec<String> = args.iter().map(|arg| arg.replace('&', AMPERSAND)).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let text = ActionTexts::message(bundle, key, &args, cx).unwrap_or_default();
+    // A sign that the text itself has is escaped in it (`BundleBase.replaceMnemonicAmpersand`).
+    let text = ActionTexts::message(bundle, key, &args, cx).unwrap_or_default().replace("\\&", AMPERSAND);
     jolt_actions::strip_mnemonic(&text).replace(AMPERSAND, "&")
 }
 

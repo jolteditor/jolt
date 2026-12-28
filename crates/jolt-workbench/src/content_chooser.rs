@@ -15,14 +15,13 @@ use gpui::{
     Window, div, size,
 };
 use jolt_editor::Editor;
-use jolt_settings::AppProperties;
+use jolt_settings::kept_splitter;
 use jolt_ui::action_toolbar;
 use jolt_ui::clipboard;
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::dialog::{ButtonOrder, DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::jb_list::{JbList, ListRow, ListSelectionChanged, RowDoubleClicked, list_selection_foreground};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts};
-use jolt_ui::splitter::Splitter;
 use jolt_ui::toolbar_decorator::{ButtonKeys, DecoratorButton, ToolbarDecorator};
 use jolt_ui::{ActiveTheme as _, PerformAction};
 
@@ -315,12 +314,9 @@ impl Render for ContentChooser {
             let border = theme.color_or("Borders.color", 0x393B40);
             let first = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().child(this.list.clone()));
             let second = div().size_full().border_1().border_color(border).child(this.viewer.clone());
-            let proportion = AppProperties::get(&this.proportion_key).and_then(|value| value.as_f64());
-            let key = this.proportion_key.clone();
-            Splitter::new("content-chooser-splitter", true, proportion.map_or(PROPORTION, |value| value as f32), first, second)
+            kept_splitter("content-chooser-splitter", true, (&this.proportion_key, PROPORTION), first, second)
                 .plain_divider()
                 .minimum_sizes(Self::first_minimum(), 0.)
-                .on_moved(move |proportion, _| AppProperties::set(&key, serde_json::json!(proportion)))
                 .into_any_element()
         }))
     }

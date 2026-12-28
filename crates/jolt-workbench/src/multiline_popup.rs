@@ -16,7 +16,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point,
     Render, Styled, Window, div, px,
 };
-use jolt_editor::{Document, Editor, EditorEvent, FieldValues, ValuesKind};
+use jolt_editor::{Document, Editor, EditorEvent, FieldValue, FieldValues, ValuesKind};
 use jolt_ui::ActiveTheme;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 
@@ -50,13 +50,13 @@ pub fn completion(values: Vec<String>, typed: Option<fn(&str) -> &str>) -> Field
     fn since_separator(before: &str) -> &str {
         before.rsplit(SEPARATORS).next().unwrap_or_default()
     }
-    let values: Vec<gpui::SharedString> = values.into_iter().map(Into::into).collect();
+    let values: Vec<FieldValue> = values.into_iter().map(|value| gpui::SharedString::from(value).into()).collect();
     // VcsLogBundle's `vcs.log.filter.popup.advertisement.text`.
     let tip = format!("Select one or more values separated with {}", separators_text(SEPARATORS)).into();
     FieldValues {
         values: Rc::new(move |_| values.clone()),
         typed: typed.unwrap_or(since_separator),
-        kind: ValuesKind::Several { separators: SEPARATORS, tip },
+        kind: ValuesKind::Several { separators: SEPARATORS, tip, keeps_order: false, always_suggested: false },
     }
 }
 

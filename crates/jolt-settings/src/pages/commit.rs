@@ -27,7 +27,7 @@ use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::scrollbar::{Scrollbar, for_handle, for_handle_horizontal, pane_border, scroll_pane};
 use jolt_ui::spinner::Spinner;
-use jolt_ui::splitter::{PLAIN_DIVIDER_WIDTH, Splitter, layout_with_divider};
+use jolt_ui::splitter::{PLAIN_DIVIDER_WIDTH, layout_with_divider};
 use jolt_ui::table::{CellState, TableColumn};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::centered;
@@ -35,11 +35,11 @@ use jolt_ui::tree::{CellPainter, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::tree_table::{TREE_COLUMN, TreeTable, TreeTableEvent};
 
 use super::editor_general::field;
-use crate::AppProperties;
 use crate::commit_message_inspections::{CommitMessageSettings, InspectionProfile, MessageInspection};
 use crate::form::{Cell, MEDIUM_ROW_GAP, Padding, Row, SMALL_GAP, layout, layout_dialog};
 use crate::text::{control_text, message};
 use crate::vcs_configuration::{VcsOption, is_on, set_on};
+use crate::{kept_proportion, kept_splitter};
 
 pub const ID: &str = "project.propVCSSupport.CommitDialog";
 
@@ -375,8 +375,8 @@ impl CommitPage {
 
     /// `CommitMessageInspectionsPanel`.
     fn inspections(&self, window: &mut Window, cx: &mut Context<Self>) -> Cell {
-        let proportion = AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
-        let (first, divider) = layout_with_divider(self.width, proportion, 0., 0., PLAIN_DIVIDER_WIDTH);
+        let kept = (PROPORTION_KEY, PROPORTION);
+        let (first, divider) = layout_with_divider(self.width, kept_proportion(kept.0, kept.1), 0., 0., PLAIN_DIVIDER_WIDTH);
         let selected = self.table.read(cx).selected(cx).first().copied();
         let details = selected.map(|inspection| {
             let (form, width, height) = layout_dialog(self.details_rows(inspection, window, cx), window, cx);
@@ -385,9 +385,7 @@ impl CommitPage {
         let (handle, vertical, horizontal) = &self.details;
         let pane = scroll_pane("inspection-details", div().children(details), handle, vertical, horizontal, cx).size_full();
         let table = div().size_full().on_key_down(cx.listener(Self::table_key)).child(self.table.clone());
-        let splitter = Splitter::new("commit-inspections", false, proportion, pane_border(table, window, cx), pane)
-            .plain_divider()
-            .on_moved(|proportion, _| AppProperties::set(PROPORTION_KEY, proportion.into()));
+        let splitter = kept_splitter("commit-inspections", false, kept, pane_border(table, window, cx), pane).plain_divider();
         let element = div().w(px(self.width)).h(px(INSPECTIONS_HEIGHT)).child(splitter);
         let mut cell = Cell::new(element, self.width, INSPECTIONS_HEIGHT, Padding::default(), None);
         cell.is_panel = true;

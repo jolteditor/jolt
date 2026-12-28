@@ -36,7 +36,7 @@ pub struct EditorTextField {
 
 /// The editor of a one-line field holding `text`, in `TextField.font` (`setFontInheritedFromLAF`), which editors lay out with
 /// fractional metrics.
-pub(crate) fn field_editor(text: &str, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+pub fn field_editor(text: &str, window: &mut Window, cx: &mut App) -> Entity<Editor> {
     cx.new(|cx| {
         let mut editor = Editor::new(Arc::new(Document::from_text(text)), window, cx);
         editor.set_embedded("", cx);

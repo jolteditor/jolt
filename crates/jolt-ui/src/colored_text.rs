@@ -222,12 +222,14 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
 /// `fragments` in a component with a font of its own.
 fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont, window: &Window, cx: &App) -> gpui::Div {
     let (family, font_size, base) = (&cell_font.font.family, cell_font.size, &cell_font.font);
-    let mut x = 0.;
+    let mut x = 0_f32;
     let mut row = div().relative().h_full().font(base.clone()).text_size(font_size);
     for fragment in texts.into_iter().filter(|fragment| !fragment.text.is_empty()) {
         let font = fragment.font(base);
         let size = fragment.size(font_size);
         let width = crate::text_metrics::java_text_width(&fragment.shown(), &font, size, window);
+        // `SimpleColoredComponent.drawTextAttributes`: the lines start and end at whole points.
+        let (line_x, line_width) = (x.floor(), width.floor());
         // `SimpleColoredComponent.doPaintText`: an underline below the baseline, which the
         // caller puts the ascent into the line (`EffectPainter2D.LINE_UNDERSCORE`).
         let underline = fragment.underline.then(|| {
@@ -235,13 +237,14 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont,
             let (offset, thickness) =
                 FontMetrics::underline(family, font_size, fragment.weight, metrics.descent as f32, window.scale_factor());
             let baseline = metrics.exact_ascent();
-            div().absolute().left(px(x)).top(px(baseline + offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
+            div().absolute().left(px(line_x)).top(px(baseline + offset)).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter2D.STRIKE_THROUGH`, not over a search match.
         let strikeout = (fragment.strikeout && !fragment.search_match).then(|| {
             let metrics = FontMetrics::new(family, font_size, fragment.weight, cx);
             let (offset, thickness) = metrics.strikeout(family, font_size, window.scale_factor());
-            div().absolute().left(px(x)).top(px(metrics.exact_ascent() - offset)).w(px(width)).h(px(thickness)).bg(fragment.color)
+            let top = px(metrics.exact_ascent() - offset);
+            div().absolute().left(px(line_x)).top(top).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline.
         let wave = fragment.wave.map(|color| {
@@ -264,7 +267,7 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont,
                     cx,
                 );
             };
-            gpui::canvas(|_, _, _| {}, paint).absolute().left(px(x)).top_0().w(px(width)).h_full()
+            gpui::canvas(|_, _, _| {}, paint).absolute().left(px(line_x)).top_0().w(px(line_width)).h_full()
         });
         row = row
             .child(

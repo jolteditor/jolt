@@ -7,9 +7,8 @@ use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, EntityId, IntoElement, Render, Window};
 use jolt_git::{Commit, Repository};
-use jolt_settings::AppProperties;
+use jolt_settings::kept_splitter;
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::splitter::Splitter;
 
 use crate::changes_tree::browser_toolbar;
 use crate::commit_changes_browser::CommitChangesBrowser;
@@ -50,9 +49,7 @@ impl Render for FullCommitDetails {
         let tree = self.changes.read(cx).tree().clone();
         let toolbar = ActionToolbar::new("commit-changes-toolbar").button(CommitChangesBrowser::diff_button(&self.changes, cx)).separator();
         let toolbar = browser_toolbar(toolbar, &tree, None, cx);
-        let proportion = AppProperties::get(SPLITTER).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
         let changes = CommitChangesBrowser::render(&self.changes, toolbar, window, cx);
-        Splitter::new("commit-details-splitter", true, proportion, changes, self.details.clone())
-            .on_moved(|proportion, _| AppProperties::set(SPLITTER, proportion.into()))
+        kept_splitter("commit-details-splitter", true, (SPLITTER, PROPORTION), changes, self.details.clone())
     }
 }

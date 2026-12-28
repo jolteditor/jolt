@@ -23,14 +23,13 @@ use gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 use jolt_git::{Commit, RebaseEntry, Repository};
-use jolt_settings::{AppProperties, ProjectProperties};
+use jolt_settings::{ProjectProperties, kept_splitter};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::{Button, OptionButton, OptionList};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, SouthInsets};
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::list_popup::{ListItem, ListStyle, PopupWindow};
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
-use jolt_ui::splitter::Splitter;
 use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_metrics::centered;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ExtraAction, ToolbarDecorator, presses};
@@ -654,9 +653,7 @@ impl Render for InteractiveRebaseDialog {
             .flex_col()
             .child(actions)
             .child(div().flex_1().min_h_0().bg(current_theme::table::background(cx.theme())).child(self.table.clone()));
-        let proportion = AppProperties::get(SPLITTER).and_then(|value| value.as_f64()).map_or(0.5, |value| value as f32);
-        let splitter = Splitter::new("rebase-splitter", false, proportion, list, self.details.clone())
-            .on_moved(|proportion, _| AppProperties::set(SPLITTER, proportion.into()));
+        let splitter = kept_splitter("rebase-splitter", false, (SPLITTER, 0.5), list, self.details.clone());
         let content = div().relative().size_full().child(splitter).children(self.menu.render(window));
         self.with_message_keys(content, cx)
     }

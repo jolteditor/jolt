@@ -430,9 +430,12 @@ impl State {
                     let source: &'static str = Box::leak(args.join(" ").into_boxed_str());
                     let keystroke = Keystroke::parse(source).map_err(|error| error.to_string())?;
                     // As the platform delivers it: bindings first, then text input; then the key
-                    // going up (a focused button's keyboard click is on the release).
+                    // going up (a focused button's keyboard click is on the release), after what the
+                    // key deferred: it draws the window.
                     window.dispatch_keystroke(keystroke.clone(), cx);
-                    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                    });
                 }
                 // modifiers [shift] [ctrl] [alt] [cmd]: the modifiers held change to these, as the
                 // platform reports a modifier key going down or up.
@@ -1008,9 +1011,12 @@ impl State {
                 _ => return Err(format!("unknown command {command}")),
             }
             // Draw as the platform would on its next frame, so hit testing for the next event and
-            // captures see the result even when no frames are presented.
-            window.refresh();
-            window.draw(cx).clear(cx);
+            // captures see the result even when no frames are presented. It is after what the event
+            // deferred, as there: a listener for the focus only works from then on.
+            window.defer(cx, |window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
             Ok("ok".into())
         });
         match result {

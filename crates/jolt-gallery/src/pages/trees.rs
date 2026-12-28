@@ -236,7 +236,7 @@ fn with_combo_box<T: jolt_ui::tree::TreeId>(tree: Entity<Tree<T>>, cx: &mut App)
                 combo.update(cx, |combo, _| combo.set_height(size.height));
                 div().size_full().bg(current_theme::tree::background(cx.theme())).child(combo.clone()).into_any_element()
             });
-            Some(NodeEditor { draw, focus, size, on_stop: Box::new(|_| {}) })
+            Some(NodeEditor { draw, focus, wants_escape: None, size, fills_view: false, on_stop: Box::new(|_| {}) })
         });
     });
     tree

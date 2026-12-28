@@ -603,6 +603,7 @@ pub struct Tree<T: TreeId> {
     edited_text: Option<editing::EditedText<T>>,
     make_editor: Option<editing::MakeEditor<T>>,
     editing: Option<editing::Editing<T>>,
+    keeps_interrupted: bool,
 }
 
 type RowBackground<T> = dyn Fn(&T, &App) -> Option<gpui::Hsla>;
@@ -781,6 +782,7 @@ impl<T: TreeId> Tree<T> {
             selection_always_focused: false,
             edited_text: None,
             editing: None,
+            keeps_interrupted: false,
             make_editor: None,
         }
     }
@@ -1437,7 +1439,7 @@ impl<T: TreeId> Tree<T> {
         if !changed {
             return;
         }
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         let mut under = Vec::new();
         let mut takes_selection = false;
         if let Some(node) = find(&self.roots, &id) {
@@ -1476,7 +1478,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Expands nodes without reporting each (the owner's initial state, `TreeUtil.expandAll`).
     pub fn expand_all_of(&mut self, ids: impl IntoIterator<Item = T>, cx: &mut Context<Self>) {
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         self.expanded.extend(ids);
         self.rebuild_rows();
         cx.notify();
@@ -1497,7 +1499,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Replaces the expansion, as an owner restores it (`TreeState.applyTo`).
     pub fn set_expanded_set(&mut self, expanded: HashSet<T>, cx: &mut Context<Self>) {
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         self.expanded = expanded;
         self.rebuild_rows();
         cx.notify();
@@ -1669,7 +1671,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Every node collapsed (`CollapseAllAction`).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         self.expanded.clear();
         self.rebuild_rows();
         cx.notify();
@@ -1691,7 +1693,7 @@ impl<T: TreeId> Tree<T> {
         if self.rows.len() <= 1 {
             return;
         }
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         let level = if keep_root { 2 } else { 1 };
         let selected = self.selected_index().and_then(|i| self.rows[..=i].iter().rev().find(|r| r.depth <= level)).map(|r| r.id.clone());
         self.expanded.clear();
@@ -1885,7 +1887,7 @@ impl<T: TreeId> Tree<T> {
 
     /// `BasicTreeUI`'s selection listener ends the editing first.
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
     }
 
@@ -2897,7 +2899,7 @@ impl<T: TreeId> Tree<T> {
                 horizontal_scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
             // `BasicTreeUI.Handler.mousePressed`: a press anywhere but in the field ends the editing.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_editing(cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.interrupt_editing(cx)))
             // A right click below the rows.
             .on_mouse_down(
                 MouseButton::Right,
@@ -3407,7 +3409,7 @@ mod tests {
                 let handle = focus.clone();
                 let draw = Rc::new(move |_, _: &mut Window, _: &mut App| div().size_full().track_focus(&handle).into_any_element());
                 let on_stop = Box::new(move |_: &mut App| count.set(count.get() + 1));
-                Some(NodeEditor { draw, focus, size: gpui::size(90., 34.), on_stop })
+                Some(NodeEditor { draw, focus, wants_escape: None, size: gpui::size(90., 34.), fills_view: false, on_stop })
             });
         });
         cx.run_until_parked_with_frame();
@@ -3432,6 +3434,63 @@ mod tests {
         cx.simulate_keystrokes("f2");
         tree.update(cx, |tree, cx| tree.stop_editing(cx));
         assert_eq!((state(cx), kept.get()), ((None, 24., 52., false), 1));
+    }
+
+    /// One that fills the view, with something of its own for Escape, whose changes stay when something else ends the editing.
+    #[gpui::test]
+    fn an_editor_can_fill_the_view(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        let (kept, width, busy) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0.)), Rc::new(Cell::new(true)));
+        let (count, drawn, is_busy) = (kept.clone(), width.clone(), busy.clone());
+        tree.update(cx, |tree, _| {
+            tree.set_keeps_interrupted(true);
+            tree.set_editor(move |_, _, cx| {
+                let (focus, count, drawn, is_busy) = (cx.focus_handle(), count.clone(), drawn.clone(), is_busy.clone());
+                let handle = focus.clone();
+                let draw = Rc::new(move |_, _: &mut Window, _: &mut App| {
+                    let drawn = drawn.clone();
+                    let measure = gpui::canvas(move |bounds, _, _| drawn.set(f32::from(bounds.size.width)), |_, _, _, _| {}).size_full();
+                    div().size_full().track_focus(&handle).child(measure).into_any_element()
+                });
+                Some(NodeEditor {
+                    draw,
+                    focus,
+                    wants_escape: Some(Rc::new(move |_| is_busy.get())),
+                    size: gpui::size(10., 24.),
+                    fills_view: true,
+                    on_stop: Box::new(move |_: &mut App| count.set(count.get() + 1)),
+                })
+            });
+        });
+        cx.run_until_parked_with_frame();
+        cx.simulate_click(row_at(&tree, 1, cx), Default::default());
+        let editing = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            tree.read_with(cx, |tree, _| tree.editing().copied())
+        };
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), Some(1));
+        let (view, start) = tree.read_with(cx, |tree, _| {
+            let view = tree.scroll_handle.0.borrow().last_item_size.map(|size| f32::from(size.item.width));
+            (view.expect("drawn"), tree.renderer_x(tree.rows[1].depth))
+        });
+        assert_eq!(width.get(), view - start);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(editing(cx), Some(1));
+        busy.set(false);
+        cx.simulate_keystrokes("escape");
+        assert_eq!((editing(cx), kept.get()), (None, 0));
+        // Another selection ends it, and so does a press on another row.
+        cx.simulate_keystrokes("f2");
+        tree.update(cx, |tree, cx| tree.select(Some(3), cx));
+        assert_eq!((editing(cx), kept.get()), (None, 1));
+        cx.simulate_click(row_at(&tree, 1, cx), Default::default());
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), Some(1));
+        cx.simulate_click(row_at(&tree, 3, cx), Default::default());
+        assert_eq!((editing(cx), kept.get()), (None, 2));
     }
 
     #[gpui::test]

@@ -110,6 +110,7 @@ mod project_widget;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
+mod push_targets;
 mod quick_definition;
 mod read_only_status;
 mod rebase_dialog;

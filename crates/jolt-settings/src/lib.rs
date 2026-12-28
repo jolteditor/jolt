@@ -13,6 +13,7 @@ pub mod encoding_choice;
 pub mod encodings;
 mod font_families;
 mod form;
+mod kept_splitter;
 mod keyboard_shortcut_dialog;
 pub mod keymap;
 pub mod keymap_schemes;
@@ -53,6 +54,7 @@ use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, 
 pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
+pub use kept_splitter::{kept_proportion, kept_splitter};
 pub use log_options::{LogOption, LogOptions};
 pub use log_properties::{LogColumn, LogProperties, LogPropertiesChanged};
 pub use pages::{

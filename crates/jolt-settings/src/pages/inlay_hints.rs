@@ -19,16 +19,15 @@ use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form_layout::DEFAULT_GAP;
 use jolt_ui::spinner::Spinner;
-use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::TreeNode;
 use jolt_ui::wrapped_text::{Run, WrappedText};
 use serde_json::json;
 
 use super::editor_general::field;
-use crate::AppProperties;
 use crate::form::{Cell, Row, layout};
 use crate::text::message;
+use crate::{AppProperties, kept_proportion, kept_splitter};
 
 pub const ID: &str = "inlay.hints";
 
@@ -219,14 +218,13 @@ impl InlayHintsPage {
 
 impl Render for InlayHintsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let proportion = AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
+        let proportion = kept_proportion(PROPORTION_KEY, PROPORTION);
         let selected = self.tree.read(cx).tree().read(cx).selected().copied();
         let (first, divider) =
             jolt_ui::splitter::layout_with_divider(self.width, proportion, 0., 0., jolt_ui::splitter::PLAIN_DIVIDER_WIDTH);
         let details = selected.map(|node| self.render_details(node, self.width - first - divider, window, cx));
         let tree = jolt_ui::scrollbar::pane_border(self.tree.clone(), window, cx);
-        Splitter::new("inlay-hints-splitter", false, proportion, tree, div().size_full().children(details))
-            .plain_divider()
-            .on_moved(|proportion, _| AppProperties::set(PROPORTION_KEY, json!(proportion)))
+        let details = div().size_full().children(details);
+        kept_splitter("inlay-hints-splitter", false, (PROPORTION_KEY, PROPORTION), tree, details).plain_divider()
     }
 }

@@ -42,9 +42,14 @@ pub struct NodeEditor {
     pub draw: Rc<dyn Fn(gpui::Size<f32>, &mut Window, &mut App) -> AnyElement>,
     /// Takes the focus as the editing starts. The keys go to it, but for Escape, which cancels the editing.
     pub focus: FocusHandle,
+    /// Whether it has something of its own for Escape to close now.
+    pub wants_escape: Option<Rc<dyn Fn(&App) -> bool>>,
     /// As large as it wants to be. It gets the row's height, unless the rows have heights of their own: then the row gets its.
     pub size: gpui::Size<f32>,
-    /// Keeps what was edited, as [`Tree::stop_editing`] ends the editing (`editingStopped`).
+    /// It reaches from where the row starts to the right edge of what shows of the tree, however wide it wants to be.
+    pub fills_view: bool,
+    /// Keeps what was edited, as [`Tree::stop_editing`] ends the editing (`editingStopped`), or something else does and
+    /// [`Tree::set_keeps_interrupted`] says so.
     pub on_stop: Box<dyn FnOnce(&mut App)>,
 }
 
@@ -74,6 +79,12 @@ impl<T: TreeId> Tree<T> {
         self.make_editor = Some(Rc::new(editor));
     }
 
+    /// Whether editing that something else ends keeps what was edited (`JTree.setInvokesStopCellEditing`): a press elsewhere in
+    /// the tree, another selection, a node that expands or collapses.
+    pub fn set_keeps_interrupted(&mut self, keeps: bool) {
+        self.keeps_interrupted = keeps;
+    }
+
     /// The node being edited (`getEditingPath`).
     pub fn editing(&self) -> Option<&T> {
         self.editing.as_ref().map(|editing| &editing.id)
@@ -89,7 +100,7 @@ impl<T: TreeId> Tree<T> {
 
     /// `startEditingAtPath`: selects the node and shows its text in a field that takes the focus. Whether the node can be edited.
     pub fn start_editing(&mut self, id: &T, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.cancel_editing(cx);
+        self.interrupt_editing(cx);
         if !self.enabled || !self.contains(id) {
             return false;
         }
@@ -114,7 +125,12 @@ impl<T: TreeId> Tree<T> {
     fn new_editor(&self, id: &T, window: &mut Window, cx: &mut Context<Self>) -> Option<(Editor, gpui::Size<f32>)> {
         if let Some(make) = self.make_editor.clone() {
             let editor = make(id, window, cx)?;
-            let size = editor.size;
+            let mut size = editor.size;
+            let view_width = self.scroll_handle.0.borrow().last_item_size.map(|size| f32::from(size.item.width));
+            if let Some(view_width) = view_width.filter(|_| editor.fills_view) {
+                let depth = self.rows.iter().find(|row| row.id == *id).map_or(1, |row| row.depth);
+                size.width = view_width - self.renderer_x(depth);
+            }
             return Some((Editor::Component(editor), size));
         }
         let text = self.edited_text.clone()?(id, cx)?;
@@ -152,6 +168,14 @@ impl<T: TreeId> Tree<T> {
         }
     }
 
+    /// Ends the editing because of something else (`BasicTreeUI.completeEditing`).
+    pub(super) fn interrupt_editing(&mut self, cx: &mut Context<Self>) {
+        match self.keeps_interrupted {
+            true => self.stop_editing(cx),
+            false => self.cancel_editing(cx),
+        }
+    }
+
     /// Ends the editing without a change (`cancelEditing`).
     pub fn cancel_editing(&mut self, cx: &mut Context<Self>) {
         self.end_editing(cx);
@@ -185,12 +209,18 @@ impl<T: TreeId> Tree<T> {
         })
     }
 
+    fn wants_escape(&self, cx: &App) -> bool {
+        let Some(Editing { editor: Editor::Component(editor), .. }) = &self.editing else { return false };
+        editor.wants_escape.as_ref().is_some_and(|wants| wants(cx))
+    }
+
     fn editor_key(&mut self, event: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         if !self.is_editor_focused(window, cx) || event.keystroke.modifiers.modified() {
             return false;
         }
         match event.keystroke.key.as_str() {
             "enter" if self.editing_field().is_some() => self.stop_editing(cx),
+            "escape" if self.wants_escape(cx) => return false,
             "escape" => self.cancel_editing(cx),
             _ => return false,
         }

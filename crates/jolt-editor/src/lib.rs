@@ -61,7 +61,7 @@ pub use editor::annotations::annotated_editors;
 pub use editor::code_lens::{CodeLens, CodeLensProvider};
 pub use editor::color_sample::{ColorSample, SampleMark};
 pub use editor::commands::{confirm_undo, undo_question};
-pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider, FieldValues, ValuesKind};
+pub use editor::completion::{CompletionDetails, CompletionItem, CompletionList, CompletionProvider, FieldValue, FieldValues, ValuesKind};
 pub use editor::context_actions::{ActionProvider, ActionRequest, ChangedText, ContextAction, ShowQuickFixes};
 pub use editor::decorations::Decorations;
 pub use editor::diagnostics::{Diagnostic, FileProblem, Severity, Tag};

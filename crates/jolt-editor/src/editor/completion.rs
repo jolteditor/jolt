@@ -41,6 +41,7 @@ use crate::feature_usage::{self, FeatureUsage};
 use crate::live_templates::{ExpandKey, LiveTemplates};
 use crate::postfix::{Form, PostfixSettings};
 use crate::settings::{CodeEditingSettings, CompletionSettings};
+use crate::text_completion::Order;
 
 /// `BaseCompletionLookupArranger.MAX_PREFERRED_COUNT`.
 const MAX_PREFERRED_COUNT: usize = 5;
@@ -203,19 +204,38 @@ pub trait CompletionProvider {
 /// What to choose from in a text field that is only for that: nothing else is suggested there.
 pub struct FieldValues {
     /// What there is to choose from now.
-    pub values: Rc<dyn Fn(&App) -> Vec<SharedString>>,
+    pub values: Rc<dyn Fn(&App) -> Vec<FieldValue>>,
     /// What is typed of a value, at the end of the text before the caret (`TextCompletionProvider.getPrefix`).
     pub typed: fn(&str) -> &str,
     pub kind: ValuesKind,
 }
 
+/// One of them (`TextCompletionValueDescriptor`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldValue {
+    pub text: SharedString,
+    pub icon: Option<SharedString>,
+    /// What is told of it at the right (`getTypeText`).
+    pub note: SharedString,
+}
+
+impl From<SharedString> for FieldValue {
+    fn from(text: SharedString) -> Self {
+        Self { text, icon: None, note: SharedString::default() }
+    }
+}
+
 pub enum ValuesKind {
-    /// Any number of values in a text (`TextFieldWithCompletion` with a `ValuesCompletionProvider`).
+    /// Any number of values in a text (`TextFieldWithCompletion` with a `TextCompletionProviderBase`), or one without separators.
     Several {
         /// What parts one from the next.
         separators: &'static [char],
-        /// `getAdvertisement`.
+        /// `getAdvertisement`: `TextCompletionProviderBase`'s is an empty one, which takes its turn with the others.
         tip: SharedString,
+        /// They stay in the order given, whatever was chosen before and however they match.
+        keeps_order: bool,
+        /// They are suggested while typing even if the settings say that nothing is (`AutoPopupController.ALWAYS_AUTO_POPUP`).
+        always_suggested: bool,
     },
     /// The value of a combo box (`ComboBoxWithAutoCompletion`), suggested after every change of the text.
     One {
@@ -242,6 +262,14 @@ impl FieldValues {
 
     fn is_one(&self) -> bool {
         matches!(self.kind, ValuesKind::One { .. })
+    }
+
+    fn keeps_order(&self) -> bool {
+        matches!(self.kind, ValuesKind::Several { keeps_order: true, .. })
+    }
+
+    fn always_suggested(&self) -> bool {
+        matches!(self.kind, ValuesKind::Several { always_suggested: true, .. })
     }
 
     /// The comparison of two that are as good (`ValuesCompletionProvider`'s descriptor, `String.compareTo`).
@@ -666,7 +694,7 @@ impl Editor {
         let is_value = was_empty
             && self.completion.values.as_ref().is_some_and(|values| {
                 let text = self.text();
-                (values.values)(cx).iter().any(|value| **value == *text)
+                (values.values)(cx).iter().any(|value| *value.text == *text)
             });
         if length > 0 && !is_value {
             self.request_values(cx);
@@ -899,7 +927,9 @@ impl Editor {
                 before: Some(typed),
                 after: (rest, rest),
                 rank: u8::try_from(index).unwrap_or(u8::MAX),
-                ..CompletionItem::new(value)
+                icon: value.icon,
+                type_text: value.note,
+                ..CompletionItem::new(value.text)
             });
             let found = CompletionList { items: items.collect(), is_incomplete: false };
             return Some(cx.spawn_in(window, async move |this, cx| {
@@ -1055,8 +1085,9 @@ impl Editor {
             let texts: Vec<SharedString> = session.list.items.iter().map(|item| item.text.clone()).collect();
             let choices = CompletionStatistics::of(PLAIN_TEXT, cx);
             let compare = |a: &str, b: &str| values.compare(a, b);
+            let order = if values.keeps_order() { Order::Given } else { Order::Weighed(&choices, &compare) };
             let typed = session.list.items.first().and_then(typed);
-            let items = typed.map(|typed| crate::text_completion::arrange(&texts, &typed, settings.sort_by_name, &choices, compare));
+            let items = typed.map(|typed| crate::text_completion::arrange(&texts, &typed, settings.sort_by_name, order));
             let items = items.unwrap_or_default();
             let kept = session.arranged.current().filter(|_| session.touched || !again && session.lookup.is_some());
             let selected = kept.and_then(|kept| items.iter().position(|index| *index == kept)).unwrap_or(0);
@@ -1792,11 +1823,12 @@ impl Editor {
     fn pop_up_for_typed(&mut self, character: char, window: &mut Window, cx: &mut Context<Self>) {
         self.show_parameters_automatically(window, cx);
         // `CompletionAutoPopupHandler.checkAutoPopup` and `LspAutoPopupTypedHandler`.
-        if self.viewer || self.one_line || self.renaming.is_some() {
+        let has = self.value_has(character);
+        if self.viewer || self.one_line && has.is_none() || self.renaming.is_some() {
             return;
         }
         let caret = self.caret_offset();
-        let asks = if let Some(has) = self.value_has(character) {
+        let asks = if let Some(has) = has {
             // `TypedAutoPopupImpl.isAutoPopup` finds nothing at the end of the text, which isn't parsed again yet.
             let is_known = is_identifier_part(character) || character == '.' || caret < self.document.len_chars();
             has && is_known
@@ -1809,7 +1841,8 @@ impl Editor {
                 || character == '.' && (self.has_postfixes(cx) || self.has_commands(cx))
                 || matches!(character, '/' | '.' | '@') && self.path_to_suggest(false).is_some()
         };
-        if asks && CompletionSettings::get(cx).auto_popup {
+        let always = self.completion.values.as_ref().is_some_and(|values| values.always_suggested());
+        if asks && (always || CompletionSettings::get(cx).auto_popup) {
             self.complete(false, window, cx);
         }
     }
@@ -2055,6 +2088,66 @@ mod tests {
         assert_eq!(state(cx), None);
     }
 
+    type Step = fn(&mut Editor, &mut Window, &mut Context<Editor>);
+
+    /// What the text and the list are after a step.
+    fn text_and_list_after(step: Step, window: gpui::WindowHandle<Editor>, cx: &mut gpui::TestAppContext) -> (String, String) {
+        window.update(cx, step).unwrap();
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(500));
+        }
+        let shown = |editor: &mut Editor, _: &mut Window, _: &mut Context<Editor>| {
+            let session = editor.completion.session.as_ref().filter(|session| session.lookup.is_some());
+            let texts = |session: &Session| {
+                let items = session.arranged.items.iter().map(|index| session.list.items[*index].text.to_string());
+                items.collect::<Vec<_>>().join(" ")
+            };
+            (editor.document.contents(), session.map(texts).unwrap_or_default())
+        };
+        window.update(cx, shown).unwrap()
+    }
+
+    fn type_each(text: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        text.chars().for_each(|c| editor.type_text(&c.to_string(), window, cx));
+    }
+
+    fn perform(id: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        editor.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
+    }
+
+    /// A field of one line for a value of its own suggests in the order given, for all that is typed.
+    #[gpui::test]
+    fn a_field_of_one_value_suggests_in_order(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(CompletionSettings { auto_popup: false, ..Default::default() });
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
+            editor.set_one_line(cx);
+            let values = ["topic/main", "Main", "maintenance", "main"];
+            let values: Vec<FieldValue> = values.into_iter().map(|value| SharedString::from(value).into()).collect();
+            editor.set_completion_values(Some(Rc::new(FieldValues {
+                values: Rc::new(move |_| values.clone()),
+                typed: |before| before,
+                kind: ValuesKind::Several { separators: &[], tip: SharedString::default(), keeps_order: true, always_suggested: true },
+            })));
+            editor
+        });
+        window.update(cx, |editor, window, cx| (window.activate_window(), window.focus(&editor.focus_handle.clone(), cx))).unwrap();
+        let mut after = |step: Step| text_and_list_after(step, window, cx);
+        let shows = |text: &str, list: &str| (text.to_owned(), list.to_owned());
+        assert_eq!(after(|this, window, cx| type_each("mai", this, window, cx)), shows("mai", "topic/main Main maintenance main"));
+        assert_eq!(after(|this, window, cx| type_each("n", this, window, cx)), shows("main", "main Main topic/main maintenance"));
+        assert_eq!(after(|this, window, cx| perform("EditorBackSpace", this, window, cx)).0, "mai");
+        // Enter puts no line break behind it, and what is chosen doesn't count the next time.
+        assert_eq!(after(|this, window, cx| type_each("nt", this, window, cx)), shows("maint", "maintenance"));
+        assert_eq!(after(|this, window, cx| this.choose_with(false, None, false, window, cx)), shows("maintenance", ""));
+        assert_eq!(after(|this, _, cx| this.set_text("", 0, cx)), shows("", ""));
+        assert_eq!(after(|this, window, cx| type_each("m", this, window, cx)), shows("m", "topic/main Main maintenance main"));
+    }
+
     /// A field of values suggests them for any part of theirs that is typed, and each one chosen parts from the next.
     #[gpui::test]
     fn a_field_suggests_its_values(cx: &mut gpui::TestAppContext) {
@@ -2064,39 +2157,17 @@ mod tests {
         }
         let window = cx.add_window(|window, cx| {
             let mut editor = Editor::new(Arc::new(Document::from_text("")), window, cx);
-            let values = ["release-1.0", "feature/login", "login-10", "login-9"].map(SharedString::from).to_vec();
+            let values = ["release-1.0", "feature/login", "login-10", "login-9"];
+            let values: Vec<FieldValue> = values.into_iter().map(|value| SharedString::from(value).into()).collect();
             editor.set_completion_values(Some(Rc::new(FieldValues {
                 values: Rc::new(move |_| values.clone()),
                 typed: since_separator,
-                kind: ValuesKind::Several { separators: &['|', '\n'], tip: "Values".into() },
+                kind: ValuesKind::Several { separators: &['|', '\n'], tip: "Values".into(), keeps_order: false, always_suggested: false },
             })));
             editor
         });
         window.update(cx, |editor, window, cx| (window.activate_window(), window.focus(&editor.focus_handle.clone(), cx))).unwrap();
-        type Step = fn(&mut Editor, &mut Window, &mut Context<Editor>);
-        // What the text and the list are after it.
-        let mut after = |step: Step| {
-            window.update(cx, step).unwrap();
-            for _ in 0..3 {
-                cx.run_until_parked();
-                cx.advance_clock(Duration::from_millis(500));
-            }
-            let shown = |editor: &mut Editor, _: &mut Window, _: &mut Context<Editor>| {
-                let session = editor.completion.session.as_ref().filter(|session| session.lookup.is_some());
-                let texts = |session: &Session| {
-                    let items = session.arranged.items.iter().map(|index| session.list.items[*index].text.to_string());
-                    items.collect::<Vec<_>>().join(" ")
-                };
-                (editor.document.contents(), session.map(texts).unwrap_or_default())
-            };
-            window.update(cx, shown).unwrap()
-        };
-        fn type_each(text: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-            text.chars().for_each(|c| editor.type_text(&c.to_string(), window, cx));
-        }
-        fn perform(id: &str, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-            editor.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
-        }
+        let mut after = |step: Step| text_and_list_after(step, window, cx);
         let shows = |text: &str, list: &str| (text.to_owned(), list.to_owned());
         // What starts with it is first, numbers by their value.
         assert_eq!(after(|this, window, cx| type_each("L", this, window, cx)), shows("L", "login-9 login-10 feature/login release-1.0"));

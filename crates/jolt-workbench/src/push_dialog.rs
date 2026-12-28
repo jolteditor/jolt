@@ -5,8 +5,12 @@
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/PushController.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/SingleRepositoryNode.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/CommitNode.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/PushTargetTextField.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/RepositoryWithBranchPanel.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/VcsLinkedTextComponent.java
 // - platform/dvcs-api/src/com/intellij/dvcs/push/PushSettings.java
 // - plugins/git4idea/backend/src/push/GitPushSupport.java
+// - plugins/git4idea/backend/src/push/GitPushTarget.java
 // - plugins/git4idea/backend/src/push/GitPushTargetPanel.java
 // - plugins/git4idea/backend/src/push/GitPushOptionsPanel.java
 // - plugins/git4idea/backend/src/config/GitSharedSettings.java
@@ -19,26 +23,33 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle,
-    SharedString, Size, StatefulInteractiveElement as _, Styled, Window, canvas, div, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, point, px, size,
 };
-use jolt_git::{Commit, Ref, RefKind, Repository};
+use jolt_editor::{Editor, EditorEvent, FieldValues, ValuesKind};
+use jolt_git::{Commit, Ref, RefKind, Repository, ref_name};
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::balloon::Position;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment, FragmentLink, TEXT_BORDER, fragments_width};
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::current_theme::tree;
+use jolt_ui::dialog::ConfirmDialog;
 use jolt_ui::icons::general;
-use jolt_ui::splitter::Splitter;
+use jolt_ui::label_balloon::LabelBalloons;
+use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
 use jolt_ui::text_icon::TextIcon;
-use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
+use jolt_ui::tool_window_balloon::MessageType;
+use jolt_ui::tree::{CellState, NodeEditor, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
 use crate::changes_tree::with_view_options;
 use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details;
+use crate::main_menu::git_message;
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
@@ -46,10 +57,10 @@ const LOG_HEIGHT: f32 = 450.;
 /// `VcsPushDialog.OptionsPanel` under the log: its top border (`emptyTop(2)`) with nothing in it,
 /// as Git's options go to the south panel.
 const OPTIONS_PANEL_HEIGHT: f32 = 2.;
-/// The log's tree and changes, side by side (`Vcs.Push.Splitter.Tree.Proportion`'s default).
-const TREE_PROPORTION: f32 = 0.5;
-/// The changes over the commit's details (`Vcs.Push.Splitter.Details.Proportion`'s default).
-const DETAILS_PROPORTION: f32 = 0.67;
+/// The log's tree and changes, side by side (`TREE_SPLITTER_PROPORTION`), and its default.
+const TREE_SPLITTER: (&str, f32) = ("Vcs.Push.Splitter.Tree.Proportion", 0.5);
+/// The changes over the commit's details (`DETAILS_SPLITTER_PROPORTION`).
+const DETAILS_SPLITTER: (&str, f32) = ("Vcs.Push.Splitter.Details.Proportion", 0.67);
 /// Whether the details show (`PushSettings.SHOW_DETAILS_PANEL`, on by default).
 const SHOW_DETAILS_KEY: &str = "Vcs.Push.Settings.SHOW_DETAILS_PANEL";
 /// The tree's border (`JBUI.Borders.emptyTop(10)`).
@@ -79,6 +90,15 @@ const LABEL_ROUND: f32 = 4.;
 const ICON_TEXT_GAP: f32 = 2.;
 /// What the tree's commits start with (`CommitNode.render`).
 const COMMIT_INDENT: &str = "   ";
+/// What the target's field starts after: an empty renderer (`RepositoryWithBranchPanel.myTextRenderer` with the ipad
+/// `insetsLeft(10)`).
+const FIELD_START: f32 = REPOSITORY_IPAD + 2. * TEXT_BORDER;
+/// The field's border (`EditorTablessBorder`, which `PushTargetTextField` leaves as it is).
+const FIELD_BORDER: f32 = 1.;
+/// `SetUpstreamCheckbox`'s border: at its left and right.
+const UPSTREAM_BORDER: (f32, f32) = (5., 10.);
+/// Where a component's balloon points at most (`PopupUtil.showBalloonForComponent`).
+const BALLOON_X: f32 = 10.;
 
 /// Where a push goes (`GitPushTarget`): a remote's branch, new when the remote doesn't have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +107,8 @@ pub(crate) struct PushTarget {
     /// The branch's name on the remote (`getNameForRemoteOperations`).
     pub branch: String,
     pub new_branch: bool,
+    /// The source is to track it from now on, though it tracks another (`shouldSetNewUpstream`).
+    pub sets_upstream: bool,
 }
 
 /// What the branch is called that a commit of no branch is pushed to.
@@ -102,18 +124,31 @@ impl PushTarget {
             .and_then(|branch| refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == branch).and_then(|r| r.upstream.clone()));
         if let Some((remote, upstream)) = tracked {
             let branch = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(&upstream).to_owned();
-            return Some(Self { remote, branch, new_branch: false });
+            return Some(Self { remote, branch, new_branch: false, sets_upstream: false });
         }
         // `GitUtil.getDefaultOrFirstRemote`.
         let remote = remotes.iter().find(|remote| *remote == "origin").or_else(|| remotes.first())?.clone();
-        let exists = |name: &str| refs.iter().any(|r| r.kind == RefKind::RemoteBranch && r.name == format!("{remote}/{name}"));
+        let exists = |name: &str| Self::commit_of(&remote, name, refs).is_some();
         let branch = source.branch().or(current).map(str::to_owned).unwrap_or_else(|| {
             // `UniqueNameGenerator`.
             let numbered = (2..).map(|number| format!("{DETACHED}{number}"));
             std::iter::once(DETACHED.to_owned()).chain(numbered).find(|name| !exists(name)).expect("one of endless names is free")
         });
-        let new_branch = !exists(&branch);
-        Some(Self { remote, branch, new_branch })
+        Some(Self::named(&remote, &branch, refs))
+    }
+
+    /// `GitPushTarget.parse`: the branch that a remote calls so, or a new one.
+    fn named(remote: &str, branch: &str, refs: &[Ref]) -> Self {
+        let new_branch = Self::commit_of(remote, branch, refs).is_none();
+        Self { remote: remote.to_owned(), branch: branch.to_owned(), new_branch, sets_upstream: false }
+    }
+
+    /// The commit that a remote's branch was at when it was last asked, if it has that branch.
+    fn commit_of(remote: &str, branch: &str, refs: &[Ref]) -> Option<String> {
+        let is_it = |r: &&Ref| {
+            r.kind == RefKind::RemoteBranch && r.name.strip_prefix(remote).is_some_and(|name| name.strip_prefix('/') == Some(branch))
+        };
+        refs.iter().find(is_it).map(|r| r.target.clone())
     }
 
     /// The remote branch as the log names it (`origin/master`).
@@ -186,9 +221,11 @@ impl PushSource {
 
 /// What the dialog decided to push (`PushSpec` with `GitPushOptionsPanel`'s value).
 pub(crate) struct PushRequest {
+    /// The project's root.
+    pub project: PathBuf,
     pub source: PushSource,
     pub target: PushTarget,
-    /// `shouldSetUpstream`: a new branch that the source, a branch itself, doesn't track yet.
+    /// `shouldSetUpstream`: a new branch for a source, a branch itself, that tracks none yet, or one that it was said to track.
     pub set_upstream: bool,
     pub tag_mode: Option<String>,
     /// The remote branch's commit as the repository last saw it, which a force push with lease
@@ -198,6 +235,25 @@ pub(crate) struct PushRequest {
     pub tracked_target: bool,
     /// Whether the source is the current branch (`pushingNotCurrentBranch` is not).
     pub current_source: bool,
+}
+
+/// A link in a row (`VcsLinkedTextComponent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowLink {
+    /// The target's remote, or "Define remote" where there is none.
+    Remote,
+    /// The target's branch, which is edited in its place (`VcsEditableTextComponent`).
+    Branch,
+    /// "...", for more commits.
+    More,
+}
+
+/// The field that the target's branch is edited in (`PushTargetTextField`).
+struct TargetEditor {
+    editor: Entity<Editor>,
+    /// Whether "Set upstream" is ticked beside it.
+    ticked: bool,
+    _events: [Subscription; 4],
 }
 
 /// A row of the tree: the repository's (its source and target), a commit, or "..." for more.
@@ -214,15 +270,29 @@ pub(crate) struct PushDialog {
     source: Option<PushSource>,
     /// Whether `source` is the current branch.
     current_source: bool,
+    /// The branch that is checked out.
+    current: Option<String>,
+    refs: Vec<Ref>,
+    remotes: Vec<String>,
     target: Option<PushTarget>,
-    tracked: bool,
-    has_remotes: bool,
-    remote_hash: Option<String>,
+    /// The remote and branch proposed as the target, if the remote has it: only then is there a choice to track another
+    /// (`SetUpstreamCheckbox.defaultTarget`).
+    default_upstream: Option<(String, String)>,
+    target_editor: Option<TargetEditor>,
+    /// Whether "Set upstream" was ticked as the target was last edited. It counts wherever it shows.
+    wants_upstream: bool,
+    /// Where the field was drawn last, in the window.
+    field_place: Rc<Cell<Bounds<Pixels>>>,
+    balloons: LabelBalloons<Self>,
+    /// The list of remotes.
+    remotes_popup: Option<PopupWindow>,
     /// The outgoing commits, newest first, once loaded.
     commits: Option<Vec<Commit>>,
+    /// Which loading of the commits is the last one.
+    loading: u64,
     visible: usize,
-    /// The pointer is on the "..." row's link.
-    more_hovered: bool,
+    /// The link that the pointer is on.
+    hovered_link: Option<RowLink>,
     this: gpui::WeakEntity<Self>,
     tree: Entity<Tree<PushNode>>,
     changes: Entity<CommitChangesBrowser>,
@@ -254,14 +324,6 @@ impl PushDialog {
         let refs = repository.refs().unwrap_or_default();
         let remotes = repository.remotes().unwrap_or_default();
         let target = source.as_ref().and_then(|source| PushTarget::default_for(source, current.as_deref(), &refs, &remotes));
-        let tracked = source
-            .as_ref()
-            .and_then(PushSource::branch)
-            .is_some_and(|branch| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == branch && r.upstream.is_some()));
-        let remote_hash = target.as_ref().and_then(|target| {
-            let name = target.remote_branch();
-            refs.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == name).map(|r| r.target.clone())
-        });
         let view = cx.weak_entity();
         // `PushLog`'s tree: the theme's indents, no insets but 10 above, each row its renderer's
         // height (`setRowHeight(0)`), the selection across the row (`WideSelectionTreeUI`).
@@ -283,6 +345,13 @@ impl PushDialog {
             let mut tree = Tree::new(layout, renderer, cx).style(TreeStyle::Wide);
             tree.set_multiple_selection(true);
             tree.leave_enter_to_dialog();
+            // `setInvokesStopCellEditing(true)`.
+            tree.set_keeps_interrupted(true);
+            let edited = view.clone();
+            tree.set_editor(move |node, window, cx| match node {
+                PushNode::Repository => edited.update(cx, |this, cx| this.edit_target(window, cx)).ok().flatten(),
+                _ => None,
+            });
             let measured = view.clone();
             tree.set_cell_width(move |row, window, cx| measured.upgrade().map_or(0., |view| view.read(cx).row_width(row, window, cx)));
             // `PushLog`'s speed search: a repository by its name, other nodes by their `toString`: a
@@ -338,13 +407,23 @@ impl PushDialog {
             root,
             source,
             current_source,
+            default_upstream: target
+                .as_ref()
+                .filter(|target| !target.new_branch)
+                .map(|target| (target.remote.clone(), target.branch.clone())),
             target,
-            tracked,
-            has_remotes: !remotes.is_empty(),
-            remote_hash,
+            current,
+            refs,
+            remotes,
+            target_editor: None,
+            wants_upstream: false,
+            field_place: Default::default(),
+            balloons: LabelBalloons::new(|this: &mut Self| &mut this.balloons),
+            remotes_popup: None,
             commits: None,
+            loading: 0,
             visible: VISIBLE_COMMITS,
-            more_hovered: false,
+            hovered_link: None,
             this: cx.weak_entity(),
             tree,
             changes,
@@ -388,14 +467,14 @@ impl PushDialog {
         size(width + LINE, height + LINE + OPTIONS_PANEL_HEIGHT)
     }
 
-    /// `PushController.isPushAllowed`: a target to push to, in a repository with commits.
-    pub fn can_push(&self) -> bool {
-        self.target.is_some() && self.source.is_some()
+    /// `PushController.isPushAllowed`: a target to push to, in a repository with commits, and not while it is edited.
+    pub fn can_push(&self, cx: &App) -> bool {
+        self.target.is_some() && self.source.is_some() && self.tree.read(cx).editing().is_none()
     }
 
     /// `ForcePushAction`: allowed unless the target branch is protected.
-    pub fn can_force_push(&self) -> bool {
-        self.can_push() && self.target.as_ref().is_some_and(|target| !target.is_protected(&self.protected))
+    pub fn can_force_push(&self, cx: &App) -> bool {
+        self.can_push(cx) && self.target.as_ref().is_some_and(|target| !target.is_protected(&self.protected))
     }
 
     /// The push the dialog sets up, with the tag mode saved for next time (`GitPusher.push`).
@@ -404,11 +483,15 @@ impl PushDialog {
         let tag_mode = self.push_tags.then(|| TAG_MODES[self.tag_mode.read(cx).selected()].1.to_owned());
         let saved = tag_mode.clone().map_or(serde_json::Value::Null, serde_json::Value::from);
         jolt_settings::ProjectProperties::set(&self.root, TAG_MODE_KEY, saved);
+        // `GitBranchTrackInfo` of the source.
+        let tracked = source.branch().and_then(|branch| self.refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == branch));
+        let tracked = tracked.and_then(|branch| branch.upstream.as_ref()).map(|(_, name)| name.clone());
         Some(PushRequest {
-            set_upstream: source.is_branch() && target.new_branch && !self.tracked,
-            tracked_target: self.tracked && !target.new_branch,
+            project: self.root.clone(),
+            set_upstream: source.is_branch() && (target.new_branch && tracked.is_none() || target.sets_upstream),
+            tracked_target: tracked == Some(target.remote_branch()),
             current_source: self.current_source,
-            expected_hash: self.remote_hash.clone().unwrap_or_default(),
+            expected_hash: PushTarget::commit_of(&target.remote, &target.branch, &self.refs).unwrap_or_default(),
             source,
             target,
             tag_mode,
@@ -420,6 +503,8 @@ impl PushDialog {
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
         // `PushLog.setBusyLoading`.
         self.tree.update(cx, |tree, cx| tree.set_busy(true, cx));
+        self.loading += 1;
+        let loading = self.loading;
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
             repository.outgoing_commits(
@@ -432,11 +517,20 @@ impl PushDialog {
         cx.spawn(async move |this, cx| {
             let commits = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
+                if this.loading != loading {
+                    return;
+                }
                 // `VcsShortCommitDetailsImpl.toString`: `toShortString` (8 characters) and the subject.
                 *this.commit_search_texts.borrow_mut() = commits
                     .iter()
                     .map(|commit| format!("{}({})", commit.hash.chars().take(8).collect::<String>(), commit.subject))
                     .collect();
+                // The rows of the commits are new ones: with those that were selected the selection goes, back to the repository
+                // if it has any (`selectIfNothingSelected`).
+                if !this.is_repository_selected(cx) {
+                    let selected = (!commits.is_empty()).then_some(PushNode::Repository);
+                    this.tree.update(cx, |tree, cx| tree.select(selected, cx));
+                }
                 this.commits = Some(commits);
                 this.tree.update(cx, |tree, cx| tree.set_busy(false, cx));
                 this.rebuild(cx);
@@ -473,7 +567,7 @@ impl PushDialog {
     /// The "..." row shows twice as many commits (`PushController.loadMore`).
     fn show_more(&mut self, cx: &mut Context<Self>) {
         self.visible *= 2;
-        self.more_hovered = false;
+        self.hovered_link = None;
         self.rebuild(cx);
         // `PushLog.setChildren`.
         if self.is_repository_selected(cx) {
@@ -481,9 +575,269 @@ impl PushDialog {
         }
     }
 
-    fn hover_more(&mut self, over: bool, cx: &mut Context<Self>) {
-        self.more_hovered = over;
+    /// A link in a row (`VcsLinkedTextComponent.render`), which looks like one while the row is selected or the pointer is over it.
+    fn link(&self, link: RowLink, text: impl Into<SharedString>, selected: bool, theme: &jolt_ui::Theme) -> Fragment {
+        let is_active = selected || self.hovered_link == Some(link);
+        let (clicked, hovered) = (self.this.clone(), self.this.clone());
+        let does = FragmentLink::new(move |window, cx| _ = clicked.update(cx, |this, cx| this.follow_link(link, window, cx)))
+            .on_hover(move |over, _, cx| _ = hovered.update(cx, |this, cx| this.hover_link(link, over, cx)));
+        Fragment::new(text, link_color(is_active, theme)).underline(is_active).link(does)
+    }
+
+    fn follow_link(&mut self, link: RowLink, window: &mut Window, cx: &mut Context<Self>) {
+        match link {
+            RowLink::More => self.show_more(cx),
+            RowLink::Remote if self.remotes.is_empty() => self.define_remote(window, cx),
+            RowLink::Remote => self.choose_remote(window, cx),
+            RowLink::Branch => {
+                // The tree asks this for the field.
+                let tree = self.tree.clone();
+                window.defer(cx, move |window, cx| _ = tree.update(cx, |tree, cx| tree.start_editing(&PushNode::Repository, window, cx)));
+            }
+        }
+    }
+
+    fn hover_link(&mut self, link: RowLink, over: bool, cx: &mut Context<Self>) {
+        // Hears of the pointer once more where the field has taken the links' place, and then not when it leaves.
+        let over = over && self.tree.read(cx).editing().is_none();
+        match over {
+            true => self.hovered_link = Some(link),
+            false if self.hovered_link == Some(link) => self.hovered_link = None,
+            false => {}
+        }
         self.tree.update(cx, |_, cx| cx.notify());
+    }
+
+    /// `showRemoteSelector`: the remotes and "Define remote", where the link was clicked.
+    fn choose_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const REMOTE: &str = "remote ";
+        let item = |remote: &String| ListEntry::Item(ListItem::new(format!("{REMOTE}{remote}"), remote.clone()));
+        let define = ListItem::new("define", git_message("push.dialog.target.panel.define.remote", cx));
+        let entries = self.remotes.iter().map(item).chain([ListEntry::Separator, ListEntry::Item(define)]).collect();
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let choose = move |id: SharedString, cx: &mut App| {
+            let choose = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match (id.strip_prefix(REMOTE), &this.target) {
+                (Some(remote), Some(target)) => {
+                    let target = this.target_named(remote, &target.branch);
+                    this.set_target(target, cx);
+                }
+                _ => this.define_remote(window, cx),
+            };
+            handle.update(cx, |_, window, cx| this.update(cx, |this, cx| choose(this, window, cx)).ok()).ok();
+        };
+        let origin = window.bounds().origin + window.mouse_position();
+        self.remotes_popup = Some(PopupWindow::open(None, entries, ListStyle::default(), origin, window, choose, cx));
+    }
+
+    /// `showDefineRemoteDialog`, then `addRemoteUnderModal`: with the new remote the target is the proposed one again.
+    fn define_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let add = move |name: String, url: String, _, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.add_remote(name, url, window, cx)).ok();
+        };
+        crate::remotes_dialog::define_remote(&self.repository, "origin", "", window, cx, add);
+    }
+
+    fn add_remote(&mut self, name: String, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let repository = self.repository.clone();
+        let task = cx.background_spawn(async move {
+            repository.add_remote(&name, &url)?;
+            Ok::<_, jolt_git::Error>((repository.refs()?, repository.remotes()?))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let added = task.await;
+            let show = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match added {
+                Ok((refs, remotes)) => {
+                    (this.refs, this.remotes) = (refs, remotes);
+                    let source = this.source.as_ref();
+                    let target =
+                        source.and_then(|source| PushTarget::default_for(source, this.current.as_deref(), &this.refs, &this.remotes));
+                    if let Some(target) = target {
+                        this.set_target(target, cx);
+                    }
+                }
+                Err(error) => {
+                    let message = |key: &str, args: &[&str]| crate::main_menu::message("messages.GitBundle", key, args, cx);
+                    let options = jolt_ui::alert_dialog::AlertOptions {
+                        title: message("push.dialog.target.panel.add.remote", &[]).into(),
+                        message: message("push.dialog.target.panel.couldnt.add.remote", &[&error.presentable()]).into(),
+                        options: vec!["OK".into()],
+                        default: 0,
+                        icon: jolt_ui::alert_dialog::AlertIcon::Error,
+                        do_not_ask: None,
+                        help: None,
+                    };
+                    jolt_ui::alert_dialog::AlertDialog::show(options, window, |_, _| {}, cx);
+                }
+            };
+            this.update_in(cx, show).ok();
+        })
+        .detach();
+    }
+
+    /// `RepositoryNodeListener.onTargetChanged`.
+    fn set_target(&mut self, target: PushTarget, cx: &mut Context<Self>) {
+        self.tree.update(cx, |_, cx| cx.notify());
+        cx.notify();
+        if self.target.as_ref() != Some(&target) {
+            self.target = Some(target);
+            self.load_commits(cx);
+        }
+    }
+
+    /// The field in place of the row's text (`RepositoryWithBranchPanel.getTreeCellEditorComponent`).
+    fn edit_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<NodeEditor> {
+        let target = self.target.clone()?;
+        let source = self.source.as_ref().and_then(PushSource::branch);
+        let values = crate::push_targets::suggested(&self.root, &self.repository, source, &target.remote, &self.refs, &self.remotes, cx);
+        let editor = jolt_editor::text_field::field_editor(&target.branch, window, cx);
+        editor.update(cx, |editor, _| {
+            editor.set_completion_values(Some(Rc::new(FieldValues {
+                values: Rc::new(move |_| values.clone()),
+                typed: |before| before,
+                kind: ValuesKind::Several { separators: &[], tip: SharedString::default(), keeps_order: true, always_suggested: true },
+            })));
+        });
+        let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        let (selected, unselected) = (editor.clone(), editor.clone());
+        let events = [
+            cx.observe(&editor, |this, editor, cx| this.clean_up_typed(editor, cx)),
+            cx.subscribe(&editor, |this, _, event: &EditorEvent, cx| {
+                if let EditorEvent::OpenSettings(page) = event {
+                    let name = this.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    jolt_settings::open_at(Some((name.into(), this.root.clone())), page, cx);
+                }
+            }),
+            // `PushTargetTextField`'s focus listener.
+            cx.on_focus(&focus, window, move |_, _, cx| selected.update(cx, |editor, cx| editor.select_all(cx))),
+            cx.on_blur(&focus, window, move |_, _, cx| {
+                unselected.update(cx, |editor, cx| editor.move_caret_to(editor.caret(), cx));
+            }),
+        ];
+        // The links are gone from under the pointer.
+        self.hovered_link = None;
+        self.target_editor = Some(TargetEditor { editor: editor.clone(), ticked: self.wants_upstream, _events: events });
+        cx.notify();
+        let (drawn, stopped, handle) = (cx.weak_entity(), cx.weak_entity(), window.window_handle());
+        let listed = editor.downgrade();
+        Some(NodeEditor {
+            draw: Rc::new(move |_, window, cx| {
+                drawn.update(cx, |this, cx| this.render_target_editor(window, cx)).unwrap_or_else(|_| div().into_any_element())
+            }),
+            focus,
+            wants_escape: Some(Rc::new(move |cx| listed.read_with(cx, |editor, _| editor.completion_state().is_some()).unwrap_or(false))),
+            size: size(0., row_height(cx)),
+            fills_view: true,
+            on_stop: Box::new(move |cx| {
+                let keep = |_, window: &mut Window, cx: &mut App| {
+                    stopped.update(cx, |this, cx| this.keep_typed(&editor.read(cx).text(), window, cx)).ok();
+                };
+                handle.update(cx, keep).ok();
+            }),
+        })
+    }
+
+    /// `setupBranchNameInputValidation`: characters that no branch can have are gone at once.
+    fn clean_up_typed(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
+        let text = editor.read(cx).text();
+        let fixed = ref_name::clean_up_on_typing(&text);
+        if fixed != text {
+            let before: String = text.chars().take(editor.read(cx).caret_offset()).collect();
+            let caret = ref_name::clean_up_on_typing(&before).chars().count();
+            cx.defer(move |cx| editor.update(cx, |editor, cx| editor.set_text(&fixed, caret, cx)));
+        }
+        self.tree.update(cx, |_, cx| cx.notify());
+    }
+
+    /// `SetUpstreamCheckbox.setVisible`: with a name that a branch can have, other than the proposed one.
+    fn offers_upstream(&self, remote: &str, branch: &str) -> bool {
+        let is_other = |(default_remote, default_branch): &(String, String)| default_remote != remote || default_branch != branch;
+        self.source.as_ref().is_some_and(PushSource::is_branch)
+            && self.default_upstream.as_ref().is_some_and(is_other)
+            && ref_name::is_valid(branch)
+    }
+
+    /// `GitPushTargetPanel.fireOnChange`'s target: the box counts while it shows.
+    fn target_named(&self, remote: &str, branch: &str) -> PushTarget {
+        let sets_upstream = self.wants_upstream && self.offers_upstream(remote, branch);
+        PushTarget { sets_upstream, ..PushTarget::named(remote, branch, &self.refs) }
+    }
+
+    /// Enter in the field: it stays while its text can't be a branch (`JTree.stopEditing` with the panel's `InputVerifier`).
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(TargetEditor { editor, .. }) = &self.target_editor else { return };
+        let text = editor.read(cx).text();
+        match ref_name::is_valid(&text) {
+            true => self.tree.update(cx, |tree, cx| tree.stop_editing(cx)),
+            false => self.tell_invalid(&text, window, cx),
+        }
+    }
+
+    /// `editingStopped`: the target is what was typed, if it can be.
+    fn keep_typed(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.target.as_ref().map(|target| target.remote.clone()) else { return };
+        if !ref_name::is_valid(text) {
+            return self.tell_invalid(text, window, cx);
+        }
+        self.wants_upstream = self.target_editor.as_ref().is_some_and(|field| field.ticked);
+        self.set_target(self.target_named(&remote, text), cx);
+    }
+
+    /// `PopupUtil.showBalloonForComponent` under the field.
+    fn tell_invalid(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.field_place.get();
+        let at = place.origin + point(px(BALLOON_X).min(place.size.width / 2.), place.size.height);
+        // `GitPushTarget.parse`.
+        let message = format!("Invalid destination branch name: {text}");
+        self.balloons.show_message(MessageType::Warning, message, at, Position::Below, Duration::MAX, window, cx);
+    }
+
+    /// The field, and "Set upstream" beside it.
+    fn render_target_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(TargetEditor { editor, ticked, .. }) = &self.target_editor else { return div().into_any_element() };
+        let ticked = *ticked;
+        let (editor, text) = (editor.clone(), editor.read(cx).text());
+        let offers_upstream = self.target.as_ref().is_some_and(|target| self.offers_upstream(&target.remote, &text));
+        let label = git_message("push.dialog.target.panel.upstream.checkbox", cx);
+        let this = cx.weak_entity();
+        let upstream = offers_upstream.then(|| {
+            let (left, right) = UPSTREAM_BORDER;
+            let width = left + CheckBox::width(&label, window, cx) + right;
+            let toggle = move |on, _: &mut Window, cx: &mut App| {
+                let toggle = |this: &mut Self, cx: &mut Context<Self>| {
+                    if let Some(field) = &mut this.target_editor {
+                        field.ticked = on;
+                    }
+                    this.tree.update(cx, |_, cx| cx.notify());
+                };
+                this.update(cx, toggle).ok();
+            };
+            let check = CheckBox::new("push-set-upstream", label, ticked).unfocusable().on_toggle(toggle);
+            let top = ((row_height(cx) - CheckBox::height(1, cx)) / 2.).floor();
+            div().relative().flex_none().h_full().w(px(width)).child(div().absolute().left(px(left)).top(px(top)).child(check))
+        });
+        let theme = cx.theme();
+        let (border, background) = (theme.color_or("Borders.color", 0x26282C), theme.color_or("TextField.background", 0x191A1C));
+        let place = self.field_place.clone();
+        let place = canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().inset_0();
+        let field = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border(px(FIELD_BORDER))
+            .border_color(border)
+            .bg(background)
+            .child(place)
+            .child(editor);
+        div()
+            .size_full()
+            .flex()
+            .pl(px(FIELD_START))
+            .on_action(cx.listener(|this, _: &ConfirmDialog, window, cx| this.finish_editing(window, cx)))
+            .child(field)
+            .children(upstream)
+            .into_any_element()
     }
 
     fn is_repository_selected(&self, cx: &App) -> bool {
@@ -618,20 +972,15 @@ impl PushDialog {
         let foreground = tree::foreground(theme);
         let cell = ColoredCell::new(row_height).ipad(0., 0.);
         match node {
-            PushNode::Repository => cell.ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(self.repository_fragments(selected, theme)),
+            PushNode::Repository => cell.ipad(REPOSITORY_IPAD, REPOSITORY_IPAD).append_all(self.repository_fragments(selected, cx)),
             PushNode::Commit(index) => {
                 let commit = self.commits.as_ref().and_then(|commits| commits.get(*index));
                 let text = commit.map(|commit| commit_fragments(&commit.subject, foreground, cx)).unwrap_or_default();
                 cell.append_all(text)
             }
-            // `PushController.addMoreCommitsNode`: a link to show more, which looks like one while selected or under the pointer.
+            // `PushController.addMoreCommitsNode`: a link to show more.
             PushNode::More => {
-                let is_active = selected || self.more_hovered;
-                let (clicked, hovered) = (self.this.clone(), self.this.clone());
-                let link = FragmentLink::new(move |_, cx| _ = clicked.update(cx, |this, cx| this.show_more(cx)))
-                    .on_hover(move |over, _, cx| _ = hovered.update(cx, |this, cx| this.hover_more(over, cx)));
-                let text = Fragment::new("...", link_color(is_active, theme)).underline(is_active).link(link);
-                cell.append(Fragment::new(COMMIT_INDENT, foreground)).append(text)
+                cell.append(Fragment::new(COMMIT_INDENT, foreground)).append(self.link(RowLink::More, "...", selected, theme))
             }
         }
     }
@@ -639,10 +988,8 @@ impl PushDialog {
     /// How wide a row is with its indent (`getNodeDimensions`). That a node is at least as wide as the view, for the
     /// target's editor, changes nothing here.
     fn row_width(&self, row: &TreeRow<PushNode>, window: &Window, cx: &App) -> f32 {
-        let label = match row.id {
-            PushNode::Repository if self.is_new_branch() => ICON_TEXT_GAP + new_branch_label(false, cx).icon_size(window, cx).width,
-            _ => 0.,
-        };
+        let label = self.target_label(cx).filter(|_| row.id == PushNode::Repository);
+        let label = label.map_or(0., |label| ICON_TEXT_GAP + branch_label(label, false, cx).icon_size(window, cx).width);
         row_x(row.depth, cx.theme()) + self.row_cell(&row.id, 0., false, cx).preferred_width(window, cx) + label
     }
 
@@ -655,20 +1002,13 @@ impl PushDialog {
         if row.id != PushNode::Repository {
             return std::rc::Rc::new(move |_, _| div().size_full().pl(px(x)).child(cell.clone()).into_any_element());
         }
-        let fragments = self.repository_fragments(state.selected, cx.theme());
-        // The Define remote link's dialog (`GitDefineRemoteDialog`) isn't ported: the mark goes
-        // over the link's own text.
-        let define_remote = (self.target.is_none() && !self.has_remotes && jolt_ui::unported::enabled()).then(|| {
-            let (link, before) = fragments.split_last().expect("the link fragment");
-            let start = REPOSITORY_IPAD + TEXT_BORDER + fragments_width(before, window, cx);
-            (start, fragments_width(std::slice::from_ref(link), window, cx))
-        });
+        let fragments = self.repository_fragments(state.selected, cx);
         // `doPaintIcon` with the icon on the right: after the text's end, a whole number (`doPaintText`), and the gap, at the left ipad.
         let text_end = (REPOSITORY_IPAD + TEXT_BORDER + fragments_width(&fragments, window, cx)).floor();
-        let is_new_branch = self.is_new_branch();
+        let label = self.target_label(cx);
         std::rc::Rc::new(move |window, cx| {
-            let label = is_new_branch.then(|| {
-                let icon = new_branch_label(state.selected, cx);
+            let label = label.clone().map(|label| {
+                let icon = branch_label(label, state.selected, cx);
                 let height = icon.icon_size(window, cx).height;
                 div()
                     .absolute()
@@ -676,22 +1016,27 @@ impl PushDialog {
                     .top(px(((state.row_height - height) / 2.).floor()))
                     .child(icon)
             });
-            let define_remote = define_remote.map(|(start, width)| {
-                div().absolute().top_0().bottom_0().left(px(x + start)).w(px(width)).child(jolt_ui::unported::overlay())
-            });
-            div().relative().size_full().pl(px(x)).child(cell.clone()).children(label).children(define_remote).into_any_element()
+            div().relative().size_full().pl(px(x)).child(cell.clone()).children(label).into_any_element()
         })
     }
 
-    fn is_new_branch(&self) -> bool {
-        self.target.as_ref().is_some_and(|target| target.new_branch)
+    /// `BranchLabels`: what the push does with the target beside sending commits.
+    fn target_label(&self, cx: &App) -> Option<SharedString> {
+        let target = self.target.as_ref()?;
+        let key = match (target.new_branch, target.sets_upstream) {
+            (true, true) => "push.dialog.target.panel.new.and.upstream",
+            (true, false) => "push.dialog.target.panel.new",
+            (false, true) => "push.dialog.target.panel.upstream.label",
+            (false, false) => return None,
+        };
+        Some(git_message(key, cx).into())
     }
 
     /// `SingleRepositoryNode.render`: the source, the arrow, then the target panel's remote and
     /// branch as links (`GitPushTargetPanel.render`), with "New" at the right for a new branch.
-    fn repository_fragments(&self, selected: bool, theme: &jolt_ui::Theme) -> Vec<Fragment> {
+    fn repository_fragments(&self, selected: bool, cx: &App) -> Vec<Fragment> {
+        let theme = cx.theme();
         let foreground = tree::foreground(theme);
-        let link = link_color(selected, theme);
         let mut fragments = vec![
             Fragment::new(" ", foreground),
             Fragment::new(self.source.as_ref().map(PushSource::presentation).unwrap_or_default(), foreground),
@@ -700,13 +1045,20 @@ impl PushDialog {
         ];
         match &self.target {
             Some(target) => {
-                fragments.push(Fragment::new(target.remote.clone(), link).underline(selected));
+                fragments.push(self.link(RowLink::Remote, target.remote.clone(), selected, theme));
                 fragments.push(Fragment::new(" : ", foreground));
-                fragments.push(Fragment::new(target.branch.clone(), link).underline(selected));
+                fragments.push(self.link(RowLink::Branch, target.branch.clone(), selected, theme));
             }
-            // `GitPushTargetPanel`: "Define remote" without remotes, else the error.
-            None if !self.has_remotes => fragments.push(Fragment::new("Define remote", link).underline(selected)),
-            None => fragments.push(Fragment::new("Cannot push", theme.color_or("Label.errorForeground", 0xF57E84))),
+            // `GitPushTargetPanel.updateComponents`: what is wrong, or "Define remote" without remotes.
+            None if self.source.is_some() && self.remotes.is_empty() => {
+                let text = git_message("push.dialog.target.panel.define.remote", cx);
+                fragments.push(self.link(RowLink::Remote, text, selected, theme));
+            }
+            None => {
+                let key =
+                    if self.source.is_some() { "push.dialog.target.panel.can.t.push" } else { "push.dialog.target.panel.empty.repository" };
+                fragments.push(Fragment::new(git_message(key, cx), theme.color_or("Label.errorForeground", 0xF57E84)));
+            }
         }
         fragments
     }
@@ -792,8 +1144,8 @@ impl PushDialog {
         // The details under the changes while they show for one commit.
         match self.details.as_ref().filter(|_| self.show_details && single_commit) {
             Some(details) => {
-                Splitter::new("push-details-splitter", true, DETAILS_PROPORTION, browser, self.render_details(details, window, cx))
-                    .into_any_element()
+                let details = self.render_details(details, window, cx);
+                jolt_settings::kept_splitter("push-details-splitter", true, DETAILS_SPLITTER, browser, details).into_any_element()
             }
             None => browser,
         }
@@ -804,20 +1156,17 @@ impl Render for PushDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().color_or("Borders.color", 0x26282C);
         let changes = self.render_changes(window, cx);
+        let balloons = self.balloons.render(&cx.entity(), window, cx);
+        let splitter = jolt_settings::kept_splitter("push-log-splitter", false, TREE_SPLITTER, self.tree.clone(), changes);
         // `PushLog`: the splitter over a line at its bottom (`SideBorder.BOTTOM`), then the empty
         // options panel.
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().border_b_1().border_color(border).child(Splitter::new(
-                "push-log-splitter",
-                false,
-                TREE_PROPORTION,
-                self.tree.clone(),
-                changes,
-            )))
+            .child(div().flex_1().min_h_0().border_b_1().border_color(border).child(splitter))
             .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
+            .children(balloons)
     }
 }
 
@@ -840,8 +1189,8 @@ fn row_x(depth: usize, theme: &jolt_ui::Theme) -> f32 {
     depth.saturating_sub(1) as f32 * (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32
 }
 
-/// `BranchLabels`' mark of a branch the push creates: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
-fn new_branch_label(selected: bool, cx: &App) -> TextIcon {
+/// A mark of `BranchLabels`: `RelativeFont.TINY.small()`, three steps smaller than the tree's font.
+fn branch_label(text: SharedString, selected: bool, cx: &App) -> TextIcon {
     let theme = cx.theme();
     let size = jolt_ui::fonts::relative_size(theme.ui_font_size, -3);
     let (foreground, background) = if selected {
@@ -852,7 +1201,7 @@ fn new_branch_label(selected: bool, cx: &App) -> TextIcon {
     } else {
         (gpui::rgb(0x00B53D).into(), gpui::rgb(0xEBFCF1).into())
     };
-    TextIcon::new("New", size, foreground, background).insets(LABEL_INSETS).round(LABEL_ROUND)
+    TextIcon::new(text, size, foreground, background).insets(LABEL_INSETS).round(LABEL_ROUND)
 }
 
 /// `CommitNode.render`: three spaces and the subject, whose addresses are links (`IssueLinkRenderer`).
@@ -937,7 +1286,145 @@ mod tests {
         let new = PushTarget::default_for(&branch("y"), None, &refs, &remotes).unwrap();
         assert!(new.new_branch && new.remote == "origin");
         assert!(!tracked.is_protected("master;main"));
-        assert!(PushTarget { remote: "o".into(), branch: "main".into(), new_branch: false }.is_protected("master;main"));
-        assert!(PushTarget { remote: "o".into(), branch: "release-1".into(), new_branch: false }.is_protected("release-.*"));
+        assert!(PushTarget::named("o", "main", &refs).is_protected("master;main"));
+        assert!(PushTarget::named("o", "release-1", &refs).is_protected("release-.*"));
+    }
+
+    /// A project on `main`, which tracks a remote's branch, with a commit to push and another remote.
+    fn project() -> (tempfile::TempDir, Repository) {
+        use crate::test_support::{commit, git, repository};
+        let (folder, repository) = repository(&[("a.txt", "a")]);
+        let root = repository.root();
+        jolt_settings::ProjectProperties::keep_in_memory(root);
+        for branch in ["one/main", "one/topic", "two/other"] {
+            git(root, &["update-ref", &format!("refs/remotes/{branch}"), "HEAD"]);
+        }
+        git(root, &["remote", "add", "one", "nowhere-1"]);
+        git(root, &["remote", "add", "two", "nowhere-2"]);
+        git(root, &["branch", "-q", "--set-upstream-to=one/main"]);
+        commit(root, &[("a.txt", "b")], "second");
+        (folder, repository)
+    }
+
+    fn type_target(dialog: &Entity<PushDialog>, text: &str, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| dialog.update(cx, |this, cx| this.follow_link(RowLink::Branch, window, cx)));
+        cx.run_until_parked_with_frame();
+        let editor = dialog.read_with(cx, |this, _| this.target_editor.as_ref().expect("a field").editor.clone());
+        assert!(dialog.read_with(cx, |this, cx| this.tree.read(cx).editing().is_some() && !this.can_push(cx)));
+        let length = text.chars().count();
+        editor.update(cx, |editor, cx| editor.set_text(text, length, cx));
+        cx.run_until_parked_with_frame();
+    }
+
+    #[gpui::test]
+    fn the_target_is_edited_in_its_row(cx: &mut gpui::TestAppContext) {
+        let (_folder, repository) = project();
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            jolt_ui::tree::bind_keys(cx);
+            crate::test_support::load_texts(cx);
+        });
+        let root = repository.root().to_owned();
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, window, cx));
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        let state = |cx: &gpui::VisualTestContext| {
+            dialog.read_with(cx, |this, cx| {
+                let target = this.target.clone().expect("a target");
+                let label = this.target_label(cx).unwrap_or_default().to_string();
+                (target.remote_branch(), label, this.commits.as_ref().map_or(0, Vec::len), this.tree.read(cx).editing().is_some())
+            })
+        };
+        let is = |target: &str, label: &str, commits: usize, editing: bool| (target.to_owned(), label.to_owned(), commits, editing);
+        assert_eq!(state(cx), is("one/main", "", 1, false));
+
+        // Its name is selected, however the field was opened.
+        let typed = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            cx.simulate_input("x");
+            let editor = dialog.read_with(cx, |this, _| this.target_editor.as_ref().expect("a field").editor.clone());
+            let text = editor.read_with(cx, |editor, _| editor.text());
+            cx.simulate_keystrokes("escape escape");
+            cx.run_until_parked_with_frame();
+            (text, state(cx).3)
+        };
+        cx.update(|window, cx| dialog.update(cx, |this, cx| this.follow_link(RowLink::Branch, window, cx)));
+        assert_eq!(typed(cx), ("x".into(), false));
+        cx.simulate_keystrokes("f2");
+        assert_eq!(typed(cx), ("x".into(), false));
+
+        // What no branch can have is gone at once, and Enter keeps the rest.
+        type_target(&dialog, "new na~me", cx);
+        cx.dispatch_action(ConfirmDialog);
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("one/new-name", "New", 1, false));
+        let request = |cx: &gpui::VisualTestContext| dialog.read_with(cx, |this, cx| this.request(cx).expect("a request"));
+        assert!(!request(cx).set_upstream && !request(cx).tracked_target && request(cx).expected_hash.is_empty());
+
+        // A name that can't be one keeps the field open; Escape leaves the target as it was.
+        type_target(&dialog, "a.", cx);
+        cx.dispatch_action(ConfirmDialog);
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("one/new-name", "New", 1, true));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("one/new-name", "New", 1, false));
+
+        // To another branch that is there, which is to be tracked. Something else in the tree ends the editing, too.
+        type_target(&dialog, "topic", cx);
+        dialog.update(cx, |this, _| {
+            assert!(this.offers_upstream("one", "topic") && !this.offers_upstream("one", "main") && !this.offers_upstream("one", "a."));
+            this.target_editor.as_mut().expect("the field").ticked = true;
+        });
+        dialog.update(cx, |this, cx| this.tree.update(cx, |tree, cx| tree.select(Some(PushNode::Commit(0)), cx)));
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("one/topic", "Upstream", 1, false));
+        assert!(request(cx).set_upstream && !request(cx).tracked_target && !request(cx).expected_hash.is_empty());
+        // The commits were read anew, and their row isn't the one that was selected.
+        assert!(dialog.read_with(cx, |this, cx| this.is_repository_selected(cx)));
+        // So it is for another remote's, but not for the branch that is tracked already.
+        dialog.update(cx, |this, cx| this.set_target(this.target_named("two", "topic"), cx));
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("two/topic", "New & Upstream", 1, false));
+        dialog.update(cx, |this, cx| this.set_target(this.target_named("one", "topic"), cx));
+        type_target(&dialog, "main", cx);
+        cx.dispatch_action(ConfirmDialog);
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), is("one/main", "", 1, false));
+        assert!(!request(cx).set_upstream && request(cx).tracked_target);
+    }
+
+    #[gpui::test]
+    fn recent_targets_are_suggested_first(cx: &mut gpui::TestAppContext) {
+        let (_folder, repository) = project();
+        cx.update(crate::test_support::load_texts);
+        let (root, refs, remotes) = (repository.root().to_owned(), repository.refs().unwrap(), repository.remotes().unwrap());
+        let push = |branch: &str, remote: &str| {
+            let request = PushRequest {
+                project: root.clone(),
+                source: PushSource::Branch("main".into()),
+                target: PushTarget::named(remote, branch, &refs),
+                set_upstream: false,
+                tag_mode: None,
+                expected_hash: String::new(),
+                tracked_target: false,
+                current_source: true,
+            };
+            crate::push_targets::remember(&root, &repository, &request);
+        };
+        push("other", "one");
+        push("review", "one");
+        push("far", "two");
+        // The proposed one isn't kept.
+        push("main", "one");
+        let suggested = |source: &str, remote: &str| {
+            let values = cx.update(|cx| crate::push_targets::suggested(&root, &repository, Some(source), remote, &refs, &remotes, cx));
+            let shown = |value: jolt_editor::FieldValue| format!("{}{}", value.text, if value.icon.is_some() { "*" } else { "" });
+            values.into_iter().map(shown).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(suggested("main", "one"), "review* other* main topic");
+        assert_eq!(suggested("main", "two"), "far* main topic other");
+        assert_eq!(suggested("topic", "one"), "main topic other");
     }
 }

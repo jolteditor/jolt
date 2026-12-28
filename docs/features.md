@@ -5195,14 +5195,26 @@ Apache 2.0.
 - **Works:**
   - Push; its Diff opens a diff window. Of a branch, up to a commit, or of a detached HEAD.
   - The Push dialog lists 20 commits, and more after each click on "…". Addresses in them are links. Enter pushes. With several
-    commits selected it lists the files of all of them.
+    commits selected it lists the files of all of them. It remembers where its dividers were.
+  - Its target can be changed: a click on the remote lists the others and "Define remote"; a click on the branch, or F2, edits the
+    name. Characters that no branch can have vanish while typing, and a name that can't be one is told in a balloon.
+  - The name's field suggests branches, the ones pushed to lately first, unless they are what the dialog proposes anyway.
+  - "Set upstream" beside the field makes the branch track the new target. The row says "New", "Upstream" or both.
   - Fetch shows in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
-- **Checked** against the reference: Pull's dialog, lists and tooltip in both densities.
-- **Differs:** Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
+- **Checked** against the reference:
+  - Pull's dialog, lists and tooltip in both densities.
+  - The Push dialog's target, light and dark: the field, its suggestions, "Set upstream", the labels, the balloon, a narrow tree, the
+    list of remotes. Real pushes: to a new branch, to another one with and without tracking it, to a remote defined there.
+- **Not checked:** the field when the focus goes to the changed files.
+- **Differs:**
+  - Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
+  - Escape in the target's field also takes a new tick of "Set upstream" back. IntelliJ then says "Upstream", but sets none.
 - **Missing:**
-  - Edit Source does nothing; the target can't be edited.
+  - Edit Source does nothing.
+  - A remote's own rules for where to push (`remote.<name>.push` in git's settings) don't change the proposed target.
+  - No warning when the target has commits that the branch lacks, and no number of them.
   - Push, pull and update can't be cancelled.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.

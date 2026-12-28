@@ -352,7 +352,7 @@ impl Render for RemotesDialog {
 
 /// Opens Define Remote over `window`; `on_ok` gets the name, URL and fetch option once git
 /// reaches the URL.
-fn define_remote(
+pub(crate) fn define_remote(
     repository: &Repository,
     name: &str,
     url: &str,

@@ -17,7 +17,7 @@ use gpui::{AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoEl
 use jolt_ui::combo_box::{BoxEditor, ComboBox};
 
 use crate::text_field::field_editor;
-use crate::{Editor, EditorEvent, FieldValues, ValuesKind};
+use crate::{Editor, EditorEvent, FieldValue, FieldValues, ValuesKind};
 
 /// `DarculaEditorTextFieldBorder.getBorderInsets` in a combo box: 2 above and below, 3 at the sides.
 const BORDER_INSETS: (f32, f32) = (2., 3.);
@@ -105,7 +105,10 @@ fn complete_with_items(
 ) -> Option<Entity<Editor>> {
     let editor = editor_of(combo, cx)?;
     let items = combo.downgrade();
-    let values = Rc::new(move |cx: &App| items.upgrade().map(|combo| combo.read(cx).items().to_vec()).unwrap_or_default());
+    let values = Rc::new(move |cx: &App| {
+        let Some(combo) = items.upgrade() else { return Vec::new() };
+        combo.read(cx).items().iter().cloned().map(FieldValue::from).collect()
+    });
     editor.update(cx, |editor, _| editor.set_completion_values(Some(Rc::new(FieldValues { values, typed, kind }))));
     cx.subscribe(&editor, move |_, event, cx| {
         if let EditorEvent::OpenSettings(page) = event {

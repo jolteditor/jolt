@@ -49,7 +49,14 @@ impl Push {
         let request = self.request.clone();
         let repository = self.repository.clone();
         let force = self.force;
-        let task = cx.background_spawn(async move { push_once(&repository, &request, force) });
+        let task = cx.background_spawn(async move {
+            let result = push_once(&repository, &request, force);
+            use PushResultType::{Forced, NewBranch, Success, UpToDate};
+            if matches!(result.kind, Success | NewBranch | Forced | UpToDate) {
+                crate::push_targets::remember(&request.project, &repository, &request);
+            }
+            result
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| self.pushed(result, attempt, method, updates, cx));

@@ -1984,8 +1984,8 @@ impl Workbench {
         // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
         // goes last.
         let push = jolt_ui::dialog::DialogButton::default("\u{1B}Push")
-            .enabled_when(move |cx| allowed.read(cx).can_push())
-            .option("Force Push", move |cx| force_allowed.read(cx).can_force_push());
+            .enabled_when(move |cx| allowed.read(cx).can_push(cx))
+            .option("Force Push", move |cx| force_allowed.read(cx).can_force_push(cx));
         let options = jolt_ui::dialog::DialogOptions {
             content_border: false,
             content_min_size: Some(crate::push_dialog::PushDialog::minimum_size()),

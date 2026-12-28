@@ -9,11 +9,9 @@ use jolt_editor::Editor;
 use jolt_editor::postfix::{Description, Example};
 use jolt_ui::documentation_pane::HtmlText;
 use jolt_ui::form::text_at;
-use jolt_ui::splitter::Splitter;
 use jolt_ui::{ActiveTheme, FontMetrics};
-use serde_json::json;
 
-use crate::storage::AppProperties;
+use crate::kept_splitter;
 use crate::text::message;
 
 const BUNDLE: &str = "messages.CodeInsightBundle";
@@ -138,11 +136,8 @@ impl Render for DescriptionPanel {
             let area = area.map(f32::from);
             this.upgrade().map_or_else(|| div().into_any_element(), |this| this.update(cx, |this, cx| this.render_examples(area, cx)))
         });
-        let proportion = AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32);
         let (first, second) = Self::minimum_heights(cx);
-        Splitter::new("postfix-description", true, proportion, text, examples)
-            .minimum_sizes(first, second)
-            .on_moved(|proportion, _| AppProperties::set(PROPORTION_KEY, json!(proportion)))
+        kept_splitter("postfix-description", true, (PROPORTION_KEY, PROPORTION), text, examples).minimum_sizes(first, second)
     }
 }
 

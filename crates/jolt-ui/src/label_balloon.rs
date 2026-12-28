@@ -73,7 +73,8 @@ impl<V: 'static> LabelBalloons<V> {
         }
     }
 
-    /// A message for `fadeout` (`createHtmlTextBalloonBuilder` with a `MessageType`), at that side of `point`.
+    /// A message for `fadeout` (`createHtmlTextBalloonBuilder` with a `MessageType`), at that side of `point`. With
+    /// `Duration::MAX` it stays until a key or a press.
     #[expect(clippy::too_many_arguments, reason = "what the builder is told")]
     pub fn show_message(
         &mut self,
@@ -179,7 +180,7 @@ impl<V: 'static> LabelBalloons<V> {
             going
         });
         cx.spawn(async move |view, cx| {
-            if fade.await {
+            if fade.await && fadeout != Duration::MAX {
                 cx.background_executor().timer(fadeout).await;
                 view.update(cx, |view, cx| this(view).hide_one(id, cx)).ok();
             }
