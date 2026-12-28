@@ -4862,7 +4862,7 @@ Apache 2.0.
   - Commits of parts, whose results are the same in both: single lines with a whole file, three of four changes, a renamed file,
     amending with unsaved text. In Jolt only: a file in Latin-1 with Windows line separators, byte by byte, also from the
     gutter's popup; the same with a renamed file.
-  - 1,200 random commits and rollbacks (`random_changes` in `jolt-git`): what was ticked is taken, whole or in part, and the other
+  - 2,000 random commits and rollbacks (`random_changes` in `jolt-git`): what was ticked is taken, whole or in part, and the other
     files, the disk and what else is staged stay as they were.
   - Clicks on partly ticked files and folders. The line under the toolbars, but for the Problems window's.
 - **Not checked:** the staging area's operation texts and balloons against IntelliJ; a red text that is taller than one line; the
@@ -5327,8 +5327,12 @@ Apache 2.0.
   - The dialog: content border, help button, resizing down to its content's minimum (588×329 with
     one stash), the list sized as `JBViewport` sizes it, rows as wide as their HTML label.
   - A cut-off stash row shows whole in a hint (see Expanded item hints).
+  - A new file in the place of a removed folder, and new ones in a folder in the place of a removed file, are staged first, as git would
+    delete them without having them in the stash. IntelliJ loses them.
   - The Stash dialog's message has the message history (the clock, or ⌃M), and goes into it however the dialog closes. It is
     checked like a commit's message.
+- **Checked:** 2,000 random projects (`random_changes` in `jolt-git`): changes stashed, another branch checked out and the changes brought
+  back; none are lost, and conflicts are told only where there are some.
 - **Checked:** with the Stashes tab turned off in the reference: the dialog's size and layout, and
   the row's hint at 650 wide (focused, after focus moved away, hovered unfocused).
 - **Differs:** the stash row's text is drawn up to a device pixel apart (an HTML label's float

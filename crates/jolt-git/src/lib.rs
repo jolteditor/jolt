@@ -40,11 +40,13 @@ mod hashes;
 mod progress;
 #[cfg(test)]
 mod random_changes;
+#[cfg(test)]
+mod random_rewriting;
 mod rewriting;
 mod signatures;
 mod tags;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -502,6 +504,12 @@ fn rebase_outcome(output: std::io::Result<Output>) -> std::result::Result<(), Up
     )
 }
 
+/// `GitSimpleEventDetector.Event.matches`: whether git says one of `messages`, in any case.
+fn mentions(text: &str, messages: &[&str]) -> bool {
+    let text = text.to_lowercase();
+    messages.iter().any(|message| text.contains(&message.to_lowercase()))
+}
+
 /// A merge's or rebase's outcome from its output: done, or stopped at conflicts (a line with one
 /// of `conflicts`), at files it would overwrite, or at an error.
 fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::result::Result<(), UpdateFailure> {
@@ -512,7 +520,7 @@ fn update_outcome(output: std::io::Result<Output>, conflicts: &[&str]) -> std::r
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).collect();
-    if lines.iter().any(|line| conflicts.iter().any(|message| line.contains(message))) {
+    if lines.iter().any(|line| mentions(line, conflicts)) {
         return Err(UpdateFailure::Conflicts);
     }
     // `getErrorOutput`: the error lines, without progress.
@@ -917,8 +925,28 @@ impl Repository {
         self.run(self.git().args(["mv", "-f", "--"]).arg(old).arg(new)).map(|_| ())
     }
 
+    /// Stages new files that took the place of a removed folder, and new folders that took that of a removed file. `git stash`
+    /// brings back what was removed, for which it deletes the new ones, and doesn't have them in the stash unless they are staged.
+    fn stage_what_took_a_place(&self) -> Result<()> {
+        // It fails without any commit, and so does stashing, which says why.
+        let removed = self.run(self.git().args(["diff-index", "--diff-filter=D", "--name-only", "-z", "HEAD", "--"]));
+        let Ok(removed) = removed else { return Ok(()) };
+        let is_folder = |path: &Path| self.root.join(path).symlink_metadata().ok().map(|file| file.is_dir());
+        let took_place = |path: &Path| match is_folder(path) {
+            Some(true) => Some(path.to_owned()),
+            // It saves a file at the same path.
+            Some(false) => None,
+            None => path.ancestors().skip(1).find(|folder| is_folder(folder) == Some(false)).map(Path::to_owned),
+        };
+        let removed = String::from_utf8_lossy(&removed.stdout);
+        let new: BTreeSet<PathBuf> =
+            removed.split('\0').filter(|path| !path.is_empty()).filter_map(|path| took_place(Path::new(path))).collect();
+        self.run_for(&new.into_iter().collect::<Vec<_>>(), || self.command(&["add", "-f", "--"])).map(|_| ())
+    }
+
     /// Stashes the changes (`GitStashSilentlyAction`: `git stash push`).
     pub fn stash(&self) -> Result<()> {
+        self.stage_what_took_a_place()?;
         self.run(self.git().args(["stash", "push"])).map(|_| ())
     }
 
@@ -1293,6 +1321,7 @@ impl Repository {
     /// `createStashHandler`: `git stash push`, keeping the index and including untracked files
     /// as asked, with the message when there is one.
     pub fn stash_push(&self, keep_index: bool, include_untracked: bool, message: &str) -> Result<()> {
+        self.stage_what_took_a_place()?;
         let mut command = self.git();
         command.args(["stash", "push"]);
         if keep_index {
@@ -1312,6 +1341,7 @@ impl Repository {
     /// `GitStashChangesSaver.save`: `git stash push -m`, and whether it saved anything (git says
     /// "No local changes to save" when not).
     pub fn stash_save(&self, message: &str) -> Result<bool> {
+        self.stage_what_took_a_place()?;
         let output = self.run(self.git().args(["stash", "push", "-m", message]))?;
         let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
         Ok(!text.contains("No local changes to save"))
@@ -1333,14 +1363,15 @@ impl Repository {
         }
         command.args(stash);
         let output = command.output().map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
+        // It lists the changed files, whose names can have any of these words.
+        if output.status.success() {
+            return Ok(());
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let text = format!("{stdout}{stderr}");
-        if text.contains("conflicts in index") {
+        if mentions(&text, &["conflicts in index"]) {
             return Err(StashPopFailure::IndexConflict(stderr.trim().to_owned()));
-        }
-        if text.contains("conflict") {
-            return Err(StashPopFailure::Conflicts);
         }
         if text.contains("The following untracked working tree files would be overwritten by") {
             return Err(StashPopFailure::UntrackedOverwritten);
@@ -1348,7 +1379,10 @@ impl Repository {
         if text.contains("Your local changes to the following files would be overwritten by") {
             return Err(StashPopFailure::LocalChangesOverwritten);
         }
-        if output.status.success() { Ok(()) } else { Err(StashPopFailure::Error(stderr.trim().to_owned())) }
+        if mentions(&text, &["conflict"]) {
+            return Err(StashPopFailure::Conflicts);
+        }
+        Err(StashPopFailure::Error(stderr.trim().to_owned()))
     }
 
     /// `GitStashUtils.loadStashStack`: the stashes, newest first.
@@ -1614,7 +1648,7 @@ impl Repository {
             return Ok(());
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("is not fully merged") {
+        if mentions(&stderr, &["is not fully merged"]) {
             return Err(DeleteFailure::NotFullyMerged);
         }
         Err(DeleteFailure::Error(stderr.lines().filter(|line| !is_progress_line(line)).collect::<Vec<_>>().join("\n")))

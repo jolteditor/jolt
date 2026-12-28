@@ -9,15 +9,18 @@ use std::process::{Command, Stdio};
 
 use rand::prelude::*;
 
-use crate::{Change, CommitContent, FileStatus, PartialFile, Repository};
+use crate::checkout::Checkout;
+use crate::{Change, CommitContent, FileStatus, PartialFile, Repository, StashPopFailure};
 
 const NAMES: &[&str] = &[
     "a.txt",
     "b",
+    "conflict.txt",
     "with space.txt",
     " leading",
     "é.txt",
     "日本.rs",
+    "folder",
     "folder/a.txt",
     "folder/sub/b.txt",
     "other/c",
@@ -43,14 +46,14 @@ const NAMES: &[&str] = &[
 ];
 
 /// The files of a commit, of the index or on disk, with what is in them.
-type Files = BTreeMap<String, String>;
+pub(crate) type Files = BTreeMap<String, String>;
 
-struct Project {
+pub(crate) struct Project {
     folder: tempfile::TempDir,
 }
 
 impl Project {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let project = Self { folder: tempfile::tempdir().expect("a folder") };
         project.git(&["init", "-q", "-b", "main"]);
         let settings = [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")];
@@ -59,23 +62,23 @@ impl Project {
         project
     }
 
-    fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         self.folder.path()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         let output = Command::new("git").current_dir(self.root()).args(args).output().expect("git is there");
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).expect("text")
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(crate) fn write(&self, name: &str, text: &str) {
         let path = self.root().join(name);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("it can be made");
         std::fs::write(path, text).expect("it can be written");
     }
 
-    fn on_disk(&self) -> Files {
+    pub(crate) fn on_disk(&self) -> Files {
         let mut files = Files::new();
         let mut folders = vec![self.root().to_owned()];
         while let Some(folder) = folders.pop() {
@@ -121,12 +124,16 @@ impl Project {
         names.into_iter().map(of_name).collect()
     }
 
-    fn head(&self) -> Files {
+    pub(crate) fn head(&self) -> Files {
         self.blobs(&self.git(&["ls-tree", "-r", "-z", "HEAD"]))
     }
 
-    fn index(&self) -> Files {
+    pub(crate) fn index(&self) -> Files {
         self.blobs(&self.git(&["ls-files", "-s", "-z"]))
+    }
+
+    fn remove_empty_folders(&self) {
+        ["folder/sub", "folder", "other"].iter().for_each(|folder| drop(std::fs::remove_dir(self.root().join(folder))));
     }
 
     /// Something a user does to a file.
@@ -135,7 +142,8 @@ impl Project {
         let there: Vec<&String> = files.keys().collect();
         let name = *NAMES.choose(random).expect("a name");
         // No file where a folder is, and the other way round.
-        let is_free = !self.root().join(name).exists();
+        let is_free =
+            !self.root().join(name).exists() && !Path::new(name).ancestors().skip(1).any(|folder| self.root().join(folder).is_file());
         match (random.random_range(0..6), there.choose(random)) {
             (0, _) if is_free => {
                 self.write(name, &text(random));
@@ -143,11 +151,13 @@ impl Project {
             }
             (1, Some(old)) => {
                 std::fs::remove_file(self.root().join(old)).expect("it is there");
+                self.remove_empty_folders();
                 format!("removed {old:?}")
             }
             (2, Some(old)) if is_free => {
                 std::fs::create_dir_all(self.root().join(name).parent().expect("a folder")).expect("it can be made");
                 std::fs::rename(self.root().join(old), self.root().join(name)).expect("it is there");
+                self.remove_empty_folders();
                 self.git(&["--literal-pathspecs", "add", "-A", "--", "."]);
                 format!("moved {old:?} to {name:?}, and staged all")
             }
@@ -166,8 +176,22 @@ impl Project {
     }
 }
 
-fn text(random: &mut StdRng) -> String {
+/// Files that can be there together.
+fn some_names(random: &mut StdRng) -> Vec<&'static str> {
+    let mut names: Vec<&str> = NAMES.choose_multiple(random, 8).copied().collect();
+    if names.contains(&"folder") {
+        names.retain(|name| !name.starts_with("folder/"));
+    }
+    names
+}
+
+pub(crate) fn text(random: &mut StdRng) -> String {
     (0..random.random_range(1..12)).map(|_| format!("{}\n", random.random_range(0..1000))).collect()
+}
+
+/// `RUNS` or `SEED`, if it was given.
+pub(crate) fn number(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default)
 }
 
 /// A path as git and [`Files`] name it.
@@ -182,14 +206,13 @@ fn paths_of(change: &Change) -> impl Iterator<Item = &PathBuf> {
 
 #[test]
 fn takes_what_was_chosen() {
-    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default);
     let first = number("SEED", 0);
     for seed in first..first + number("RUNS", 12) {
         let mut random = StdRng::seed_from_u64(seed);
         let random = &mut random;
         let project = Project::new();
         project.write("base", &text(random));
-        for name in NAMES.choose_multiple(random, 8) {
+        for name in some_names(random) {
             project.write(name, &text(random));
         }
         project.git(&["add", "-A"]);
@@ -272,6 +295,97 @@ fn takes_what_was_chosen() {
     }
 }
 
+/// Switching to another branch with the local changes stashed (`GitPreservingProcess`): they are there afterwards, or still in the
+/// stash.
+#[test]
+fn stashed_changes_come_back() {
+    let first = number("SEED", 0);
+    let mut outcomes = BTreeMap::new();
+    for seed in first..first + number("RUNS", 12) {
+        let mut random = StdRng::seed_from_u64(seed);
+        let random = &mut random;
+        let project = Project::new();
+        for name in some_names(random) {
+            project.write(name, &text(random));
+        }
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "-m", "first"]);
+        project.git(&["checkout", "-q", "-b", "other"]);
+        (0..random.random_range(0..4)).for_each(|_| drop(project.change(random)));
+        project.git(&["add", "-A"]);
+        project.git(&["commit", "-q", "--allow-empty", "-m", "other"]);
+        let other = project.head();
+        project.git(&["checkout", "-q", "main"]);
+        let done: Vec<String> = (0..random.random_range(1..6)).map(|_| project.change(random)).collect();
+
+        let repository = Repository::discover(project.root()).expect("it is one");
+        let status = repository.status(false).expect("a status");
+        let told = |what: &str| format!("seed {seed}, {what}: {done:?}\n{status:?}");
+        let (head, index, disk) = (project.head(), project.index(), project.on_disk());
+        let saved = repository.stash_save("mine").unwrap_or_else(|error| panic!("{error:?}, {}", told("stash")));
+        assert_eq!(saved, !status.changes.is_empty(), "{}", told("whether there was anything"));
+        assert_eq!(repository.stash_list().expect("a list").len(), usize::from(saved), "{}", told("the stash"));
+        let is_new = |file: &String| status.unversioned.iter().any(|path| name(path) == *file);
+        // A new file where a moved one was is in the stash, too, or where a folder was, and one in a folder where a file was.
+        let is_in_the_way = |file: &str| head.keys().any(|old| Path::new(old).starts_with(file) || Path::new(file).starts_with(old));
+        let stays = |file: &String| is_new(file) && !is_in_the_way(file);
+        let mut clean: Files = disk.iter().filter(|(file, _)| stays(file)).map(|(file, text)| (file.clone(), text.clone())).collect();
+        clean.extend(head.clone());
+        if saved {
+            assert_eq!(project.on_disk(), clean, "{}", told("the disk without the changes"));
+        } else {
+            continue;
+        }
+        // New files can be in the way, then the branch stays.
+        let target = Checkout::Reference("other".into());
+        let has_moved = repository.checkout(&target, false).is_ok();
+        let there = if has_moved { &other } else { &head };
+        let between = project.on_disk();
+        let with_index = random.random();
+        let result = repository.unstash(None, true, with_index);
+        let has_conflicts =
+            || repository.status(false).expect("a status").changes.iter().any(|change| change.status == FileStatus::Conflict);
+        let outcome = match result {
+            Ok(()) => {
+                assert!(!has_conflicts(), "{}", told("no conflict"));
+                assert!(repository.stash_list().expect("a list").is_empty(), "{}", told("the stash is used up"));
+                // What the other branch didn't change is as it was, and as it was staged. Git also follows files that were moved.
+                let now = project.on_disk();
+                let is_plain = |change: &Change| change.status == FileStatus::Modified && change.old_path.is_none();
+                let has_come = |file: &String| {
+                    status.changes.iter().any(|change| !is_plain(change) && paths_of(change).any(|path| name(path) == *file))
+                };
+                let is_same = |file: &&String| head.get(*file) == there.get(*file) && !(has_moved && has_come(file));
+                for file in head.keys().chain(disk.keys()).filter(is_same) {
+                    assert_eq!(now.get(file), disk.get(file), "{file:?}, {}", told("brought back"));
+                }
+                if with_index {
+                    let staged = project.index();
+                    for file in
+                        head.keys().chain(index.keys()).filter(is_same).filter(|file| !is_in_the_way(file) || head.contains_key(*file))
+                    {
+                        assert_eq!(staged.get(file), index.get(file), "{file:?}, {}", told("staged again"));
+                    }
+                }
+                "brought back"
+            }
+            Err(StashPopFailure::Conflicts) => {
+                assert!(has_conflicts(), "{}", told("a conflict"));
+                "conflicts"
+            }
+            Err(failure) => {
+                assert_eq!(project.on_disk(), between, "{failure:?}, {}", told("nothing has happened"));
+                "refused"
+            }
+        };
+        if outcome != "brought back" {
+            assert_eq!(repository.stash_list().expect("a list").len(), 1, "{}", told("they are still in the stash"));
+        }
+        *outcomes.entry((outcome, has_moved)).or_insert(0) += 1;
+    }
+    println!("{outcomes:?}");
+}
+
 /// A file that was made anew where a moved or removed one was goes into the commit only if it is chosen itself.
 #[test]
 fn a_new_file_at_an_old_path_is_another_one() {
@@ -297,6 +411,34 @@ fn a_new_file_at_an_old_path_is_another_one() {
     content.removed.push("to".into());
     repository.commit("third", &content, false).expect("a commit");
     assert_eq!(project.head().into_keys().collect::<Vec<_>>(), ["moved", "to"]);
+}
+
+/// Git deletes these without saving them.
+#[test]
+fn stashes_what_took_the_place_of_a_folder_or_a_file() {
+    let project = Project::new();
+    project.write("folder/a", "old\n");
+    project.write("file", "old\n");
+    project.write("same", "old\n");
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-q", "-m", "first"]);
+    project.git(&["rm", "-q", "-r", "folder", "file"]);
+    project.git(&["rm", "-q", "--cached", "same"]);
+    project.write(".gitignore", "ignored\nsame\n");
+    ["folder", "file/a", "file/ignored", "same", "ignored"].iter().for_each(|file| project.write(file, "mine\n"));
+    let disk = project.on_disk();
+    let repository = Repository::discover(project.root()).expect("it is one");
+    let stash: [&dyn Fn(); 3] = [
+        &|| assert!(repository.stash_save("mine").expect("it is stashed")),
+        &|| repository.stash_push(false, true, "").expect("it is stashed"),
+        &|| repository.stash().expect("it is stashed"),
+    ];
+    for stash in stash {
+        stash();
+        assert_eq!(project.on_disk().get("folder/a").map(String::as_str), Some("old\n"));
+        repository.unstash(None, true, false).expect("it is brought back");
+        assert_eq!(project.on_disk(), disk);
+    }
 }
 
 /// `addCaseOnlyRenamesToIndex`: where a file system takes both names for the same file, too.

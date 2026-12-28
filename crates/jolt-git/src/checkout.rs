@@ -11,7 +11,7 @@
 
 use std::process::Output;
 
-use crate::{Repository, UpdateFailure, update_outcome};
+use crate::{Repository, UpdateFailure, mentions, update_outcome};
 
 /// What `git checkout` takes the work tree to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ pub(crate) fn overwritten(lines: &[&str], message: String) -> Result<String, Upd
 /// The same failure, or that conflicts have to be resolved first.
 pub(crate) fn or_unmerged(result: Result<(), UpdateFailure>) -> Result<(), UpdateFailure> {
     result.map_err(|failure| match failure {
-        UpdateFailure::Error(error) if UNMERGED.iter().any(|message| error.contains(message)) => UpdateFailure::Unmerged,
+        UpdateFailure::Error(error) if mentions(&error, &UNMERGED) => UpdateFailure::Unmerged,
         failure => failure,
     })
 }

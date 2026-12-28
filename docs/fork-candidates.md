@@ -802,6 +802,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Tracker::update` in `partial_changes.rs`).
 - **Fork:** keep the lines' ticks, with new lines like those around them; at least leave a change out that had none.
 
+### Rollback overwrites a new file where a removed one was
+
+- **IntelliJ:** rolling back a removed or moved file writes it over a new one at its path, and brings a folder back in the place of a new file
+  with its name. The new ones aren't under version control and the dialog doesn't name them (`GitRollbackEnvironment`, `git checkout
+  HEAD`); only Local History has them then.
+- **Jolt:** the same (`Repository::rollback`), without a Local History.
+- **Fork:** name them in the dialog, or move them to the trash.
+
 ### Patches without lines around a change add a line break at the end
 
 - **IntelliJ:** with no lines around the changes (`patch.context.line.count` 0), a patch that adds lines to the end of a text whose last line
