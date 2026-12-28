@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
 };
 use jolt_ui::badge::Badge;
-use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
+use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb, CrumbEffect, CrumbLook};
 use jolt_ui::button::Button;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
@@ -18,6 +18,7 @@ use jolt_ui::sliding_panel::{SlidingPanel, SwipeDirection};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
 use jolt_ui::tabbed_pane::{Placement, Tab, TabbedPane};
+use jolt_ui::text_effect::Effect;
 use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, islands_tab};
@@ -367,6 +368,7 @@ pub fn empty_text(_: &mut Window, _: &mut App) -> Content {
 
 pub fn breadcrumbs(_: &mut Window, _: &mut App) -> Content {
     let chosen = [None, Some(1)].map(kept);
+    let marked = [Some(1), Some(1)].map(kept);
     Content::new(move |_, cx| {
         let names = ["Workbench", "render_tabs", "for tab in tabs"];
         let icons = ["expui/nodes/folder.svg", "expui/nodes/class.svg", "expui/nodes/method.svg"];
@@ -389,6 +391,44 @@ pub fn breadcrumbs(_: &mut Window, _: &mut App) -> Content {
             div().bg(background).child(row)
         };
         let row = |id: &'static str, icons: bool| Breadcrumbs::new(id, crumbs(icons));
+        let looking = |id: &'static str, crumbs: Vec<(&'static str, CrumbLook)>| {
+            let crumbs = crumbs.into_iter().map(|(name, look)| Crumb::new(name).look(move |_| look));
+            Breadcrumbs::new(id, crumbs.collect())
+        };
+        let lines = |id: &'static str| {
+            let line = |(name, effect)| {
+                (name, CrumbLook { effect: Some((CrumbEffect::Line(effect), gpui::rgb(0x3574F0).into())), ..Default::default() })
+            };
+            let lines = [
+                ("Line", Effect::LineUnderscore),
+                ("Bold line", Effect::BoldLineUnderscore),
+                ("Wave", Effect::WaveUnderscore),
+                ("Bold dots", Effect::BoldDottedUnderscore),
+                ("Strikeout", Effect::StrikeThrough),
+            ];
+            looking(id, lines.map(line).into())
+        };
+        let framed = |effect, background: Option<u32>| CrumbLook {
+            background: background.map(|color| gpui::rgb(color).into()),
+            effect: Some((effect, gpui::rgb(0xDB5C5C).into())),
+            ..Default::default()
+        };
+        let boxes = vec![
+            ("Box", framed(CrumbEffect::Boxed, None)),
+            ("Rounded", framed(CrumbEffect::RoundedBox, None)),
+            ("Filled box", framed(CrumbEffect::Boxed, Some(0x4E8052))),
+            ("Filled, rounded", framed(CrumbEffect::RoundedBox, Some(0x4E8052))),
+        ];
+        let font = |bold, italic| CrumbLook { bold, italic, ..Default::default() };
+        let fonts =
+            vec![("Plain", font(false, false)), ("Bold", font(true, false)), ("Italic", font(false, true)), ("Both", font(true, true))];
+        let marked = |id: &'static str, index: usize, color: Option<u32>| {
+            let chosen = marked[index].clone();
+            let background = color.map(|color| gpui::rgb(color).into());
+            let row = Breadcrumbs::new(id, crumbs(false)).marker().selected(chosen.get());
+            row.look(move |_| CrumbLook { background, ..Default::default() })
+                .on_select(move |crumb, window, _| set(&chosen, Some(crumb), window))
+        };
         vec![
             section(
                 "Breadcrumbs",
@@ -408,6 +448,23 @@ pub fn breadcrumbs(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("A press chooses a place; those inside it turn paler."),
+            section(
+                "Effects of a color scheme",
+                vec![
+                    still("Lines", lines("lines")),
+                    still("Large lines", lines("large-lines").font_size(px(22.))),
+                    still("Boxes", looking("boxes", boxes)),
+                    still("Font styles", looking("fonts", fonts)),
+                ],
+            ),
+            section(
+                "Marker lines",
+                vec![
+                    control("One chosen", marked("marked", 0, None)).mouse_at(20., 10.),
+                    control("With a background", marked("marked-background", 1, Some(0x4E8052))).mouse_at(20., 10.),
+                ],
+            )
+            .note("In place of the arrows, a line marks the chosen place and the one under the mouse."),
         ]
     })
 }

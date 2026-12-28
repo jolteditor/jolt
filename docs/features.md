@@ -504,11 +504,12 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 
 - **Works:** icons, tooltips and bold texts; a font of any size, with which the gaps and icons grow; each crumb's own colors by whether it
   is hovered, chosen or inside the chosen one, with the arrows between different backgrounds; the editor scheme's colors for them
-  (`PsiBreadcrumbs`); presses and context menus.
-- **Missing:** effects of the scheme's attributes (underlines and boxes; none of the bundled schemes has one); the
-  `editor.breadcrumbs.marker` line.
-- **Checked:** the gallery's Breadcrumbs page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ. Which
-  crumb is under the mouse, at the arrows' tips and notches.
+  (`PsiBreadcrumbs`) with their effects and font styles, of which the bundled schemes have none; lines that mark the chosen and the
+  hovered crumb in place of the arrows (`Breadcrumbs::marker`, `editor.breadcrumbs.marker`), which nothing in Jolt uses yet; presses and
+  context menus.
+- **Differs:** two backgrounds of the same color always have an arrow between them. IntelliJ compares the color objects, so it may leave it out.
+- **Checked:** the gallery's Breadcrumbs page against the reference in Islands Light and Dark, 30 pictures: only glyph edges differ. Which
+  crumb is under the mouse, at the arrows' tips and notches, and with marker lines.
 
 #### Main toolbar buttons
 
