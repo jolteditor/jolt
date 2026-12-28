@@ -648,16 +648,17 @@ chooses its viewer with one.
   - Items with something at their right ends (`LeftRightRenderer`: Quick Definition's places); without room for both an item covers
     its end.
   - [Completion while typing](#editors-in-combo-boxes) in the branch fields of Merge, Pull and Rebase.
+  - Speed search in the closed box (`set_speed_search`): the text shows over it, arrows, Home and End go to the other matches, Space
+    doesn't open the list. Only the gallery has one: IntelliJ's are Git's repository fields for several repositories.
 - **Checked** against the reference, place, size and pixels of the lists:
   - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
   - Compact: Font, Live Templates, Postfix Completion, Reset Head, Rebase.
+  - The closed box's speed search: 24 keys, and its look in dark and light.
   - Dark and light: the closed box with text at the items' ends, with and without the focus, and too narrow for both.
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
 - **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
-- **Missing:**
-  - Speed search in the closed box (`ComboboxSpeedSearch`: Git's repository field).
 
 #### Editors in combo boxes
 

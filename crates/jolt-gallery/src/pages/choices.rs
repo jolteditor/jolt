@@ -1,6 +1,6 @@
 //! What chooses from a few values.
 
-use gpui::{App, AppContext as _, Bounds, Entity, Focusable as _, Pixels, SharedString, Window};
+use gpui::{App, AppContext as _, Bounds, Entity, Focusable as _, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd};
 use jolt_ui::combo_box_button::ComboBoxButton;
@@ -183,6 +183,14 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
         combo.set_list_popup();
         combo.set_separators(vec![(2, "Interpreted and others".into())]);
     });
+    let searched = cx.new(|cx| {
+        let items = ["community", "platform tools", "website", "updates", "packages", "tools for tests"];
+        let mut combo = ComboBox::new(items.map(SharedString::from).to_vec(), 0, cx);
+        combo.set_speed_search();
+        combo.set_default_renderer();
+        combo.set_may_be_narrow();
+        combo
+    });
     let editable = cx.new(|cx| ComboBox::editable(names(), "Rust 2024", cx));
     let editable_disabled = cx.new(|cx| {
         let mut combo = ComboBox::editable(names(), "Rust 2024", cx);
@@ -215,6 +223,12 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                     control("Text at the end", ends[0].clone()),
                     control("No room for it", narrow.clone()),
                     control("Groups", grouped[0].clone()),
+                    // With room for what is typed over it.
+                    focusable("With a speed search", {
+                        let combo = div().absolute().left(px(20.)).top(px(50.)).child(searched.clone());
+                        div().relative().w(px(300.)).h(px(120.)).child(combo)
+                    })
+                    .typed("t"),
                 ],
             ),
             section(

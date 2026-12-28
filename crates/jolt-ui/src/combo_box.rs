@@ -6,6 +6,7 @@
 // - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (the popup's rows)
 // - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithWidePopup.java (what is measured)
 // - platform/platform-api/src/com/intellij/ui/list/LeftRightRenderer.kt
+// - platform/platform-impl/src/com/intellij/ui/ComboboxSpeedSearch.java
 // - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
 
 //! A combo box (`DarculaComboBoxUI`): its body with 3 pixels of focus room around it, the
@@ -25,6 +26,7 @@ pub use value_editor::BoxEditor;
 use value_editor::ValueEditor;
 
 use crate::copied_rows::CopiesRows;
+use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::text_field::TextField;
 use crate::text_metrics::java_string_width;
 use crate::type_ahead::TypeAhead;
@@ -121,7 +123,19 @@ const FLAT_ARROW: (f32, f32) = (9., 5.);
 
 actions!(
     combo_box,
-    [SelectNext, SelectPrevious, SelectFirst, SelectLast, SelectPageDown, SelectPageUp, Confirm, Cancel, TogglePopup, SpacePopup]
+    [
+        SelectNext,
+        SelectPrevious,
+        SelectFirst,
+        SelectLast,
+        SelectPageDown,
+        SelectPageUp,
+        Confirm,
+        Cancel,
+        TogglePopup,
+        TogglePopupUp,
+        SpacePopup
+    ]
 );
 
 /// `SimpleListCellRenderer`'s border: the list cells' paddings (`UIUtil.getListCellHPadding`, 7
@@ -281,12 +295,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", SelectPageDown, context),
         KeyBinding::new("pageup", SelectPageUp, context),
         KeyBinding::new("alt-down", TogglePopup, context),
-        KeyBinding::new("alt-up", TogglePopup, context),
+        KeyBinding::new("alt-up", TogglePopupUp, context),
         KeyBinding::new("enter", Confirm, context),
         KeyBinding::new("escape", Cancel, context),
         KeyBinding::new("space", SpacePopup, context),
     ]);
+    crate::speed_search::bind_keys(SEARCHED, cx);
 }
+
+/// The key context of a box with a speed search, besides its own.
+const SEARCHED: &str = "SearchedComboBox";
+const KEY_CONTEXTS: &str = "ComboBox SearchedComboBox";
 
 /// Which popup lists the items (`ComboBox.setSwingPopup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,6 +458,8 @@ pub struct ComboBox {
     popup_hint: Option<SharedString>,
     /// The letters typed to choose an item, and when.
     typed: TypeAhead,
+    /// Its own speed search, with the popup closed too.
+    search: Option<SpeedSearch>,
     /// Whether the mouse button that opened the popup is still down.
     pressed: bool,
     /// Whether the popup may open now (`setPopupVisible` overridden).
@@ -533,6 +554,7 @@ impl ComboBox {
             completed: None,
             popup_hint: None,
             typed: TypeAhead::default(),
+            search: None,
             pressed: false,
             may_open: None,
             is_cell_editor: false,
@@ -551,6 +573,23 @@ impl ComboBox {
     /// Shows the items in a list popup of its own, with a speed search (`setSwingPopup(false)`).
     pub fn set_list_popup(&mut self) {
         self.popup = PopupKind::List;
+    }
+
+    /// Typing finds the items with that anywhere in their texts, shown over the box (`ComboboxSpeedSearch.installOn`). Space doesn't
+    /// open the popup then.
+    pub fn set_speed_search(&mut self) {
+        self.search = Some(SpeedSearch::new(Comparator::DEFAULT));
+    }
+
+    /// Whether a key that moves in the matches did.
+    fn move_in_search(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.search.is_some() && self.search_navigate(key, cx)
+    }
+
+    fn end_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            self.hide_search(cx);
+        }
     }
 
     /// Makes it a `TextFieldWithHistory`: its text isn't one of the items until one is chosen, and it opens without any too.
@@ -837,6 +876,11 @@ impl ComboBox {
     /// `BasicComboBoxUI`'s moves: in an open Swing popup they choose the item at once, but a cell editor's only selects it in the
     /// list as a list popup's do. With the popup closed Down opens it, Up does nothing, and the others choose too.
     fn move_to(&mut self, to: Move, window: &mut Window, cx: &mut Context<Self>) {
+        match to {
+            Move::PageDown | Move::PageUp => self.end_search(cx),
+            _ if self.move_in_search(to.key(), cx) => return,
+            _ => {}
+        }
         let current = match &self.list {
             Some(_) if self.popup == PopupKind::List || self.is_cell_editor => {
                 self.list_named_key(to.key(), window, cx);
@@ -1329,6 +1373,7 @@ impl ComboBox {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(cx);
         // It only closes an editable box's list (`ComboBox.isEnterSelectablePopup`).
         if self.component.is_some() && self.list.is_some() {
             return self.close_list(cx);
@@ -1345,6 +1390,18 @@ impl ComboBox {
     }
 
     fn toggle_popup(&mut self, _: &TogglePopup, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.move_in_search("down", cx) {
+            self.toggle_list(window, cx);
+        }
+    }
+
+    fn toggle_popup_up(&mut self, _: &TogglePopupUp, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.move_in_search("up", cx) {
+            self.toggle_list(window, cx);
+        }
+    }
+
+    fn toggle_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.list {
             // A space goes on with the pattern typed.
             Some(list) if list.popup.read(cx).is_searching() => {
@@ -1356,11 +1413,12 @@ impl ComboBox {
         }
     }
 
-    /// Space, which an editable box leaves to its editor.
+    /// Space, which an editable box leaves to its editor, and one with a speed search to that.
     fn space_popup(&mut self, _: &SpacePopup, window: &mut Window, cx: &mut Context<Self>) {
         match self.component {
             Some(_) => cx.propagate(),
-            None => self.toggle_popup(&TogglePopup, window, cx),
+            None if self.can_search() => cx.propagate(),
+            None => self.toggle_list(window, cx),
         }
     }
 
@@ -1612,7 +1670,7 @@ impl Render for ComboBox {
         let divider = if self.is_cell_editor { CELL_DIVIDER_INSET } else { DIVIDER_INSET };
         let mut combo = div()
             .id("combo")
-            .key_context("ComboBox")
+            .key_context(if self.can_search() { KEY_CONTEXTS } else { "ComboBox" })
             // Tab goes to an editable box's field, and passes over a disabled box and one with a component.
             .track_focus(&self.focus_handle.clone().tab_stop(self.enabled && !editable))
             .map(|combo| Self::with_copy_keys(combo, cx))
@@ -1739,6 +1797,7 @@ impl Render for ComboBox {
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))
                 .on_action(cx.listener(Self::toggle_popup))
+                .on_action(cx.listener(Self::toggle_popup_up))
                 .on_action(cx.listener(Self::space_popup));
             let toggle = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
                 let focus = this.focus_handle(cx);
@@ -1806,7 +1865,8 @@ impl Render for ComboBox {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let taken = match this.popup {
                     PopupKind::List if this.list.is_some() => this.list_key(&event.keystroke, window, cx),
-                    _ if this.enabled => this.type_letter(&event.keystroke, cx),
+                    // The speed search goes on from the item that the letter chose.
+                    _ if this.enabled => this.type_letter(&event.keystroke, cx) && !this.can_search(),
                     _ => false,
                 };
                 if taken {
@@ -1819,7 +1879,45 @@ impl Render for ComboBox {
                 this.pressed_anywhere(cx);
             }))
             .when(self.completed.is_some(), |combo| combo.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.pressed_anywhere(cx))));
-        combo.into_any_element()
+        if !self.can_search() {
+            return combo.into_any_element();
+        }
+        let popup = self.render_search_popup(self.bounds.get().origin, window, cx);
+        let (focus, host) = (self.focus_handle.clone(), cx.entity());
+        let input =
+            gpui::canvas(|_, _, _| {}, move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx));
+        Self::with_speed_search_keys(combo, cx).child(input.absolute().top_0().left_0().size_full()).children(popup).into_any_element()
+    }
+}
+
+/// `ComboboxSpeedSearch`.
+impl SpeedSearchHost for ComboBox {
+    fn speed_search(&mut self) -> &mut SpeedSearch {
+        self.search.as_mut().expect("only a box that can be searched is")
+    }
+
+    /// An open list popup has a speed search of its own.
+    fn can_search(&self) -> bool {
+        let is_list = self.popup == PopupKind::List && self.list.is_some();
+        self.search.is_some() && self.enabled && self.editor.is_none() && self.component.is_none() && !is_list
+    }
+
+    fn element_count(&self) -> usize {
+        self.items.len()
+    }
+
+    fn element_text(&self, index: usize, _: &App) -> Option<String> {
+        self.items.get(index).map(ToString::to_string)
+    }
+
+    fn selected_element(&self) -> Option<usize> {
+        Some(self.selected)
+    }
+
+    fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.selected {
+            self.select_shown(index, cx);
+        }
     }
 }
 
@@ -1910,6 +2008,58 @@ mod tests {
         assert_eq!(Move::PageDown.target(None, 5, SWING_POPUP_ROWS), Some(4));
         assert_eq!(Move::PageDown.target(None, 5, 3), Some(2));
         assert_eq!(Move::Last.target(Some(1), 0, SWING_POPUP_ROWS), None);
+    }
+
+    /// The keys as the reference took them: the item then selected, the text typed and whether the list is open.
+    #[gpui::test]
+    fn typing_searches_a_closed_box(cx: &mut gpui::TestAppContext) {
+        let combo = cx.new(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            let items = ["community", "platform tools", "website", "updates", "packages", "tools for tests"];
+            let mut combo = ComboBox::new(items.map(SharedString::from).to_vec(), 0, cx);
+            combo.set_speed_search();
+            combo
+        });
+        let shown = combo.clone();
+        let (host, mut cx) = crate::button::tests::shown(move |_, _| div().w(px(200.)).child(shown.clone()).into_any_element(), cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            let focus = combo.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked_with_frame();
+        let mut after = |key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked_with_frame();
+            combo.update(cx, |combo, _| {
+                let typed = combo.search.as_ref().and_then(|search| search.text()).map(str::to_owned);
+                (combo.selected, typed, combo.is_open())
+            })
+        };
+        let typed = |text: &str| Some(text.to_owned());
+        assert_eq!(after("t"), (5, typed("t"), false));
+        assert_eq!(after("o"), (5, typed("to"), false));
+        for (key, selected) in [("down", 1), ("down", 5), ("up", 1), ("home", 1), ("end", 5), ("alt-down", 1), ("alt-up", 5)] {
+            assert_eq!(after(key), (selected, typed("to"), false), "{key}");
+        }
+        assert_eq!(after("space"), (5, typed("to "), false));
+        assert_eq!(after("x"), (5, typed("to x"), false));
+        assert_eq!(after("backspace"), (5, typed("to "), false));
+        assert_eq!(after("escape"), (5, None, false));
+        assert_eq!(after("space"), (5, None, false));
+        assert_eq!(after("w"), (2, typed("w"), false));
+        assert_eq!(after("pagedown"), (5, None, false));
+        assert_eq!(after("down"), (5, None, true));
+        assert_eq!(after("space"), (5, None, true));
+        assert_eq!(after("w"), (2, typed("w"), true));
+        assert_eq!(after("escape"), (2, None, true));
+        assert_eq!(after("escape"), (2, None, false));
+        assert_eq!(after("w"), (2, typed("w"), false));
+        assert_eq!(host.read_with(cx, |host, _| host.done), "");
+        cx.simulate_keystrokes("enter");
+        assert!(combo.update(cx, |combo, _| !combo.speed_search().is_active()));
+        assert_eq!(host.read_with(cx, |host, _| host.done), "OK");
     }
 
     #[gpui::test]
