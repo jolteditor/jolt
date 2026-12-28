@@ -4739,6 +4739,8 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   - Semantic highlighting (rainbow) on Language Defaults and JSON; the font per option (marked).
   - General: Grammar error, Text style suggestion and Typo; the rendered doc comment in the sample. HTML: the tag tree's levels.
   - Exporting as a plugin `.jar`, importing from a `.jar` or an Eclipse file; the file chooser's filter and texts.
+  - Options that change nothing yet, as Jolt lacks what they color: TODO defaults, line coverage, read-only fragments, followed links,
+    symbols marked for removal, the parts of rendered doc comments, inline refactoring options and inlay buttons.
 - **Checked:** against the reference, light and dark: every page's pixels, all rows of the options trees, scrolling, opening with a
   remembered option, inheriting, each effect, the scheme list, the menu's entries, the questions, the picker, compact mode. In Jolt:
   export, import (also broken files), saving, deleting.
@@ -4747,6 +4749,7 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   - Sample texts name no products. The TOML page has a sample and option texts of its own.
   - VCS: a removed lines' marker stays whole when its line is scrolled half out; IntelliJ cuts it off.
   - Schemes switched, changed or deleted are always saved; see [fork candidates](fork-candidates.md).
+- **Checked** in both apps, in light: the gutter's background and the one in read-only files, with the island's corners.
 - **Not checked:** the Python page (the reference has none), the sample's context menu, the search's spotlight, Tab order,
   Windows and Linux.
 

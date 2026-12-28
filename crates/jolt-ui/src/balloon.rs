@@ -83,14 +83,19 @@ pub const SHADOW_SIZE: f32 = 24.;
 /// `BalloonPopupBuilderImpl.myContentInsets`.
 pub const CONTAINER_INSETS: f32 = 2.;
 
+/// `IdeTooltipManager.getTextBackground`: the editor scheme's color for tooltips, if it has one, or the theme's.
+pub fn tooltip_background(theme: &Theme) -> Hsla {
+    theme.editor_scheme().color("TOOLTIP").map_or_else(|| theme.color_or("ToolTip.background", 0x3C3F41), crate::hsla)
+}
+
 impl BalloonStyle {
-    /// `IdeTooltipManager.doShow`'s balloon: the tooltip's colors (`ToolTip.background`,
+    /// `IdeTooltipManager.doShow`'s balloon: the tooltip's colors (`getTextBackground`,
     /// `JBUI.CurrentTheme.Tooltip.borderColor`), the builder's default insets and pointer,
     /// `RoundedTooltip`'s corners (`ToolTip.borderCornerRadius`), a shadow, and
     /// `IdeTooltip`'s callout shift of 4.
     pub fn tooltip(theme: &Theme) -> Self {
         Self {
-            fill: theme.color_or("ToolTip.background", 0x3C3F41),
+            fill: tooltip_background(theme),
             border: theme.color_or("ToolTip.borderColor", 0x636569),
             arc: theme.int("ToolTip.borderCornerRadius", 4) as f32,
             insets: DEFAULT_INSETS,

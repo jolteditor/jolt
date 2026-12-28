@@ -103,6 +103,17 @@ impl Editor {
         self.own_scheme.as_ref().unwrap_or_else(|| cx.theme().editor_scheme())
     }
 
+    /// `getBackgroundIgnoreForced`: that of the text, or of a file that can't be written if the scheme has a color for it.
+    pub(super) fn background(&self, cx: &App) -> Hsla {
+        self.own_background(cx).unwrap_or_else(|| hsla(self.scheme(cx).default_background()))
+    }
+
+    /// The same, but none if it is the theme's scheme's, which colors the island that the editor is in.
+    pub(super) fn own_background(&self, cx: &App) -> Option<Hsla> {
+        let read_only = self.scheme(cx).color("READONLY_BACKGROUND").filter(|_| self.is_write_protected());
+        read_only.or_else(|| self.own_scheme.as_ref().map(|scheme| scheme.default_background())).map(hsla)
+    }
+
     /// The marks as they are painted, the topmost first (`LayerComparator`: the shorter, then those with a color).
     pub(super) fn painted_marks(&self, sample: &Sample, place: Place, cx: &App) -> Vec<PaintedDiagnostic> {
         let scheme = self.scheme(cx);

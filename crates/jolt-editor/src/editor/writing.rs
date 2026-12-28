@@ -244,6 +244,36 @@ mod tests {
         }
     }
 
+    /// The scheme's colors for the gutter and for files that can't be written, if it has them.
+    #[gpui::test]
+    fn a_protected_file_has_its_own_background(cx: &mut gpui::TestAppContext) {
+        use jolt_theme::{Color, OwnColor};
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let file = Rc::new(File { writable: Cell::new(false), agrees: true, asked: Cell::new(0) });
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("ab")), window, cx));
+        let (gutter, protected) = (Color::from_hex("102030").unwrap(), Color::from_hex("302010").unwrap());
+        let mut backgrounds = |colored: bool, access: Option<Rc<dyn WriteAccess>>| {
+            window
+                .update(cx, |editor, window, cx| {
+                    let mut scheme = (**cx.theme().editor_scheme()).clone();
+                    if colored {
+                        scheme.set_color("EDITOR_GUTTER_BACKGROUND", OwnColor::Defined(gutter));
+                        scheme.set_color("READONLY_BACKGROUND", OwnColor::Defined(protected));
+                    }
+                    editor.set_scheme(Arc::new(scheme), cx);
+                    editor.set_write_access(access);
+                    (editor.background(cx), editor.frame(window, cx).colors.gutter_background)
+                })
+                .unwrap()
+        };
+        let plain = backgrounds(false, Some(file.clone()));
+        assert_eq!(plain.0, plain.1);
+        assert_eq!(backgrounds(true, None), (plain.0, hsla(gutter)));
+        assert_eq!(backgrounds(true, Some(file.clone())), (hsla(protected), hsla(gutter)));
+        file.writable.set(true);
+        assert_eq!(backgrounds(true, Some(file)), (plain.0, hsla(gutter)));
+    }
+
     fn typed(agrees: bool, cx: &mut gpui::TestAppContext) -> (String, usize) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let file = Rc::new(File { writable: Cell::new(false), agrees, asked: Cell::new(0) });

@@ -221,7 +221,7 @@ impl Editor {
             return None;
         }
         let scheme = frame.scheme.clone();
-        let background = hsla(scheme.default_background());
+        let background = self.background(cx);
         let color = |key: &str| scheme.color(key).map_or(background, hsla);
         let line_height = self.metrics(cx).line_height;
         // An earlier line covers a later one that is pushed up (`StickyLineComponents`).

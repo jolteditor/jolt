@@ -714,6 +714,20 @@ impl State {
                     jolt_ui::fonts::pretend_default_screen_scale(line.split_once(' ').and_then(|(_, scale)| scale.trim().parse().ok()));
                     return Ok("ok".into());
                 }
+                // schemecolor KEY RRGGBB|none: a color of the editors' scheme, as Settings would change it.
+                "schemecolor" => {
+                    let [key, value] = args[..] else { return Err("expected KEY RRGGBB|none".into()) };
+                    let color = match value {
+                        "none" => jolt_theme::OwnColor::Empty,
+                        _ => jolt_theme::OwnColor::Defined(jolt_theme::Color::from_hex(value).ok_or("no color")?),
+                    };
+                    let mut scheme = (**jolt_ui::ActiveTheme::theme(cx).editor_scheme()).clone();
+                    scheme.set_color(key, color);
+                    let name = scheme.name.clone();
+                    let mut schemes = (*jolt_ui::ColorSchemes::get(cx)).clone();
+                    schemes.put(scheme);
+                    jolt_ui::ColorSchemes::set(schemes, &name, cx);
+                }
                 // commitmessage: the Commit window's message and its carets, as `carets` gives an editor's.
                 "commitmessage" => return jolt_workbench::debug_commit_message(window, cx),
                 // caret TEXT: puts the selected editor's caret after the first TEXT, where a bar in it says otherwise there.

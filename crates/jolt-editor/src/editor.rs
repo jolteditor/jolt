@@ -975,6 +975,8 @@ struct Colors {
     diff_line_numbers: Option<Hsla>,
     /// The gutter's background (`getBackground`), the editor's.
     gutter_background: Hsla,
+    /// The gutter's, if it isn't the text's.
+    own_gutter: Option<Hsla>,
     line_number_on_caret_row: Option<Hsla>,
     separator: Option<Hsla>,
     right_margin: Option<Hsla>,
@@ -1009,6 +1011,7 @@ impl Colors {
             caret_row: color("CARET_ROW_COLOR"),
             line_numbers: color("LINE_NUMBERS_COLOR").unwrap_or(text),
             gutter_background: hsla(scheme.default_background()),
+            own_gutter: None,
             diff_line_numbers: color("DIFF_LINE_NUMBERS_COLOR").filter(|own| Some(*own) != color("LINE_NUMBERS_COLOR")),
             line_number_on_caret_row: color("LINE_NUMBER_ON_CARET_ROW_COLOR"),
             separator: color("INDENT_GUIDE"),
@@ -4355,6 +4358,11 @@ impl Editor {
             false => self.scheme(cx).clone(),
         };
         let mut colors = Colors::new(theme, &scheme);
+        // `EditorGutterColor.getEditorGutterBackgroundColor`.
+        let background = self.background(cx);
+        let own_gutter = scheme.color("EDITOR_GUTTER_BACKGROUND").map(hsla).filter(|own| *own != background);
+        colors.own_gutter = own_gutter.filter(|_| self.embedded.is_none() && !self.is_distraction_free(cx));
+        colors.gutter_background = colors.own_gutter.unwrap_or(background);
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
         }
@@ -4732,10 +4740,7 @@ impl Render for Editor {
         let legacy = scrollbar::style(cx) == scrollbar::Style::Legacy;
         let horizontal_space = self.horizontal.read(cx).takes_space(cx);
         let status_colors = diagnostics::StatusColors {
-            background: match &self.own_scheme {
-                Some(scheme) => hsla(scheme.default_background()),
-                None => jolt_ui::current_theme::editor::background(cx.theme()),
-            },
+            background: self.background(cx),
             hover: frame.colors.status_hover,
             pressed: frame.colors.status_pressed,
             radius: frame.colors.status_button_radius,
@@ -4769,8 +4774,7 @@ impl Render for Editor {
         let main = jolt_ui::text_drag::takes_external(div())
             .id("editor")
             .track_focus(&self.focus_handle)
-            // The theme's scheme colors the island the editor is in.
-            .when_some(self.own_scheme.as_ref(), |main, scheme| main.bg(hsla(scheme.default_background())))
+            .when_some(self.own_background(cx), |main, background| main.bg(background))
             .relative()
             .w_full()
             .flex_1()
@@ -5211,6 +5215,10 @@ impl Frame {
         let line_top = |line: usize| bounds.origin.y + line_height * line as f32 - self.scroll.y;
         let text_x = text_area.origin.x - self.scroll.x;
 
+        if let Some(color) = self.colors.own_gutter {
+            let x = self.gutter_x(bounds, 0., gutter.separator_x);
+            window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(px(gutter.separator_x), bounds.size.height)), color));
+        }
         self.paint_backdrops((first, last), bounds, text_area, window);
         // The caret row, across the gutter and the text (`paintCaretRowBackground` and the caret
         // row attributes of `IterationState`).

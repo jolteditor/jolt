@@ -3054,6 +3054,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`color_scheme/page.rs`, `description.rs`, `schemes_panel.rs`).
 - **Fork:** one fixed layout with room for the largest description.
 
+### Some colors of a scheme change nothing
+
+- **IntelliJ:** the General page offers colors that the New UI or the Islands themes no longer read: Selected Tab, its underline and
+  their inactive ones (`IslandsTabTheme` takes the theme's), the information and error hint (`HintUtil`). The one for tooltips counts
+  only for those shown as balloons (`IdeTooltipManager`), not for the usual ones (`HelpTooltip`).
+- **Jolt:** the same (`color_scheme/options.rs`, `islands_tab.rs`, `balloon.rs`).
+- **Fork:** leave them out of the page, or have them count everywhere.
+
 ### Small oddities of the Color Scheme pages
 
 - **IntelliJ, and the same in Jolt:**
