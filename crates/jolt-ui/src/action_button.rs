@@ -444,7 +444,15 @@ impl ActionButton {
             }
         }
         if let Some(focus) = &self.focus {
-            button = crate::button::with_keys(button, focus, None).on_any_mouse_down(|_, window, _| window.prevent_default());
+            let taken = focus.clone();
+            button = crate::button::with_keys(button, focus, None)
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                // `IdeMouseEventDispatcher.requestFocusInNonFocusedWindow`: only in a window that this press activates.
+                .capture_any_mouse_down(move |event, window, cx| {
+                    if event.first_mouse || !window.is_window_active() {
+                        window.focus(&taken, cx);
+                    }
+                });
             if focus.is_focused(window) && window.is_window_active() {
                 look = if self.focus_ring {
                     let ring = crate::darcula::focus_ring(f32::from(radius) * 2., cx.theme());
@@ -712,5 +720,37 @@ impl RenderOnce for ActionButton {
         let unported = self.unported;
         let element = self.render_inner(window, cx).into_any_element();
         crate::unported::wrap(element, unported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, MouseDownEvent, MouseUpEvent, Render, TestAppContext, point};
+
+    use super::*;
+
+    struct Shown(FocusHandle);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(ActionButton::new("add", "expui/general/add.svg").focusable(&self.0).on_click(|_, _, _| {}))
+        }
+    }
+
+    /// A press focuses the button only if it activates its window too.
+    #[gpui::test]
+    fn the_first_press_focuses_a_button(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (shown, mut cx) = cx.add_window_view(|_, cx| Shown(cx.focus_handle()));
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        for first_mouse in [false, true] {
+            let (position, button, modifiers) = (point(px(8.), px(8.)), MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_event(MouseDownEvent { position, button, click_count: 1, modifiers, first_mouse });
+            cx.simulate_event(MouseUpEvent { position, button, click_count: 1, modifiers });
+            let focus = shown.read_with(cx, |shown, _| shown.0.clone());
+            assert_eq!(cx.update(|window, _| focus.is_focused(window)), first_mouse);
+        }
     }
 }

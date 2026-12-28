@@ -839,8 +839,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
     lists of Search Everywhere and the Switcher, the buttons of Search Everywhere's filter, the viewers of a comparison.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
-  - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
-    (`requestFocusInNonFocusedWindow`).
+  - A press on a toolbar button that takes no focus, in a window that isn't active, focuses the main component of the tool window or
+    editor around it in IntelliJ (`requestFocusInNonFocusedWindow`). On a focusable button it focuses that, as in Jolt; on Windows
+    and X11 only if the system tells of the press before the window is active.
 
 #### Help tooltips
 
