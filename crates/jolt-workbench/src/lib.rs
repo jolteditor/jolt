@@ -107,6 +107,7 @@ mod process_popup;
 mod progress_panel;
 mod project_view;
 mod project_widget;
+mod projects_window;
 mod pull_dialog;
 mod push_dialog;
 mod push_operation;
@@ -164,6 +165,7 @@ mod workbench;
 
 use std::path::PathBuf;
 
+use anyhow::Context as _;
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 
 pub use app_update::AppUpdate;
@@ -174,6 +176,8 @@ pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
 pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
+pub(crate) use projects_window::close_projects;
+pub use projects_window::{ProjectsWindow, Showing};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -266,32 +270,12 @@ pub fn open_project_with_chooser(cx: &mut App) {
     .detach();
 }
 
-/// The window of the project at `root` brought to the front where it is open, else a new window
-/// for it (`ProjectUtil.openOrImport`, `focusProjectWindow`).
+/// Brings the project at `root` to the front, after opening it if it isn't open (`ProjectUtil.openOrImport`,
+/// `focusProjectWindow`).
 pub fn open_or_activate(root: PathBuf, cx: &mut App) {
-    if let Some(window) = project_window(&root, cx) {
-        window.update(cx, |_, window, _| window.activate_window()).ok();
-        return;
+    if !projects_window::activate(&root, cx) {
+        open_project(root, Showing::Active, |_, _, _| {}, cx);
     }
-    open_project(root, true, |_, _, _| {}, cx);
-}
-
-/// `CloseProjectsActionBase`: closes the projects of `windows`, each once its files are saved. Without any project left the
-/// app quits, where IntelliJ shows its welcome screen.
-pub(crate) fn close_projects(windows: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
-    cx.defer(move |cx| {
-        for handle in windows {
-            let closed = handle.update(cx, |_, window, cx| {
-                let Some(workbench) = front_workbench(window, cx) else { return };
-                if workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
-                    window.remove_window();
-                }
-            });
-            if let Err(error) = closed {
-                log::error!("cannot close a project's window: {error}");
-            }
-        }
-    });
 }
 
 /// `ReopenProjectAction`: opens a recent project, or says over `frame` that its folder is gone and offers to forget it.
@@ -367,13 +351,13 @@ pub fn is_opening(cx: &App) -> bool {
     cx.try_global::<Opening>().is_some_and(|opening| opening.0.iter().any(|project| project.strong_count() > 0))
 }
 
-/// Opens a window for the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user
-/// has said whether they trust it (`checkTrustedState`), and gives it to `opened`. The question
-/// goes over the active window. Declining it opens nothing: without another window the app quits,
-/// where IntelliJ shows its welcome screen.
+/// Opens the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user has said whether they trust it
+/// (`checkTrustedState`), and gives it to `opened`. It goes into the window with the other projects, where IntelliJ has a
+/// window for each. The question goes over the active window. Declining it opens nothing: without another window the app
+/// quits, where IntelliJ shows its welcome screen.
 pub fn open_project(
     root: PathBuf,
-    focus: bool,
+    showing: Showing,
     opened: impl FnOnce(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) + 'static,
     cx: &mut App,
 ) {
@@ -387,9 +371,10 @@ pub fn open_project(
         if !opens {
             return;
         }
-        let window = open_window(path, focus, cx);
+        let placed = place(path, showing, cx);
         cx.spawn(async move |cx| {
-            let result = window.await.and_then(|window| window.update(cx, opened));
+            let result =
+                placed.await.and_then(|(window, workbench)| window.update(cx, |this, window, cx| this.run(&workbench, window, cx, opened)));
             drop(on_its_way);
             cx.update(|cx| {
                 if let Err(error) = result {
@@ -402,13 +387,39 @@ pub fn open_project(
         })
         .detach();
     };
-    trusted_projects::confirm_opening(root, parent, focus, answered, cx);
+    trusted_projects::confirm_opening(root, parent, showing == Showing::Active, answered, cx);
+}
+
+/// Whose turn it is to look for the window with projects: one that opens it has the others wait for it.
+#[derive(Default)]
+struct Turn(std::rc::Rc<futures::lock::Mutex<()>>);
+
+impl gpui::Global for Turn {}
+
+/// Opens the project at `root` in the window with projects, or in a new one if there is none yet.
+fn place(root: PathBuf, showing: Showing, cx: &mut App) -> Task<anyhow::Result<(WindowHandle<ProjectsWindow>, gpui::Entity<Workbench>)>> {
+    let turn = cx.default_global::<Turn>().0.clone();
+    cx.spawn(async move |cx| {
+        let _turn = turn.lock().await;
+        if let Some(window) = cx.update(|cx| ProjectsWindow::find(cx)) {
+            let workbench = window.update(cx, |this, window, cx| {
+                if showing == Showing::Active {
+                    window.activate_window();
+                }
+                this.open(root, showing, window, cx)
+            })?;
+            return Ok((window, workbench));
+        }
+        let window = cx.update(|cx| open_window(root, showing == Showing::Active, cx)).await?;
+        let workbench = window.read_with(cx, |this, _| this.front())?;
+        Ok((window, workbench.context("the window has no project")?))
+    })
 }
 
 /// `createIdeFrame`: a frame's least width, and its least height, that of its title bar on macOS.
 pub(crate) const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
 
-fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Workbench>>> {
+fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<ProjectsWindow>>> {
     let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let toolbar_height = workbench::header_height(cx);
     // Wayland has no first among its screens.
@@ -445,7 +456,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
     };
     cx.open_window(options, |window, cx| {
         jolt_ui::owned_window::decorate_window_header(window, cx);
-        cx.new(|cx| Workbench::new(root, window, cx))
+        cx.new(|cx| ProjectsWindow::new(root, window, cx))
     })
 }
 

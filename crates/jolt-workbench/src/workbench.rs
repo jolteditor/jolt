@@ -269,16 +269,18 @@ impl Workbench {
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
         crate::find_files::project_opened(&root, cx);
-        jolt_editor::FindHistory::project_shown(window_id, &root, cx);
         let id = cx.entity_id();
         cx.on_release(move |this, cx| {
             crate::find_files::save(&this.root, cx);
             jolt_editor::FindHistory::project_closed(&this.root, cx);
-            crate::OpenProjects::closed(id, cx);
+            let floating = this.floating.drain().map(|(_, float)| float.into());
+            let owned: Vec<gpui::AnyWindowHandle> = floating.chain(crate::OpenProjects::closed(id, cx)).collect();
+            for window in owned {
+                // One that is gone already has nothing to close.
+                window.update(cx, |_, window, _| window.remove_window()).ok();
+            }
         })
         .detach();
-        // The main menu presents its actions for the active project.
-        crate::main_menu::refresh(root.clone(), cx);
         cx.observe_window_bounds(window, |this, window, _| {
             this.frame = window.window_bounds();
         })
@@ -339,21 +341,11 @@ impl Workbench {
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
-        cx.on_release(|this, cx| {
-            for (_, float) in this.floating.drain() {
-                let _ = float.update(cx, |_, w, _| w.remove_window());
-            }
-        })
-        .detach();
-        let weak = cx.weak_entity();
         cx.on_app_quit(|this, cx| {
             this.save_workspace(cx);
             async {}
         })
         .detach();
-        jolt_ui::window_header::on_close(window, cx, move |window, cx| {
-            weak.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true)
-        });
         cx.defer_in(window, move |this, window, cx| this.editors.update(cx, |ed, cx| ed.recover(window, cx)));
         let notifications = cx.new(|cx| NotificationBalloons::new(window, cx));
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
@@ -1124,22 +1116,63 @@ impl Workbench {
     fn became_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Another application may have copied something.
         self.clipboard_changed(cx);
-        // The floating tool windows are the frame's (`FloatingDecorator` is its dialog): they come to the front with it.
-        // So does the Find in Files popup, a dialog of the frame's too.
-        let find = self.editors.read(cx).find_window();
-        // And its dialogs that don't block it.
-        let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
-        let floats: Vec<_> = self.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs).collect();
-        jolt_ui::owned_window::order_above_owner(window, floats, cx);
+        jolt_ui::owned_window::order_above_owner(window, self.owned_windows(window, cx), cx);
+        self.update_main_menu(window, cx);
+    }
+
+    /// The main menu presents its actions for the active project.
+    fn update_main_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::main_menu::refresh(self.root.clone(), cx);
         crate::main_menu::set_editor(self.editors.read(cx).edit_menu_state(window, cx), cx);
         crate::main_menu::set_places(self.editors.read(cx).places_state(), cx);
+    }
+
+    /// The windows that come to the front with the project's.
+    fn owned_windows(&self, window: &Window, cx: &App) -> Vec<gpui::AnyWindowHandle> {
+        // The floating tool windows are the frame's (`FloatingDecorator` is its dialog). So is the Find in Files popup.
+        let find = self.editors.read(cx).find_window();
+        // And its dialogs that don't block it.
+        let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
+        let owned = self.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs);
+        owned.filter(|window| !crate::OpenProjects::is_hidden(*window, cx)).collect()
+    }
+
+    /// The window shows this project from now on, with the focus on `focused`, or on the open editor if nothing had it.
+    pub(crate) fn came_to_front(&mut self, focused: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        // The window's title is another project's.
+        self.frame_title = None;
+        jolt_ui::got_it_tooltip::GotItTooltips::show_in_window(&self.got_it_tooltips, window, cx);
+        match focused {
+            Some(focused) => window.focus(&focused, cx),
+            None => self.activate_editor(window, cx),
+        }
+        let hidden = crate::OpenProjects::hidden(cx.entity_id(), cx).map(std::mem::take).unwrap_or_default();
+        jolt_ui::owned_window::order_above_owner(window, hidden, cx);
+        if window.is_window_active() {
+            self.update_main_menu(window, cx);
+        } else {
+            crate::main_menu::refresh(self.root.clone(), cx);
+        }
+    }
+
+    /// The window shows another project from now on.
+    pub(crate) fn left_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu.close(cx);
+        if let Some(popup) = self.toolbar_popup.take() {
+            popup.close(cx);
+        }
+        let owned = self.owned_windows(window, cx);
+        jolt_ui::owned_window::hide(owned.iter().copied(), cx);
+        if let Some(hidden) = crate::OpenProjects::hidden(cx.entity_id(), cx) {
+            *hidden = owned;
+        }
     }
 
     /// Saves the files and the workspace before the project closes; false when something stays unsaved.
     pub(crate) fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let saved = self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
         if saved {
+            self.editors.update(cx, |editors, cx| editors.close_find(window, cx));
             self.save_workspace(cx);
         }
         saved

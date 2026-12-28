@@ -26,6 +26,8 @@ pub struct OpenProject {
     pub(crate) workbench: WeakEntity<Workbench>,
     /// Parts of the workbench, once it has them: they can be read while the workbench is being updated.
     pub(crate) parts: Option<Parts>,
+    /// Its windows beside the one it is in, while that one shows another project.
+    hidden: Vec<AnyWindowHandle>,
 }
 
 #[derive(Clone)]
@@ -46,12 +48,9 @@ impl OpenProjects {
         cx.try_global::<Self>()?.0.iter().find(|project| project.root == root)
     }
 
-    /// A project was opened in `window`, which shows it from now on.
+    /// A project was opened in `window`, not in front yet.
     pub(crate) fn opened(window: WindowId, name: SharedString, root: PathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
-        let id = workbench.entity_id();
-        let projects = cx.default_global::<Self>();
-        projects.0.push(OpenProject { window, name, root, in_front: false, workbench, parts: None });
-        projects.show(id);
+        cx.default_global::<Self>().0.push(OpenProject { window, name, root, in_front: false, workbench, parts: None, hidden: Vec::new() });
     }
 
     pub(crate) fn has_parts(workbench: EntityId, parts: Parts, cx: &mut App) {
@@ -60,18 +59,33 @@ impl OpenProjects {
         }
     }
 
-    pub(crate) fn closed(workbench: EntityId, cx: &mut App) {
-        cx.default_global::<Self>().0.retain(|project| project.workbench.entity_id() != workbench);
+    /// Forgets the project, and gives the windows it had hidden.
+    pub(crate) fn closed(workbench: EntityId, cx: &mut App) -> Vec<AnyWindowHandle> {
+        let projects = &mut cx.default_global::<Self>().0;
+        let index = projects.iter().position(|project| project.workbench.entity_id() == workbench);
+        index.map(|index| projects.remove(index).hidden).unwrap_or_default()
     }
 
     /// The window of this project shows it, and none of its others.
-    fn show(&mut self, workbench: EntityId) {
-        let Some(window) = self.0.iter().find(|project| project.workbench.entity_id() == workbench).map(|project| project.window) else {
+    pub(crate) fn show(workbench: EntityId, cx: &mut App) {
+        let projects = &mut cx.default_global::<Self>().0;
+        let Some(window) = projects.iter().find(|project| project.workbench.entity_id() == workbench).map(|project| project.window) else {
             return;
         };
-        for project in self.0.iter_mut().filter(|project| project.window == window) {
+        for project in projects.iter_mut().filter(|project| project.window == window) {
             project.in_front = project.workbench.entity_id() == workbench;
         }
+    }
+
+    /// The windows that this project hid when another one came to the front.
+    pub(crate) fn hidden(workbench: EntityId, cx: &mut App) -> Option<&mut Vec<AnyWindowHandle>> {
+        let projects = &mut cx.default_global::<Self>().0;
+        Some(&mut projects.iter_mut().find(|project| project.workbench.entity_id() == workbench)?.hidden)
+    }
+
+    /// Whether `window` is one that some project has hidden.
+    pub(crate) fn is_hidden(window: AnyWindowHandle, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.hidden.contains(&window)))
     }
 }
 

@@ -193,15 +193,25 @@ impl State {
         let number = |index: usize| args.get(index).and_then(|value| value.parse::<f32>().ok());
         match command {
             "windows" => {
-                // Each window's number for `use`, its size and its place on the screen.
+                // Each window's number for `use`, its size and its place on the screen, and whether it is hidden.
                 let mut answer = format!("{} windows, using {}", cx.windows().len(), self.target);
                 for (index, window) in cx.windows().into_iter().enumerate() {
-                    if let Ok(bounds) = window.update(cx, |_, window, _| window.bounds().map(f32::from)) {
+                    let shown = |window: &gpui::Window| (window.bounds().map(f32::from), jolt_ui::owned_window::is_hidden(window));
+                    if let Ok((bounds, is_hidden)) = window.update(cx, |_, window, _| shown(window)) {
                         let (at, size) = (bounds.origin, bounds.size);
                         answer += &format!(" | {index}: {}x{} at {},{}", size.width, size.height, at.x, at.y);
+                        answer += if is_hidden { " hidden" } else { "" };
                     }
                 }
                 return answer;
+            }
+            "projects" => {
+                // projects: the folders of the open ones, with a star before the one in front of its window.
+                let projects = cx.try_global::<jolt_workbench::OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
+                let line = |project: &jolt_workbench::OpenProject| {
+                    format!("{} {}", if project.in_front { "*" } else { " " }, project.root.display())
+                };
+                return projects.iter().map(line).collect::<Vec<_>>().join("\n");
             }
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.

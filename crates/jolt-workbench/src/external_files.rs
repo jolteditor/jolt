@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Global, WindowId};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 
-use crate::{OpenProjects, Workbench};
+use crate::{OpenProjects, Showing, Workbench};
 
 /// A folder or file to open. In a file the caret goes to `line`, which starts at 1, and `column`, which starts at 0.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,12 +119,12 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
                 workbench.open_file_at(file.path, file.line.and_then(|line| line.checked_sub(1)), file.column, window, cx);
             }
         };
-        match crate::project_window(&root, cx) {
+        match crate::projects_window::window_of(&root, cx) {
             Some(window) => {
-                let shown = window.update(cx, |_, window, cx| {
-                    if let Some(workbench) = crate::front_workbench(window, cx) {
-                        workbench.update(cx, |workbench, cx| open_files(workbench, window, cx));
-                    }
+                let shown = window.update(cx, |this, window, cx| {
+                    let showing = if is_last { Showing::InFront } else { Showing::Behind };
+                    let workbench = this.open(root.clone(), showing, window, cx);
+                    this.run(&workbench, window, cx, open_files);
                     if is_last && focus {
                         window.activate_window();
                     }
@@ -133,7 +133,14 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
                     log::error!("cannot show the project at {}: {error}", root.display());
                 }
             }
-            None => crate::open_project(root, is_last && focus, open_files, cx),
+            None => {
+                let showing = match (is_last, focus) {
+                    (true, true) => Showing::Active,
+                    (true, false) => Showing::InFront,
+                    (false, _) => Showing::Behind,
+                };
+                crate::open_project(root, showing, open_files, cx)
+            }
         }
     }
     match missing.last() {

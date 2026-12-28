@@ -14,6 +14,8 @@ mod menus;
 mod opening;
 #[cfg(test)]
 mod random_input;
+#[cfg(test)]
+mod several_projects;
 mod start;
 mod system;
 mod terminal;
@@ -99,9 +101,7 @@ fn main() -> ExitCode {
     let urls = opening::listen(&application);
     application.run(move |cx: &mut App| {
         init_ui(cx);
-        // By now, the projects of closed windows are gone too.
-        cx.observe_new(|_: &mut jolt_workbench::Workbench, _, cx| cx.defer(crash::remember_projects)).detach();
-        cx.on_window_closed(|cx, _| cx.defer(crash::remember_projects)).detach();
+        cx.observe_global::<jolt_workbench::OpenProjects>(crash::remember_projects).detach();
         cx.on_app_quit(move |_| {
             crash::quitting();
             drop(listening.take());

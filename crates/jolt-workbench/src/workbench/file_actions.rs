@@ -203,20 +203,20 @@ impl Workbench {
                 context_menus::show_copy_reference(self, |this| &mut this.context_menu, &paths, root, line, position, window, cx);
             }
             "CloseAllUnmodifiedEditors" => self.editors.update(cx, |editors, cx| editors.close_unmodified(None, window, cx)),
-            "CloseProject" => crate::close_projects(vec![window.window_handle()], cx),
-            "CloseAllProjects" => crate::close_projects(crate::project_windows(cx), cx),
+            "CloseProject" => crate::close_projects(vec![self.root.clone()], cx),
+            "CloseAllProjects" => crate::close_projects(crate::open_project_folders(cx), cx),
             "CloseOtherProjects" => {
-                let this = window.window_handle();
-                crate::close_projects(crate::project_windows(cx).into_iter().filter(|other| *other != this).collect(), cx);
+                let others = crate::open_project_folders(cx).into_iter().filter(|other| *other != self.root).collect();
+                crate::close_projects(others, cx);
             }
             "NextProjectWindow" | "PreviousProjectWindow" => {
-                let windows = crate::project_windows(cx);
-                let this = windows.iter().position(|other| *other == window.window_handle()).unwrap_or_default();
-                let step = if id == "NextProjectWindow" { 1 } else { windows.len().saturating_sub(1) };
-                let Some(next) = windows.get((this + step) % windows.len().max(1)).copied().filter(|_| windows.len() > 1) else {
+                let projects = crate::open_project_folders(cx);
+                let this = projects.iter().position(|other| *other == self.root).unwrap_or_default();
+                let step = if id == "NextProjectWindow" { 1 } else { projects.len().saturating_sub(1) };
+                let Some(next) = projects.get((this + step) % projects.len().max(1)).cloned().filter(|_| projects.len() > 1) else {
                     return false;
                 };
-                cx.defer(move |cx| _ = next.update(cx, |_, window, _| window.activate_window()));
+                cx.defer(move |cx| _ = crate::projects_window::activate(&next, cx));
             }
             "NewScratchFile" => self.new_scratch_file(paths.into_iter().next(), in_editor, window, cx),
             crate::scratches::NEW_BUFFER => self.editors.update(cx, |editors, cx| editors.new_scratch_buffer(window, cx)),

@@ -62,6 +62,18 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-command` | The `jolt` command for terminals on Windows, where Jolt itself has no console | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
+## The window and its projects
+
+A project is a `Workbench`, which draws the whole window. The window's root view is `ProjectsWindow`: it holds the workbenches of
+the open projects and shows one of them. The others are not drawn but go on: they follow their files, run their language servers
+and end what they were doing.
+
+- What a window has only once, such as the focus, the main menu and the title, is for the project in front. A workbench asks
+  `is_in_front` before it touches them outside of drawing.
+- `OpenProjects` has the open projects, their windows and which is in front. Use it to find a project (`update_project`,
+  `front_workbench`), not the window's root view, which can't be read while the window is being updated.
+- What is told after a wait goes to the project it is about (`NotificationTarget`), not to the window.
+
 ## Plugins
 
 Language support that LSP doesn't cover (finding a language server, its settings, requests of its

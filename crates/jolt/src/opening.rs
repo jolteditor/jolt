@@ -13,7 +13,7 @@ use std::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui::{App, AsyncApp};
-use jolt_workbench::{ExternalPath, Origin};
+use jolt_workbench::{ExternalPath, Origin, Showing};
 
 use crate::instance::{Answer, Request, Requests};
 use crate::{crash, updates};
@@ -120,7 +120,12 @@ pub fn start(command_line: CommandLine, mut urls: UnboundedReceiver<Vec<String>>
         // The first of them was in front.
         for (index, project) in named.into_iter().enumerate() {
             let root = dunce::canonicalize(&project.path).unwrap_or(project.path);
-            jolt_workbench::open_project(root, focus && index == 0, |_, _, _| {}, cx);
+            let showing = match (index, focus) {
+                (0, true) => Showing::Active,
+                (0, false) => Showing::InFront,
+                _ => Showing::Behind,
+            };
+            jolt_workbench::open_project(root, showing, |_, _, _| {}, cx);
         }
     } else if !from_system.is_empty() {
         open(from_system, Origin::FileManager, focus, cx);

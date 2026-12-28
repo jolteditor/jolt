@@ -2522,6 +2522,14 @@ impl EditorArea {
         self.find_files.as_ref().map(|(_, handle)| *handle)
     }
 
+    /// Closes the Find in Files popup with what it is set to kept, as the project closes.
+    pub(crate) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((popup, handle)) = self.find_files.take() {
+            popup.update(cx, |popup, cx| popup.save_settings(&mut self.find_model, cx));
+            crate::find_files::close(&self.root, handle, window, cx);
+        }
+    }
+
     /// Shows the popup, searching in the folder of `context`, the file or folder it is asked for on
     /// outside an editor (`FindInProjectUtil.setDirectoryName`), or in the project.
     pub(crate) fn find_in(&mut self, context: Option<PathBuf>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {

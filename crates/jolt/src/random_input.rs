@@ -15,17 +15,21 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 
-/// The folder that the process of [`any_input`] has to itself.
+/// The folder that the process of a test started by [`run_alone`] has to itself.
 const OWN_FOLDER: &str = "JOLT_RANDOM_INPUT_FOLDER";
 
-/// In a process of its own, with an empty home folder and no programs but the system's: nothing of the user's is changed, and no
-/// language server starts.
 #[test]
 fn does_not_panic() {
+    run_alone("random_input::any_input");
+}
+
+/// Runs an ignored test in a process of its own, with an empty home folder and no programs but the system's: nothing of the user's
+/// is changed, and no language server starts.
+pub(crate) fn run_alone(test: &str) {
     let folder = tempfile::tempdir().expect("a folder");
     let folder = dunce::canonicalize(folder.path()).map(|path| (path, folder)).expect("it is there");
     let mut command = Command::new(std::env::current_exe().expect("this program"));
-    command.args(["--ignored", "--exact", "random_input::any_input", "--nocapture"]).env(OWN_FOLDER, &folder.0).env("SHLVL", "1");
+    command.args(["--ignored", "--exact", test, "--nocapture"]).env(OWN_FOLDER, &folder.0).env("SHLVL", "1");
     // Where files go that get a name without a folder.
     command.current_dir(&folder.0);
     for home in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
@@ -162,27 +166,38 @@ fn actions(cx: &App) -> Vec<(String, Box<dyn Action>)> {
     ids.into_iter().map(|id| (id.clone(), Box::new(PerformAction { id: id.into() }) as Box<dyn Action>)).collect()
 }
 
-#[gpui::test(iterations = 5)]
-#[ignore = "does_not_panic runs it in a process of its own"]
-fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
-    let Some(folder) = std::env::var_os(OWN_FOLDER) else { return };
+/// A new folder in that of the test's process; none in any other process.
+pub(crate) fn own_folder() -> Option<tempfile::TempDir> {
+    Some(tempfile::tempdir_in(std::env::var_os(OWN_FOLDER)?).expect("a folder"))
+}
+
+/// The program without a project, with its settings in `folder`.
+pub(crate) fn start(folder: &tempfile::TempDir, theme: &str, cx: &mut TestAppContext) {
     // Git and the watchers of files have threads of their own.
     cx.executor().allow_parking();
-    let folder = tempfile::tempdir_in(folder).expect("a folder");
-    let root = folder.path().join("project");
-    let repository = *REPOSITORIES.choose(&mut random).expect("one");
-    make_project(&root, repository);
     jolt_settings::use_test_folder(folder.path().join("settings"));
     jolt_workbench::use_test_trash(folder.path().with_file_name("trash"));
     cx.update(|cx| {
-        jolt_ui::init(["Islands Dark", "Islands Light"].choose(&mut random).expect("a theme"), cx).expect("the theme");
+        jolt_ui::init(theme, cx).expect("the theme");
         jolt_ui::clipboard::keep_private(Some("pasted\n  text".into()), cx);
         cx.set_global(PipetteScreen(Rc::new(NoScreen)));
         jolt_workbench::init(cx);
         jolt_settings::init(cx);
         crate::menus::init(cx);
+    });
+}
+
+#[gpui::test(iterations = 5)]
+#[ignore = "does_not_panic runs it in a process of its own"]
+fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
+    let Some(folder) = own_folder() else { return };
+    let root = folder.path().join("project");
+    let repository = *REPOSITORIES.choose(&mut random).expect("one");
+    make_project(&root, repository);
+    start(&folder, ["Islands Dark", "Islands Light"].choose(&mut random).expect("a theme"), cx);
+    cx.update(|cx| {
         jolt_settings::trusted_projects::set_trusted(&root, true, cx);
-        jolt_workbench::open_project(root.clone(), false, |_, _, _| {}, cx);
+        jolt_workbench::open_project(root.clone(), jolt_workbench::Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = *cx.windows().first().expect("the project's window");

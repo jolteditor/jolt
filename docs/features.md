@@ -1539,6 +1539,22 @@ Settings are one.
   the Dock or the Start menu, Jolt opens the last one that still exists, or asks for a folder.
 - **Missing:** the welcome screen, reopening every project that was open, Manage Projects.
 
+#### Several projects in one window
+
+IntelliJ has a window for each project. In Jolt they share one, which shows one of them; the others go on behind it.
+
+- **Works:**
+  - Opening a folder adds it to the window. Next and Previous Project Window, the project widget and the Window menu switch.
+  - Each project keeps its focus, notifications, recent searches and windows (Find in Files, floating tool windows, dialogs that
+    aren't modal), which hide with it. The title and the main menu are those of the project in front.
+  - What ends in a project behind is told there. Files are saved in all projects, on closing, on leaving Jolt and when idle.
+  - Close Project shows the one after it, or the one before the last. Closing the window closes all of them.
+- **Missing:** a list of the projects beside them. On Windows and Linux, a project's other windows stay when another one comes to
+  the front.
+- **Checked:** `several_projects` in `crates/jolt`; in the running program with two repositories, a fetch that ends behind, and Find
+  in Files open.
+- **Not checked:** the hidden windows on the screen itself (the program says that they are hidden); Windows and Linux.
+
 #### Compact mode
 
 - **Works:** switches at once, without a restart:

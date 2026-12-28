@@ -40,6 +40,39 @@ pub fn order_above_owner(owner: &Window, owned: impl IntoIterator<Item = AnyWind
     let _ = (owner, owned.into_iter().count(), cx);
 }
 
+/// Takes windows off the screen until [`order_above_owner`] brings them back. Only macOS does that yet: elsewhere they stay.
+pub fn hide(windows: impl IntoIterator<Item = AnyWindowHandle>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    for handle in windows {
+        let _ = handle.update(cx, |_, window, _| {
+            if let Some(native) = mac::native_window(window) {
+                // SAFETY: a live window, on the main thread.
+                unsafe {
+                    let _: () = objc2::msg_send![
+                        native as *mut objc2::runtime::AnyObject,
+                        orderOut: std::ptr::null_mut::<objc2::runtime::AnyObject>()
+                    ];
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (windows.into_iter().count(), cx);
+}
+
+/// Whether [`hide`] took the window off the screen, for development tools.
+pub fn is_hidden(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: a live window, on the main thread.
+    return mac::native_window(window)
+        .is_some_and(|native| unsafe { !objc2::msg_send![native as *mut objc2::runtime::AnyObject, isVisible] });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// `ComponentUtil.decorateWindowHeader`, for a frame or a dialog: on macOS the window has the
 /// theme's appearance, whatever the system's, which the system draws its title, its buttons and
 /// the line around it in. It follows the theme (`IJSwingUtilities.updateComponentTreeUI`). A popup

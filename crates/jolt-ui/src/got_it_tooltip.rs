@@ -968,7 +968,7 @@ impl GotItTooltips {
         let (this, own) = (cx.weak_entity(), window.window_handle());
         let windows = &mut cx.default_global::<OfWindows>().0;
         windows.retain(|_, tooltips| tooltips.upgrade().is_some());
-        windows.insert(own.window_id(), this.clone());
+        windows.entry(own.window_id()).or_insert_with(|| this.clone());
         // `IdeEventQueue.addDispatcher`: before all else, and in every window.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let is_own = window.window_handle() == own;
@@ -992,6 +992,11 @@ impl GotItTooltips {
 
     /// Shows a tooltip once `target` is there, after the ones shown before it in any window. One whose id is among this window's
     /// doesn't show again.
+    /// What is to show in `window` shows in `tooltips` from now on: a window's content can change to another one with its own.
+    pub fn show_in_window(tooltips: &gpui::Entity<Self>, window: &Window, cx: &mut App) {
+        cx.default_global::<OfWindows>().0.insert(window.window_handle().window_id(), tooltips.downgrade());
+    }
+
     pub fn show(&mut self, tooltip: GotItTooltip, target: GotItTarget, cx: &mut Context<Self>) {
         let (own, tooltips, window) = (cx.entity_id(), cx.weak_entity(), self.window);
         let is_showing = self.is_showing(&tooltip.id);

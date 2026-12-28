@@ -1,0 +1,95 @@
+//! Several projects in one window.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use jolt_ui::PerformAction;
+use jolt_workbench::{OpenProjects, Showing};
+
+use crate::random_input::{own_folder, run_alone, start};
+
+#[test]
+fn go_on_in_one_window() {
+    run_alone("several_projects::one_window");
+}
+
+/// The names of the open projects, the one in front in capitals.
+fn open(cx: &TestAppContext) -> Vec<String> {
+    let name = |project: &jolt_workbench::OpenProject| match project.in_front {
+        true => project.name.to_uppercase(),
+        false => project.name.to_string(),
+    };
+    cx.read(|cx| cx.global::<OpenProjects>().0.iter().map(name).collect())
+}
+
+fn perform(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    window.update(cx, |_, window, cx| window.dispatch_action(Box::new(PerformAction { id: id.into() }), cx)).expect("it is open");
+    cx.run_until_parked_with_frame();
+}
+
+fn unsaved(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<PathBuf> {
+    window.update(cx, |_, window, cx| jolt_workbench::unsaved_files(window, cx)).expect("it is open").expect("it shows a project")
+}
+
+#[gpui::test]
+#[ignore = "go_on_in_one_window runs it in a process of its own"]
+fn one_window(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["a", "b", "c"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        std::fs::write(root.join("text.txt"), "text\n").expect("a file");
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+    }
+    // All at once: the first one's window is not there yet when the others are asked for.
+    let showings = [Showing::InFront, Showing::InFront, Showing::Behind];
+    cx.update(|cx| {
+        for (root, showing) in roots.iter().zip(showings) {
+            jolt_workbench::open_project(root.clone(), showing, |_, _, _| {}, cx);
+        }
+    });
+    cx.run_until_parked_with_frame();
+    assert_eq!((cx.windows().len(), open(cx)), (1, vec!["a".into(), "B".into(), "c".into()]));
+
+    // The focus is where it was in each.
+    let window = cx.windows()[0];
+    let text = |root: &Path| std::fs::read_to_string(root.join("text.txt")).expect("the file");
+    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[1].join("text.txt"), cx)).expect("it is open");
+    cx.run_until_parked_with_frame();
+    let type_text = |text: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_input(text);
+        cx.run_until_parked_with_frame();
+    };
+    type_text("1", cx);
+    assert_eq!(unsaved(window, cx), [roots[1].join("text.txt")]);
+    perform("NextProjectWindow", window, cx);
+    assert_eq!((open(cx), unsaved(window, cx)), (vec!["a".into(), "b".into(), "C".into()], Vec::new()));
+    type_text("nowhere", cx);
+    perform("NextProjectWindow", window, cx);
+    assert_eq!(open(cx), ["A", "b", "c"]);
+    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[0].join("text.txt"), cx)).expect("it is open");
+    cx.run_until_parked_with_frame();
+    type_text("0", cx);
+    perform("NextProjectWindow", window, cx);
+    type_text("2", cx);
+    perform("PreviousProjectWindow", window, cx);
+    type_text("3", cx);
+    // Of all projects, in front or not.
+    assert!(cx.update(jolt_workbench::save_all));
+    assert_eq!([&roots[0], &roots[1], &roots[2]].map(|root| text(root)), ["03text\n", "12text\n", "text\n"]);
+
+    // A project that is open comes to the front.
+    cx.update(|cx| jolt_workbench::open_or_activate(roots[1].clone(), cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!((cx.windows().len(), open(cx)), (1, vec!["a".into(), "B".into(), "c".into()]));
+    // Closing one saves its files, lets go of all it had, and shows the next one, or the one before the last.
+    type_text("4", cx);
+    perform("CloseProject", window, cx);
+    assert_eq!((open(cx), text(&roots[1])), (vec!["a".into(), "C".into()], "124text\n".into()));
+    perform("CloseProject", window, cx);
+    assert_eq!(open(cx), ["A"]);
+    type_text("5", cx);
+    perform("CloseProject", window, cx);
+    assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (0, Vec::new(), "035text\n".into()));
+}
