@@ -29,6 +29,7 @@ use gpui::{
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
 use jolt_git::{Commit, RefKind};
+use jolt_settings::{LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::pretty_date;
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
@@ -39,7 +40,6 @@ use crate::log_filters;
 use crate::log_graph::{self, GraphElement, Row as GraphRow};
 use crate::log_refs::LogRefs;
 use crate::repository_colors;
-use crate::table_properties::PreferCommitDate;
 use cells::{
     ADDITIONAL_GAP, CELL_PADDING, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
     row_height, shown_time,
@@ -264,8 +264,8 @@ impl CommitTable {
     pub(crate) fn new(columns: Vec<LogColumn>, empty_text: impl Fn(&App) -> Vec<StatusLine> + 'static, cx: &mut Context<Self>) -> Self {
         let table_scroll = UniformListScrollHandle::new();
         let table_scrollbar = jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx);
-        cx.observe_global::<PreferCommitDate>(|this, cx| {
-            this.prefer_commit_date = PreferCommitDate::get(cx);
+        cx.observe_global::<LogOptions>(|this, cx| {
+            this.prefer_commit_date = LogOption::CommitDate.is_on(cx);
             cx.notify();
         })
         .detach();
@@ -295,7 +295,7 @@ impl CommitTable {
             column_widths: HashMap::new(),
             header_drag: Default::default(),
             resize_widths: None,
-            prefer_commit_date: PreferCommitDate::get(cx),
+            prefer_commit_date: LogOption::CommitDate.is_on(cx),
             path_names: false,
             root_width: 0.,
         }

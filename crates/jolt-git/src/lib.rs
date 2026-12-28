@@ -1797,22 +1797,21 @@ impl Repository {
         self.name_status(&["show", "--format=", "--name-status", "-z", "-M", "--first-parent", "-m", hash])
     }
 
-    /// The files a commit changed itself (`VcsFullCommitDetails.getChanges`): for a merge those that differ from all of its
-    /// parents (`VcsStatusMerger.merge`), so that what it only brings together isn't among them.
-    ///
-    /// They are as against the first parent. IntelliJ takes a file that was added or renamed in the eyes of only some parents
-    /// for a modified one of the first, which may not have it.
-    pub fn own_changes(&self, hash: &str, parents: &[String]) -> Result<Vec<Change>> {
-        let mut own = self.commit_changes(hash)?;
-        for parent in parents.iter().skip(1) {
-            if own.is_empty() {
-                break;
-            }
-            let changes = self.name_status(&["diff", "--name-status", "-z", "-M", parent, hash])?;
-            let changed: HashSet<PathBuf> = changes.into_iter().map(|change| change.path).collect();
-            own.retain(|change| changed.contains(&change.path));
+    /// The files a commit changed as against each of its parents (`VcsFullCommitDetails.getChanges(int)`). A commit without
+    /// parents has added them.
+    pub fn changes_to_parents(&self, hash: &str, parents: &[String]) -> Result<Vec<Vec<Change>>> {
+        if parents.len() < 2 {
+            return Ok(vec![self.commit_changes(hash)?]);
         }
-        Ok(own)
+        parents.iter().map(|parent| self.name_status(&["diff", "--name-status", "-z", "-M", parent, hash])).collect()
+    }
+
+    /// The commits' subjects, in their order.
+    pub fn subjects(&self, commits: &[String]) -> Result<Vec<String>> {
+        let output = self.run(self.git().args(["show", "-s", "-z", "--format=%H %s"]).args(commits))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let subjects: HashMap<&str, &str> = text.split('\0').filter_map(|commit| commit.split_once(' ')).collect();
+        Ok(commits.iter().map(|commit| subjects.get(commit.as_str()).copied().unwrap_or_default().to_owned()).collect())
     }
 
     fn name_status(&self, args: &[&str]) -> Result<Vec<Change>> {
@@ -2213,6 +2212,19 @@ fn change_of(record: &StatusRecord) -> Result<Option<Change>> {
         ('T', 'T') => change(Conflict),
         _ => unexpected(),
     }
+}
+
+/// Of the changes to each parent of a commit, those of the files that differ from all of them, each file's together
+/// (`VcsStatusMerger.merge`): what a merge only brings together isn't among them.
+pub fn own_changes(to_parents: &[Vec<Change>]) -> Vec<Vec<Change>> {
+    let Some((first, others)) = to_parents.split_first() else { return Vec::new() };
+    let others: Vec<HashMap<&Path, &Change>> =
+        others.iter().map(|changes| changes.iter().map(|change| (change.path.as_path(), change)).collect()).collect();
+    let of_file = |change: &Change| -> Option<Vec<Change>> {
+        let others = others.iter().map(|changes| changes.get(change.path.as_path()).map(|&change| change.clone()));
+        std::iter::once(Some(change.clone())).chain(others).collect()
+    };
+    first.iter().filter_map(of_file).collect()
 }
 
 #[cfg(test)]

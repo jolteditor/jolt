@@ -22,7 +22,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, Pixels, Point, SharedString, Window};
 use jolt_editor::{AnnotatedLine, Editor};
 use jolt_git::DetectMovements;
-use jolt_settings::{AnnotationColors, AnnotationSettings, ShortNameType};
+use jolt_settings::{AnnotationColors, AnnotationSettings, LogOption, ShortNameType};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 
 use super::{FileAnnotation, VCS_BUNDLE};
@@ -224,7 +224,7 @@ impl FileAnnotation {
             let options = blame_options(settings.blame);
             let mut options: Vec<_> = options.map(|(id, key, checked, _)| toggle(id, message(GIT_BUNDLE, key, cx), checked)).into();
             let commit_date = message(LOG_BUNDLE, "prefer.commit.timestamp.action.text.show", cx);
-            options.push(toggle(COMMIT_DATE, commit_date, settings.commit_date));
+            options.push(toggle(COMMIT_DATE, commit_date, LogOption::CommitDate.is_on(cx)));
             options
         }));
         entries
@@ -271,6 +271,7 @@ impl FileAnnotation {
                 }
                 return;
             }
+            COMMIT_DATE => return LogOption::CommitDate.toggle(cx),
             _ => {}
         }
         let mut settings = AnnotationSettings::get(cx);
@@ -282,8 +283,6 @@ impl FileAnnotation {
         }
         if id == DIFF_ON_HOVER {
             settings.diff_on_hover = !settings.diff_on_hover;
-        } else if id == COMMIT_DATE {
-            settings.commit_date = !settings.commit_date;
         } else if let Some((.., column)) = COLUMNS.iter().find(|column| column.0 == id) {
             let shown = column(&mut settings);
             *shown = !*shown;

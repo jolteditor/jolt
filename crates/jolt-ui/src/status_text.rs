@@ -56,6 +56,9 @@ pub struct StatusFragment {
     pub on_click: Option<ClickHandler>,
 }
 
+/// Makes the lines of the status text anew for every frame.
+pub type StatusLines = Rc<dyn Fn(&App) -> Vec<StatusLine>>;
+
 /// A line of the status text, a `SimpleColoredComponent` of an icon, if any, and fragments one after the other.
 pub struct StatusLine {
     pub icon: Option<SharedString>,

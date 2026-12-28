@@ -521,10 +521,10 @@ impl Workbench {
                     cx,
                 );
             }
-            crate::log_view::LogRequest::ChangesMenu { selected, position } => {
+            crate::log_view::LogRequest::ChangesMenu(position) => {
                 let log = this.log_view.read(cx);
-                let is_one_commit = log.table().read(cx).action_commits().len() == 1;
-                let entries = log_changes_menu(*selected, is_one_commit, &|id| log.can_perform_on_changes(id, cx), cx);
+                let commits = log.table().read(cx).action_commits().len();
+                let entries = log_changes_menu(commits, &|id| log.can_perform_on_changes(id, cx), cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     this,
                     |this| &mut this.context_menu,
@@ -4415,22 +4415,18 @@ impl Workbench {
     }
 }
 
-/// The log's changes browser popup (`VcsLogChangesBrowser`: its Show Diff, then
-/// `Vcs.Log.ChangesBrowser.Popup`), for the selected changes; none of it works yet.
-fn log_changes_menu(
-    selected: bool,
-    is_one_commit: bool,
-    can_perform: &dyn Fn(&str) -> bool,
-    cx: &App,
-) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+/// The menu of the log's changes browser (`VcsLogChangesBrowser.createPopupMenuActions`), with so many `commits` selected.
+fn log_changes_menu(commits: usize, can_perform: &dyn Fn(&str) -> bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
     use jolt_ui::popup_menu::ActionGroups;
-    let mut entries = vec![context_menus::diff_item("Diff.ShowDiff", can_perform("Diff.ShowDiff"), cx)];
+    let mut entries = context_menus::diff_items(can_perform("Diff.ShowDiff"), cx);
     entries.extend(jolt_ui::popup_menu::present(
         ActionGroups::entries_at("Vcs.Log.ChangesBrowser.Popup", "Vcs.Log.ChangesBrowser.Popup", cx),
         &|item| match item.id.as_ref() {
-            // `ShowChangesFromParentsAction`: a toggle, off by default.
-            "Vcs.Log.ShowChangesFromParents" => {
-                item.icon = jolt_ui::popup_menu::MenuIcon::Unchecked;
+            // `ShowChangesFromParentsAction`.
+            id if id == jolt_settings::LogOption::ChangesToParents.action() => {
+                let on = jolt_settings::LogOption::ChangesToParents.is_on(cx);
+                item.icon = if on { jolt_ui::popup_menu::MenuIcon::Checked } else { jolt_ui::popup_menu::MenuIcon::Unchecked };
+                item.set_enabled(true);
                 true
             }
             // `OpenRepositoryVersionAction`'s text (VcsBundle `open.repository.version.text`).
@@ -4456,14 +4452,14 @@ fn log_changes_menu(
             "Vcs.GetVersion" => {
                 item.text = "Get from Revision".into();
                 item.set_enabled(can_perform(&item.id));
-                selected
+                item.enabled
             }
             // `GitSingleCommitEditingAction`s.
-            "Git.InMemory.Extract.Selected.Changes" | "Git.Drop.Selected.Changes" => selected && is_one_commit,
-            // Shown for selected changes only, as the reference build shows it.
+            "Git.InMemory.Extract.Selected.Changes" | "Git.Drop.Selected.Changes" => commits == 1,
+            // `TabbedShowHistoryForRevisionAction.isVisible`: the commits' roots tell the version control system.
             "Vcs.ShowHistoryForRevision" => {
                 item.set_enabled(can_perform(&item.id));
-                selected
+                commits > 0
             }
             _ => true,
         },

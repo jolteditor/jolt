@@ -33,12 +33,13 @@ use jolt_ui::dialog::DialogWrapper;
 use jolt_ui::icons::general;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
 use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu, MenuEntry};
+use jolt_ui::status_text::StatusLine;
 use jolt_ui::tree::{ActivateSelected, CellPainter, CellState, HoverIcon, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::tree_state::TreeState;
 use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
 
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
-use crate::context_menus::diff_item;
+use crate::context_menus::diff_items;
 use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
 /// The files an operation takes, shared by a tree and its owner.
@@ -477,6 +478,10 @@ impl ChangesTree {
         self.tree.update(cx, |tree, cx| tree.set_empty_text(text, cx));
     }
 
+    pub fn set_empty_lines(&mut self, lines: impl Fn(&App) -> Vec<StatusLine> + 'static, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| tree.set_empty_lines(lines, cx));
+    }
+
     fn find(&self, id: &NodeId) -> Option<&Node> {
         let (first, rest) = self.positions.get(id)?.split_first()?;
         rest.iter().try_fold(self.nodes.get(*first)?, |node, &index| node.children.get(index))
@@ -778,8 +783,7 @@ pub(crate) fn show_browser_menu<V: 'static>(
     show_diff: fn(&mut V, &mut Context<V>),
     cx: &mut Context<V>,
 ) {
-    let entries =
-        move |_: &V, cx: &App| vec![diff_item("Diff.ShowDiff", can_show_diff, cx), diff_item("Diff.ShowStandaloneDiff", can_show_diff, cx)];
+    let entries = move |_: &V, cx: &App| diff_items(can_show_diff, cx);
     show_dialog_menu(menu, position, entries, move |view, _, cx| show_diff(view, cx), cx);
 }
 

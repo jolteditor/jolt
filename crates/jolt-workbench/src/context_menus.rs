@@ -1046,11 +1046,20 @@ pub(crate) struct ChangesContext {
 /// `ShowStandaloneDiffAction.commonUpdate`: comparisons open in editor tabs.
 pub(crate) const STANDALONE_DIFF_TEXT: &str = "Show Diff in a New Tab";
 
-/// `Diff.ShowDiff` and `Diff.ShowStandaloneDiff`, as menus list them that a changes browser builds itself.
-pub(crate) fn diff_item(id: &'static str, enabled: bool, cx: &App) -> MenuEntry {
-    let text = if id == "Diff.ShowDiff" { "Show Diff" } else { STANDALONE_DIFF_TEXT };
-    let shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
-    MenuEntry::Item(MenuItem { enabled, shortcut, icon: action_icon("AllIcons.Actions.Diff"), ..MenuItem::new(id, text) })
+/// `Diff.ShowDiff` and `Diff.ShowStandaloneDiff`, with which a changes browser's menu begins (`ChangesBrowserBase.createPopupMenuActions`):
+/// the second only shows while there is something to compare (`ShowStandaloneDiff.isActive`).
+pub(crate) fn diff_items(can_show_diff: bool, cx: &App) -> Vec<MenuEntry> {
+    let item = |id: &'static str, text: &'static str| {
+        let shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
+        MenuEntry::Item(MenuItem {
+            enabled: can_show_diff,
+            shortcut,
+            icon: action_icon("AllIcons.Actions.Diff"),
+            ..MenuItem::new(id, text)
+        })
+    };
+    let standalone = can_show_diff.then(|| item("Diff.ShowStandaloneDiff", STANDALONE_DIFF_TEXT));
+    [item("Diff.ShowDiff", "Show Diff")].into_iter().chain(standalone).collect()
 }
 
 /// The changes tree's popup menu (`ChangesViewPopupMenu`).

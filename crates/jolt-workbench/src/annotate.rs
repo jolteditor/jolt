@@ -28,7 +28,7 @@ use chrono::{DateTime, Local};
 use gpui::{App, AppContext as _, Context, Entity, Hsla, SharedString, Window};
 use jolt_editor::{AnnotationColumn, AnnotationProvider, Editor, GutterAnnotation, annotation_palette};
 use jolt_git::{BlameCommit, BlameLine, BlameOptions, FileRevision, Repository};
-use jolt_settings::{AnnotationColors, AnnotationSettings, ShortNameType};
+use jolt_settings::{AnnotationColors, AnnotationSettings, LogOption, LogOptions, ShortNameType};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::{date_time, pretty_day};
 use jolt_ui::editor_hint::GutterTooltip;
@@ -158,6 +158,18 @@ fn reload_all(cx: &mut App) {
     }
 }
 
+/// Annotations show the dates that the log shows (`GitAnnotationsListener.LogSettingsListener`).
+pub(crate) fn follow_log_options(cx: &mut App) {
+    let mut commit_date = LogOption::CommitDate.is_on(cx);
+    cx.observe_global::<LogOptions>(move |cx| {
+        let now = LogOption::CommitDate.is_on(cx);
+        if std::mem::replace(&mut commit_date, now) != now {
+            reload_all(cx);
+        }
+    })
+    .detach();
+}
+
 /// Closes the annotations of files whose last commit is another one now (`VcsAnnotationLocalChangesListenerImpl`).
 pub(crate) fn close_outdated(cx: &mut App) {
     for editor in jolt_editor::annotated_editors(cx) {
@@ -257,8 +269,8 @@ impl FileAnnotation {
     }
 
     /// `getDate`.
-    fn time(commit: &BlameCommit, settings: &AnnotationSettings) -> i64 {
-        if settings.commit_date { commit.committer_time } else { commit.author_time }
+    fn time(commit: &BlameCommit, cx: &App) -> i64 {
+        if LogOption::CommitDate.is_on(cx) { commit.committer_time } else { commit.author_time }
     }
 
     /// Whether the commits can be numbered: `computeLineNumbers`, for more than one.
@@ -292,7 +304,7 @@ impl FileAnnotation {
             links.push((at..at + commit.hash.len(), format!("{COMMIT_LINK}{}", commit.hash).into()));
         }
         let author = exact_name(commit);
-        let date = date_time(Self::time(commit, &AnnotationSettings::get(cx)));
+        let date = date_time(Self::time(commit, cx));
         let mut lines = vec![message("commit.description.tooltip.author", &author), message("commit.description.tooltip.date", &date)];
         if commit.path != self.path {
             lines.push(message("commit.description.tooltip.path", &commit.path.to_string_lossy()));
@@ -315,7 +327,7 @@ impl FileAnnotation {
 
 impl AnnotationProvider for FileAnnotation {
     fn annotation(&self, cx: &App) -> GutterAnnotation {
-        columns(self, &AnnotationSettings::get(cx), cx.theme(), &Local::now())
+        columns(self, &Local::now(), cx)
     }
 
     fn tooltip(&self, line: usize, cx: &App) -> Option<GutterTooltip> {
@@ -345,7 +357,8 @@ impl AnnotationProvider for FileAnnotation {
 }
 
 /// The columns, as the settings have them.
-fn columns(annotation: &FileAnnotation, settings: &AnnotationSettings, theme: &jolt_ui::Theme, now: &DateTime<Local>) -> GutterAnnotation {
+fn columns(annotation: &FileAnnotation, now: &DateTime<Local>, cx: &App) -> GutterAnnotation {
+    let (settings, theme) = (&AnnotationSettings::get(cx), cx.theme());
     let color = |key: &str, fallback: u32| theme.scheme_color(key).unwrap_or_else(|| gpui::rgb(fallback).into());
     let normal = color("ANNOTATIONS_COLOR", 0x8D9199);
     let last = color("ANNOTATIONS_LAST_COMMIT_COLOR", 0xCED0D6);
@@ -373,7 +386,7 @@ fn columns(annotation: &FileAnnotation, settings: &AnnotationSettings, theme: &j
         columns.push(column(&|commit| short_hash(&commit.hash).to_owned()));
     }
     if settings.date {
-        columns.push(column(&|commit| pretty_day(FileAnnotation::time(commit, settings), now)));
+        columns.push(column(&|commit| pretty_day(FileAnnotation::time(commit, cx), now)));
     }
     if settings.author {
         columns.push(column(&|commit| shorten(&exact_name(commit), settings.names)));

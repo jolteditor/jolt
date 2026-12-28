@@ -388,6 +388,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Version control
 
+### A file that a merge added looks deleted
+
+- **IntelliJ:** a file in none of a merge's parents is compared as the merge on the left and nothing on the right, as if it had been
+  deleted: where the left parent has no such file, the merge and the right parent are compared
+  (`MergedChangeDiffRequestProvider.MyProducer`). The list shows it as added.
+- **Jolt:** the same (`LogChange::compared` in `crates/jolt-workbench/src/log_changes.rs`).
+- **Fork:** compare nothing with the merge.
+
+### A merge's change says less than is known
+
+- **IntelliJ:** a file that a merge changed in different ways for its parents (new for one, renamed for the other) shows as modified,
+  without its old name (`VcsStatusMerger`).
+- **Jolt:** the same (`LogChange::as_change`).
+- **Fork:** say what it is for each parent in the row's tooltip, or list the parents' groups by default.
+
 ### "When files are deleted: Ask" doesn't ask
 
 - **IntelliJ:** without the staging area, "Ask" takes deleted files out of the index as silently as "Delete silently" does

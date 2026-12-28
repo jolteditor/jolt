@@ -17,6 +17,7 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 use jolt_git::Repository;
+use jolt_settings::LogOption;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupChain};
@@ -35,7 +36,7 @@ use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_data::{LogData, LogDataEvent, WholeLog};
-use crate::table_properties::{PreferCommitDate, TableProperties};
+use crate::table_properties::TableProperties;
 
 /// The splitters' default proportions: `vcs.log.history.details.splitter.proportion` and `vcs.history.diff.splitter.proportion`.
 const DETAILS_PROPORTION: f32 = 0.7;
@@ -293,7 +294,7 @@ impl FileHistoryView {
         let file = self.files.get(row).filter(|file| !file.is_deleted)?;
         let hash = table.rows().commits.get(row)?.hash.clone();
         let after = Some(crate::log_changes::Side { hash, path: file.path.clone() });
-        Some(ChangeRequest::revisions(&self.of.repository_root, &crate::log_changes::LogChange { before: None, after }))
+        Some(ChangeRequest::revisions(&self.of.repository_root, &crate::log_changes::LogChange::new(None, after)))
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,7 +413,7 @@ impl FileHistoryView {
         let location = jolt_ui::list_popup::ListItem::new(PREVIEW_LOCATION, group(PREVIEW_LOCATION)).submenu(true);
         vec![
             ListEntry::Header(message("action.vcs.log.show.separator", &[], cx)),
-            entry(COMMIT_TIMESTAMP, PreferCommitDate::get(cx)),
+            entry(COMMIT_TIMESTAMP, LogOption::CommitDate.is_on(cx)),
             ListEntry::Header(group("Vcs.Log.ToggleColumns")),
             column(LogColumn::Author, AUTHOR),
             column(LogColumn::Hash, HASH),
@@ -427,7 +428,7 @@ impl FileHistoryView {
     fn choose_option(&mut self, id: &str, cx: &mut Context<Self>) {
         let toggle = |(name, default): (&str, bool)| self.properties.toggle(name, default);
         match id {
-            COMMIT_TIMESTAMP => return PreferCommitDate::toggle(cx),
+            COMMIT_TIMESTAMP => return LogOption::CommitDate.toggle(cx),
             AUTHOR => self.properties.toggle_column(LogColumn::Author),
             HASH => self.properties.toggle_column(LogColumn::Hash),
             DATE => self.properties.toggle_column(LogColumn::Date),

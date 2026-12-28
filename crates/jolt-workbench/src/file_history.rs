@@ -169,7 +169,7 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
     };
     let after = side(row);
     if parents.is_empty() {
-        return after.map(|after| LogChange { before: None, after: Some(after) });
+        return after.map(|after| LogChange::new(None, Some(after)));
     }
     let befores: Vec<Option<Side>> =
         parents.iter().map(|parent| side(*parent)).filter(|before| before.is_some() || after.is_some()).collect();
@@ -179,10 +179,10 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
         let kind = |before: &Option<Side>| before.as_ref().map(|before| (before.path != after.path).then(|| before.path.clone()));
         if befores.iter().any(|before| kind(before) != kind(&first)) {
             let before = Side { hash: rows.commits.get(parents[0])?.hash.clone(), path: after.path.clone() };
-            return Some(LogChange { before: Some(before), after: Some(after.clone()) });
+            return Some(LogChange::new(Some(before), Some(after.clone())));
         }
     }
-    Some(LogChange { before: first, after })
+    Some(LogChange::new(first, after))
 }
 
 #[cfg(test)]

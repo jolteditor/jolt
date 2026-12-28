@@ -43,7 +43,6 @@ use crate::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list}
 use crate::{ActiveTheme, FontMetrics};
 
 type Footer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-type EmptyLines = Rc<dyn Fn(&App) -> Vec<crate::status_text::StatusLine>>;
 
 actions!(table, [SelectPreviousRow, SelectNextRow, Enter]);
 
@@ -278,7 +277,7 @@ pub struct Table {
     viewport_width: f32,
     empty_text: SharedString,
     /// The empty text's lines, with their links, instead of a text alone (`appendLine`).
-    empty_lines: Option<EmptyLines>,
+    empty_lines: Option<crate::status_text::StatusLines>,
     renderer: Rc<Renderer>,
     cell_width: Option<Rc<CellWidth>>,
     /// Which rows' hints are square (`set_square_hints`).

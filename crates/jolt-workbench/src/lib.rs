@@ -201,6 +201,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: project_view::is_ignored });
+    annotate::follow_log_options(cx);
     // `TooltipActionProvider.SHOW_FIXES_KEY`.
     const SHOW_FIXES_KEY: &str = "tooltips.show.actions.in.key";
     cx.set_global(jolt_editor::ShowQuickFixes {

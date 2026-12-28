@@ -4,12 +4,19 @@
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesTreeModel.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/EditSourceFromChangesBrowserAction.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ShowDiffWithLocalAction.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangesBrowser.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogAsyncChangesTreeModel.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangesTreeComponents.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangeProcessor.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/ShowOnlyAffectedChangesAction.java
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/VcsTreeModelData.java
 
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -27,22 +34,29 @@ use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
+use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
 use crate::commit_details_list::CommitDetailsList;
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
 use crate::context_menus;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
-use crate::log_changes::{self, LogChange};
+use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement};
-use crate::stage_tree::{self, Place};
+use crate::main_menu::message;
+use crate::stage_tree::{self, Kind, Place};
 use crate::table_properties::TableProperties;
-use jolt_settings::ProjectProperties;
+use jolt_settings::{LogOption, LogOptions, ProjectProperties};
 use jolt_ui::status_text::StatusLine;
 
 /// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
 const SHOW_DETAILS: &str = "Vcs.Log.SHOW_DETAILS";
+/// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
+const SHOW_ONLY_AFFECTED: &str = "Vcs.Log.SHOW_ONLY_AFFECTED_CHANGES";
+/// `vcs.log.max.changes.shown`.
+const SHOWN_CHANGES_LIMIT: usize = 50_000;
+const LOG_BUNDLE: &str = "messages.VcsLogBundle";
 /// How many commits' changes stay loaded.
 const CHANGES_CACHE_SIZE: usize = 1000;
 /// The splitters' default proportions: the branches beside the log
@@ -85,31 +99,28 @@ pub enum LogRequest {
         name: String,
         position: gpui::Point<Pixels>,
     },
-    /// A right click in the changes browser, on a file or folder (`selected`) or below them.
-    ChangesMenu {
-        selected: bool,
-        position: gpui::Point<Pixels>,
-    },
+    /// A right click in the changes browser.
+    ChangesMenu(gpui::Point<Pixels>),
     /// `ShowStandaloneDiffAction` in the changes browser: a tab of its own.
-    StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
+    StandaloneDiff(Vec<ChangeRequest>, usize),
     /// `OpenRepositoryVersionAction`: files as commits have them.
-    OpenVersions(Vec<crate::change_diff::ChangeRequest>),
+    OpenVersions(Vec<ChangeRequest>),
     /// `TabbedShowHistoryForRevisionAction`: the history of a file up to a commit.
     ShowHistory(PathBuf, String),
     /// Files to edit.
     EditFiles(Vec<PathBuf>),
     /// `CreatePatchFromChangesAction`: a patch of the changes, right into the clipboard or not.
     CreatePatch {
-        changes: Vec<crate::change_diff::ChangeRequest>,
+        changes: Vec<ChangeRequest>,
         copies: bool,
     },
     /// `RevertCommittedStuffAbstractAction`: files' changes to make here too, or to take back.
     ApplyChanges {
-        changes: Vec<crate::change_diff::ChangeRequest>,
+        changes: Vec<ChangeRequest>,
         reverse: bool,
     },
     /// `GetVersionAction`: the changes' files as the commit has them.
-    GetVersions(Vec<crate::change_diff::ChangeRequest>),
+    GetVersions(Vec<ChangeRequest>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
@@ -124,6 +135,14 @@ pub enum LogRequest {
 pub struct CommitTarget {
     pub hash: String,
     pub path: Option<PathBuf>,
+}
+
+/// The number of the list that a change of `kind` is in ([`ChangeRequest::tag`]).
+fn tag_of(kind: Kind) -> usize {
+    match kind {
+        Kind::ToParent(parent) => parent + 1,
+        _ => 0,
+    }
 }
 
 impl gpui::EventEmitter<LogRequest> for GitLogView {}
@@ -144,14 +163,20 @@ pub struct GitLogView {
     shown: Vec<String>,
     /// The selected commits' details.
     details: Entity<CommitDetailsList>,
-    /// Whether the selected commits' changes are read.
-    changes_read: bool,
-    /// The selected commits' changes (`VcsLogUtil.collectChanges`), for their comparisons.
-    commit_changes: Vec<LogChange>,
+    /// The selected commits' changes (`VcsLogUtil.collectChanges`), once they are read.
+    read_changes: Option<Rc<CommitChanges>>,
+    /// Those of them that the tree shows, for their comparisons.
+    shown_changes: Rc<CommitChanges>,
+    /// Whether only changes of the Paths filter's files show (`MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`), and the paths
+    /// the tree was built for.
+    only_affected: bool,
+    affected_paths: Option<Vec<String>>,
+    /// Whether commits with more than [`SHOWN_CHANGES_LIMIT`] changes show them, as asked for the selected ones.
+    shows_too_many: bool,
     /// Whether the commit details show below the changes (`CommonUiProperties.SHOW_DETAILS`).
     show_details: bool,
     /// The changes of commits loaded so far, by hash.
-    changes_cache: HashMap<String, Vec<jolt_git::Change>>,
+    changes_cache: HashMap<String, Rc<CommitChanges>>,
     /// The branches tree's search field (`BranchesTreeSearchField`), the pattern the tree was
     /// last filtered with (`BranchesFilteringSpeedSearch`, a `FILTER_DEBOUNCE_MS` after typing)
     /// and the pending filtering.
@@ -306,11 +331,8 @@ impl GitLogView {
             }
         })
         .detach();
-        cx.subscribe(&changes_tree, |this: &mut Self, tree, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::ContextMenu(position) => {
-                let selected = tree.read(cx).tree().read(cx).selected().is_some();
-                cx.emit(LogRequest::ChangesMenu { selected, position: *position });
-            }
+        cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
+            ChangesTreeEvent::ContextMenu(position) => cx.emit(LogRequest::ChangesMenu(*position)),
             ChangesTreeEvent::Open => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => this.perform_on_changes(id, cx),
             // The toolbar's actions follow the selection, too.
@@ -321,7 +343,16 @@ impl GitLogView {
             _ => {}
         })
         .detach();
-        let show_details = ProjectProperties::get(&root, SHOW_DETAILS).and_then(|value| value.as_bool()).unwrap_or(true);
+        let is_on = |property, default| ProjectProperties::get(&root, property).and_then(|value| value.as_bool()).unwrap_or(default);
+        let (show_details, only_affected) = (is_on(SHOW_DETAILS, true), is_on(SHOW_ONLY_AFFECTED, false));
+        let mut to_parents = LogOption::ChangesToParents.is_on(cx);
+        cx.observe_global::<LogOptions>(move |this: &mut Self, cx| {
+            let now = LogOption::ChangesToParents.is_on(cx);
+            if std::mem::replace(&mut to_parents, now) != now {
+                this.rebuild_changes(cx);
+            }
+        })
+        .detach();
         let text_filter = cx.new(jolt_ui::text_field::TextField::new);
         let text_history = jolt_settings::search_history(&text_filter, TEXT_HISTORY_KEY, cx);
         // `TextFilterField.onFocusLost` only applies the filter.
@@ -355,8 +386,11 @@ impl GitLogView {
             filter: Default::default(),
             path_commits: None,
             fetching: false,
-            changes_read: false,
-            commit_changes: Vec::new(),
+            read_changes: None,
+            shown_changes: Rc::default(),
+            only_affected,
+            affected_paths: None,
+            shows_too_many: false,
             show_details,
             changes_cache: HashMap::new(),
             text_filter,
@@ -488,6 +522,10 @@ impl GitLogView {
             ..self.log.graph().visible_rows(commits, &self.log.refs, self.collapsible().then_some(&self.collapsed))
         };
         self.table.update(cx, |table, cx| table.set_rows(rows, permanent_changed, scroll, cx));
+        // `VcsLogAsyncChangesTreeModel.affectedPaths`.
+        if self.only_affected && self.affected_paths != self.filter.set.paths {
+            self.rebuild_changes(cx);
+        }
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
     }
@@ -660,7 +698,7 @@ impl GitLogView {
 
     /// Selects the file asked for once the commit's changes show (`MainFrame.myPathToSelect`).
     fn select_awaited_path(&mut self, cx: &mut Context<Self>) {
-        if self.changes_read
+        if self.read_changes.is_some()
             && let Some(path) = self.path_to_select.take()
         {
             self.changes_tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == path, cx));
@@ -697,24 +735,28 @@ impl GitLogView {
             return;
         }
         self.shown = hashes.clone();
+        self.shows_too_many = false;
         cx.notify();
         let Some(repository) = repository else { return };
-        let missing: Vec<String> = hashes.iter().filter(|hash| !self.changes_cache.contains_key(*hash)).cloned().collect();
+        let missing: Vec<Commit> = commits.into_iter().filter(|commit| !self.changes_cache.contains_key(&commit.hash)).collect();
         if missing.is_empty() {
             self.show_selected_changes(&HashMap::new(), cx);
         } else {
             self.show_changes(None, cx);
             let task = cx.background_spawn(async move {
-                missing.into_iter().map(|hash| (hash.clone(), repository.commit_changes(&hash).unwrap_or_default())).collect::<Vec<_>>()
+                let read = |commit: &Commit| CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default();
+                missing.into_iter().map(|commit| (read(&commit), commit.hash)).collect::<Vec<_>>()
             });
             cx.spawn(async move |this, cx| {
                 let loaded = task.await;
                 this.update(cx, |this, cx| {
+                    let loaded = loaded.into_iter().map(|(changes, hash)| (hash, Rc::new(changes)));
+                    let loaded: HashMap<String, Rc<CommitChanges>> = loaded.collect();
                     for (hash, changes) in &loaded {
                         this.cache_changes(hash.clone(), changes.clone());
                     }
                     if this.shown == hashes {
-                        this.show_selected_changes(&loaded.into_iter().collect(), cx);
+                        this.show_selected_changes(&loaded, cx);
                     }
                 })
                 .ok();
@@ -725,40 +767,114 @@ impl GitLogView {
 
     /// The changes browser for the shown commits, from `loaded` or the cache: one commit's own,
     /// several commits' merged (`VcsLogAsyncChangesTreeModel.createChangesState`).
-    fn show_selected_changes(&mut self, loaded: &HashMap<String, Vec<jolt_git::Change>>, cx: &mut Context<Self>) {
-        let mut per_commit: Vec<Vec<LogChange>> = self
-            .table
-            .read(cx)
-            .selected_commits()
-            .into_iter()
-            .map(|commit| {
-                let changes = loaded.get(&commit.hash).or_else(|| self.changes_cache.get(&commit.hash));
-                let parent = commit.parents.first().map(String::as_str);
-                changes.into_iter().flatten().map(|change| LogChange::committed(change, &commit.hash, parent)).collect()
-            })
-            .collect();
-        let changes = if per_commit.len() == 1 { per_commit.pop().unwrap_or_default() } else { log_changes::collect_changes(&per_commit) };
+    fn show_selected_changes(&mut self, loaded: &HashMap<String, Rc<CommitChanges>>, cx: &mut Context<Self>) {
+        let of_commit = |commit: &Commit| loaded.get(&commit.hash).or_else(|| self.changes_cache.get(&commit.hash)).cloned();
+        let commits: Vec<Rc<CommitChanges>> = self.table.read(cx).selected_commits().into_iter().filter_map(of_commit).collect();
+        let most = commits.iter().map(|changes| changes.size()).max().unwrap_or(0);
+        if most > SHOWN_CHANGES_LIMIT && !self.shows_too_many {
+            self.show_changes(None, cx);
+            return self.offer_too_many_changes(commits.len(), most, cx);
+        }
+        let changes = match &commits[..] {
+            [commit] => commit.clone(),
+            commits => {
+                let own: Vec<_> = commits.iter().map(|changes| changes.own.clone()).collect();
+                Rc::new(CommitChanges { own: log_changes::collect_changes(&own), to_parents: Vec::new() })
+            }
+        };
         self.show_changes(Some(changes), cx);
     }
 
     /// The changes browser for the selected commits' changes, or empty while they load
     /// (`VcsLogAsyncChangesTreeModel.setEmptySelection`).
-    fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
-        self.changes_read = changes.is_some();
-        self.commit_changes = changes.unwrap_or_default();
-        let changes: Vec<jolt_git::Change> = self.commit_changes.iter().map(LogChange::as_change).collect();
-        let place = Place::new(&self.repository_root(cx), &self.project_root);
-        self.changes_tree.update(cx, |tree, cx| {
-            tree.set_nodes(place, move |place, grouping| stage_tree::commit_changes(&changes, place, grouping), cx);
-            tree.expand_all(cx);
-        });
-        if self.changes_read {
+    fn show_changes(&mut self, changes: Option<Rc<CommitChanges>>, cx: &mut Context<Self>) {
+        self.read_changes = changes;
+        self.rebuild_changes(cx);
+        if self.read_changes.is_some() {
             self.select_awaited_path(cx);
             self.update_preview(cx);
-        } else {
-            self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
         }
+    }
+
+    /// The tree for what is read and the options (`VcsLogAsyncChangesTreeModel.buildTreeModelSync`).
+    fn rebuild_changes(&mut self, cx: &mut Context<Self>) {
+        let mut shown = self.read_changes.clone().unwrap_or_default();
+        self.affected_paths = self.filter.set.paths.clone().filter(|_| self.only_affected);
+        if let Some(paths) = &self.affected_paths {
+            shown = Rc::new(CommitChanges::clone(&shown).affecting(paths));
+        }
+        let is_merge = !shown.to_parents.is_empty();
+        if is_merge && !LogOption::ChangesToParents.is_on(cx) {
+            shown = Rc::new(CommitChanges { own: shown.own.clone(), to_parents: Vec::new() });
+        }
+        self.shown_changes = shown.clone();
+        let place = Place::new(&self.repository_root(cx), &self.project_root);
+        let build = move |place: &Place, grouping| {
+            if shown.to_parents.is_empty() {
+                let own: Vec<_> = shown.own.iter().map(LogChange::as_change).collect();
+                return stage_tree::commit_changes(&own, place, grouping);
+            }
+            stage_tree::merge_changes(&shown, place, grouping)
+        };
+        // `VcsLogChangesTreeComponents.updateStatusText`.
+        let empty = match (is_merge, &self.affected_paths) {
+            _ if self.read_changes.is_none() => None,
+            (true, _) => Some(("vcs.log.changes.no.merge.conflicts.status", "vcs.log.changes.show.changes.to.parents.status.action")),
+            (_, Some(_)) => {
+                Some(("vcs.log.changes.no.changes.that.affect.selected.paths.status", "vcs.log.changes.show.all.paths.status.action"))
+            }
+            _ => None,
+        };
+        let view = cx.weak_entity();
+        self.changes_tree.update(cx, |tree, cx| {
+            tree.set_nodes(place, build, cx);
+            tree.reset_state(cx);
+            let Some((text, action)) = empty else { return tree.set_empty_text(None, cx) };
+            let lines = move |cx: &App| {
+                let view = view.clone();
+                let act = move |_: &mut Window, cx: &mut App| {
+                    if is_merge {
+                        LogOption::ChangesToParents.set(true, cx);
+                    } else {
+                        view.update(cx, |this, cx| this.set_only_affected(false, cx)).ok();
+                    }
+                };
+                vec![
+                    StatusLine::text(message(LOG_BUNDLE, text, &[], cx), cx),
+                    StatusLine::link(message(LOG_BUNDLE, action, &[], cx), act, cx),
+                ]
+            };
+            tree.set_empty_lines(lines, cx);
+        });
         cx.notify();
+    }
+
+    /// `ChangesState.ManyChanges`: asks whether to show the changes of commits that have as many as `most`.
+    fn offer_too_many_changes(&mut self, commits: usize, most: usize, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let lines = move |cx: &App| {
+            let view = view.clone();
+            let act = move |_: &mut Window, cx: &mut App| {
+                let show = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.shows_too_many = true;
+                    this.show_selected_changes(&HashMap::new(), cx);
+                };
+                view.update(cx, show).ok();
+            };
+            let (commits, most) = (commits.to_string(), jolt_ui::strings::format_int(most));
+            vec![
+                StatusLine::text(message(LOG_BUNDLE, "vcs.log.changes.too.many.status", &[&commits, &most], cx), cx),
+                StatusLine::link(message(LOG_BUNDLE, "vcs.log.changes.too.many.show.anyway.status.action", &[], cx), act, cx),
+            ]
+        };
+        self.changes_tree.update(cx, |tree, cx| tree.set_empty_lines(lines, cx));
+    }
+
+    /// `ShowOnlyAffectedChangesAction`.
+    fn set_only_affected(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.only_affected = on;
+        ProjectProperties::set(&self.project_root, SHOW_ONLY_AFFECTED, on.into());
+        self.rebuild_changes(cx);
     }
 
     fn repository_root(&self, cx: &App) -> PathBuf {
@@ -781,7 +897,7 @@ impl GitLogView {
     }
 
     /// Keeps a commit's loaded changes, up to `CHANGES_CACHE_SIZE` commits.
-    fn cache_changes(&mut self, hash: String, changes: Vec<jolt_git::Change>) {
+    fn cache_changes(&mut self, hash: String, changes: Rc<CommitChanges>) {
         if self.changes_cache.len() >= CHANGES_CACHE_SIZE {
             self.changes_cache.clear();
         }
@@ -1379,7 +1495,7 @@ impl GitLogView {
     /// under the selected nodes in the tree's order when there are several, else all of them from
     /// the first selected one.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        if let Some((chain, index)) = self.diff_chain(cx) {
+        if let Some((chain, index)) = self.preview_chain(cx) {
             cx.emit(crate::commit_view::ShowDiff(chain, index));
         }
     }
@@ -1392,42 +1508,82 @@ impl GitLogView {
     /// Lets the diff preview follow the changes' selection and the shown commits' changes
     /// (`VcsLogEditorDiffPreview`'s tracker), if it is open.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some((chain, index)) = self.diff_chain(cx) {
+        if let Some((chain, index)) = self.preview_chain(cx) {
             let has_one_selected = self.changes_tree.read(cx).selected_files(cx).len() == 1;
             cx.emit(crate::commit_view::PreviewChange { chain, index, has_one_selected, from_refresh: false });
         }
     }
 
     /// The diff preview shows `request` now, which the changes' selection follows (`VcsLogDiffPreviewHandler.selectChange`).
-    pub(crate) fn select_shown(&mut self, request: &crate::change_diff::ChangeRequest, cx: &mut Context<Self>) {
-        let Some(path) = self.repository(cx).and_then(|repository| request.path()?.strip_prefix(repository.root()).ok()) else {
-            return;
+    pub(crate) fn select_shown(&mut self, request: &ChangeRequest, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository(cx) else { return };
+        let is_shown = |(kind, change): &(Kind, &LogChange)| {
+            tag_of(*kind) == request.tag && ChangeRequest::compared(repository.root(), change).is_same_change(request)
         };
-        self.changes_tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == path, cx));
+        if let Some((kind, change)) = self.changes_by_kind().find(is_shown) {
+            let path = change.as_change().path;
+            self.changes_tree.update(cx, |tree, cx| tree.select_shown(|file| file.kind == kind && file.path == path, cx));
+        }
     }
 
-    /// The chain Show Diff opens.
-    fn diff_chain(&self, cx: &App) -> Option<(Vec<crate::change_diff::ChangeRequest>, usize)> {
-        let repository = self.repository(cx)?;
+    /// The changes that a comparison goes through, each with its node's kind, and the place of the one it starts at: several
+    /// selected ones, or all from the selected one on. Without `everywhere` those to a merge's parents are only among them when one
+    /// of them is selected (`VcsTreeModelData.getListSelectionOrAll`).
+    fn listed_changes(&self, everywhere: bool, cx: &App) -> (Vec<(Kind, &LogChange)>, usize) {
         let (files, index) = self.changes_tree.read(cx).selection_or_all(cx);
-        let changes: HashMap<PathBuf, &LogChange> =
-            self.commit_changes.iter().map(|change| (change.as_change().path.clone(), change)).collect();
-        let changes = files.into_iter().filter_map(|file| changes.get(&file.path));
-        let chain: Vec<_> = changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change)).collect();
+        let selected = self.changes_tree.read(cx).selected_files(cx);
+        let all = everywhere || selected.len() > 1 || selected.first().is_some_and(|file| !file.kind.expands_by_default());
+        let changes: HashMap<(Kind, PathBuf), &LogChange> =
+            self.changes_by_kind().map(|(kind, change)| ((kind, change.as_change().path), change)).collect();
+        let files = files.into_iter().filter(|file| all || file.kind.expands_by_default());
+        (files.filter_map(|file| Some((file.kind, *changes.get(&(file.kind, file.path.clone()))?))).collect(), index)
+    }
+
+    /// The changes shown, each with the kind of its node.
+    fn changes_by_kind(&self) -> impl Iterator<Item = (Kind, &LogChange)> {
+        self.shown_changes.all().map(|(parent, change)| (parent.map_or(Kind::Committed, Kind::ToParent), change))
+    }
+
+    /// The chain of a comparison in a tab of its own (`ChangesBrowserBase.showDiff`).
+    fn diff_chain(&self, cx: &App) -> Option<(Vec<ChangeRequest>, usize)> {
+        let repository = self.repository(cx)?;
+        let (changes, index) = self.listed_changes(false, cx);
+        let chain: Vec<_> = changes.into_iter().map(|(_, change)| ChangeRequest::compared(repository.root(), change)).collect();
+        (!chain.is_empty()).then_some((chain, index))
+    }
+
+    /// The chain of the diff preview (`VcsLogDiffPreviewHandler`), which goes through a merge's own changes and those to its
+    /// parents.
+    fn preview_chain(&self, cx: &App) -> Option<(Vec<ChangeRequest>, usize)> {
+        let repository = self.repository(cx)?;
+        let (changes, index) = self.listed_changes(true, cx);
+        let request =
+            |(kind, change): (Kind, &LogChange)| ChangeRequest { tag: tag_of(kind), ..ChangeRequest::compared(repository.root(), change) };
+        let chain: Vec<_> = changes.into_iter().map(request).collect();
         (!chain.is_empty()).then_some((chain, index))
     }
 
     /// The selected changes.
-    fn selected_changes(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+    fn selected_changes(&self, cx: &App) -> Vec<ChangeRequest> {
         let Some(repository) = self.repository(cx) else { return Vec::new() };
         let selected = self.changes_tree.read(cx).selected_files(cx);
-        let selected: std::collections::HashSet<_> = selected.into_iter().map(|file| &file.path).collect();
-        let changes = self.commit_changes.iter().filter(|change| selected.contains(&change.as_change().path));
-        changes.map(|change| crate::change_diff::ChangeRequest::revisions(repository.root(), change)).collect()
+        let selected: HashSet<_> = selected.into_iter().map(|file| (file.kind, file.path.clone())).collect();
+        let changes = self.changes_by_kind().filter(|(kind, change)| selected.contains(&(*kind, change.as_change().path)));
+        changes.map(|(_, change)| ChangeRequest::revisions(repository.root(), change)).collect()
+    }
+
+    /// The changes to make a patch of (`VcsDataKeys.CHANGES`): the selected ones, or all. Each file is among them once, where
+    /// IntelliJ lists it again for each of a merge's parents.
+    fn changes_for_patch(&self, cx: &App) -> Vec<ChangeRequest> {
+        let selected = self.selected_changes(cx);
+        let Some(repository) = self.repository(cx).filter(|_| selected.is_empty()) else { return selected };
+        let mut files = HashSet::new();
+        let changes = self.shown_changes.all().filter(|(_, change)| files.insert(change.as_change().path));
+        changes.map(|(_, change)| ChangeRequest::revisions(repository.root(), change)).collect()
     }
 
     /// Those that leave a file (`OpenRepositoryVersionAction.hasValidChanges`).
-    fn versions(&self, cx: &App) -> Vec<crate::change_diff::ChangeRequest> {
+    fn versions(&self, cx: &App) -> Vec<ChangeRequest> {
         self.selected_changes(cx).into_iter().filter(|request| request.after.is_some()).collect()
     }
 
@@ -1473,9 +1629,10 @@ impl GitLogView {
     }
 
     /// The chain of `ShowDiffWithLocalAction`, or `ShowDiffBeforeWithLocalAction` (`before`).
-    fn chain_with_local(&self, before: bool, cx: &App) -> Option<(Vec<crate::change_diff::ChangeRequest>, usize)> {
-        let (chain, index) = self.diff_chain(cx)?;
-        let compared: Vec<_> = chain.into_iter().map(|request| request.with_local(before)).collect();
+    fn chain_with_local(&self, before: bool, cx: &App) -> Option<(Vec<ChangeRequest>, usize)> {
+        let root = self.repository(cx)?.root();
+        let (changes, index) = self.listed_changes(false, cx);
+        let compared: Vec<_> = changes.into_iter().map(|(_, change)| ChangeRequest::revisions(root, change).with_local(before)).collect();
         // `ListSelection.map`.
         let index = compared[..index].iter().flatten().count();
         let chain: Vec<_> = compared.into_iter().flatten().collect();
@@ -1485,24 +1642,21 @@ impl GitLogView {
     /// Which of the changes' actions can run.
     pub(crate) fn can_perform_on_changes(&self, id: &str, cx: &App) -> bool {
         match id {
-            "Diff.ShowDiff" => self.can_show_diff(),
+            "Diff.ShowDiff" => self.can_show_diff(cx),
             "Vcs.OpenRepositoryVersion" => !self.versions(cx).is_empty(),
             "Vcs.EditSource" => !self.files_to_edit(cx).is_empty(),
             "Vcs.ShowHistoryForRevision" => self.file_and_revision(cx).is_some(),
             "Vcs.ShowDiffWithLocal" => self.chain_with_local(false, cx).is_some(),
             "Vcs.ShowDiffWithLocal.Before" => self.chain_with_local(true, cx).is_some(),
-            context_menus::CREATE_PATCH
-            | context_menus::COPY_AS_PATCH
-            | "Vcs.RevertSelectedChanges"
-            | "Vcs.ApplySelectedChanges"
-            | "Vcs.GetVersion" => !self.selected_changes(cx).is_empty(),
+            context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => self.shown_changes.all().next().is_some(),
+            "Vcs.RevertSelectedChanges" | "Vcs.ApplySelectedChanges" | "Vcs.GetVersion" => !self.selected_changes(cx).is_empty(),
             _ => false,
         }
     }
 
     /// Whether Show Diff has something to show (`ChangesBrowserBase.canShowDiff`).
-    pub(crate) fn can_show_diff(&self) -> bool {
-        !self.commit_changes.is_empty()
+    pub(crate) fn can_show_diff(&self, cx: &App) -> bool {
+        !self.listed_changes(false, cx).0.is_empty()
     }
 
     /// An action of the changes browser, from its popup menu or the keyboard.
@@ -1519,9 +1673,10 @@ impl GitLogView {
                     cx.emit(LogRequest::StandaloneDiff(chain, index));
                 }
             }
+            id if id == LogOption::ChangesToParents.action() => LogOption::ChangesToParents.toggle(cx),
             "Vcs.EditSource" | "EditSource" => cx.emit(LogRequest::EditFiles(self.files_to_edit(cx))),
             context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => {
-                cx.emit(LogRequest::CreatePatch { changes: self.selected_changes(cx), copies: id == context_menus::COPY_AS_PATCH })
+                cx.emit(LogRequest::CreatePatch { changes: self.changes_for_patch(cx), copies: id == context_menus::COPY_AS_PATCH })
             }
             "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
             "Vcs.RevertSelectedChanges" | "Vcs.ApplySelectedChanges" => {
@@ -1559,7 +1714,7 @@ impl GitLogView {
             .button(
                 ActionButton::new("log-diff", "expui/vcs/diff.svg")
                     .action("Diff.ShowDiff", None)
-                    .disabled(!self.can_show_diff())
+                    .disabled(!self.can_show_diff(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
             )
             .button(
@@ -1571,13 +1726,20 @@ impl GitLogView {
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's
             // changes are in.
-            .when(self.changes_read, |toolbar| {
+            .when(self.read_changes.is_some(), |toolbar| {
                 toolbar.button(
                     ActionButton::new("log-history", "expui/general/history.svg")
                         .action("Vcs.ShowHistoryForRevision", None)
                         .disabled(self.file_and_revision(cx).is_none())
                         .on_click(cx.listener(|this, _, _, cx| this.perform_on_changes("Vcs.ShowHistoryForRevision", cx))),
                 )
+            })
+            // `HAS_AFFECTED_FILES`.
+            .when(self.filter.set.paths.is_some(), |toolbar| {
+                let button = ActionButton::new("log-only-affected", nodes::FOLDER)
+                    .action("Vcs.Log.ShowOnlyAffectedChanges", None)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_only_affected(!this.only_affected, cx)));
+                toolbar.button(button.selected(self.only_affected, cx.theme().color_or("ActionButton.pressedBackground", 0x4E5157), None))
             })
             // `Vcs.Log.ChangesBrowser.PresentationSettings`.
             .button(with_more_view_options(
@@ -1728,4 +1890,68 @@ impl BranchesTreeMatcher {
 fn branch_action_tooltip(bundle: &str, key: &str, shortcut_of: Option<&str>, cx: &App) -> jolt_ui::help_tooltip::HelpTooltip {
     let text = jolt_ui::popup_menu::ActionTexts::message(&format!("messages.{bundle}"), key, &["0"], cx).unwrap_or_default();
     jolt_ui::help_tooltip::HelpTooltip::new(text).shortcut(shortcut_of.and_then(|id| jolt_ui::popup_menu::ActionShortcuts::text(id, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    /// Where files are listed: the commit's own as a dot, and the first letters of a parent's subject.
+    fn listed(view: &Entity<GitLogView>, cx: &TestAppContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            let of = |parent: Option<usize>| parent.map_or(".", |at| &view.shown_changes.to_parents[at].subject[..1]);
+            view.shown_changes.all().map(|(parent, change)| format!("{} {}", of(parent), change.as_change().path.display())).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_merge_shows_its_own_changes_and_those_to_its_parents(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jolt-log-merge-{}", std::process::id()));
+        let (repository, hash, _) = log_changes::tests::merge(&dir);
+        let root = repository.root().to_path_buf();
+        ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let view = cx.new(|cx| GitLogView::new(root, cx));
+        view.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| view.show_commit(CommitTarget { hash: hash.clone(), path: None }, cx));
+        cx.run_until_parked();
+        let own = [". added", ". both", ". gone", ". moved", ". new"];
+        assert_eq!(listed(&view, cx), own);
+
+        cx.update(|cx| LogOption::ChangesToParents.set(true, cx));
+        cx.run_until_parked();
+        let left = ["l added", "l both", "l gone", "l moved", "l new", "l right"];
+        let right = ["r added", "r both", "r gone", "r left", "r moved", "r new"];
+        assert_eq!(listed(&view, cx), [&own[..], &left, &right].concat());
+
+        // The preview goes through all of them, other comparisons only with one of a parent's selected.
+        let sizes = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                [view.preview_chain(cx), view.diff_chain(cx)].map(|chain| chain.map(|(chain, at)| (chain.len(), at)))
+            })
+        };
+        assert_eq!(sizes(cx), [Some((17, 0)), Some((5, 0))]);
+        let shown = view.read_with(cx, |view, cx| view.preview_chain(cx).unwrap().0[6].clone());
+        assert_eq!((shown.path(), shown.tag), (Some(repository.root().join("both").as_path()), 1));
+        view.update(cx, |view, cx| view.select_shown(&shown, cx));
+        assert_eq!(sizes(cx), [Some((17, 6)), Some((17, 6))]);
+        let selected = |cx: &mut TestAppContext| view.read_with(cx, |view, cx| view.selected_changes(cx));
+        assert_eq!(selected(cx).len(), 1);
+
+        // Only what the filter's paths affect.
+        view.update(cx, |view, cx| {
+            view.filter.set.paths = Some(vec!["left".into(), "gone".into()]);
+            view.set_only_affected(true, cx);
+        });
+        assert_eq!(listed(&view, cx), [". gone", "l gone", "r gone", "r left"]);
+        view.update(cx, |view, cx| view.set_only_affected(false, cx));
+        assert_eq!(listed(&view, cx).len(), 17);
+        cx.update(|cx| LogOption::ChangesToParents.set(false, cx));
+        cx.run_until_parked();
+        assert_eq!(listed(&view, cx), own);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

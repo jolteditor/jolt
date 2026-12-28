@@ -4665,13 +4665,28 @@ Apache 2.0.
     with its new name; Edit Source (Cmd+Down) opens those that are there.
   - Revert Selected Changes, Cherry-Pick Selected Changes and Get from Revision
     ([Changes of single files](#changes-of-single-files)).
+  - A merge shows the files that differ from all of its parents, or "No merged conflicts." and a link. With Show Changes to Parents
+    (menu, or that link) a closed group follows for each parent, with its files and their count. The comparison goes through all of them.
+  - Show Only Affected Changes, a folder button in the toolbar while the log is filtered by paths. Kept per project.
+  - Commits with more than 50,000 changes ask first.
+  - Create Patch… with nothing selected takes all files.
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
     selection, and Show Details. Both kept per project.
-- **Checked:** stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
-  several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
+- **Differs:**
+  - A merge's file is compared in two columns, the first parent and the merge; IntelliJ shows both parents beside it (three columns).
+  - Revert, Cherry-Pick and Create Patch… take a merge's file as against its first parent. A patch has each file once, where IntelliJ
+    repeats those in the parents' groups.
+  - Among several commits, a file that a merge renamed counts as renamed. IntelliJ lists its old name as well.
+  - "Show anyway" for very many changes shows them; IntelliJ's link leads back to the question.
+- **Checked:** merges of two and three parents with and without files of their own, with and without the groups, open and closed, dark; the
+  link; the folder button off, on and hovered, its tooltip; the menu for a file, a parent's file, a group, nothing selected, two
+  commits and none; a merge in the Push dialog.
+  - Also: stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
+    several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
+- **Not checked:** the question for very many changes, and the text when no change affects the paths, on screen.
 - **Missing:**
-  - Show Diff Preview is marked, as are the menu's Extract and Drop Selected Changes and Show Changes to Parents.
-  - A merge shows what it changed against its first parent. IntelliJ shows what differs from all its parents, then a group for each.
+  - Show Diff Preview is marked, as are the menu's Extract and Drop Selected Changes.
+  - The three-sided comparison of a merge's file.
 
 **Graph**
 
@@ -4739,7 +4754,6 @@ Apache 2.0.
 - **Missing:**
   - Recent values and filters aren't saved with the project.
   - Tabbing to a filter (focus ring, Enter and Down to open, Delete to clear).
-  - The toolbar's overflow shows in the frame, not a window of its own.
   - Reset Filters' link is checked against the code only.
 
 **Select Period dialog (Date > Select…)**

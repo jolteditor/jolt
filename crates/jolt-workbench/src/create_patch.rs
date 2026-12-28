@@ -463,7 +463,7 @@ impl Render for PatchSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_changes::{self, LogChange};
+    use crate::log_changes::{self, CommitChanges};
     use std::process::Command;
 
     struct TestRepository {
@@ -515,8 +515,7 @@ mod tests {
         fn changes(&self, commits: &[&str]) -> Vec<ChangeRequest> {
             let changes = commits.iter().map(|hash| {
                 let parents: Vec<String> = self.git(&["log", "-1", "--format=%P", hash]).split_whitespace().map(str::to_owned).collect();
-                let changes = self.repository.own_changes(hash, &parents).unwrap();
-                changes.iter().map(|change| LogChange::committed(change, hash, parents.first().map(String::as_str))).collect()
+                CommitChanges::read(&self.repository, hash, &parents).unwrap().own
             });
             let changes = log_changes::collect_changes(&changes.collect::<Vec<_>>());
             changes.iter().map(|change| ChangeRequest::revisions(self.repository.root(), change)).collect()

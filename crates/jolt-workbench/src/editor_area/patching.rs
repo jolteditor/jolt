@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::change_diff::{ChangeRequest, Revision};
     use crate::change_patches;
-    use crate::log_changes::LogChange;
+    use crate::log_changes::CommitChanges;
 
     struct Project {
         root: PathBuf,
@@ -330,9 +330,8 @@ mod tests {
         fn changes(&self, commit: &str) -> Vec<ChangeRequest> {
             let repository = Repository::discover(&self.root).unwrap();
             let parent = self.git(&["rev-parse", &format!("{commit}^")]);
-            let changes = repository.own_changes(commit, std::slice::from_ref(&parent)).unwrap();
-            let request = |change| ChangeRequest::revisions(repository.root(), &LogChange::committed(change, commit, Some(&parent)));
-            changes.iter().map(request).collect()
+            let changes = CommitChanges::read(&repository, commit, &[parent]).unwrap();
+            changes.own.iter().map(|change| ChangeRequest::revisions(repository.root(), change)).collect()
         }
 
         fn patches(&self, commit: &str, reverse: bool) -> Vec<FilePatch> {

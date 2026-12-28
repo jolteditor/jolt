@@ -6,7 +6,6 @@
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/SingleRepositoryNode.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/CommitNode.java
 // - platform/dvcs-api/src/com/intellij/dvcs/push/PushSettings.java
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/CommittedChangesTreeBrowser.java (zipChanges)
 // - plugins/git4idea/backend/src/push/GitPushSupport.java
 // - plugins/git4idea/backend/src/push/GitPushTargetPanel.java
 // - plugins/git4idea/backend/src/push/GitPushOptionsPanel.java
@@ -19,14 +18,14 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, ScrollHandle,
     SharedString, Size, StatefulInteractiveElement as _, Styled, Window, canvas, div, px, size,
 };
-use jolt_git::{Change, Commit, FileStatus, Ref, RefKind, Repository};
+use jolt_git::{Commit, Ref, RefKind, Repository};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment, TEXT_BORDER, fragments_width};
@@ -43,6 +42,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_browser_menu, with_view_options};
 use crate::commit_details;
+use crate::log_changes::{CommitChanges, LogChange, zip_changes};
 use crate::stage_tree::{self, Place};
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
@@ -175,11 +175,9 @@ pub(crate) struct PushDialog {
     /// The commits' texts for the tree's speed search (`CommitNode`'s `toString`: the short hash and
     /// the subject in parentheses).
     commit_search_texts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-    commit_changes: HashMap<String, Vec<Change>>,
-    /// The shown changes, merged over the selected commits (`zip_changes`), and the revisions they
-    /// span: the newest commit and the oldest one's parent.
-    shown_changes: Vec<Change>,
-    shown_range: Option<(String, Option<String>)>,
+    commit_changes: HashMap<String, Vec<LogChange>>,
+    /// The shown changes, merged over the selected commits.
+    shown_changes: Vec<LogChange>,
     selection: u64,
     push_tags: bool,
     tag_mode: Entity<ComboBox>,
@@ -318,7 +316,6 @@ impl PushDialog {
             commit_search_texts,
             commit_changes: HashMap::new(),
             shown_changes: Vec::new(),
-            shown_range: None,
             selection: 0,
             push_tags,
             tag_mode,
@@ -468,11 +465,11 @@ impl PushDialog {
         // (`AsyncChangesTree.isEmptyTextVisible`).
         self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
         self.changes_loading.update(cx, |loading, cx| loading.start(cx));
-        let missing: Vec<String> =
-            selected.iter().map(|commit| commit.hash.clone()).filter(|hash| !self.commit_changes.contains_key(hash)).collect();
+        let missing: Vec<Commit> = selected.iter().filter(|commit| !self.commit_changes.contains_key(&commit.hash)).cloned().collect();
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            missing.into_iter().map(|hash| (repository.commit_changes(&hash).unwrap_or_default(), hash)).collect::<Vec<_>>()
+            let read = |commit: &Commit| CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default().own;
+            missing.into_iter().map(|commit| (read(&commit), commit.hash)).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let loaded = task.await;
@@ -483,12 +480,9 @@ impl PushDialog {
                 if this.selection != generation {
                     return;
                 }
-                let changes: Vec<Change> =
+                let changes: Vec<LogChange> =
                     selected.iter().flat_map(|commit| this.commit_changes.get(&commit.hash).cloned().unwrap_or_default()).collect();
                 let zipped = zip_changes(changes);
-                this.shown_range = selected
-                    .last()
-                    .map(|newest| (newest.hash.clone(), selected.first().and_then(|oldest| oldest.parents.first().cloned())));
                 this.show_changes(Some(zipped), cx);
                 this.changes_loading.update(cx, |loading, cx| loading.stop(cx));
             })
@@ -583,12 +577,11 @@ impl PushDialog {
     /// `ShowDiffAction` in the changes browser (`ChangesBrowserBase.showDiff`): the selected changes, or all of them from the
     /// selected one on, in a diff window.
     fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let Some((after, before)) = self.shown_range.clone() else { return };
         let (chain, index) = {
             let (files, index) = self.changes_tree.read(cx).selection_or_all(cx);
-            let changes: HashMap<&Path, &Change> = self.shown_changes.iter().map(|change| (change.path.as_path(), change)).collect();
-            let changes = files.into_iter().filter_map(|file| changes.get(file.path.as_path()));
-            let request = |change: &&Change| ChangeRequest::committed(self.repository.root(), change, &after, before.as_deref());
+            let changes: HashMap<PathBuf, &LogChange> = self.shown_changes.iter().map(|change| (change.as_change().path, change)).collect();
+            let changes = files.into_iter().filter_map(|file| changes.get(&file.path));
+            let request = |change: &&LogChange| ChangeRequest::compared(self.repository.root(), change);
             (changes.map(request).collect::<Vec<_>>(), index)
         };
         if !chain.is_empty() {
@@ -598,10 +591,10 @@ impl PushDialog {
 
     /// Shows the selected commits' changes, or the browser's empty text without commits: "No commits selected", or "No
     /// differences" when they change nothing.
-    fn show_changes(&mut self, changes: Option<Vec<Change>>, cx: &mut Context<Self>) {
+    fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
         let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
         self.shown_changes = changes.unwrap_or_default();
-        let shown = self.shown_changes.clone();
+        let shown: Vec<_> = self.shown_changes.iter().map(LogChange::as_change).collect();
         let build = move |place: &Place, grouping| stage_tree::commit_changes(&shown, place, grouping);
         self.changes_tree.update(cx, |tree, cx| {
             tree.set_nodes(Place::new(self.repository.root(), &self.root), build, cx);
@@ -844,57 +837,6 @@ fn link_color(selected: bool, theme: &jolt_ui::Theme) -> gpui::Hsla {
     if selected { theme.color_or("Link.activeForeground", 0x71A1FE) } else { gpui::rgb(SYNTHETIC_BLUE).into() }
 }
 
-/// `CommittedChangesTreeBrowser.zipChanges`: the changes of commits in order, each file's chained
-/// into one from its first state to its last, a file added then deleted dropped, deletions placed
-/// by their old path.
-fn zip_changes(changes: Vec<Change>) -> Vec<Change> {
-    // Keyed by the path after the change (none for a deletion), in insertion order.
-    let mut keys: Vec<Option<PathBuf>> = Vec::new();
-    let mut map: HashMap<Option<PathBuf>, Vec<(Option<PathBuf>, Option<PathBuf>)>> = HashMap::new();
-    let put = |keys: &mut Vec<Option<PathBuf>>, map: &mut HashMap<_, Vec<_>>, key: Option<PathBuf>, value| {
-        if !map.contains_key(&key) {
-            keys.push(key.clone());
-        }
-        map.entry(key).or_default().push(value);
-    };
-    for change in changes {
-        let before = (change.status != FileStatus::Added).then(|| change.old_path.clone().unwrap_or_else(|| change.path.clone()));
-        let after = (change.status != FileStatus::Deleted).then(|| change.path.clone());
-        let Some(before_path) = before.clone() else {
-            put(&mut keys, &mut map, after.clone(), (before, after));
-            continue;
-        };
-        let bucket = map.get_mut(&Some(before_path)).filter(|bucket| !bucket.is_empty());
-        let Some(bucket) = bucket else {
-            put(&mut keys, &mut map, after.clone(), (before, after));
-            continue;
-        };
-        let (old_before, _) = bucket.remove(0);
-        if old_before.is_some() || after.is_some() {
-            put(&mut keys, &mut map, after.clone(), (old_before, after));
-        }
-    }
-    // Deletions go under their old path.
-    if let Some(deleted) = map.remove(&None) {
-        keys.retain(Option::is_some);
-        for (before, after) in deleted {
-            put(&mut keys, &mut map, before.clone(), (before, after));
-        }
-    }
-    keys.into_iter()
-        .flat_map(|key| map.remove(&key).unwrap_or_default())
-        .filter_map(|(before, after)| match (before, after) {
-            (None, Some(path)) => Some(Change { path, status: FileStatus::Added, old_path: None }),
-            (Some(path), None) => Some(Change { path, status: FileStatus::Deleted, old_path: None }),
-            (Some(before), Some(path)) => {
-                let old_path = (before != path).then_some(before);
-                Some(Change { path, status: FileStatus::Modified, old_path })
-            }
-            (None, None) => None,
-        })
-        .collect()
-}
-
 /// Where a row's node starts (`BasicTreeUI.getRowX`).
 fn row_x(depth: usize, theme: &jolt_ui::Theme) -> f32 {
     depth.saturating_sub(1) as f32 * (tree::left_child_indent(theme) + tree::right_child_indent(theme)) as f32
@@ -932,23 +874,6 @@ fn commit_tooltip(commit: &Commit, cx: &App) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn change(path: &str, status: FileStatus, old: Option<&str>) -> Change {
-        Change { path: path.into(), status, old_path: old.map(PathBuf::from) }
-    }
-
-    #[test]
-    fn zipped_changes_chain_each_file() {
-        let zipped = zip_changes(vec![
-            change("a", FileStatus::Added, None),
-            change("b", FileStatus::Modified, None),
-            change("a", FileStatus::Modified, None),
-            change("c", FileStatus::Modified, Some("b")),
-            change("d", FileStatus::Added, None),
-            change("d", FileStatus::Deleted, None),
-        ]);
-        assert_eq!(zipped, vec![change("a", FileStatus::Added, None), change("c", FileStatus::Modified, Some("b"))]);
-    }
 
     #[test]
     fn default_target_prefers_the_tracked_branch() {

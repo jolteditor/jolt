@@ -17,6 +17,7 @@ mod keyboard_shortcut_dialog;
 pub mod keymap;
 pub mod keymap_schemes;
 mod live_template_files;
+mod log_options;
 mod pages;
 mod patterns_panel;
 pub use keymap::{Keymaps, Overrides};
@@ -49,6 +50,7 @@ use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, 
 pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
+pub use log_options::{LogOption, LogOptions};
 pub use pages::{
     AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES,
     UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,

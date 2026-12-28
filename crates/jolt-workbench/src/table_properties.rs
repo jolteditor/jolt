@@ -4,8 +4,8 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUiProperties.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogApplicationSettings.kt
 
-//! What is kept of the look of a table of commits, the log's or a file history's: its columns, their order and their widths, and
-//! whether commits show their own times rather than their authors'.
+//! What is kept of the look of a table of commits, the log's or a file history's: its columns, their order and
+//! their widths.
 
 use std::path::{Path, PathBuf};
 
@@ -15,26 +15,6 @@ use serde_json::Value;
 
 use crate::commit_table::CommitTable;
 use crate::commit_table::cells::LogColumn;
-
-const PREFER_COMMIT_DATE: &str = "Vcs.Log.PREFER_COMMIT_DATE";
-
-/// `CommonUiProperties.PREFER_COMMIT_DATE`, which all tables follow.
-pub(crate) struct PreferCommitDate(bool);
-
-impl gpui::Global for PreferCommitDate {}
-
-impl PreferCommitDate {
-    pub(crate) fn get(cx: &App) -> bool {
-        let stored = || AppProperties::get(PREFER_COMMIT_DATE).and_then(|value| value.as_bool()).unwrap_or(false);
-        cx.try_global::<Self>().map_or_else(stored, |prefer| prefer.0)
-    }
-
-    pub(crate) fn toggle(cx: &mut App) {
-        let prefer = !Self::get(cx);
-        AppProperties::set(PREFER_COMMIT_DATE, prefer.into());
-        cx.set_global(Self(prefer));
-    }
-}
 
 /// The properties of one kind of table (`VcsLogUiProperties`).
 #[derive(Clone)]

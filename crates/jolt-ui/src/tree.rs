@@ -487,6 +487,7 @@ pub struct Tree<T: TreeId> {
     /// A row's button (`HoverChangesTree`).
     hover_icon: Option<Rc<dyn Fn(&T, &App) -> Option<HoverIcon>>>,
     empty_text: Option<SharedString>,
+    empty_lines: Option<crate::status_text::StatusLines>,
     /// Origin for popups shown at the selection.
     origin: Point<Pixels>,
     renderer: Rc<Renderer<T>>,
@@ -676,6 +677,7 @@ impl<T: TreeId> Tree<T> {
             row_background: None,
             hover_icon: None,
             empty_text: None,
+            empty_lines: None,
             origin: Point::default(),
             renderer: Rc::new(renderer),
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -1147,10 +1149,17 @@ impl<T: TreeId> Tree<T> {
 
     /// The text shown when the tree has no rows (`StatusText`).
     pub fn set_empty_text(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.empty_text != text {
+        if self.empty_text != text || self.empty_lines.is_some() {
             self.empty_text = text;
+            self.empty_lines = None;
             cx.notify();
         }
+    }
+
+    /// The same with links, or of more than one line.
+    pub fn set_empty_lines(&mut self, lines: impl Fn(&App) -> Vec<crate::status_text::StatusLine> + 'static, cx: &mut Context<Self>) {
+        self.empty_lines = Some(Rc::new(lines));
+        cx.notify();
     }
 
     /// Replaces the structure, keeping the expansion and the selection where their nodes remain.
@@ -2444,7 +2453,11 @@ impl<T: TreeId> Tree<T> {
         // A tree with a speed search takes typed text and input methods' text while it has the focus.
         let input_entity = self.can_search().then(|| cx.entity());
         let input_focus = self.focus_handle.clone();
-        let status = self.empty_text.clone().filter(|_| empty).map(|text| crate::status_text::status_text(text, size, true, window, cx));
+        let status = match (&self.empty_lines, &self.empty_text) {
+            _ if !empty => None,
+            (Some(lines), _) => Some(crate::status_text::status_lines(lines(cx), size, true, window, cx)),
+            (None, text) => text.clone().map(|text| crate::status_text::status_text(text, size, true, window, cx)),
+        };
         // `updateSelection`: the root, which doesn't show, is what it finds when nothing matches.
         if self.best_match.is_some()
             && let Some(popup) = self.speed_search.popup_mut()

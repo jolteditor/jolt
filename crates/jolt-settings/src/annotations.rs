@@ -42,8 +42,6 @@ pub struct AnnotationSettings {
     pub names: ShortNameType,
     /// `AnnotateDiffOnHoverToggleAction`: what a line's commit changed in it shows while the mouse is over its annotation.
     pub diff_on_hover: bool,
-    /// `CommonUiProperties.PREFER_COMMIT_DATE`: when lines were committed rather than written.
-    pub commit_date: bool,
     pub blame: BlameOptions,
 }
 
@@ -59,7 +57,6 @@ impl Default for AnnotationSettings {
             colors: AnnotationColors::default(),
             names: ShortNameType::default(),
             diff_on_hover: true,
-            commit_date: false,
             blame: BlameOptions::default(),
         }
     }
@@ -92,14 +89,13 @@ impl AnnotationSettings {
         cx.try_global().copied().unwrap_or_default()
     }
 
-    fn switches(&mut self) -> [(&'static str, &mut bool); 7] {
+    fn switches(&mut self) -> [(&'static str, &mut bool); 6] {
         [
             ("revision", &mut self.revision),
             ("date", &mut self.date),
             ("author", &mut self.author),
             ("commitNumber", &mut self.commit_number),
             ("diffOnHover", &mut self.diff_on_hover),
-            ("commitDate", &mut self.commit_date),
             ("ignoreWhitespaces", &mut self.blame.ignore_whitespaces),
         ]
     }

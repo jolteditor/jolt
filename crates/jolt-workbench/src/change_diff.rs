@@ -46,6 +46,9 @@ pub(crate) struct ChangeRequest {
     /// The group the change counts in for the files counter: the run of the chain's requests
     /// with the same group around the shown one.
     pub group: usize,
+    /// Which of the lists of changes shown together it is in (`ChangeWrapper.tag`): a merge's own changes, or those to one of
+    /// its parents, which may hold the same change.
+    pub tag: usize,
     /// Whether it compares a commit's file with the one on the disk, which isn't a change in the change list.
     pub is_with_local: bool,
 }
@@ -60,11 +63,13 @@ pub(crate) fn counter(chain: &[ChangeRequest], index: usize) -> (usize, usize) {
 }
 
 impl ChangeRequest {
-    /// Whether both are changes of the same file, of whichever commits (`Change.equals`); in the staging area, also of the same
-    /// kind.
+    /// Whether both are changes of the same file, of whichever commits, in the same list (`ChangeWrapper.equals`); in the staging
+    /// area, also of the same kind.
     pub(crate) fn is_of_same_file(&self, other: &Self) -> bool {
         let side = |side: &Option<(Revision, PathBuf)>| side.as_ref().map(|(at, path)| (std::mem::discriminant(at), path.clone()));
-        self.staging == other.staging && side(&self.before) == side(&other.before) && side(&self.after) == side(&other.after)
+        (self.staging, self.tag) == (other.staging, other.tag)
+            && side(&self.before) == side(&other.before)
+            && side(&self.after) == side(&other.after)
     }
 
     /// Whether both compare the same revisions, whatever else they say (`ChangeDiffRequestProducer.equals`).
@@ -73,12 +78,12 @@ impl ChangeRequest {
     }
 
     /// Whether a comparison of one is a comparison of the other, but for what [`ClipboardDiff::set_place`] changes: they may count
-    /// in different groups, and the commit may include only one of them.
+    /// in different groups or be in different lists, and the commit may include only one of them.
     ///
     /// [`ClipboardDiff::set_place`]: crate::clipboard_diff::ClipboardDiff::set_place
     pub(crate) fn shows_the_same(&self, other: &Self) -> bool {
         let included = self.included.filter(|_| other.included.is_some()).or(other.included);
-        *self == Self { group: self.group, included, ..other.clone() }
+        *self == Self { group: self.group, tag: self.tag, included, ..other.clone() }
     }
 
     /// What taking the text of the left or the right side is called in the staging area (`GitStageDiffUtil`).
@@ -145,7 +150,17 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|head| (Revision::Commit(head.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Local, root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0, is_with_local: false }
+        Self {
+            root: root.to_path_buf(),
+            before,
+            after,
+            staging: false,
+            titles: None,
+            included: None,
+            group: 0,
+            tag: 0,
+            is_with_local: false,
+        }
     }
 
     /// An unversioned file (`UnversionedDiffRequestProducer`): nothing before it.
@@ -158,6 +173,7 @@ impl ChangeRequest {
             titles: None,
             included: None,
             group: 0,
+            tag: 0,
             is_with_local: false,
         }
     }
@@ -172,7 +188,17 @@ impl ChangeRequest {
         } else {
             (side(ContentVersion::Staged, Revision::Staged), side(ContentVersion::Local, Revision::Local))
         };
-        Self { root: root.to_path_buf(), before, after, staging: true, titles: None, included: None, group: 0, is_with_local: false }
+        Self {
+            root: root.to_path_buf(),
+            before,
+            after,
+            staging: true,
+            titles: None,
+            included: None,
+            group: 0,
+            tag: 0,
+            is_with_local: false,
+        }
     }
 
     /// A file against the last commit that changed it (`DiffActionExecutor.CompareToCurrentExecutor`,
@@ -191,6 +217,7 @@ impl ChangeRequest {
             titles: Some([revision, local]),
             included: None,
             group: 0,
+            tag: 0,
             is_with_local: false,
         })
     }
@@ -201,23 +228,41 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|parent| (Revision::Commit(parent.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Commit(hash.to_owned()), root.join(&change.path)));
-        Self { root: root.to_path_buf(), before, after, staging: false, titles: None, included: None, group: 0, is_with_local: false }
+        Self {
+            root: root.to_path_buf(),
+            before,
+            after,
+            staging: false,
+            titles: None,
+            included: None,
+            group: 0,
+            tag: 0,
+            is_with_local: false,
+        }
     }
 
     /// A change between two commits' files (`Change` with two `GitContentRevision`s), as the log's
     /// changes browser has them.
     pub(crate) fn revisions(root: &Path, change: &crate::log_changes::LogChange) -> Self {
-        let side = |side: &Option<crate::log_changes::Side>| {
-            side.as_ref().map(|side| (Revision::Commit(side.hash.clone()), root.join(&side.path)))
-        };
+        Self::between(root, [change.before.as_ref(), change.after.as_ref()])
+    }
+
+    /// The same for its comparison (`MergedChangeDiffRequestProvider`).
+    pub(crate) fn compared(root: &Path, change: &crate::log_changes::LogChange) -> Self {
+        Self::between(root, change.compared())
+    }
+
+    fn between(root: &Path, sides: [Option<&crate::log_changes::Side>; 2]) -> Self {
+        let [before, after] = sides.map(|side| side.map(|side| (Revision::Commit(side.hash.clone()), root.join(&side.path))));
         Self {
             root: root.to_path_buf(),
-            before: side(&change.before),
-            after: side(&change.after),
+            before,
+            after,
             staging: false,
             titles: None,
             included: None,
             group: 0,
+            tag: 0,
             is_with_local: false,
         }
     }

@@ -13,6 +13,8 @@
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/ChangesTree.java (resetTreeState)
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/ModuleVcsPathPresenter.java (getPresentableRelativePath)
 // - platform/vcs-api/vcs-api-core/src/com/intellij/openapi/vcs/changes/patch/RelativePathCalculator.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogAsyncChangesTreeModel.kt (buildTreeModelSync)
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsLogChangesTreeComponents.kt (getText)
 
 //! The staging area's tree (`GitStageTree`): a node for each kind of change (staged, unstaged,
 //! unmerged), and under it the files grouped as chosen, by the project's
@@ -33,6 +35,7 @@ use jolt_ui::tree_state::StateNode;
 
 use crate::changes_comparator::compare_paths;
 use crate::file_statuses::{self, PathStatus};
+use crate::log_changes::{ChangesToParent, CommitChanges, LogChange};
 
 /// Unversioned or ignored files over this many aren't listed under their node, which has a link to a dialog with them
 /// (`ChangesBrowserSpecificNode.MANY_FILES_LIMIT_DEFAULT`).
@@ -77,6 +80,10 @@ pub(crate) enum Kind {
     Paths,
     /// A commit's changes, which have no node of their own.
     Committed,
+    /// Says that a merge has none.
+    NoMergedConflicts,
+    /// What a merge changed as against one of its parents (`ParentTag`), by the parent's place.
+    ToParent(usize),
 }
 
 impl Kind {
@@ -91,7 +98,9 @@ impl Kind {
             Kind::Changes => "Changes",
             Kind::Unversioned => "Unversioned Files",
             Kind::IgnoredFiles => "Ignored Files",
-            Kind::Committed | Kind::Paths => "",
+            // VcsLogBundle `vcs.log.changes.no.merge.conflicts.node`.
+            Kind::NoMergedConflicts => "No merged conflicts",
+            Kind::Committed | Kind::Paths | Kind::ToParent(_) => "",
         }
     }
 
@@ -105,6 +114,11 @@ impl Kind {
             Kind::Ignored => record.is_ignored(),
             _ => false,
         }
+    }
+
+    /// Whether its node starts open (`ChangesBrowserNode.shouldExpandByDefault`).
+    pub(crate) fn expands_by_default(self) -> bool {
+        !matches!(self, Kind::ToParent(_))
     }
 
     /// Whether the files under it are ignored ones (`FileStatus.IGNORED`).
@@ -340,6 +354,34 @@ pub(crate) fn commit_changes(changes: &[jolt_git::Change], place: &Place, groupi
     group(Kind::Committed, change_entries(Kind::Committed, changes, place), place, grouping)
 }
 
+/// A merge's changes with those to each of its parents (`VcsLogAsyncChangesTreeModel.buildTreeModelSync`).
+pub(crate) fn merge_changes(changes: &CommitChanges, place: &Place, grouping: Grouping) -> Vec<Node> {
+    let shown = |changes: &[LogChange]| changes.iter().map(LogChange::as_change).collect::<Vec<_>>();
+    let mut nodes = commit_changes(&shown(&changes.own), place, grouping);
+    if nodes.is_empty() {
+        nodes.push(kind_node(Kind::NoMergedConflicts, Vec::new(), place, grouping));
+    }
+    let to_parents = changes.to_parents.iter().enumerate().filter(|(_, parent)| !parent.changes.is_empty());
+    nodes.extend(to_parents.map(|(at, parent)| {
+        let kind = Kind::ToParent(at);
+        let entries = change_entries(kind, &shown(&parent.changes), place);
+        Node::over(NodeId::Kind(kind), to_parent_text(parent), group(kind, entries, place, grouping))
+    }));
+    nodes
+}
+
+/// `VcsLogChangesTreeComponents.getText` (VcsLogBundle `vcs.log.changes.changes.to.parent.node`).
+fn to_parent_text(parent: &ChangesToParent) -> String {
+    const LONGEST_SUBJECT: usize = 50;
+    let hash = crate::change_diff::short_hash(&parent.hash);
+    let mut subject = parent.subject.clone();
+    // `StringUtil.shortenTextWithEllipsis`.
+    if subject.chars().count() > LONGEST_SUBJECT {
+        subject = subject.chars().take(LONGEST_SUBJECT - 3).chain("...".chars()).collect();
+    }
+    format!("Changes to {hash} {subject}")
+}
+
 /// The local changes as `LocalChangesBrowser` shows them (`TreeModelBuilder.setChangeLists`): under their change list,
 /// the default one, a leaf without changes.
 pub(crate) fn local_changes(changes: &[jolt_git::Change], place: &Place, grouping: Grouping) -> Vec<Node> {
@@ -391,7 +433,7 @@ fn opening_state(nodes: &[Node], included: &HashSet<PathBuf>) -> (HashSet<NodeId
     /// Whether something below is included.
     fn walk(nodes: &[Node], included: &HashSet<PathBuf>, expanded: &mut HashSet<NodeId>, first: &mut Option<NodeId>) -> bool {
         let mut any = false;
-        for node in nodes {
+        for node in nodes.iter().filter(|node| node.kind().expands_by_default()) {
             let is_included = match &node.file {
                 Some(file) => included.contains(&file.path),
                 None => walk(&node.children, included, expanded, first),
@@ -434,7 +476,7 @@ pub(crate) fn node_cell(
     match &node.id {
         // `ChangesBrowserSpecificNode`'s own attributes.
         NodeId::Kind(kind) => {
-            let is_plain = matches!(kind, Kind::Unversioned | Kind::IgnoredFiles);
+            let is_plain = matches!(kind, Kind::Unversioned | Kind::IgnoredFiles | Kind::NoMergedConflicts | Kind::ToParent(_));
             let text = if is_plain { Fragment::new(node.text.clone(), foreground) } else { Fragment::bold(node.text.clone(), foreground) };
             let cell = cell.append(text).append(Fragment::new(count, grey));
             if !node.is_many() {
@@ -493,10 +535,10 @@ pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path
         };
         for node in nodes {
             let (text, dir) = match &node.id {
-                NodeId::Kind(kind) => (kind.text().to_owned(), None),
+                NodeId::Kind(_) => (node.text.clone(), None),
                 NodeId::Module(_) => (node.text.clone(), Some(module)),
                 NodeId::Directory(_, path) => (path_text(path), Some(path.as_path())),
-                NodeId::File(Kind::Changes | Kind::Committed, ..) => (node.text.clone(), None),
+                NodeId::File(Kind::Changes | Kind::Committed | Kind::ToParent(_), ..) => (node.text.clone(), None),
                 NodeId::File(_, _, path) => (path_text(path), None),
             };
             out.insert(node.id.clone(), text);
@@ -794,6 +836,33 @@ mod tests {
             .map(|(node, _)| if node.text.is_empty() { "-" } else { &node.text })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn merges_list_what_they_changed_for_each_parent() {
+        let side = |path: &str| Some(crate::log_changes::Side { hash: "h".into(), path: path.into() });
+        let change = |path: &str| LogChange::new(side(path), side(path));
+        let parent = |hash: &str, subject: &str, paths: &[&str]| ChangesToParent {
+            hash: hash.into(),
+            subject: subject.into(),
+            changes: paths.iter().map(|path| change(path)).collect(),
+        };
+        let long = "A subject that is longer than fifty characters, so cut off";
+        let to_parents = vec![parent("0123456789", "One", &["in/a", "b"]), parent("a", "Two", &[]), parent("abcdef012345", long, &["b"])];
+        let changes = CommitChanges { own: vec![change("b")], to_parents };
+        let place = place("", "app");
+        let grouping = Grouping { directory: true, module: false };
+        let nodes = merge_changes(&changes, &place, grouping);
+        let cut_off = "Changes to abcdef01 A subject that is longer than fifty characters,...";
+        assert_eq!(texts(&nodes), format!("- b Changes to 01234567 One - in a b {cut_off} - b"));
+        // The parents' groups start closed.
+        let (expanded, _) = opening_state(&nodes, &HashSet::new());
+        assert!(!expanded.is_empty() && expanded.iter().all(|id| id.kind() == Kind::Committed));
+        assert_eq!(nodes[1].files, 2);
+
+        let nodes = merge_changes(&CommitChanges { own: Vec::new(), ..changes }, &place, grouping);
+        assert_eq!(texts(&nodes[..1]), "No merged conflicts");
+        assert!(!nodes[0].is_many());
     }
 
     #[test]

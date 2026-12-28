@@ -19,7 +19,7 @@ use super::{Workbench, notify, notify_success};
 use crate::change_diff::ChangeRequest;
 use crate::context_menus;
 use crate::create_patch::{self, LocalTexts, PatchSettings, PatchTarget};
-use crate::log_changes::{self, LogChange};
+use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::main_menu::message;
 
 const VCS: &str = "messages.VcsBundle";
@@ -37,11 +37,7 @@ impl Workbench {
         let message = commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>().join("\n");
         let changes = cx.background_spawn(async move {
             // `VcsLogUtil.collectChanges`.
-            let changes = commits.iter().map(|commit| {
-                let changes = repository.own_changes(&commit.hash, &commit.parents)?;
-                let parent = commit.parents.first().map(String::as_str);
-                Ok(changes.iter().map(|change| LogChange::committed(change, &commit.hash, parent)).collect())
-            });
+            let changes = commits.iter().map(|commit| Ok(CommitChanges::read(&repository, &commit.hash, &commit.parents)?.own));
             let changes = log_changes::collect_changes(&changes.collect::<jolt_git::Result<Vec<Vec<LogChange>>>>()?);
             Ok(changes.iter().map(|change| ChangeRequest::revisions(repository.root(), change)).collect::<Vec<_>>())
         });
