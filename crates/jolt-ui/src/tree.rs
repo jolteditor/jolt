@@ -26,6 +26,7 @@
 //! position, and reports what the user does as [`TreeEvent`]s.
 
 mod dragging;
+mod editing;
 
 pub use dragging::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop, takes_rows};
 
@@ -61,7 +62,7 @@ pub const KEY_CONTEXT: &str = "Tree";
 
 /// `TreeActions`, by whose shortcuts the keymap moves a tree's selection. (Those `TreeAction` has no counterpart of, such
 /// as `Tree-selectChildExtendSelection`, do nothing.)
-pub const ACTIONS: [&str; 17] = [
+pub const ACTIONS: [&str; 18] = [
     "Tree-selectFirst",
     "Tree-selectFirstExtendSelection",
     "Tree-selectLast",
@@ -79,6 +80,7 @@ pub const ACTIONS: [&str; 17] = [
     "Tree-scrollDownExtendSelection",
     "Tree-selectNextSibling",
     "Tree-selectPreviousSibling",
+    "Tree-startEditing",
 ];
 
 /// The keys of every tree (Swing's `BasicTreeUI` input map: `selectPrevious`, `selectNext`,
@@ -95,6 +97,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", ExpandSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("left", CollapseSelected, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", ActivateSelected, Some(KEY_CONTEXT)),
+        KeyBinding::new("f2", crate::PerformAction { id: "Tree-startEditing".into() }, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-up", crate::PerformAction { id: "Tree-selectPreviousExtendSelection".into() }, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-down", crate::PerformAction { id: "Tree-selectNextExtendSelection".into() }, Some(KEY_CONTEXT)),
         // `Tree.ancestorInputMap`'s selectAll: Cmd+A in the Aqua look and feel, Ctrl+A elsewhere.
@@ -408,6 +411,11 @@ pub enum TreeEvent<T> {
     Opened(T),
     /// Enter on a row the owner takes it for ([`Tree::set_enter_rows`]).
     Entered(T),
+    /// A node's text edited in place ([`Tree::set_editable`], `CellEditorListener.editingStopped`).
+    Edited {
+        id: T,
+        text: String,
+    },
 }
 
 /// Whether a row is a separator, and the icon a row draws where its expand control would be.
@@ -508,6 +516,8 @@ pub struct Tree<T: TreeId> {
     /// scroll sideways (`RenderingHelper` with `HORIZONTAL_SCROLLBAR_NEVER`); an expanded one is
     /// drawn in full.
     shrinks: bool,
+    /// See [`Tree::shrinks_long_selection`].
+    shrinks_selection: bool,
     /// Rows that Enter reports rather than toggles (an action registered on the tree with Enter).
     enter_rows: Option<Rc<RowCheck<T>>>,
     /// The widest row in view and the tree's width at the last render, and the scroll position and view they are for.
@@ -537,6 +547,9 @@ pub struct Tree<T: TreeId> {
     /// `rows_generation`) and whether the tree had the focus.
     expandable_seen: (Option<T>, usize, u64),
     rows_generation: u64,
+    /// See [`Tree::set_editable`], and the node being edited.
+    edited_text: Option<editing::EditedText<T>>,
+    editing: Option<editing::Editing<T>>,
 }
 
 type RowBackground<T> = dyn Fn(&T, &App) -> Option<gpui::Hsla>;
@@ -694,6 +707,7 @@ impl<T: TreeId> Tree<T> {
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
             shrinks: false,
+            shrinks_selection: false,
             enter_rows: None,
             widest: None,
             measured_view: Default::default(),
@@ -704,6 +718,8 @@ impl<T: TreeId> Tree<T> {
             separators: None,
             custom_controls: None,
             selection_always_focused: false,
+            edited_text: None,
+            editing: None,
         }
     }
 
@@ -767,6 +783,13 @@ impl<T: TreeId> Tree<T> {
         self.shrinks = true;
     }
 
+    /// Whether the selection of a row longer than the view keeps its distance from the view's edge, rather than reaching past
+    /// the row's end (`RenderingHelper.SHRINK_LONG_SELECTION`).
+    pub fn shrinks_long_selection(mut self, on: bool) -> Self {
+        self.shrinks_selection = on;
+        self
+    }
+
     /// While the tree scrolls sideways, the visible part of it: where it starts in the rows and how
     /// wide it is (`RenderingHelper`'s view bounds).
     fn view_bounds(&self) -> Option<(f32, f32)> {
@@ -798,12 +821,16 @@ impl<T: TreeId> Tree<T> {
             .iter()
             .enumerate()
             .map(|(index, row)| {
+                let width = match &self.editing {
+                    Some(editing) if editing.id == row.id => editing.width,
+                    _ => width(row, window, cx),
+                };
                 // The rows' right edges (their renderer's x counts the left inset) and the right inset.
                 let start = match self.style {
                     TreeStyle::Default => layout.renderer_x(row.depth),
                     TreeStyle::Wide => layout.inset_left,
                 };
-                (first + index, start + width(row, window, cx) + layout.inset_right)
+                (first + index, start + width + layout.inset_right)
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))?;
         // `ide.tree.prefer.to.shrink.width.on.scroll`: scrolled past the rows' ends, the view goes back to a margin after
@@ -1165,6 +1192,9 @@ impl<T: TreeId> Tree<T> {
     /// Replaces the structure, keeping the expansion and the selection where their nodes remain.
     pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.roots, roots);
+        if self.editing.as_ref().is_some_and(|editing| !contains(&self.roots, &editing.id)) {
+            self.cancel_editing(cx);
+        }
         if self.collapses_moved {
             let mut moved = HashSet::new();
             moved_nodes(&before, &self.roots, &mut moved);
@@ -1199,7 +1229,7 @@ impl<T: TreeId> Tree<T> {
                 let left = gone.iter().filter_map(left).max().map_or(0, |(_, index)| index);
                 self.selected = self.rows.get(left).map(|row| row.id.clone());
                 self.anchor = self.selected.clone();
-                cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+                self.selection_changed(cx);
             }
         }
         cx.notify();
@@ -1239,6 +1269,7 @@ impl<T: TreeId> Tree<T> {
         if !changed {
             return;
         }
+        self.cancel_editing(cx);
         let mut under = Vec::new();
         let mut takes_selection = false;
         if let Some(node) = find(&self.roots, &id) {
@@ -1269,7 +1300,7 @@ impl<T: TreeId> Tree<T> {
             self.also_selected.retain(|selected| *selected != id);
             self.anchor = Some(id.clone());
             self.selected = Some(id);
-            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+            self.selection_changed(cx);
         }
         cx.notify();
     }
@@ -1281,6 +1312,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Expands nodes without reporting each (the owner's initial state, `TreeUtil.expandAll`).
     pub fn expand_all_of(&mut self, ids: impl IntoIterator<Item = T>, cx: &mut Context<Self>) {
+        self.cancel_editing(cx);
         self.expanded.extend(ids);
         self.rebuild_rows();
         cx.notify();
@@ -1301,6 +1333,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Replaces the expansion, as an owner restores it (`TreeState.applyTo`).
     pub fn set_expanded_set(&mut self, expanded: HashSet<T>, cx: &mut Context<Self>) {
+        self.cancel_editing(cx);
         self.expanded = expanded;
         self.rebuild_rows();
         cx.notify();
@@ -1324,7 +1357,7 @@ impl<T: TreeId> Tree<T> {
         }
         self.rebuild_rows();
         if changed {
-            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+            self.selection_changed(cx);
         }
         cx.notify();
     }
@@ -1347,6 +1380,7 @@ impl<T: TreeId> Tree<T> {
 
     /// Every node collapsed (`CollapseAllAction`).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.cancel_editing(cx);
         self.expanded.clear();
         self.rebuild_rows();
         cx.notify();
@@ -1368,6 +1402,7 @@ impl<T: TreeId> Tree<T> {
         if self.rows.len() <= 1 {
             return;
         }
+        self.cancel_editing(cx);
         let level = if keep_root { 2 } else { 1 };
         let selected = self.selected_index().and_then(|i| self.rows[..=i].iter().rev().find(|r| r.depth <= level)).map(|r| r.id.clone());
         self.expanded.clear();
@@ -1543,8 +1578,14 @@ impl<T: TreeId> Tree<T> {
         if reveal && let Some(index) = self.selected_index() {
             self.scroll_handle.scroll_to_item(index, ScrollStrategy::Nearest);
         }
-        cx.emit(TreeEvent::SelectionChanged(id));
+        self.selection_changed(cx);
         cx.notify();
+    }
+
+    /// `BasicTreeUI`'s selection listener ends the editing first.
+    fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        self.cancel_editing(cx);
+        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
     }
 
     /// Selects one node, without scrolling to it (`JTree.setSelectionRow`).
@@ -1569,7 +1610,7 @@ impl<T: TreeId> Tree<T> {
         self.also_selected = found;
         self.anchor = self.selected.clone();
         self.deselected_lead = None;
-        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        self.selection_changed(cx);
         cx.notify();
     }
 
@@ -1667,7 +1708,7 @@ impl<T: TreeId> Tree<T> {
         self.also_selected = others;
         self.selected = Some(lead);
         self.deselected_lead = None;
-        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        self.selection_changed(cx);
         cx.notify();
     }
 
@@ -1697,6 +1738,7 @@ impl<T: TreeId> Tree<T> {
             "Tree-scrollDownExtendSelection" => self.page(true, true, cx),
             "Tree-selectNextSibling" => self.select_sibling(true, cx),
             "Tree-selectPreviousSibling" => self.select_sibling(false, cx),
+            "Tree-startEditing" => self.edit_lead(window, cx),
             _ => cx.propagate(),
         }
     }
@@ -1846,7 +1888,7 @@ impl<T: TreeId> Tree<T> {
                     self.expanded.extend(above);
                     self.rebuild_rows();
                 }
-                cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+                self.selection_changed(cx);
                 cx.notify();
             }
             return;
@@ -1864,7 +1906,7 @@ impl<T: TreeId> Tree<T> {
         self.selected = Some(lead);
         self.anchor = Some(anchor);
         self.deselected_lead = None;
-        cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+        self.selection_changed(cx);
         cx.notify();
     }
 
@@ -1957,7 +1999,7 @@ impl<T: TreeId> Tree<T> {
             }
             self.deselected_lead = deselects.then(|| lead.clone());
             self.anchor = Some(lead);
-            cx.emit(TreeEvent::SelectionChanged(self.selected.clone()));
+            self.selection_changed(cx);
             cx.notify();
             return;
         }
@@ -2158,22 +2200,27 @@ impl<T: TreeId> Tree<T> {
             None
         };
         let renderer_x = self.renderer_x(row.depth);
-        // `RenderingHelper`: the selection is laid against the visible part of the tree, and
-        // reaches past it to the renderer's end while the tree scrolls sideways
-        // (`isShrinkingSelectionDisabled`).
+        // `RenderingHelper`: the selection is laid against the visible part of the tree, and reaches past it to the renderer's
+        // end (`isShrinkingSelectionDisabled`).
         // The row with a hint isn't shrunk (`isRendererShrinkingDisabled`).
-        let unshrunk = self.shrinks && self.expandable.expanded() == Some(&row.id);
+        let has_hint = self.expandable.expanded() == Some(&row.id);
+        let unshrunk = self.shrinks && has_hint;
         let view = match self.view_right.filter(|_| unshrunk) {
             Some(right) => Some((0., f32::from(right - self.origin.x))),
             None => self.view_bounds(),
         };
-        let renderer_right = match (&self.cell_width, view) {
-            (Some(width), Some(_)) => Some(layout.renderer_x(row.depth) + width(&row, window, cx) + RENDERER_SELECTION_GAP),
-            _ => None,
-        };
+        let editing = self.editing.as_ref().filter(|editing| editing.id == row.id);
+        let reaches = background.is_some() && (has_hint || !self.shrinks_selection);
+        let renderer_right = self.cell_width.as_ref().filter(|_| reaches).map_or(0., |width| {
+            let width = editing.map_or_else(|| width(&row, window, cx), |editing| editing.width);
+            layout.renderer_x(row.depth) + width + RENDERER_SELECTION_GAP
+        });
         let cell_width = self.cell_width.as_ref().filter(|_| unshrunk).map(|width| width(&row, window, cx));
         let renderer = self.renderer.clone();
-        let cell = renderer(&row, state, window, cx)(window, cx);
+        let cell = match editing {
+            Some(editing) => self.render_editor(editing, height, cx),
+            None => renderer(&row, state, window, cx)(window, cx),
+        };
         let row_element = self.draggable(&row.id, false, div().id(("tree-row", index)), window, cx);
         let cell_element = self.draggable(&row.id, true, div().id(("tree-cell", index)), window, cx);
         let theme = cx.theme();
@@ -2210,15 +2257,13 @@ impl<T: TreeId> Tree<T> {
                         .when(!joined_top, |d| d.rounded_tl(radius).rounded_tr(radius))
                         .when(!joined_bottom, |d| d.rounded_bl(radius).rounded_br(radius))
                         .bg(background);
-                    match (view, renderer_right) {
-                        (Some((view_x, view_width)), Some(renderer_right)) => {
-                            let left = (view_x + HORIZONTAL_SELECTION_OFFSET).min(start);
-                            let right = (view_x + view_width - HORIZONTAL_SELECTION_OFFSET).max(renderer_right);
-                            row_element.child(selection.left(px(left)).w(px((right - left).max(0.))))
-                        }
-                        _ => row_element
-                            .child(selection.left(px(HORIZONTAL_SELECTION_OFFSET.min(start))).right(px(HORIZONTAL_SELECTION_OFFSET))),
-                    }
+                    let left = (view.map_or(0., |(x, _)| x) + HORIZONTAL_SELECTION_OFFSET).min(start);
+                    let selection = selection.left(px(left)).min_w(px((renderer_right - left).max(0.)));
+                    row_element.child(match view {
+                        Some((x, width)) => selection.w(px(x + width - HORIZONTAL_SELECTION_OFFSET - left)),
+                        // The rows are as wide as the view.
+                        None => selection.right(px(HORIZONTAL_SELECTION_OFFSET)),
+                    })
                 }
                 TreeStyle::Wide => row_element.bg(background),
             })
@@ -2415,8 +2460,9 @@ impl<T: TreeId> Tree<T> {
         } else if self.always_focused {
             crate::popup_window::is_active(window, cx)
         } else {
-            crate::popup_window::contains_focus(&self.focus_handle, window, cx)
+            crate::popup_window::contains_focus(&self.focus_handle, window, cx) && !self.is_editor_focused(window, cx)
         };
+        let has_keys = !self.is_editor_focused(window, cx);
         let theme = cx.theme();
         let foreground = tree::foreground(theme);
         let appearance = cx.try_global::<TreeAppearance>().copied().unwrap_or_default();
@@ -2467,15 +2513,15 @@ impl<T: TreeId> Tree<T> {
         let search_popup = self.render_search_popup(self.search_origin.unwrap_or(self.origin), window, cx);
         let tooltip = self.row_tooltip(cx);
         let pointing = tooltip.is_some().then(|| cx.weak_entity());
-        let tree = Self::with_speed_search_keys(div().id("tree"), cx)
+        let tree = div()
+            .id("tree")
+            .when(has_keys, |tree| Self::with_copy_keys(Self::with_speed_search_keys(tree, cx).key_context(KEY_CONTEXT), cx))
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .key_context(KEY_CONTEXT)
             .children(search_popup)
             .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
-            .map(|tree| Self::with_copy_keys(tree, cx))
             .map(|tree| self.droppable(tree, cx))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
@@ -2492,6 +2538,8 @@ impl<T: TreeId> Tree<T> {
                 scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
                 horizontal_scrollbar.update(cx, |bar, cx| bar.pane_mouse_moved(cx));
             })
+            // `BasicTreeUI.Handler.mousePressed`: a press anywhere but in the field ends the editing.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel_editing(cx)))
             // A right click below the rows.
             .on_mouse_down(
                 MouseButton::Right,
@@ -2826,6 +2874,55 @@ mod tests {
     }
 
     /// Where the reference's tree with a hidden root went from each row, and with Shift from one to the next.
+    #[gpui::test]
+    fn a_nodes_text_is_edited_in_place(cx: &mut gpui::TestAppContext) {
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        let edited = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = edited.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event, _| {
+                if let TreeEvent::Edited { id, text } = event {
+                    events.borrow_mut().push((*id, text.clone()));
+                }
+            })
+            .detach()
+        });
+        let editing = |cx: &gpui::VisualTestContext| tree.read_with(cx, |tree, _| tree.editing().map(|(id, _)| *id));
+        let tree_has_focus = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| tree.read(cx).focus_handle.is_focused(window) && !tree.read(cx).is_editor_focused(window, cx))
+        };
+        // Not without a text to edit.
+        cx.simulate_click(row_at(&tree, 1, cx), Default::default());
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), None);
+        tree.update(cx, |tree, _| tree.set_editable(|&id, _| (id != 2).then(|| format!("row {id}"))));
+        cx.simulate_keystrokes("f2");
+        assert_eq!((editing(cx), tree_has_focus(cx)), (Some(1), false));
+        // The tree's keys and its speed search are the field's.
+        cx.simulate_keystrokes("down");
+        cx.simulate_input("new name");
+        assert_eq!(editing(cx), Some(1));
+        cx.simulate_keystrokes("enter");
+        assert_eq!((editing(cx), tree_has_focus(cx)), (None, true));
+        assert_eq!(edited.take(), [(1, String::from("new name"))]);
+        // Escape, a press on another row and another selection change nothing.
+        cx.simulate_keystrokes("f2 x escape");
+        assert_eq!((editing(cx), tree_has_focus(cx)), (None, true));
+        cx.simulate_keystrokes("f2 x");
+        cx.simulate_click(row_at(&tree, 3, cx), Default::default());
+        assert_eq!((editing(cx), tree_has_focus(cx)), (None, true));
+        cx.simulate_keystrokes("f2 x");
+        assert_eq!(editing(cx), Some(3));
+        tree.update(cx, |tree, cx| tree.select(Some(2), cx));
+        cx.run_until_parked();
+        assert_eq!((editing(cx), tree_has_focus(cx)), (None, true));
+        // The one that can't be edited.
+        cx.simulate_keystrokes("f2");
+        assert_eq!(editing(cx), None);
+        assert!(edited.take().is_empty());
+    }
+
     #[gpui::test]
     fn actions_go_to_parents_and_siblings(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

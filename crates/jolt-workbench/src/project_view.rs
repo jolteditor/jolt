@@ -159,7 +159,7 @@ impl ProjectView {
                 }
             }
             TreeEvent::SelectionChanged(_) => cx.notify(),
-            TreeEvent::Opened(_) | TreeEvent::Entered(_) => {}
+            TreeEvent::Opened(_) | TreeEvent::Entered(_) | TreeEvent::Edited { .. } => {}
         })
         .detach();
         // Files take their status's color as version control refreshes (`FileStatusListener`).

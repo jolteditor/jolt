@@ -120,7 +120,7 @@ impl BookmarksView {
             }
             TreeEvent::Entered(id) | TreeEvent::Activated(id) => this.edit_source(id, cx),
             TreeEvent::ContextMenu { position, .. } => cx.emit(BookmarksViewEvent::ContextMenu(*position)),
-            TreeEvent::Opened(_) => {}
+            TreeEvent::Opened(_) | TreeEvent::Edited { .. } => {}
         })
         .detach();
         cx.subscribe(&tree, |this, _, drop: &jolt_ui::tree::TreeDrop<NodeId>, cx| dragging::dropped(&this.rows, drop, cx)).detach();

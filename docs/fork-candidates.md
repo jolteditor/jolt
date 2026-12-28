@@ -557,6 +557,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `compressed_texts` in `main_toolbar.rs`.
 - **Fork:** trim to the room the preferred width gives the text.
 
+### A name edited in a tree loses its icon, and is easily lost
+
+- **IntelliJ:** a tree's editor (`DefaultTreeCellEditor` without a renderer, as shelved changes are renamed) covers the row's icon too,
+  starts at least 100 px wide and doesn't grow with the text. A press elsewhere in the tree throws away what was typed, while the focus
+  going elsewhere leaves the field open. A table keeps the text in both cases.
+- **Jolt:** `crates/jolt-ui/src/tree/editing.rs`.
+- **Fork:** keep the icon, start the field where the name starts, let it grow, and keep what was typed once the focus leaves.
+
 ### Trees scroll for an empty row
 
 - **IntelliJ:** every `Tree` adds `ide.tree.additional.rows.count` (1) empty rows of `Tree.rowHeight`

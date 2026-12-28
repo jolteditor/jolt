@@ -604,9 +604,15 @@ chooses its viewer with one.
   - A row dragged onto another one changes places with it (`JbList::set_row_dragging`, `RowsDnDSupport`), as in tables. Or it goes into
     others, above or below them, as their owner allows (`RowDrops`, `RefinedDropSupport`), as in tables and trees. No list in Jolt has
     rows to put in order yet, and nothing drops rows into others.
+  - F2 edits a tree's node in place (`Tree::set_editable`, `Tree-startEditing`): a field over its icon and text, the name selected in
+    it. Enter keeps what was typed; Escape, a press elsewhere in the tree, another selection and a node that expands or collapses don't.
+    Nothing in Jolt has names to edit in a tree yet.
+  - A tree's selection reaches past the end of a long row, or keeps its distance from the edge (`Tree::shrinks_long_selection`).
+- **Missing:** other components than a text field to edit a tree's node with.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests; the line of a dragged row in both Islands themes, its place at each
-  row, and that such a press selects no others; rows dropped into and between others in a list, a table and a tree, in both themes.
+  row, and that such a press selects no others; rows dropped into and between others in a list, a table and a tree, in both themes;
+  names edited in a tree, short, long and done, in both themes, and what ends the editing.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
 

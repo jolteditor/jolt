@@ -1,6 +1,7 @@
 //! Trees.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
@@ -8,7 +9,7 @@ use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
-use jolt_ui::tree::{self, CellState, Dragging, Tree, TreeDrop, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::tree::{self, CellState, Dragging, Tree, TreeDrop, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::tree_table::TreeTable;
 use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
@@ -134,6 +135,45 @@ fn dragged_tree(cx: &mut App) -> Entity<Tree<Path>> {
     tree
 }
 
+/// A tree with `selected`, whose names can be edited.
+fn edited_tree(selected: Path, cx: &mut App) -> Entity<Tree<Path>> {
+    let names = Rc::new(RefCell::new(HashMap::from([("main.rs", String::from("a_long_name_of_a_file.rs"))])));
+    let shown = names.clone();
+    let name = Rc::new(move |path: Path| shown.borrow().get(path).cloned().unwrap_or_else(|| path.to_owned()));
+    let tree = cx.new(|cx| {
+        let layout = TreeLayout::from_theme(cx);
+        let shown = name.clone();
+        let cell = Rc::new(move |row: &TreeRow<Path>, state: &CellState, cx: &App| {
+            let theme = cx.theme();
+            let selected = state.selected.then(|| current_theme::tree::forced_selection_foreground(theme)).flatten();
+            let color = selected.unwrap_or_else(|| current_theme::tree::foreground(theme));
+            ColoredCell::new(state.row_height).icon(icon(row)).append(Fragment::new(shown(row.id), color))
+        });
+        let measured = cell.clone();
+        let mut tree = Tree::new(layout, move |row, state, _, cx| tree::paint_element(cell(row, &state, cx)), cx);
+        tree.set_cell_width(move |row, window, cx| {
+            measured(row, &CellState::measuring(row, layout.row_height), cx).preferred_width(window, cx)
+        });
+        tree.set_editable(move |&path, _| Some(name(path)));
+        let mut nodes = modules();
+        nodes.pop();
+        nodes.push(TreeNode::leaf("notes.txt"));
+        tree.set_roots(nodes, cx);
+        tree.set_expanded("src", true, cx);
+        tree.set_expanded("editor", true, cx);
+        tree.select(Some(selected), cx);
+        tree
+    });
+    cx.subscribe(&tree, move |tree, event, cx| {
+        if let TreeEvent::Edited { id, text } = event {
+            names.borrow_mut().insert(id, text.clone());
+            tree.update(cx, |_, cx| cx.notify());
+        }
+    })
+    .detach();
+    tree
+}
+
 pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let regular = file_tree(|_, _| {}, cx);
     let several = file_tree(|tree, cx| tree.select_many(vec!["jolt/src", "jolt/Cargo.toml", "jolt/README.md"], cx), cx);
@@ -146,6 +186,7 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
         cx,
     );
     let dragged = [0; 2].map(|_| dragged_tree(cx));
+    let edited = ["notes.txt", "main.rs", "editor"].map(|selected| edited_tree(selected, cx));
     Content::new(move |window, cx| {
         let sized = |tree: &Entity<Tree<Path>>| div().w(px(260.)).h(px(190.)).child(tree.clone());
         let bordered = |tree: &Entity<Tree<Path>>| div().w(px(240.)).h(px(190.)).child(pane_border(tree.clone(), window, cx));
@@ -169,6 +210,15 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("A row dragged onto a folder goes into it, and onto another file above or below that."),
+            section(
+                "A name to edit",
+                vec![
+                    focusable("Short", bordered(&edited[0])).typed_keys(&["f2"]),
+                    focusable("Long", bordered(&edited[1])).typed_keys(&["f2"]),
+                    focusable("Of a folder", bordered(&edited[2])).typed_keys(&["f2", "end", "s", "enter"]),
+                ],
+            )
+            .note("F2 edits the selected name. Enter keeps the new one; Escape or a press on a row doesn't."),
         ]
     })
 }
