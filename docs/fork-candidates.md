@@ -3527,3 +3527,14 @@ Where Jolt is meant to differ from IntelliJ today.
   (`GradientViewport.paintGradient` takes `y1` from the bottom too). Nothing in IntelliJ has both.
 - **Jolt:** the same (`GradientEdges::paint` in `crates/jolt-ui/src/gradient_viewport.rs`).
 - **Fork:** let the bottom fade at the bottom.
+
+### Small labels that mark their text go by eye
+
+- **IntelliJ:**
+  - The wavy line of a label with an error (`ErrorLabel`) is drawn without antialiasing, goes on past the text's end, and is a pixel
+    off the text in a label that has it in the middle.
+  - The turning icon of a text that is still loading (`SimpleColoredComponentWithProgress`) takes no room: in a hint as wide as the text
+    it lies over its last letters.
+  - A `HoverHyperlinkLabel` has a blue of its own, not the theme's link color.
+- **Jolt:** the same (`error_label.rs`, `text_with_progress.rs` and `LinkLabel::blue` in `crates/jolt-ui/src`).
+- **Fork:** use the editor's wave under exactly the text, give the icon its room, and drop the extra kind of link.

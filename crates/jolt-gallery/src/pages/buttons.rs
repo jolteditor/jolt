@@ -409,7 +409,7 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
         let (origin, style) = DropDownLink::list_place(bounds, cx);
         choose_from(&["Current file", "All open files", "Project"], origin, style, window, cx);
     };
-    Content::new(move |_, _| {
+    Content::new(move |_, cx| {
         let icon = "expui/status/info.svg";
         let text = |text: &'static str| LabelPart::Text(text.into());
         vec![
@@ -432,6 +432,10 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
                             .on_click(pressed("open-source software")),
                     ),
                 ],
+            ),
+            section(
+                "Underlined under the mouse",
+                vec![control("Hover link", LinkLabel::blue("blue", "Remove content entry", cx).on_click(pressed("Remove content entry")))],
             ),
             section(
                 "Drop-down link",

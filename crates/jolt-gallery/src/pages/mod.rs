@@ -11,6 +11,7 @@ mod fields;
 mod finder;
 mod got_it;
 mod jb_tabs;
+mod labels;
 mod lists;
 mod panels;
 mod plugins;
@@ -138,6 +139,7 @@ pub const PAGES: &[Page] = &[
     page!("inline-banners", "Inline banners", PANELS, ["inline_banner"], panels::inline_banners),
     page!("banners", "Banners and titles", PANELS, ["editor_notification_panel", "title_panel"], panels::banners),
     page!("empty-text", "Empty text", PANELS, ["status_text"], panels::empty_text),
+    page!("labels", "Labels with a state", TEXT, ["error_label", "status_panel", "text_with_progress"], labels::labels),
     page!(
         "text",
         "Text",

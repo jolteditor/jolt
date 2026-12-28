@@ -3,6 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/components/labels/LinkLabel.java
 // - platform/platform-api/src/com/intellij/ui/components/ActionLink.kt
 // - platform/platform-impl/src/com/intellij/ui/components/DefaultLinkButtonUI.kt (action links)
+// - platform/platform-impl/src/com/intellij/ui/HoverHyperlinkLabel.java
 
 //! A link (`LinkLabel`): a label in the link color that runs its action when clicked, with the
 //! hand cursor over it and, while hovered, its text underlined a pixel below the baseline
@@ -77,6 +78,13 @@ impl LinkLabel {
             reach: (0., 0., 0., 0.),
             on_click: None,
         }
+    }
+
+    /// A plain blue label, which the mouse over it underlines (`HoverHyperlinkLabel`).
+    pub fn blue(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> Self {
+        // `PlatformColors.BLUE`.
+        let blue = if cx.theme().is_dark() { 0x589DF6 } else { 0x0000FF };
+        Self::new(id, text).html().color(gpui::Hsla::from(gpui::rgb(blue)))
     }
 
     /// The mouse this far around it (top, left, bottom, right) is over the link too, without the link taking more room.

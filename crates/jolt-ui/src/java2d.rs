@@ -453,6 +453,58 @@ pub fn draw_line(from: Point<Pixels>, to: Point<Pixels>, color: Hsla, clip: Boun
     window.paint_quad(gpui::fill(Bounds::from_corners(first, last).intersect(&clip), color));
 }
 
+/// `Graphics.drawPolyline` with the default stroke and hints, no antialiasing, for lines that turn by right angles: there a
+/// mitered corner is where the two lines' square caps end. A pixel is painted if its middle is in a line, whose points are a
+/// quarter of a pixel past the pixels' edges (Java2D rounds them to there without antialiasing).
+pub fn draw_polyline(points: &[(f32, f32)], color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    let half = scale / 2.;
+    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+    for (from, to) in points.iter().zip(points.iter().skip(1)) {
+        let device = |v: f32| (v * scale).floor() + 0.25;
+        let (x0, y0, x1, y1) = (device(from.0), device(from.1), device(to.0), device(to.1));
+        let length = (x1 - x0).hypot(y1 - y0);
+        if length == 0. {
+            continue;
+        }
+        let (ux, uy) = ((x1 - x0) / length, (y1 - y0) / length);
+        let reach = half * (ux.abs() + uy.abs());
+        for row in (y0.min(y1) - reach).floor() as i32..(y0.max(y1) + reach).ceil() as i32 {
+            let y = row as f32 + 0.5 - y0;
+            // Where the row's middle is between the line's sides and its ends: `slope * x + offset` within a range.
+            let (mut start, mut end) = (f32::MIN, f32::MAX);
+            for (slope, offset, least, most) in [(-uy, y * ux, -half, half), (ux, y * uy, -half, length + half)] {
+                if slope.abs() < 1e-6 {
+                    if offset < least || offset > most {
+                        end = f32::MIN;
+                    }
+                    continue;
+                }
+                let (a, b) = ((least - offset) / slope, (most - offset) / slope);
+                start = start.max(a.min(b));
+                end = end.min(a.max(b));
+            }
+            let (first, last) = ((x0 + start - 0.5).ceil(), (x0 + end - 0.5).ceil());
+            if start < end && first < last {
+                runs.push((row, first as i32, last as i32));
+            }
+        }
+    }
+    runs.sort_unstable();
+    let mut merged: Vec<(i32, i32, i32)> = Vec::with_capacity(runs.len());
+    for (row, first, last) in runs {
+        match merged.last_mut() {
+            Some(run) if run.0 == row && first <= run.2 => run.2 = run.2.max(last),
+            _ => merged.push((row, first, last)),
+        }
+    }
+    for (row, first, last) in merged {
+        let at = |v: i32| px(v as f32 / scale);
+        let run = Bounds::from_corners(point(at(first), at(row)), point(at(last), at(row + 1))).intersect(&clip);
+        window.paint_quad(gpui::fill(run, color));
+    }
+}
+
 /// `Graphics.drawRect` in the same way: its right and bottom lines go through the rectangle's far sides.
 pub fn draw_rect(rectangle: Bounds<Pixels>, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
     let (near, far) = (rectangle.origin, rectangle.bottom_right());

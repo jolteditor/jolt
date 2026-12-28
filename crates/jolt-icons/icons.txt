@@ -349,3 +349,5 @@ platform/icons/src/ide/rating4.svg
 # The arrow at an item that has more in it (FinderRecursivePanel)
 platform/icons/src/icons/ide/nextStep.svg
 platform/icons/src/icons/ide/nextStepInverted.svg
+# What went wrong in a status panel
+platform/icons/src/expui/actions/lightning.svg

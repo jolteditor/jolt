@@ -805,6 +805,16 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 - **Not Tab stops:** links in notifications and banners (`LinkLabel`, which takes the focus only with a screen reader), and those of
   the search bar and Search Everywhere, whose Tab has its own order.
 
+#### Labels with a state
+
+In `jolt-ui`; nothing in Jolt shows them yet.
+
+- **Works:** a label with a wavy line and a tooltip for what is wrong with it (`error_label`); a line that says how something went, with
+  a turning icon until then (`status_panel`); colored text with a turning icon at its end (`text_with_progress`); a blue label that is
+  underlined under the mouse (`LinkLabel::blue`).
+- **Differs:** a long status is cut off, where IntelliJ breaks it into lines that its place may have no room for.
+- **Checked:** against the reference, each in Islands Light and Dark: with and without an icon, in the middle, in progress, failed, done.
+
 #### Popups for the name of a new item
 
 `input_popup.rs` in `jolt-ui` (`NewItemSimplePopupPanel` and the panels that extend it). Jolt asks for the names of files and folders with
