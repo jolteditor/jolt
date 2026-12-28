@@ -292,7 +292,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     when they come before the first project.
   - Find in Files and alerts have no title bar of the desktop's (`setUndecorated`). They have the corners of popups.
   - A program that owns the clipboard and doesn't answer holds up nothing as a window becomes active, a menu for up to 0.3 seconds, and
-    pasting for up to two (`ClipboardSynchronizer`).
+    pasting for up to two (`ClipboardSynchronizer`). Checked on Windows 11 too, with a program that takes four seconds to answer: a
+    button reacts within 0.2 seconds of a click into Jolt, where it took four or more before.
   - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
     (`FrameBoundsConverter`). GNOME maximizes large ones, and once restored they are partly behind the dock, as IntelliJ's are.
 - **Missing:**
