@@ -2697,7 +2697,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - After a conversion that lost characters, a second Undo brings them back.
   - Reload asks what to do with unsaved changes; IntelliJ does nothing then, and doesn't say so.
   - A file of unknown type that isn't in UTF-8 opens as text, with the banner; IntelliJ asks for its type.
-  - A file with mixed line ends keeps them.
+  - A file with mixed line ends keeps them, each line its own, also in the editor and in commits of some lines; new lines end with LF.
   - OK on the settings page closes the dialog before the questions about single files; IntelliJ asks them over it.
   - Escape while searching or editing in the page's table ends only that; IntelliJ closes the settings and forgets the changes.
 - **Missing:**

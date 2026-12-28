@@ -3467,6 +3467,7 @@ impl Editor {
             return;
         }
         self.end_command();
+        let (start, end, inserted) = self.document.with_whole_breaks((start, end), inserted);
         self.leave_renaming(start, end, cx);
         let removed = self.document.text(start, end);
         if removed == inserted

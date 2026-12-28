@@ -273,22 +273,19 @@ pub(crate) fn touches(change: &Range<usize>, lines: &[Range<usize>]) -> bool {
 #[derive(Default)]
 struct Joined {
     text: String,
-    has_lines: bool,
+    /// The last line's own break, which goes before the next line. A file may have several kinds.
+    line_break: Option<&'static str>,
 }
 
 impl Joined {
     fn append(&mut self, text: &Rope, lines: Range<usize>) {
         for line in lines {
-            if self.has_lines {
-                self.text.push('\n');
-            }
-            self.has_lines = true;
+            self.text.push_str(self.line_break.unwrap_or_default());
             let start = self.text.len();
             self.text.extend(text.line(line).chunks());
-            // Its own break only: a blank line has nothing else.
-            if self.text[start..].ends_with('\n') {
-                self.text.pop();
-            }
+            let own = ["\r\n", "\n", "\r"].into_iter().find(|line_break| self.text[start..].ends_with(line_break));
+            self.text.truncate(self.text.len() - own.map_or(0, str::len));
+            self.line_break = Some(own.unwrap_or("\n"));
         }
     }
 }
@@ -534,6 +531,14 @@ mod tests {
         assert_eq!(with("a\nb", "a\nb\nc"), ["a\nb\nc"]);
         assert_eq!(with("a\nb\nc", "a\nb"), ["a\nb"]);
         assert_eq!(with("a\nb\nc", "a\nB\nc"), ["a\nB\nc"]);
+    }
+
+    #[test]
+    fn lines_keep_their_own_breaks() {
+        let (base, text) = ("a\r\nb\nc\rd", "a\r\nB\r\nc\rd\r\ne");
+        let changes = ranges(base, text);
+        assert_eq!(content_with(base, &Rope::from_str(text), changes[0]), "a\r\nB\r\nc\rd");
+        assert_eq!(content_with(base, &Rope::from_str(text), changes[1]), "a\r\nb\nc\rd\ne");
     }
 
     /// The content for a commit against what each line of both texts says, with any changes and lines included, and through edits.

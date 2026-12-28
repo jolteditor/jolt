@@ -183,6 +183,23 @@ impl Document {
         self.rope.utf16_cu_to_char(utf16.min(self.rope.len_utf16_cu()))
     }
 
+    /// What to replace so that line breaks of two characters, which a file with mixed ones keeps, go as a whole and none come of
+    /// others that meet. A language server couldn't be told of half a break either, as it has no column.
+    pub(crate) fn with_whole_breaks(&self, (start, end): (usize, usize), inserted: String) -> (usize, usize, String) {
+        let is_at = |at: usize, char| self.rope.get_char(at) == Some(char);
+        let is_inside = |at: usize| at > 0 && is_at(at - 1, '\r') && is_at(at, '\n');
+        let is_empty = start == end;
+        let (start, end) = match (is_inside(start), is_inside(end)) {
+            (true, _) if is_empty => (start - 1, start - 1),
+            (before, after) => (start - usize::from(before), end + usize::from(after)),
+        };
+        let comes_first = inserted.chars().next().or_else(|| self.rope.get_char(end));
+        if start > 0 && is_at(start - 1, '\r') && comes_first == Some('\n') {
+            return (start - 1, end, format!("\n{inserted}"));
+        }
+        (start, end, inserted)
+    }
+
     /// Replaces the characters `start..end` with `text`.
     pub fn replace(&mut self, start: usize, end: usize, text: &str) {
         let len = self.rope.len_chars();
@@ -580,6 +597,24 @@ mod tests {
         assert_eq!(document.utf16_to_char(5), 4);
         document.replace(2, 2, "\n");
         assert_eq!(document.line_count(), 3);
+    }
+
+    #[test]
+    fn line_breaks_stay_whole() {
+        let changed = |start: usize, end: usize, inserted: &str| {
+            let mut document = Document::from_text("ab\r\ncd\ref\n");
+            let (start, end, inserted) = document.with_whole_breaks((start, end), inserted.into());
+            document.replace(start, end, &inserted);
+            document.contents()
+        };
+        // Backspace and Delete at a break, and an edit between its characters.
+        assert_eq!([changed(3, 4, ""), changed(2, 3, "")], ["abcd\ref\n", "abcd\ref\n"]);
+        assert_eq!(changed(3, 3, "x"), "abx\r\ncd\ref\n");
+        assert_eq!(changed(1, 3, "x"), "axcd\ref\n");
+        // Two breaks stay two.
+        assert_eq!(changed(7, 7, "\n"), "ab\r\ncd\n\nef\n");
+        assert_eq!(changed(7, 9, ""), "ab\r\ncd\n\n");
+        assert_eq!(changed(4, 6, "x"), "ab\r\nx\ref\n");
     }
 
     #[test]

@@ -16,6 +16,8 @@ const TEXTS: &[(&str, &str)] = &[
     ("a.txt", ""),
     ("a.txt", "one two. Three!\n\n\nFour"),
     ("a.txt", "é😀 日本\u{301}\n\t😀"),
+    ("a.txt", "one\r\ntwo\n  three\r\n\r\nfour\rfive\r\n"),
+    ("a.rs", "fn f() {\r\n    a();\n    b();\r\n}\r\n"),
     ("a.rs", "/* a\n\t*/ let x = {"),
     ("a.rs", "fn f() {\n    a(1, \"b\");\n\n    if x {\n    }\n}\n"),
     ("a.py", "if a:\n    b()\n\n\ndef c(:\n"),
@@ -132,7 +134,19 @@ fn leaves_a_sound_editor(cx: &mut TestAppContext, mut random: StdRng) {
     let decorated = Rc::new(std::cell::Cell::new(None));
     cx.update(|_, cx| {
         let decorated = decorated.clone();
+        // A language server's copy of the text, which is told lines and columns.
+        let mut copy = editor.read(cx).document.rope().clone();
         cx.subscribe(&editor, move |editor, event, cx| {
+            if let EditorEvent::DocumentChanged(change) = event {
+                let end_of = |line: usize| copy.line(line).chars().take_while(|char| !matches!(char, '\n' | '\r')).count();
+                let place = |at: usize| {
+                    let line = copy.char_to_line(at);
+                    copy.line_to_char(line) + (at - copy.line_to_char(line)).min(end_of(line))
+                };
+                assert_eq!(place(change.range.start)..place(change.range.end), change.range, "half a line break");
+                copy.remove(change.range.clone());
+                copy.insert(change.range.start, &change.text);
+            }
             if let (EditorEvent::DocumentChanged(_), Some(seed)) = (event, decorated.get()) {
                 editor.update(cx, |editor, cx| decorate(editor, seed, cx));
             }
