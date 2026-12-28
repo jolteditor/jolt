@@ -161,7 +161,17 @@ fn is_sharp(window: &Window) -> bool {
 /// A drawing that isn't one of the bundled icons, such as the application's own (`AppUIUtil.loadApplicationIcon`), sharp at the
 /// size it shows at. `name` tells it from others.
 pub fn drawing(name: &'static str, svg: &'static [u8], size: Pixels, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let area = gpui::size(size, size);
+    drawing_in(name, svg, gpui::size(size, size), window, cx)
+}
+
+/// The same for one that isn't square.
+pub fn drawing_in(
+    name: &'static str,
+    svg: &'static [u8],
+    area: gpui::Size<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
     render_svg(&name.into(), area, Style::default(), |_| Some(svg.to_vec()), window, cx)
 }
 

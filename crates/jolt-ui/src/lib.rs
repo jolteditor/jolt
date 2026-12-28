@@ -207,7 +207,7 @@ pub struct PerformAction {
     pub id: gpui::SharedString,
 }
 pub use drop_target::DropPlace;
-pub use icon::{Icon, IconRow, drawing, icon, icon_of_size, icon_row, png_image, scratch_icon};
+pub use icon::{Icon, IconRow, drawing, drawing_in, icon, icon_of_size, icon_row, png_image, scratch_icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use row_dragging::RowDrops;

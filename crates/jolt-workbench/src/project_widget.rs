@@ -11,11 +11,14 @@
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{App, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
-use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem};
+use gpui::{App, Bounds, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, Window, div, px};
+use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, PopupWindow};
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
+
+use crate::main_toolbar::ToolbarWidget;
+use crate::project_sidebar;
 
 /// `MAX_RECENT_COUNT`.
 const MAX_RECENT_COUNT: usize = 100;
@@ -31,7 +34,7 @@ const BRANCH_ICON_SIZE: f32 = 16.;
 const ICON_TEXT_GAP: f32 = 4.;
 
 /// A project row's id prefix; the rest is its path.
-pub(crate) const PROJECT_ROW: &str = "project:";
+const PROJECT_ROW: &str = "project:";
 
 /// A project the popup lists.
 struct Project {
@@ -41,8 +44,59 @@ struct Project {
     opened: bool,
 }
 
+/// The popup of one of the toolbar's or the list's widgets that are about projects, at `bounds`; none for another one.
+pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Option<PopupWindow> {
+    let place = match widget {
+        // `ProjectToolbarWidgetAction`'s popup under its widget, their contents lined up (`showUnderneathOf` with the combo's
+        // alignment).
+        ToolbarWidget::Project => gpui::point(bounds.left() + crate::main_toolbar::popup_x_offset(cx.theme()), bounds.bottom()),
+        ToolbarWidget::AllProjects if project_sidebar::is_folded(cx) => project_sidebar::beside(bounds),
+        ToolbarWidget::AllProjects => bounds.bottom_left(),
+        // Beside the list.
+        ToolbarWidget::ClosedProjects => gpui::point(project_sidebar::width(cx), bounds.top()),
+        ToolbarWidget::AddProject => {
+            let origin = project_sidebar::popup_origin(bounds, window, cx);
+            let entries = jolt_ui::list_popup::from_menu(project_sidebar::add_menu());
+            let chosen = |id: SharedString, cx: &mut App| project_sidebar::add_chosen(&id, cx);
+            return Some(PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx));
+        }
+        _ => return None,
+    };
+    let origin = window.bounds().origin + place;
+    Some(open_projects(origin, widget == ToolbarWidget::ClosedProjects, window, cx))
+}
+
+/// The popup with the projects at `origin` on the screen, or with the closed ones only.
+pub(crate) fn open_projects(origin: Point<Pixels>, only_closed: bool, window: &mut Window, cx: &mut App) -> PopupWindow {
+    let open = crate::open_project_folders(cx);
+    let entries = if only_closed { closed_entries(&open, window, cx) } else { entries(&open, window, cx) };
+    let frame = window.window_handle();
+    let chosen = move |id: SharedString, cx: &mut App| {
+        if id.as_ref() == "OpenFile" {
+            crate::open_project_with_chooser(cx);
+        } else if let Some(path) = id.strip_prefix(PROJECT_ROW) {
+            crate::reopen_project(PathBuf::from(path), frame, cx);
+        }
+    };
+    PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx)
+}
+
+/// The color of the project at `path`, 1 to 9, as its toolbar has it.
+pub(crate) fn color_of(path: &Path) -> usize {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::main_toolbar::MainToolbarModel {
+        project_name: name.into(),
+        branch: None,
+        file: None,
+        gradient: false,
+        popup: None,
+        stored_color: crate::main_toolbar::stored_color_index(path),
+    }
+    .color_index()
+}
+
 /// The closed projects alone, for the list of projects.
-pub(crate) fn closed_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+fn closed_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
     let recent = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path);
     let closed = recent.filter(|path| !open.contains(path)).take(MAX_RECENT_COUNT);
     closed.map(|path| project_row(&Project::at(path, open), window, cx)).collect()
@@ -61,7 +115,7 @@ impl Project {
 
 /// The popup's entries: `ProjectWidget.Actions` (Open), then the open projects and the recent
 /// ones under their captions (`addProjectSwitchingActions`). `open` are the open projects' roots.
-pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
     let mut actions = ActionGroups::entries("ProjectWidget.Actions", cx);
     for entry in &mut actions {
         if let MenuEntry::Item(item) = entry {
@@ -127,15 +181,7 @@ fn project_row(project: &Project, window: &Window, cx: &App) -> ListEntry {
             .map_or(0., |branch| BRANCH_ICON_SIZE + ICON_TEXT_GAP + f32::from(java_string_width(branch, &font, medium_size, window))),
     ];
     let width = left + PROJECT_ICON_SIZE + PROJECT_ICON_GAP + text_widths.into_iter().fold(0., f32::max) + right;
-    let color = crate::main_toolbar::MainToolbarModel {
-        project_name: project.name.clone().into(),
-        branch: None,
-        file: None,
-        gradient: false,
-        popup: None,
-        stored_color: crate::main_toolbar::stored_color_index(&project.path),
-    }
-    .color_index();
+    let color = color_of(&project.path);
     let (name, branch) = (SharedString::from(project.name.clone()), project.branch.clone().map(SharedString::from));
     let path: SharedString = path.into();
     let render = move |selected: bool, window: &mut Window, cx: &mut App| {

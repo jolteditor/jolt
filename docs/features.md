@@ -139,7 +139,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Zoom IDE](#zoom-ide) | Scaling the whole UI | Partial |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Ported, gaps in [View modes](#view-modes) |
-| Welcome screen | Project list before a project is open | Todo |
+| Welcome screen | Project list before a project is open | Partial, Jolt's own: see [No project](#no-project) |
 
 #### New UI and Islands themes
 
@@ -240,8 +240,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Find Action: popup groups (Line Separators), the "Show … Widget" toggles, inspections, intentions and settings.
     About 60 actions that name themselves in code have no name yet.
   - File Properties: Associate with File Type; line separators skip IntelliJ's ignored files only by name.
-  - Close Project quits after the last one: there is no welcome screen. Merge All Project Windows, grouped
-    recent projects and Manage Projects….
+  - Merge All Project Windows, grouped recent projects and Manage Projects….
   - The Keymap page's gaps are under [Keymap page](#keymap-page).
   - Shortcuts with Shift and a digit or sign work on a US keyboard layout only.
 - **Differs:**
@@ -1525,7 +1524,6 @@ Settings are one.
   - "Read more", and the pages of the [help](#help-of-dialogs). Selecting the texts.
   - The "Error loading project" notice, as Jolt loads no project configuration files.
   - The toolbar's "Version Control" widget in safe mode.
-  - No welcome screen: declining the only project quits.
 - **Checked:** both dialogs, dark and light, on screen with their shadows; ticked, long names, the
   tooltip; the banner wide, narrow, hovered and over another. A repository with a `core.fsmonitor`
   script: it runs only once trusted. On Windows for ARM, "Trust Project" and "Don't Open" for the
@@ -1536,8 +1534,8 @@ Settings are one.
 #### Recent projects
 
 - **Works:** recorded, listed in the project widget and in File | Recent Projects; Close Project. Started without a project, as from
-  the Dock or the Start menu, Jolt opens the last one that still exists, or asks for a folder.
-- **Missing:** the welcome screen, reopening every project that was open, Manage Projects.
+  the Dock or the Start menu, Jolt opens the one that was in front last, if it still exists.
+- **Missing:** reopening every project that was open, Manage Projects.
 
 #### Several projects in one window
 
@@ -1548,7 +1546,7 @@ IntelliJ has a window for each project. In Jolt they share one, which shows one 
   - Each project keeps its focus, notifications, recent searches and windows (Find in Files, floating tool windows, dialogs that
     aren't modal), which hide with it. The title and the main menu are those of the project in front.
   - What ends in a project behind is told there. Files are saved in all projects, on closing, on leaving Jolt and when idle.
-  - Close Project shows the one after it, or the one before the last. Closing the window closes all of them.
+  - Close Project shows the one after it, or the one before the last. Closing the window closes all of them and ends Jolt.
 - **Missing:** on Windows and Linux, a project's other windows stay when another one comes to the front.
 - **Checked:** `several_projects` in `crates/jolt`; in the running program with two repositories, a fetch that ends behind, and Find
   in Files open.
@@ -1575,6 +1573,27 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   Windows header in its three menu modes; every click and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change.
 - **Not checked:** popups with real focus on the screen; Windows and Linux.
+
+#### No project
+
+What the window shows without a project (`no_project.rs`), where IntelliJ has its welcome screen. Jolt's own.
+
+- **Works:**
+  - Before the first project: Jolt's logo, Open Folder… and the repositories on this computer, the last changed first. They are
+    looked for down to four levels below the home folder, for five seconds at most, up to 50. Hidden folders, the system's
+    (Documents, Desktop, Downloads, Library, … on macOS and Windows) and those that tools fill (`node_modules`, `target`, …) are
+    left out.
+  - With all projects closed: the eight used last with folder, branch and day, and a link to all of them.
+  - Click opens one, right click has Open, Copy Path and Remove from Recent Projects. Up, Down and Enter do it from the keyboard;
+    Enter alone is Open Folder…. A folder can be dropped on the window.
+  - The list of projects, the toolbar's update button, Settings and the main menu, where what needs a project is disabled.
+  - Declining to trust the only project leads there, and so does the next start once all were closed.
+- **Missing:**
+  - Clone Repository. Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
+  - A tooltip over a name or branch that is cut off. The progress of an update's download.
+- **Checked:** dark and light, the three ways of the list, compact, windows 340 to 1400 wide, the Windows header in its three menu
+  modes; every click, menu and key above, a folder that is gone, and the restarts.
+- **Not checked:** dropping a real folder; popups with real focus on the screen; Windows and Linux.
 
 #### Compact mode
 

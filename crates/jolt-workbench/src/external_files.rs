@@ -149,12 +149,17 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
     }
 }
 
-/// Brings the project that was active last to the front (`CommandLineProcessor.findVisibleFrame`). Whether there is one.
-pub fn show_last_project(cx: &mut App) -> bool {
+/// The window of the project that was active last (`CommandLineProcessor.findVisibleFrame`), or the one without a project.
+fn last_window(cx: &App) -> Option<gpui::AnyWindowHandle> {
     let last = cx.try_global::<LastFocused>().map(|last| last.0);
     let windows = crate::project_windows(cx);
     let window = windows.iter().find(|window| Some(window.window_id()) == last).or(windows.last()).copied();
-    window.is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok())
+    window.or_else(|| crate::ProjectsWindow::find(cx).map(Into::into))
+}
+
+/// Brings the window that was active last to the front. Whether there is one.
+pub fn show_last_project(cx: &mut App) -> bool {
+    last_window(cx).is_some_and(|window| window.update(cx, |_, window, _| window.activate_window()).is_ok())
 }
 
 /// `CommandLineProcessorResult.showError`.
@@ -168,10 +173,7 @@ pub fn show_error(error: String, cx: &mut App) {
         do_not_ask: None,
         help: None,
     };
-    let windows = crate::project_windows(cx);
-    let last = cx.try_global::<LastFocused>().map(|last| last.0);
-    let window = windows.iter().find(|window| Some(window.window_id()) == last).or(windows.last()).copied();
-    let bounds = window.and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
+    let bounds = last_window(cx).and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
     AlertDialog::show_over(options, bounds, |_, _, _| {}, cx);
 }
 

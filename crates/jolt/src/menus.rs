@@ -655,6 +655,7 @@ fn main_menus(cx: &App) -> Vec<BarMenu> {
     let system = cx.global::<Actions>().0.clone();
     menus_with(cx, |id, children| {
         let mut entries = menu_entries(&system, children, is_compact(id, cx), cx);
+        jolt_workbench::main_menu::require_project(&mut entries, cx);
         // The open projects are the last of its groups (`OpenProjectWindows`).
         if id == "WindowMenu" {
             entries.push(Entry::Separator);

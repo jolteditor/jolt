@@ -133,7 +133,7 @@ pub fn start(command_line: CommandLine, mut urls: UnboundedReceiver<Vec<String>>
         open(paths, Origin::CommandLine, focus, cx);
     } else {
         // Where IntelliJ shows its welcome screen.
-        jolt_workbench::open_project_with_chooser(cx);
+        jolt_workbench::show_window(focus, cx);
     }
 
     cx.spawn(async move |cx| {

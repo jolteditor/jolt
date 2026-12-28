@@ -97,6 +97,7 @@ mod nav_bar;
 mod navigation;
 mod new_branch_dialog;
 mod new_commit_message_dialog;
+mod no_project;
 mod open_projects;
 mod parallel;
 mod partial_changes;
@@ -125,6 +126,7 @@ mod refactor_this;
 mod refactoring;
 mod remotes_dialog;
 mod rename_dialog;
+mod repositories;
 mod repository_browser;
 mod repository_colors;
 mod reset_dialog;
@@ -179,7 +181,7 @@ pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state};
 pub(crate) use projects_window::close_projects;
-pub use projects_window::{ProjectsWindow, Showing, describe_sidebar};
+pub use projects_window::{ProjectsWindow, Showing, describe_empty, describe_sidebar, last_open};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -246,7 +248,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or
-/// comes to the front where it is open already). Without a project open, cancelling it quits.
+/// comes to the front where it is open already).
 pub fn open_project_with_chooser(cx: &mut App) {
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
         files: false,
@@ -261,12 +263,6 @@ pub fn open_project_with_chooser(cx: &mut App) {
             && let Some(path) = paths.into_iter().next()
         {
             cx.update(|cx| open_or_activate(path, cx));
-        } else {
-            cx.update(|cx| {
-                if cx.windows().is_empty() && !is_opening(cx) {
-                    cx.quit();
-                }
-            });
         }
     })
     .detach();
@@ -302,10 +298,7 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
         let shown = frame.update(cx, |_, window, cx| {
             let chosen = move |choice, cx: &mut App| {
                 if choice == Some(1) {
-                    jolt_settings::recent_projects::remove(&removed);
-                    main_menu::refresh_recent_projects(cx);
-                    // The list of projects counts it.
-                    cx.default_global::<OpenProjects>();
+                    forget_project(&removed, cx);
                 }
             };
             jolt_ui::alert_dialog::AlertDialog::show(options, window, chosen, cx)
@@ -314,6 +307,14 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
             log::error!("cannot tell that {} is gone: {error}", path.display());
         }
     });
+}
+
+/// Takes the project at `path` off the recent ones.
+pub(crate) fn forget_project(path: &std::path::Path, cx: &mut App) {
+    jolt_settings::recent_projects::remove(path);
+    main_menu::refresh_recent_projects(cx);
+    // The list of projects counts it.
+    cx.default_global::<OpenProjects>();
 }
 
 /// The distance from one of macOS's window buttons to the next in a title bar of the app's own, in the system's units
@@ -344,11 +345,23 @@ pub(crate) fn window_buttons_inset(height: gpui::Pixels) -> gpui::Pixels {
     (height + px(2. * WINDOW_BUTTON_SPACING / jolt_ui::ide_scale::factor())).ceil()
 }
 
-/// The projects on their way to a window: asked about, or their window opening. Each keeps what is here until then.
+/// The projects on their way to a window: asked about, or their window opening. Each keeps what is here until then. The window
+/// without a project counts too.
 #[derive(Default)]
 struct Opening(Vec<std::rc::Weak<()>>);
 
 impl gpui::Global for Opening {}
+
+impl Opening {
+    /// Something is about to open, until what this returns is dropped.
+    fn one(cx: &mut App) -> std::rc::Rc<()> {
+        let on_its_way = std::rc::Rc::new(());
+        let opening = &mut cx.default_global::<Self>().0;
+        opening.retain(|project| project.strong_count() > 0);
+        opening.push(std::rc::Rc::downgrade(&on_its_way));
+        on_its_way
+    }
+}
 
 /// Whether a project is about to open: the app doesn't quit without a window then.
 pub fn is_opening(cx: &App) -> bool {
@@ -357,8 +370,8 @@ pub fn is_opening(cx: &App) -> bool {
 
 /// Opens the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user has said whether they trust it
 /// (`checkTrustedState`), and gives it to `opened`. It goes into the window with the other projects, where IntelliJ has a
-/// window for each. The question goes over the active window. Declining it opens nothing: without another window the app
-/// quits, where IntelliJ shows its welcome screen.
+/// window for each. The question goes over the active window. Declining it opens nothing: without another window there is one
+/// without a project then, where IntelliJ shows its welcome screen.
 pub fn open_project(
     root: PathBuf,
     showing: Showing,
@@ -367,13 +380,11 @@ pub fn open_project(
 ) {
     let parent = cx.active_window().and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
     let path = root.clone();
-    let on_its_way = std::rc::Rc::new(());
-    let opening = &mut cx.default_global::<Opening>().0;
-    opening.retain(|project| project.strong_count() > 0);
-    opening.push(std::rc::Rc::downgrade(&on_its_way));
+    let on_its_way = Opening::one(cx);
     let answered = move |opens: bool, cx: &mut App| {
         if !opens {
-            return;
+            drop(on_its_way);
+            return show_window(showing == Showing::Active, cx);
         }
         let placed = place(path, showing, cx);
         cx.spawn(async move |cx| {
@@ -383,15 +394,35 @@ pub fn open_project(
             cx.update(|cx| {
                 if let Err(error) = result {
                     log::error!("cannot open the project: {error:#}");
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
+                    show_window(false, cx);
                 }
             });
         })
         .detach();
     };
     trusted_projects::confirm_opening(root, parent, showing == Showing::Active, answered, cx);
+}
+
+/// Opens the window without a project, unless there is a window, or one is about to open.
+pub fn show_window(focus: bool, cx: &mut App) {
+    if ProjectsWindow::find(cx).is_some() || is_opening(cx) {
+        return;
+    }
+    let on_its_way = Opening::one(cx);
+    let window = open_window(None, focus, cx);
+    cx.spawn(async move |cx| {
+        let opened = window.await;
+        drop(on_its_way);
+        if let Err(error) = opened {
+            log::error!("cannot open a window: {error:#}");
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// Whose turn it is to look for the window with projects: one that opens it has the others wait for it.
@@ -414,7 +445,7 @@ fn place(root: PathBuf, showing: Showing, cx: &mut App) -> Task<anyhow::Result<(
             })?;
             return Ok((window, workbench));
         }
-        let window = cx.update(|cx| open_window(root, showing == Showing::Active, cx)).await?;
+        let window = cx.update(|cx| open_window(Some(root), showing == Showing::Active, cx)).await?;
         let workbench = window.read_with(cx, |this, _| this.front())?;
         Ok((window, workbench.context("the window has no project")?))
     })
@@ -423,13 +454,18 @@ fn place(root: PathBuf, showing: Showing, cx: &mut App) -> Task<anyhow::Result<(
 /// `createIdeFrame`: a frame's least width, and its least height, that of its title bar on macOS.
 pub(crate) const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
 
-fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<ProjectsWindow>>> {
-    let title = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+/// The window for projects, with the one at `root` if there is one to show.
+fn open_window(root: Option<PathBuf>, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<ProjectsWindow>>> {
+    let title = match &root {
+        Some(root) => root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+        None => jolt_settings::product_name().to_owned(),
+    };
+    let layout = root.as_ref().and_then(|root| jolt_settings::ProjectProperties::get(root, "layout"));
     let toolbar_height = workbench::header_height(cx);
     // Wayland has no first among its screens.
     let screen = cx.primary_display().or_else(|| cx.displays().into_iter().next()).map(|display| display.visible_bounds());
     let mut bounds = frame_bounds::first(screen.unwrap_or_else(|| Bounds::new(Default::default(), size(px(1440.), px(1080.)))));
-    if let Some(layout) = jolt_settings::ProjectProperties::get(&root, "layout")
+    if let Some(layout) = &layout
         && let Ok(frame) = serde_json::from_value::<[f32; 4]>(layout["frame"].clone())
     {
         let [x, y, w, h] = frame.map(|side| px(side / jolt_ui::ide_scale::factor()));
@@ -438,7 +474,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
     }
     log::debug!("opening frame {bounds:?}");
     // `FrameInfo.fullScreen` and `extendedState`.
-    let was = |state| jolt_settings::ProjectProperties::get(&root, "layout").is_some_and(|layout| layout[state] == true);
+    let was = |state| layout.as_ref().is_some_and(|layout| layout[state] == true);
     let window_bounds = match () {
         () if was("full_screen") => WindowBounds::Fullscreen(bounds),
         () if was("maximized") => WindowBounds::Maximized(bounds),

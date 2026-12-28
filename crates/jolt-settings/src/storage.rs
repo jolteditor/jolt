@@ -74,6 +74,11 @@ pub fn use_canary_folders() {
     CANARY.store(true, Ordering::Relaxed);
 }
 
+/// The name that the user knows this app by.
+pub fn product_name() -> &'static str {
+    if CANARY.load(Ordering::Relaxed) { "Jolt Canary" } else { "Jolt" }
+}
+
 fn folder_name() -> &'static str {
     match (cfg!(any(target_os = "macos", target_os = "windows")), CANARY.load(Ordering::Relaxed)) {
         (true, false) => "Jolt",

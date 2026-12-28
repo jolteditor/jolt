@@ -50,7 +50,7 @@ impl TopRow {
 }
 
 /// The rows `window` has at its top, from above (`ProjectFrameCustomHeaderHelper`).
-pub(super) fn top_rows(window: &Window, cx: &App) -> Vec<TopRow> {
+pub(crate) fn top_rows(window: &Window, cx: &App) -> Vec<TopRow> {
     let compact = has_compact_header(cx);
     let separate = main_toolbar::menu_mode(cx) == jolt_settings::MainMenuMode::Separate;
     let has_own = jolt_ui::window_header::has_own(window, cx);

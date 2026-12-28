@@ -36,9 +36,9 @@ impl Workbench {
                         .update(cx, |_, window, cx| workbench.update(cx, |this, cx| this.perform_update_action(id, window, cx)).ok())
                         .ok();
                 };
-                popup::open(Self::under_button(bounds, window), window, perform, cx);
+                popup::open(super::under_button(bounds, window), window, perform, cx);
             }
-            Status::Restart => self.restart_to_update(window, cx),
+            Status::Restart => restart_to_update(window, cx),
             Status::None | Status::Downloading => {}
         }
     }
@@ -102,17 +102,6 @@ impl Workbench {
         .detach();
     }
 
-    fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(updates) = AppUpdate::get(cx) else { return };
-        let handle = window.window_handle();
-        // Saving goes through the windows, this one too, which has to be done with its own update first.
-        cx.defer(move |cx| {
-            let Err(error) = updates.update(cx, |updates, cx| updates.restart(cx)) else { return };
-            log::error!("cannot install the update: {error:#}");
-            handle.update(cx, |_, window, cx| notify_failure(&error, window, cx)).ok();
-        });
-    }
-
     /// `CheckForUpdateAction` (`UpdateChecker.updateAndShowResult`): the button shows a new version, and notifications the rest.
     pub(crate) fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(updates) = AppUpdate::get(cx) else { return };
@@ -145,14 +134,65 @@ impl Workbench {
 
     /// `startPatchTask`: without the button, a notification offers the restart.
     fn tell_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workbench = cx.weak_entity();
-        let restart = NotificationAction::expiring(ide("update.ready.restart", &[], cx), move |window, cx| {
-            workbench.update(cx, |this, cx| this.restart_to_update(window, cx)).ok();
-        });
+        let restart = NotificationAction::expiring(ide("update.ready.restart", &[], cx), restart_to_update);
         let product = AppUpdate::get(cx).map(|updates| updates.read(cx).product().clone()).unwrap_or_default();
         let message = ide("update.ready.message", &[], cx).replace("The IDE", &product);
         tell(RESULTS, &update_title(cx), &message, NotificationType::Information, vec![restart], window, cx);
     }
+}
+
+fn restart_to_update(window: &mut Window, cx: &mut App) {
+    let Some(updates) = AppUpdate::get(cx) else { return };
+    let handle = window.window_handle();
+    // Saving goes through the windows, this one too, which has to be done with its own update first.
+    cx.defer(move |cx| {
+        let Err(error) = updates.update(cx, |updates, cx| updates.restart(cx)) else { return };
+        log::error!("cannot install the update: {error:#}");
+        handle.update(cx, |_, window, cx| notify_failure(&error, window, cx)).ok();
+    });
+}
+
+/// What the button does in a window without a project.
+pub(crate) fn button_clicked_without_project(bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some(updates) = AppUpdate::get(cx) else { return };
+    match updates.read(cx).status() {
+        Status::Available => {
+            let handle = window.window_handle();
+            let perform = move |id: &str, cx: &mut App| {
+                let performed = handle.update(cx, |_, window, cx| match id {
+                    popup::DOWNLOAD => download_without_project(window, cx),
+                    popup::WHATS_NEW => {
+                        let handle = window.window_handle();
+                        show_update(window, cx, move |cx| {
+                            handle.update(cx, |_, window, cx| download_without_project(window, cx)).ok();
+                        });
+                    }
+                    popup::SKIP => updates.update(cx, |updates, cx| updates.skip(cx)),
+                    popup::REMIND_LATER => updates.update(cx, |updates, cx| updates.remind_later(cx)),
+                    popup::CONFIGURE => jolt_settings::open_at(None, jolt_settings::UPDATES, cx),
+                    _ => log::warn!("no update action {id}"),
+                });
+                performed.ok();
+            };
+            popup::open(super::under_button(bounds, window), window, perform, cx);
+        }
+        Status::Restart => restart_to_update(window, cx),
+        Status::None | Status::Downloading => {}
+    }
+}
+
+/// There is no status bar to show how far it is: the button comes back once the update is there.
+fn download_without_project(window: &mut Window, cx: &mut App) {
+    let Some(updates) = AppUpdate::get(cx) else { return };
+    let download = updates.update(cx, |updates, cx| updates.download(cx));
+    window
+        .spawn(cx, async move |cx| {
+            if let Err(error) = download.await {
+                log::error!("cannot get the update: {error:#}");
+                cx.update(|window, cx| notify_failure(&error, window, cx)).ok();
+            }
+        })
+        .detach();
 }
 
 /// Shows a sticky balloon with text that isn't HTML.
@@ -171,8 +211,25 @@ fn tell(
     notify(window, notification, cx);
 }
 
-/// `update.downloading.patch.error`, with the page to get the version from.
+/// `update.downloading.patch.error`, with the page to get the version from. Balloons are a project's: without one it is a dialog.
 fn notify_failure(error: &anyhow::Error, window: &mut Window, cx: &mut App) {
+    if crate::front_workbench(window, cx).is_none() {
+        let options = AlertOptions {
+            title: update_title(cx),
+            message: ide("update.downloading.patch.error", &[&format!("{error:#}")], cx),
+            options: vec!["OK".into(), ide("update.downloading.patch.open", &[], cx)],
+            default: 0,
+            icon: AlertIcon::Error,
+            do_not_ask: None,
+            help: None,
+        };
+        let chosen = |choice, cx: &mut App| {
+            if choice == Some(1) {
+                cx.open_url(DOWNLOADS);
+            }
+        };
+        return AlertDialog::show(options, window, chosen, cx);
+    }
     let message = ide("update.downloading.patch.error", &[&escape_html(&format!("{error:#}"))], cx);
     let mut notification = Notification::new(RESULTS, update_title(cx), message, NotificationType::Error);
     notification.actions =
@@ -225,7 +282,10 @@ pub fn check_for_updates_over(window: &mut Window, cx: &mut App) {
             cx.update(|window, cx| match found {
                 Ok(Found::Update(_)) if updates.read(cx).status() == Status::Available => show_update(window, cx, |cx| {
                     // A project's window shows the download.
-                    in_workbench(cx, |workbench, window, cx| workbench.download_update(window, cx));
+                    in_window(cx, |workbench, window, cx| match workbench {
+                        Some(workbench) => workbench.update(cx, |workbench, cx| workbench.download_update(window, cx)),
+                        None => download_without_project(window, cx),
+                    });
                 }),
                 // Being downloaded already, or there.
                 Ok(Found::Update(_)) => {}
@@ -257,23 +317,27 @@ pub fn updates_itself(cx: &App) -> bool {
 /// Check for Updates in the menu bar: tells what it finds in the active project's window, or the first one.
 pub fn check_for_updates(cx: &mut App) {
     // The menu's action runs during the window's own update.
-    cx.defer(|cx| in_workbench(cx, |workbench, window, cx| workbench.check_for_updates(window, cx)));
+    cx.defer(|cx| {
+        in_window(cx, |workbench, window, cx| match workbench {
+            Some(workbench) => workbench.update(cx, |workbench, cx| workbench.check_for_updates(window, cx)),
+            None => check_for_updates_over(window, cx),
+        })
+    });
 }
 
 /// Tells in the first project's window that the version before could not be replaced.
 pub fn tell_update_failed(failure: String, cx: &mut App) {
-    in_workbench(cx, |_, window, cx| notify_failure(&anyhow::anyhow!(failure), window, cx));
+    in_window(cx, |_, window, cx| notify_failure(&anyhow::anyhow!(failure), window, cx));
 }
 
-fn in_workbench(cx: &mut App, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
+/// Runs `run` in the active project's window, or the first one's, with the project it shows; without any project, in the window
+/// that says so.
+fn in_window(cx: &mut App, run: impl FnOnce(Option<Entity<Workbench>>, &mut Window, &mut App)) {
     let windows = crate::project_windows(cx);
     let active = cx.active_window().filter(|window| windows.contains(window));
-    if let Some(window) = active.or(windows.first().copied()) {
-        let ran = window.update(cx, |_, window, cx| {
-            if let Some(workbench) = crate::front_workbench(window, cx) {
-                workbench.update(cx, |workbench, cx| run(workbench, window, cx));
-            }
-        });
+    let none = || crate::ProjectsWindow::find(cx).map(Into::into);
+    if let Some(window) = active.or(windows.first().copied()).or_else(none) {
+        let ran = window.update(cx, |_, window, cx| run(crate::front_workbench(window, cx), window, cx));
         if let Err(error) = ran {
             log::error!("cannot tell of an update: {error}");
         }

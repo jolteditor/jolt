@@ -158,6 +158,11 @@ pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
     true
 }
 
+/// Whether `id` is a `ChangeMainMenuModeAction`.
+pub(crate) fn is_menu_mode(id: &str) -> bool {
+    menu_mode(id).is_some()
+}
+
 /// The mode that a `ChangeMainMenuModeAction` changes to.
 fn menu_mode(id: &str) -> Option<MainMenuMode> {
     let name = id.strip_prefix(CHANGE_MODE)?;

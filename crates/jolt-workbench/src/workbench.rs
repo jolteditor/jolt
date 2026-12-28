@@ -88,7 +88,7 @@ mod frame_options;
 mod hierarchy;
 mod ide_zoom;
 mod ignoring;
-mod menu;
+pub(crate) mod menu;
 pub(crate) mod modal_progress;
 mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
@@ -96,7 +96,8 @@ mod window_actions;
 mod window_layout;
 pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
 pub(crate) use frame_options::{
-    COLUMN_MODE, MENU_MODES, WIDGETS_GROUP, keep_widget_order, menu_modes, status_bar_height, widget_order, widgets_menu, widgets_on,
+    COLUMN_MODE, MENU_MODES, WIDGETS_GROUP, is_menu_mode, keep_widget_order, menu_modes, status_bar_height, widget_order, widgets_menu,
+    widgets_on,
 };
 pub use frame_options::{choose_frame_option, frame_option};
 pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled};
@@ -113,7 +114,7 @@ mod transfers;
 mod vcs_listener;
 mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
-pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text};
+pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text, top_rows};
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
@@ -739,7 +740,7 @@ impl Workbench {
         cx.observe(&bookmarks_view, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&bookmarks_view, window, Self::bookmarks_view_event).detach();
         let nav_bar = Self::new_nav_bar(&root, &language_servers, window, cx);
-        let menu_bar = Self::new_menu_bar(window, cx);
+        let menu_bar = menu::new_menu_bar(window, cx);
         let parts = crate::open_projects::Parts { editors: editors.downgrade(), language_servers: language_servers.downgrade() };
         crate::OpenProjects::has_parts(id, parts, cx);
 
@@ -1100,16 +1101,12 @@ impl Workbench {
             ToolbarWidget::MoreToolWindows => self.show_more_tool_windows(window, cx),
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
-            ToolbarWidget::Project => {
-                let place = gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
-                self.show_projects(widget, place, window, cx)
-            }
             ToolbarWidget::Sidebar => project_sidebar::toggle(cx),
-            ToolbarWidget::AddProject => self.show_add_project(bounds, window, cx),
-            ToolbarWidget::AllProjects if project_sidebar::is_folded(cx) => self.show_projects(widget, Self::beside(bounds), window, cx),
-            ToolbarWidget::AllProjects => self.show_projects(widget, bounds.bottom_left(), window, cx),
-            // Beside the list.
-            ToolbarWidget::ClosedProjects => self.show_projects(widget, gpui::point(project_sidebar::width(cx), bounds.top()), window, cx),
+            ToolbarWidget::Project | ToolbarWidget::AddProject | ToolbarWidget::AllProjects | ToolbarWidget::ClosedProjects => {
+                self.toolbar_popup = crate::project_widget::open_popup(widget, bounds, window, cx);
+                self.toolbar.popup = Some(widget);
+                cx.notify();
+            }
             ToolbarWidget::File if window.modifiers().shift => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
             ToolbarWidget::File => self.show_recent_files_under(bounds, window, cx),
             ToolbarWidget::CloseFile => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
@@ -1199,62 +1196,6 @@ impl Workbench {
     /// How many files have changed in the project.
     pub(crate) fn changed_files(&self, cx: &App) -> usize {
         self.commit_view.read(cx).changed_count()
-    }
-
-    /// The popup of the + over the list of projects.
-    fn show_add_project(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let origin =
-            if project_sidebar::is_folded(cx) { window.bounds().origin + Self::beside(bounds) } else { Self::under_button(bounds, window) };
-        let entries = jolt_ui::list_popup::from_menu(project_sidebar::add_menu());
-        let chosen = |id: SharedString, cx: &mut App| project_sidebar::add_chosen(&id, cx);
-        self.toolbar_popup = Some(jolt_ui::list_popup::PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx));
-        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::AddProject);
-        cx.notify();
-    }
-
-    /// Where the popup of a button of the folded list goes.
-    fn beside(bounds: gpui::Bounds<Pixels>) -> gpui::Point<Pixels> {
-        const GAP: f32 = 4.;
-        gpui::point(bounds.right() + px(GAP), bounds.top())
-    }
-
-    /// `ProjectToolbarWidgetAction`'s popup, at `place`. For its widget that is under it, their contents lined up
-    /// (`showUnderneathOf` with the combo's alignment). The list of projects opens it too, or one with the closed projects.
-    fn show_projects(
-        &mut self,
-        widget: main_toolbar::ToolbarWidget,
-        place: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let open: Vec<PathBuf> = cx
-            .try_global::<crate::OpenProjects>()
-            .map(|projects| projects.0.iter().map(|project| project.root.clone()).collect())
-            .unwrap_or_default();
-        let entries = match widget {
-            main_toolbar::ToolbarWidget::ClosedProjects => crate::project_widget::closed_entries(&open, window, cx),
-            _ => crate::project_widget::entries(&open, window, cx),
-        };
-        let origin = window.bounds().origin + place;
-        let frame = window.window_handle();
-        let popup = jolt_ui::list_popup::PopupWindow::open(
-            None,
-            entries,
-            Default::default(),
-            origin,
-            window,
-            move |id, cx| {
-                if id.as_ref() == "OpenFile" {
-                    crate::open_project_with_chooser(cx);
-                } else if let Some(path) = id.strip_prefix(crate::project_widget::PROJECT_ROW) {
-                    crate::reopen_project(PathBuf::from(path), frame, cx);
-                }
-            },
-            cx,
-        );
-        self.toolbar_popup = Some(popup);
-        self.toolbar.popup = Some(widget);
-        cx.notify();
     }
 
     /// `FilenameToolbarWidgetAction.createPopup`: the recent files but the last one, under the widget.
@@ -1495,62 +1436,9 @@ impl Workbench {
         self.project_view.update(cx, |view, cx| view.select(folder, cx));
     }
 
-    /// Where a popup under a toolbar button shows, on the screen
-    /// (`AbstractPopup.defaultPointUnderneathOf`: 2 to the right of its bottom left; buttons don't
-    /// align their popups by content).
-    fn under_button(bounds: gpui::Bounds<Pixels>, window: &Window) -> gpui::Point<Pixels> {
-        const DEFAULT_OFFSET_X: f32 = 2.;
-        window.bounds().origin + gpui::point(bounds.left() + px(DEFAULT_OFFSET_X), bounds.bottom())
-    }
-
-    /// `SettingsEntryPointAction`: its update actions, the settings entry point's group, then the
-    /// main toolbar's customization; Settings and Theme run so far.
+    /// `SettingsEntryPointAction`'s popup.
     fn show_settings_entry_point(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem};
-        let mut entries = ActionGroups::entries("UpdateEntryPointGroup", cx);
-        entries.push(MenuEntry::Separator);
-        let mut settings = ActionGroups::entries("SettingsEntryPointGroup", cx);
-        for entry in &mut settings {
-            let MenuEntry::Item(item) = entry else { continue };
-            match item.id.as_ref() {
-                // `ShowSettingsAction`: `CommonBundle.settingsAction` and `AllIcons.General.Settings`.
-                "ShowSettings" => {
-                    item.text = "Settings".into();
-                    item.icon = jolt_icons::action_icon("AllIcons.General.Settings")
-                        .map_or(jolt_ui::popup_menu::MenuIcon::None, |path| jolt_ui::popup_menu::MenuIcon::Path(path.into()));
-                }
-                // `RunAnythingAction.computeModifierShortcutText`: its double Ctrl gesture.
-                "RunAnything" => item.shortcut = Some(if cfg!(target_os = "macos") { "\u{2303}\u{2303}" } else { "Ctrl Ctrl" }.into()),
-                _ => {}
-            }
-            // `SettingsEntryPointGroup.postProcessVisibleChildren`: an ellipsis after each text.
-            if !(item.text.ends_with("...") || item.text.ends_with('\u{2026}')) {
-                item.text = format!("{}\u{2026}", item.text).into();
-            }
-        }
-        entries.extend(settings);
-        entries.push(MenuEntry::Separator);
-        // `CustomizeMainToolbarGroup`, a popup group (`group.CustomizeMainToolbarGroup.text`).
-        let customize = ActionGroups::entries("CustomizeMainToolbarGroup", cx);
-        entries.push(MenuEntry::Item(MenuItem {
-            submenu: Some(customize),
-            ..MenuItem::new("CustomizeMainToolbarGroup", "Customize Main Toolbar")
-        }));
-        // `SmartUpdateAction` hides itself without an update to make, and Backup and Sync needs a
-        // JetBrains account service, which Jolt leaves out.
-        entries.retain(
-            |entry| !matches!(entry, MenuEntry::Item(item) if matches!(item.id.as_ref(), "smart.update" | "SettingsSyncStatusAction")),
-        );
-        for entry in &mut entries {
-            if let MenuEntry::Item(item) = entry {
-                item.set_enabled(match item.id.as_ref() {
-                    "ShowSettings" => true,
-                    id => quick_switch::is_enabled(id, cx).unwrap_or(false),
-                });
-                // The rest (Plugins, Run Anything and the others) aren't ported.
-                item.unported = item.id != "ShowSettings" && quick_switch::is_enabled(&item.id, cx).is_none();
-            }
-        }
+        let entries = settings_entries(|id| if id == "ShowSettings" { Some(true) } else { quick_switch::is_enabled(id, cx) }, cx);
         let entries = jolt_ui::list_popup::from_menu(entries);
         let project = (self.toolbar.project_name.clone(), self.root.clone());
         let workbench = cx.weak_entity();
@@ -1559,7 +1447,7 @@ impl Workbench {
             None,
             entries,
             Default::default(),
-            Self::under_button(bounds, window),
+            under_button(bounds, window),
             window,
             move |id, cx| match id.as_ref() {
                 "ShowSettings" => jolt_settings::open(Some(project), cx),
@@ -1600,7 +1488,7 @@ impl Workbench {
             None,
             entries,
             Self::run_widget_popup_style(),
-            Self::under_button(bounds, window),
+            under_button(bounds, window),
             window,
             |_, _| {},
             cx,
@@ -1616,7 +1504,7 @@ impl Workbench {
             None,
             entries,
             Self::run_widget_popup_style(),
-            Self::under_button(bounds, window),
+            under_button(bounds, window),
             window,
             |_, _| {},
             cx,
@@ -4461,7 +4349,7 @@ impl Render for Workbench {
         // `MacToolbarFrameHeader.createView`.
         let rows = view_modes::top_rows(window, cx);
         // It is in the first one.
-        let menu = rows.first().and_then(|&row| main_toolbar::MenuPlace::new(row, &self.toolbar, window, cx));
+        let menu = rows.first().and_then(|&row| main_toolbar::MenuPlace::new(row, Some(&self.toolbar), window, cx));
         let title = self.frame_title.as_ref().map_or("", |(_, title)| title);
         let shown_rows: Vec<_> = rows
             .iter()
@@ -4488,15 +4376,17 @@ impl Render for Workbench {
             let left = main_toolbar::toolbar_left(rows[index], menu.as_ref().filter(|_| index == 0), window, cx);
             main_toolbar::FrameGradient::new(&self.toolbar, left, opacity, cx.theme())
         });
-        let menu_header = menu.as_ref().map(|menu| main_toolbar::menu_header(menu, &self.toolbar, gradient, opacity, window, cx));
+        let color = self.toolbar.gradient.then(|| self.toolbar.color_index());
+        let menu_header = menu.as_ref().map(|menu| main_toolbar::menu_header(menu, color, gradient, opacity, window, cx));
         self.menu_bar.update(cx, |menu, _| menu.set_header(menu_header));
-        self.update_floating_menu_bar(window, cx);
+        menu::update_floating_menu_bar(&mut self.floating_menu_bar, window, cx);
         let toolbar_row = toolbar_at.map(|index| (rows[index], menu.as_ref().filter(|_| index == 0)));
         let list_buttons = toolbar_row.map(|(row, menu)| main_toolbar::sidebar_part(row, menu, cx));
         let list_frame = SidebarFrame {
             corners: IslandCorners { window: window_theme::background(cx.theme()), gradient },
             opacity,
             has_header: list_buttons.is_some_and(|part| part != project_sidebar::ToolbarPart::None),
+            on_widget: on_widget.clone(),
         };
         let toolbar_left = toolbar_row.map_or(0., |(row, menu)| main_toolbar::toolbar_left(row, menu, window, cx));
         self.sidebar.update(cx, |sidebar, _| sidebar.set_frame(list_frame));
@@ -4602,7 +4492,7 @@ impl Render for Workbench {
                     this.show_search_everywhere("AllTab", window, cx);
                 }
                 this.stripe_keys_changed(event.modifiers, this.stripe_press.is_some(), cx);
-                this.menu_keys_changed(window, cx);
+                menu::keys_changed(&this.menu_bar, this.floating_menu_bar.as_ref(), window, cx);
             }))
             .capture_any_mouse_down(|_, _, _| jolt_ui::menu_bar::other_pressed())
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -4614,7 +4504,9 @@ impl Render for Workbench {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.key_left_over(&event.keystroke, window, cx) || this.open_menu_by_letter(&event.keystroke, window, cx) {
+                if this.key_left_over(&event.keystroke, window, cx)
+                    || menu::open_by_letter(&this.menu_bar, this.floating_menu_bar.as_ref(), &event.keystroke, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -4829,6 +4721,60 @@ impl Render for Workbench {
             .map(|frame| jolt_ui::window_header::bordered(frame, window, cx))
             .children(resize)
     }
+}
+
+/// Where a popup under a toolbar button shows, on the screen (`AbstractPopup.defaultPointUnderneathOf`: 2 to the right of its
+/// bottom left; buttons don't align their popups by content).
+pub(crate) fn under_button(bounds: gpui::Bounds<Pixels>, window: &Window) -> gpui::Point<Pixels> {
+    const DEFAULT_OFFSET_X: f32 = 2.;
+    window.bounds().origin + gpui::point(bounds.left() + px(DEFAULT_OFFSET_X), bounds.bottom())
+}
+
+/// `SettingsEntryPointAction`: its update actions, the settings entry point's group, then the main toolbar's customization.
+/// `enabled` tells whether an action can be chosen, none for one that isn't ported.
+pub(crate) fn settings_entries(enabled: impl Fn(&str) -> Option<bool>, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem};
+    let mut entries = ActionGroups::entries("UpdateEntryPointGroup", cx);
+    entries.push(MenuEntry::Separator);
+    let mut settings = ActionGroups::entries("SettingsEntryPointGroup", cx);
+    for entry in &mut settings {
+        let MenuEntry::Item(item) = entry else { continue };
+        match item.id.as_ref() {
+            // `ShowSettingsAction`: `CommonBundle.settingsAction` and `AllIcons.General.Settings`.
+            "ShowSettings" => {
+                item.text = "Settings".into();
+                item.icon = jolt_icons::action_icon("AllIcons.General.Settings")
+                    .map_or(jolt_ui::popup_menu::MenuIcon::None, |path| jolt_ui::popup_menu::MenuIcon::Path(path.into()));
+            }
+            // `RunAnythingAction.computeModifierShortcutText`: its double Ctrl gesture.
+            "RunAnything" => item.shortcut = Some(if cfg!(target_os = "macos") { "\u{2303}\u{2303}" } else { "Ctrl Ctrl" }.into()),
+            _ => {}
+        }
+        // `SettingsEntryPointGroup.postProcessVisibleChildren`: an ellipsis after each text.
+        if !(item.text.ends_with("...") || item.text.ends_with('\u{2026}')) {
+            item.text = format!("{}\u{2026}", item.text).into();
+        }
+    }
+    entries.extend(settings);
+    entries.push(MenuEntry::Separator);
+    // `CustomizeMainToolbarGroup`, a popup group (`group.CustomizeMainToolbarGroup.text`).
+    let customize = ActionGroups::entries("CustomizeMainToolbarGroup", cx);
+    entries.push(MenuEntry::Item(MenuItem {
+        submenu: Some(customize),
+        ..MenuItem::new("CustomizeMainToolbarGroup", "Customize Main Toolbar")
+    }));
+    // `SmartUpdateAction` hides itself without an update to make, and Backup and Sync needs a
+    // JetBrains account service, which Jolt leaves out.
+    entries
+        .retain(|entry| !matches!(entry, MenuEntry::Item(item) if matches!(item.id.as_ref(), "smart.update" | "SettingsSyncStatusAction")));
+    for entry in &mut entries {
+        if let MenuEntry::Item(item) = entry {
+            item.set_enabled(enabled(&item.id).unwrap_or(false));
+            // The rest (Plugins, Run Anything and the others) aren't ported.
+            item.unported = item.id != "ShowSettings" && quick_switch::is_enabled(&item.id, cx).is_none();
+        }
+    }
+    entries
 }
 
 /// Which of a tool window's menus to show.

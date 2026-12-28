@@ -146,8 +146,9 @@ pub struct MenuPlace {
 }
 
 impl MenuPlace {
-    /// The menu's place in `row`; none where the menu isn't, as the system has a menu bar.
-    pub fn new(row: TopRow, model: &MainToolbarModel, window: &Window, cx: &App) -> Option<Self> {
+    /// The menu's place in `row`; none where the menu isn't, as the system has a menu bar. `model` is the toolbar's, if the
+    /// window has a project.
+    pub fn new(row: TopRow, model: Option<&MainToolbarModel>, window: &Window, cx: &App) -> Option<Self> {
         let mode = menu_mode(cx);
         let (viewport, height) = (window.viewport_size().width, row.height(cx));
         let place = |left: f32, height: Pixels| gpui::Bounds::new(gpui::point(px(left), px(0.)), gpui::size(viewport - px(left), height));
@@ -178,7 +179,8 @@ impl MenuPlace {
                     TopRow::Title => 0.,
                     _ => {
                         let toggle = if ToolbarPart::new(true, cx) == ToolbarPart::Toggle { toggle_width(cx.theme()) } else { 0. };
-                        (ToolbarWidths::new(model, window, cx).total() + 4 * LAYOUT_GAP) as f32 + TOOLBAR_INSETS + toggle
+                        let widgets = model.map_or(0, |model| ToolbarWidths::new(model, window, cx).total());
+                        (widgets + 4 * LAYOUT_GAP) as f32 + TOOLBAR_INSETS + toggle
                     }
                 };
                 let content = if row == (TopRow::Toolbar { in_header: false }) { viewport } else { bounds.size.width };
@@ -250,10 +252,10 @@ fn menu_button(
 }
 
 /// What the menu bar needs to be in its place, with the project's gradient unless the header is the narrow one
-/// (`ExpandableMenu`). The names are as opaque as the header, `opacity`.
+/// (`ExpandableMenu`). `color` is the project's, where it shows. The names are as opaque as the header, `opacity`.
 pub fn menu_header(
     menu: &MenuPlace,
-    model: &MainToolbarModel,
+    color: Option<usize>,
     frame: Option<FrameGradient>,
     opacity: f32,
     window: &Window,
@@ -262,8 +264,8 @@ pub fn menu_header(
     let border = window_header::border_width(window, cx);
     let theme = cx.theme();
     let background = main_toolbar::background(theme, jolt_ui::popup_window::is_active(window, cx));
-    let (color, left) = (model.color_index(), toolbar_left(menu.row, Some(menu), window, cx));
-    let gradient = (model.gradient && menu.row != TopRow::Title).then(|| -> jolt_ui::menu_bar::Backdrop {
+    let left = toolbar_left(menu.row, Some(menu), window, cx);
+    let gradient = color.filter(|_| menu.row != TopRow::Title).map(|color| -> jolt_ui::menu_bar::Backdrop {
         std::rc::Rc::new(move |_, cx| {
             let theme = cx.theme();
             let gradient =
@@ -275,7 +277,7 @@ pub fn menu_header(
         bounds: menu.bounds,
         background,
         gradient,
-        colored: model.gradient,
+        colored: color.is_some(),
         merged: menu_mode(cx) == MainMenuMode::Merged && menu.row != TopRow::MenuBar,
         full_screen: window.is_fullscreen(),
         names: menu.names.clone().map(|(menus, count)| jolt_ui::menu_bar::Names { menus, count, opacity }),
@@ -506,50 +508,9 @@ pub fn render(
     let search = main_toolbar_action("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx));
     let search = search.focusable(&handle(ToolbarWidget::SearchEverywhere, cx));
     let (search, open_search) = clickable(cell(main_toolbar::icon_insets(theme), search), ToolbarWidget::SearchEverywhere, &on_click);
-    let help = HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx));
-    let popup_button = |button: ActionButton, widget: ToolbarWidget| {
-        button
-            // `SettingsEntryPointAction.createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
-            .selected(model.popup == Some(widget), main_toolbar::icon_pressed_background(theme, model.gradient), None)
-            .focusable(&handle(widget, cx))
-    };
-    // Beside the list of projects, that has it.
-    let has_settings = has_settings(cx);
-    let settings = main_toolbar_action("settings", general::SETTINGS_20, model.gradient, theme, help.clone());
-    let settings = cell(main_toolbar::icon_insets(theme), popup_button(settings, ToolbarWidget::Settings));
-    let (settings, open_settings) = has_settings.then(|| clickable(settings, ToolbarWidget::Settings, &on_click)).unzip();
-    let help_of = |text: &'static str| HelpTooltip::new(text);
-    let toggle = (sidebar != ToolbarPart::None).then(|| {
-        let button = project_sidebar::bar_button("projects-toggle", general::LAYOUT, theme, model.gradient)
-            .dark_icon(is_dark_on_light(theme))
-            .focus_ring()
-            .focusable(&handle(ToolbarWidget::Sidebar, cx))
-            .help(help_of(project_sidebar::toggle_text(cx)));
-        clickable(cell(main_toolbar::icon_insets(theme), button), ToolbarWidget::Sidebar, &on_click)
-    });
-    let (toggle, press_toggle) = toggle.unzip();
-    // The other buttons of the open list, at its right end.
-    let (list_buttons, press_list_buttons) = match sidebar {
-        ToolbarPart::Header(_) => {
-            let button = |id: &'static str, path: &'static str, help: HelpTooltip, widget: ToolbarWidget| {
-                let button = ActionButton::new(id, path)
-                    .dark_icon(is_dark_on_light(theme))
-                    .focus_ring()
-                    .hover_background(main_toolbar::icon_hover_background(theme, model.gradient))
-                    .pressed_background(main_toolbar::icon_pressed_background(theme, model.gradient))
-                    .help(help);
-                let (button, press) = clickable(div().child(popup_button(button, widget)), widget, &on_click);
-                (button, (widget, press))
-            };
-            [
-                button("add-project", general::ADD, help_of(project_sidebar::ADD_TEXT), ToolbarWidget::AddProject),
-                button("projects-settings", general::SETTINGS, help, ToolbarWidget::Settings),
-            ]
-            .into_iter()
-            .unzip()
-        }
-        _ => (Vec::new(), Vec::new()),
-    };
+    let settings = settings_button(model.gradient, model.popup, &handle(ToolbarWidget::Settings, cx), &on_click, cx);
+    let (settings, open_settings) = settings.unzip();
+    let list = ListButtons::new(sidebar, sidebar_left, model.gradient, model.popup, &|widget| handle(widget, cx), &on_click, cx);
     // Run and Debug are disabled. The button for updates is none that takes the focus (`isToolbarFocusableType`).
     let stop = |widget: ToolbarWidget, press: Option<Press>| Stop {
         focus: handle(widget, cx),
@@ -569,8 +530,7 @@ pub fn render(
     // `ToolbarFrameHeaderFocusTraversalPolicy`: the menu's button is between the last widget and the first.
     let (menu, open_menu) = menu.unzip();
     stops.extend(open_menu.map(|press| stop(ToolbarWidget::MainMenu, Some(press))));
-    stops.extend(press_toggle.map(|press| stop(ToolbarWidget::Sidebar, Some(press))));
-    stops.extend(press_list_buttons.into_iter().map(|(widget, press)| stop(widget, Some(press))));
+    stops.extend(list.presses.into_iter().map(|(widget, press)| stop(widget, Some(press))));
 
     let toolbar = div()
         .relative()
@@ -588,7 +548,7 @@ pub fn render(
                     main_toolbar::icon_size(theme),
                 )
                 // The projects are in the list beside it.
-                .chevron(has_settings),
+                .chevron(has_settings(cx)),
             ToolbarWidget::Project,
             texts.project,
             model,
@@ -632,16 +592,6 @@ pub fn render(
         .child(search)
         .children(settings)
         .children(update);
-    let sidebar = toggle.map(|toggle| {
-        let place = div().absolute().top_0().bottom_0().left(px(sidebar_left)).flex().items_center().child(toggle);
-        match sidebar {
-            ToolbarPart::Header(width) => place
-                .w(px(width - sidebar_left - project_sidebar::PADDING))
-                .child(window_header::drag_area().flex_1().h_full())
-                .children(list_buttons),
-            _ => place,
-        }
-    });
     let content = header
         .relative()
         .h(height)
@@ -657,7 +607,149 @@ pub fn render(
         // The header leaves `macWindowButtonsGap` free, or the room for the window's own icon and buttons.
         .child(div().w(px(left)).flex_none())
         .child(toolbar)
-        .children(sidebar)
+        .children(list.place)
+        .children(menu)
+        .child(div().w(room.right).flex_none())
+        .children(controls)
+        .on_key_down({
+            let focus = focus.clone();
+            move |event, window, cx| focus.update(cx, |focus, cx| focus.key_down(event, window, cx))
+        });
+    focus.update(app, |focus, cx| focus.set_stops(stops, window, cx));
+    let scope = focus.read(app).scope().clone();
+    jolt_ui::focus_scope::focus_scope(&scope, content)
+}
+
+/// The buttons of the list of projects in the toolbar, and what a key does to press them.
+struct ListButtons {
+    place: Option<Div>,
+    presses: Vec<(ToolbarWidget, Press)>,
+}
+
+impl ListButtons {
+    /// Those of `part`, from `left` on. `popup` is the one whose popup is open.
+    fn new(
+        part: ToolbarPart,
+        left: f32,
+        gradient: bool,
+        popup: Option<ToolbarWidget>,
+        handle: &dyn Fn(ToolbarWidget) -> FocusHandle,
+        on_click: &WidgetClick,
+        cx: &App,
+    ) -> Self {
+        let theme = cx.theme();
+        let header = match part {
+            ToolbarPart::None => return Self { place: None, presses: Vec::new() },
+            ToolbarPart::Toggle => None,
+            ToolbarPart::Header(width) => Some(width),
+        };
+        let toggle = project_sidebar::bar_button("projects-toggle", general::LAYOUT, theme, gradient)
+            .dark_icon(is_dark_on_light(theme))
+            .focus_ring()
+            .focusable(&handle(ToolbarWidget::Sidebar))
+            .help(HelpTooltip::new(project_sidebar::toggle_text(cx)));
+        let (toggle, press) = clickable(cell(main_toolbar::icon_insets(theme), toggle), ToolbarWidget::Sidebar, on_click);
+        let mut presses = vec![(ToolbarWidget::Sidebar, press)];
+        let place = div().absolute().top_0().bottom_0().left(px(left)).flex().items_center().child(toggle);
+        let Some(width) = header else { return Self { place: Some(place), presses } };
+        // The others are at the list's right end.
+        let mut button = |id: &'static str, path: &'static str, help: HelpTooltip, widget: ToolbarWidget| {
+            let button = ActionButton::new(id, path)
+                .dark_icon(is_dark_on_light(theme))
+                .focus_ring()
+                .focusable(&handle(widget))
+                .hover_background(main_toolbar::icon_hover_background(theme, gradient))
+                .pressed_background(main_toolbar::icon_pressed_background(theme, gradient))
+                .selected(popup == Some(widget), main_toolbar::icon_pressed_background(theme, gradient), None)
+                .help(help);
+            let (button, press) = clickable(div().child(button), widget, on_click);
+            presses.push((widget, press));
+            button
+        };
+        let add = button("add-project", general::ADD, HelpTooltip::new(project_sidebar::ADD_TEXT), ToolbarWidget::AddProject);
+        let settings = button("projects-settings", general::SETTINGS, settings_tooltip(cx), ToolbarWidget::Settings);
+        let place = place
+            .w(px(width - left - project_sidebar::PADDING))
+            .child(window_header::drag_area().flex_1().h_full())
+            .child(add)
+            .child(settings);
+        Self { place: Some(place), presses }
+    }
+}
+
+fn settings_tooltip(cx: &App) -> HelpTooltip {
+    HelpTooltip::new(bundle("ActionsBundle", "group.SettingsEntryPoint.text", &[], cx))
+}
+
+/// The button for the settings at the toolbar's right end, if it is there.
+fn settings_button(
+    gradient: bool,
+    popup: Option<ToolbarWidget>,
+    focus: &FocusHandle,
+    on_click: &WidgetClick,
+    cx: &App,
+) -> Option<(Div, Press)> {
+    let theme = cx.theme();
+    let button = main_toolbar_action("settings", general::SETTINGS_20, gradient, theme, settings_tooltip(cx))
+        // `SettingsEntryPointAction.createPopup`: selected while its popup shows (`PopupUtil.addToggledStateListener`).
+        .selected(popup == Some(ToolbarWidget::Settings), main_toolbar::icon_pressed_background(theme, gradient), None)
+        .focusable(focus);
+    has_settings(cx).then(|| clickable(cell(main_toolbar::icon_insets(theme), button), ToolbarWidget::Settings, on_click))
+}
+
+/// The toolbar of a window without a project: the main menu, the buttons of the list of projects, and those that need none.
+pub(crate) fn render_without_project(
+    popup: Option<ToolbarWidget>,
+    row: TopRow,
+    menu: Option<&MenuPlace>,
+    on_click: WidgetClick,
+    focus: &Entity<BarFocus>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let in_header = row == TopRow::Toolbar { in_header: true };
+    let room = if in_header { window_header::frame_room(window, cx) } else { None }.unwrap_or_default();
+    let (left, list_left) = (toolbar_left(row, menu, window, cx), frame_left(row, menu, window, cx));
+    let height = main_toolbar::height(cx.theme());
+    let background = main_toolbar::background(cx.theme(), true);
+    let controls = in_header.then(|| window_header::frame_controls(height, background, window, cx)).flatten();
+    let header = div().id("main-toolbar");
+    let header = if in_header { window_header::moves_window(header, window, cx) } else { header };
+    let click = on_click.clone();
+    let on_dark = is_dark_on_light(cx.theme());
+    let update =
+        crate::app_update::popup::button(on_dark, move |bounds, window, cx| click(ToolbarWidget::Update, bounds, window, cx), window, cx);
+    let app = cx;
+    let cx: &App = app;
+    let theme = cx.theme();
+    let handle = |widget: ToolbarWidget| focus.read(cx).handle(widget.id(), cx);
+    let part = sidebar_part(row, menu, cx);
+    let menu = menu.and_then(|menu| menu_button(menu, false, &on_click, Some(handle(ToolbarWidget::MainMenu)), window, cx));
+    let list = ListButtons::new(part, list_left, false, popup, &handle, &on_click, cx);
+    let search = main_toolbar_action("search-everywhere", general::SEARCH_20, false, theme, search_everywhere_tooltip(cx));
+    let search = cell(main_toolbar::icon_insets(theme), search.disabled(true).unported());
+    let (settings, open_settings) = settings_button(false, popup, &handle(ToolbarWidget::Settings), &on_click, cx).unzip();
+    let (menu, open_menu) = menu.unzip();
+    let presses = open_settings.map(|press| (ToolbarWidget::Settings, press)).into_iter();
+    let presses = presses.chain(open_menu.map(|press| (ToolbarWidget::MainMenu, press))).chain(list.presses);
+    let stops = presses.map(|(widget, press)| Stop { focus: handle(widget), is_enabled: true, press: Some(press), has_arrow: false });
+    let stops = stops.collect();
+    let active = !in_header || jolt_ui::popup_window::is_active(window, cx);
+    let content = header
+        .relative()
+        .h(height)
+        .flex_none()
+        .flex()
+        .items_center()
+        .when(!theme.is_islands(), |header| header.bg(main_toolbar::background(theme, active)))
+        .text_color(main_toolbar::foreground(theme))
+        .text_size(main_toolbar::font_size(theme))
+        .child(div().w(px(left)).flex_none())
+        .child(window_header::drag_area().flex_1().h_full())
+        .children(update)
+        .child(search)
+        .children(settings)
+        .children(list.place)
         .children(menu)
         .child(div().w(room.right).flex_none())
         .children(controls)

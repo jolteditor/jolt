@@ -941,6 +941,51 @@ pub(crate) fn observe<T: 'static>(cx: &mut gpui::Context<T>, changed: impl FnMut
     cx.observe_global::<MainMenuContext>(changed).detach();
 }
 
+/// No project is open from now on: what is left are the projects to open.
+pub(crate) fn no_project(cx: &mut App) {
+    let state = cx.default_global::<MainMenuContext>();
+    *state = MainMenuContext {
+        recent_projects: std::mem::take(&mut state.recent_projects),
+        is_outdated: state.is_outdated,
+        ..Default::default()
+    };
+    refresh_recent_projects(cx);
+    // Not in the window's update.
+    cx.defer(rebuild);
+}
+
+/// Disables the menu's items that act on a project, if none is open.
+pub fn require_project(entries: &mut [MenuEntry], cx: &App) {
+    if cx.try_global::<MainMenuContext>().is_some_and(|state| state.asked.is_some()) {
+        return;
+    }
+    for entry in entries {
+        let MenuEntry::Item(item) = entry else { continue };
+        match &mut item.submenu {
+            Some(entries) => require_project(entries, cx),
+            // What isn't ported stays marked.
+            None => item.enabled &= works_without_project(&item.id),
+        }
+    }
+}
+
+fn works_without_project(id: &str) -> bool {
+    const WITHOUT: [&str; 11] = [
+        "Exit",
+        "About",
+        "ShowSettings",
+        "CheckForUpdate",
+        "CreateLauncherScript",
+        "ShowLog",
+        "OpenFile",
+        "ToggleFullScreen",
+        "MinimizeCurrentWindow",
+        "ZoomCurrentWindow",
+        "ViewToolBar",
+    ];
+    WITHOUT.contains(&id) || id.starts_with(PROJECT_ACTION) || crate::workbench::is_menu_mode(id)
+}
+
 pub(crate) fn rebuild(cx: &mut App) {
     if let Some(refresh) = cx.try_global::<RefreshMenus>().map(|refresh| refresh.0.clone()) {
         refresh(cx);

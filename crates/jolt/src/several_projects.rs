@@ -117,5 +117,33 @@ fn one_window(cx: &mut TestAppContext) {
     assert_eq!(open(cx), ["A"]);
     type_text("5", cx);
     perform("CloseProject", window, cx);
-    assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (0, Vec::new(), "035text\n".into()));
+    // Without any the window stays, with those used last, and the next start knows that all were closed.
+    assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (1, Vec::new(), "035text\n".into()));
+    assert!(list(cx)[0].ends_with(", 3 closed"));
+    assert_eq!(jolt_workbench::last_open(), Some(Vec::new()));
+    let last_used = |cx: &mut TestAppContext| -> Vec<String> {
+        let rows = cx.read(jolt_workbench::describe_empty);
+        rows.iter().map(|row| row.split('\t').next().unwrap_or_default().to_owned()).collect()
+    };
+    let shown = last_used(cx);
+    assert_eq!((shown[0].as_str(), shown.len()), ("last used", 4));
+    // What acts on a project does nothing then.
+    for id in ["CloseProject", "FindInPath", "SaveAll", "NextProjectWindow", "ActivateProjectToolWindow"] {
+        perform(id, window, cx);
+    }
+    for state in [SidebarState::Folded, SidebarState::Hidden, SidebarState::Open] {
+        cx.update(|cx| jolt_workbench::set_sidebar_state(Some(state), cx));
+        cx.run_until_parked_with_frame();
+    }
+    // The arrow keys and Enter open one of them.
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    press("down down up down", cx);
+    let chosen = last_used(cx)[2].strip_prefix("* ").expect("the second one is selected").to_owned();
+    press("enter", cx);
+    assert_eq!((cx.windows().len(), open(cx)), (1, vec![chosen.to_uppercase()]));
+    assert!(last_used(cx).is_empty());
+    assert_eq!(jolt_workbench::last_open(), Some(vec![folder.path().join(&chosen)]));
 }

@@ -74,6 +74,8 @@ and end what they were doing.
   `front_workbench`), not the window's root view, which can't be read while the window is being updated.
 - The list of the projects (`ProjectSidebar`) belongs to the root view, and the workbench in front draws it beside itself.
   IntelliJ has none: leave it out with the debug port's `sidebar none` before comparing pixels with the reference.
+- Without a project the window shows `NoProject`, which has the same toolbar rows, menu and list. Most actions of the main menu are
+  disabled then (`main_menu::require_project`). What must work there can't rely on a workbench.
 - What is told after a wait goes to the project it is about (`NotificationTarget`), not to the window.
 
 ## Plugins

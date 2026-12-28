@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-/// The folder Jolt was started in, if someone chose it, or else the last project
-/// (`GeneralSettings.isReopenLastProject`). None if there isn't any yet.
+/// The folder Jolt was started in, if someone chose it, or else the project that was in front last
+/// (`GeneralSettings.isReopenLastProject`). None if there isn't any yet, or all were closed.
 pub fn project() -> Option<PathBuf> {
     let folder = std::env::current_dir().ok().and_then(|folder| chosen(&folder));
-    let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).find(|path| path.is_dir());
-    folder.or_else(recent)
+    let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+    let last = || jolt_workbench::last_open().unwrap_or_else(recent);
+    folder.or_else(|| last().into_iter().find(|path| path.is_dir()))
 }
 
 /// The folder that Jolt was started in, if someone chose it.

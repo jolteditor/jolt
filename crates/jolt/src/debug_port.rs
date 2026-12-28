@@ -226,6 +226,8 @@ impl State {
                 }
                 return jolt_workbench::describe_sidebar(cx).join("\n");
             }
+            // What the window shows without a project: the kind of its list, then the rows.
+            "empty" => return jolt_workbench::describe_empty(cx).join("\n"),
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
                 jolt_workbench::main_menu::catch_up(cx);

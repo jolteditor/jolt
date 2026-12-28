@@ -25,7 +25,7 @@ use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 use crate::island::{IslandCorners, island};
-use crate::main_toolbar::{ToolbarWidget, project_avatar};
+use crate::main_toolbar::{ToolbarWidget, WidgetClick, project_avatar};
 use crate::{OpenProject, OpenProjects, context_menus, projects_window};
 
 /// How the list shows.
@@ -239,13 +239,15 @@ pub struct ProjectSidebar {
 }
 
 /// What the list needs to know of the frame around it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct SidebarFrame {
     pub corners: IslandCorners,
     /// How opaque the parts around the islands are.
     pub opacity: f32,
     /// Whether the main toolbar has the list's buttons.
     pub has_header: bool,
+    /// What a press on one of the list's own buttons does.
+    pub on_widget: WidgetClick,
 }
 
 impl ProjectSidebar {
@@ -356,9 +358,12 @@ impl ProjectSidebar {
 
     /// The projects by name.
     fn render_open(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let places = div().flex().flex_col().child(self.render_place(cx)).when(!self.is_shut, |place| {
+        let places = div().flex().flex_col().child(self.render_place(&frame.on_widget, cx)).when(!self.is_shut, |place| {
             let rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
-            place.children(rows)
+            // Where their names would be.
+            let none = || div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child("No projects yet");
+            let none = (rows.is_empty() && self.closed == 0).then(|| none().text_color(window_theme::info_foreground(cx.theme())));
+            place.children(rows).children(none)
         });
         let list = div().id("projects").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(PADDING)).child(places);
         let content = div()
@@ -366,7 +371,7 @@ impl ProjectSidebar {
             .flex()
             .flex_col()
             .pt(px(PADDING))
-            .child(self.render_search(cx))
+            .child(self.render_search(&frame.on_widget, cx))
             .child(scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).flex_1().min_h_0());
         let theme = cx.theme();
         let top = if frame.has_header { islands::margin(theme) } else { px(0.) };
@@ -374,7 +379,7 @@ impl ProjectSidebar {
             .size_full()
             .flex()
             .flex_col()
-            .children((!frame.has_header).then(|| render_header(cx).opacity(frame.opacity)))
+            .children((!frame.has_header).then(|| render_header(&frame.on_widget, cx).opacity(frame.opacity)))
             .child(
                 island(theme, tool_window::background(theme), frame.corners, content)
                     .flex_1()
@@ -388,7 +393,7 @@ impl ProjectSidebar {
     }
 
     /// The field that lists all projects, the closed ones too.
-    fn render_search(&self, cx: &App) -> impl IntoElement + use<> {
+    fn render_search(&self, on_widget: &WidgetClick, cx: &App) -> impl IntoElement + use<> {
         const HEIGHT: f32 = 28.;
         let theme = cx.theme();
         let field = div()
@@ -409,18 +414,22 @@ impl ProjectSidebar {
             .text_color(window_theme::info_foreground(theme))
             .child(icon(general::SEARCH).size(px(16.)))
             .child(div().flex_1().min_w_0().truncate().child(self.all_text()));
-        jolt_ui::with_bounds(div().flex_none().child(field), |bounds, window, cx| click(ToolbarWidget::AllProjects, *bounds, window, cx))
+        let click = on_widget.clone();
+        jolt_ui::with_bounds(div().flex_none().child(field), move |bounds, window, cx| {
+            click(ToolbarWidget::AllProjects, *bounds, window, cx)
+        })
     }
 
-    fn all_text(&self) -> String {
+    pub(crate) fn all_text(&self) -> String {
         match self.rows.len() + self.closed {
+            0 => "Find a Project".to_owned(),
             1 => "All Projects".to_owned(),
             count => format!("All {count} Projects"),
         }
     }
 
     /// The line over the projects of this computer.
-    fn render_place(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_place(&self, on_widget: &WidgetClick, cx: &Context<Self>) -> impl IntoElement + use<> {
         const ARROW: f32 = 16.;
         const ICON_ROOM: f32 = 25.;
         let theme = cx.theme();
@@ -461,6 +470,7 @@ impl ProjectSidebar {
                 .hover(move |style| style.bg(hover))
                 .child(text);
             let look = div().flex_none().child(look);
+            let click = on_widget.clone();
             match widget {
                 Some(widget) => jolt_ui::with_bounds(look, move |bounds, window, cx| click(widget, *bounds, window, cx)),
                 None => look.on_mouse_up(
@@ -478,7 +488,8 @@ impl ProjectSidebar {
             (self.closed > 0).then(|| small("closed-projects", format!("{} closed", self.closed), Some(ToolbarWidget::ClosedProjects)))
         };
         let add = ActionButton::new("add-here", general::ADD).tooltip(ADD_TEXT);
-        let add = add.on_click_bounds(|bounds, window, cx| click(ToolbarWidget::AddProject, *bounds, window, cx));
+        let click = on_widget.clone();
+        let add = add.on_click_bounds(move |bounds, window, cx| click(ToolbarWidget::AddProject, *bounds, window, cx));
         div()
             .group(group.clone())
             .h(px(ROW_HEIGHT))
@@ -582,6 +593,7 @@ impl ProjectSidebar {
             .child(place)
             .children(cells);
         let button = |id: &'static str, path: &'static str, text: SharedString, widget: ToolbarWidget| {
+            let click = frame.on_widget.clone();
             bar_button(id, path, theme, false)
                 .help(HelpTooltip::new(text).location(Alignment::Right))
                 .on_click_bounds(move |bounds, window, cx| click(widget, *bounds, window, cx))
@@ -641,7 +653,7 @@ impl ProjectSidebar {
 
 impl Render for ProjectSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.frame.and_then(|frame| match state(cx)? {
+        let content = self.frame.clone().and_then(|frame| match state(cx)? {
             SidebarState::Open => Some(self.render_open(frame, window, cx)),
             SidebarState::Folded => Some(self.render_rail(frame, window, cx)),
             SidebarState::Hidden => None,
@@ -662,7 +674,7 @@ impl Render for ProjectSidebar {
 
 const LAPTOP: &str = "own/laptop.svg";
 /// `AllIcons.Vcs.Branch`.
-const BRANCH: &str = "expui/general/vcs.svg";
+pub(crate) const BRANCH: &str = "expui/general/vcs.svg";
 
 fn row_radius(theme: &Theme) -> Pixels {
     tree::selection_radius(theme)
@@ -679,9 +691,10 @@ pub(crate) fn bar_button(id: &'static str, path: &'static str, theme: &Theme, gr
 }
 
 /// The list's title and its buttons, over the open list where the main toolbar hasn't got them.
-fn render_header(cx: &App) -> Div {
+fn render_header(on_widget: &WidgetClick, cx: &App) -> Div {
     let theme = cx.theme();
     let button = |button: ActionButton, text: SharedString, widget: ToolbarWidget| {
+        let click = on_widget.clone();
         button.tooltip(text).on_click_bounds(move |bounds, window, cx| click(widget, *bounds, window, cx))
     };
     let settings = ActionTexts::message("messages.ActionsBundle", "group.SettingsEntryPoint.text", &[], cx).unwrap_or_default();
@@ -707,11 +720,15 @@ fn show(root: &Path, cx: &mut App) {
     });
 }
 
-/// A press on one of the list's buttons, which the project in front handles as those of its toolbar.
-fn click(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    if let Some(workbench) = crate::open_projects::front_workbench(window, cx) {
-        workbench.update(cx, |workbench, cx| workbench.toolbar_widget_clicked(widget, bounds, window, cx));
-    }
+/// Where the popup of a button of the folded list goes.
+pub(crate) fn beside(bounds: Bounds<Pixels>) -> Point<Pixels> {
+    const GAP: f32 = 4.;
+    gpui::point(bounds.right() + px(GAP), bounds.top())
+}
+
+/// Where the popup of a button goes on the screen that is over the list, or below it while that is folded.
+pub(crate) fn popup_origin(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> Point<Pixels> {
+    if is_folded(cx) { window.bounds().origin + beside(bounds) } else { crate::workbench::under_button(bounds, window) }
 }
 
 /// What shows beside a project under the mouse: its name, its folder, its branch and how much is changed in it.
