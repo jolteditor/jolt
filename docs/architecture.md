@@ -47,7 +47,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 |---|---|---|
 | `jolt-theme` | Reads `*.theme.json`, merges the parent chain, resolves named colors and `*` rules into `UiDefaults`; reads editor color schemes (`*.xml`) with their parent schemes | `ide/ui/UITheme.kt`, `UIThemeBean.kt`, `ColorMap.kt`, `uiThemeParser.kt`; `JBColor`; `ColorsSchemeSerDe.java`, `TextAttributesReader.java` |
 | `jolt-icons` | Embedded SVG icons with `_dark` variants and theme color patching | `platform/icons`, the icon `ColorPalette` patcher |
-| `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors, their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
+| `jolt-actions` | Actions and groups read from IntelliJ's bundled action descriptors and Jolt's own (`jolt_actions.xml`), their texts from its message bundles and shortcuts from its keymaps; menus built from groups | `ActionPluginRegistrar.kt`, `DefaultActionGroup.java`, `MacOSDefaultKeymap.kt` |
 | `jolt-ui` | gpui building blocks: the active theme, `JBUI.CurrentTheme` metrics, icons, action buttons, separators; later popups, lists, trees, scrollbars, text fields | `platform/util/ui`, `platform/platform-api` UI components, Jewel |
 | `jolt-platform` | What gpui runs on: its own platform, with Swing's integer text metrics, windows that report a larger screen scale for the zoomed UI, windows' shadows on Wayland, and the places of macOS's window buttons | None |
 | `jolt-gallery` | A program for development, not released: the components of `jolt-ui` in their variants and in any theme, and captures of them in every state | None |

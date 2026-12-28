@@ -42,6 +42,7 @@ use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use crate::context_menus::FileContext;
 use crate::editor_area::breadcrumbs;
+use crate::project_sidebar::SidebarState;
 use crate::tab_navigation::TabStep;
 pub(crate) use files::{FileState, NEEDS_EDITOR, TabsState, separator_of};
 
@@ -970,7 +971,7 @@ pub fn require_project(entries: &mut [MenuEntry], cx: &App) {
 }
 
 fn works_without_project(id: &str) -> bool {
-    const WITHOUT: [&str; 13] = [
+    const WITHOUT: [&str; 14] = [
         "Exit",
         "About",
         "ShowSettings",
@@ -984,8 +985,9 @@ fn works_without_project(id: &str) -> bool {
         "MinimizeCurrentWindow",
         "ZoomCurrentWindow",
         "ViewToolBar",
+        "FocusProjectList",
     ];
-    WITHOUT.contains(&id) || id.starts_with(PROJECT_ACTION) || crate::workbench::is_menu_mode(id)
+    WITHOUT.contains(&id) || id.starts_with(PROJECT_ACTION) || crate::workbench::is_menu_mode(id) || SidebarState::of_action(id).is_some()
 }
 
 pub(crate) fn rebuild(cx: &mut App) {

@@ -192,6 +192,10 @@ impl NoProject {
         self.clone.as_ref().map(|(clone, _)| clone)
     }
 
+    pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Says how far `clone` is, or with none how to open a project.
     /// Something else has to be `ended` before it looks what there is.
     pub fn set_clone(&mut self, clone: Option<Entity<Cloning>>, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {

@@ -49,6 +49,10 @@ const IMPLEMENTED: &[&str] = &[
     "ShowNavBar",
     "FocusStatusBar",
     "FocusMainToolbar",
+    "FocusProjectList",
+    "ProjectList.open",
+    "ProjectList.folded",
+    "ProjectList.hidden",
     "NavBarLocationTop",
     "NavBarLocationBottom",
     "NavBarLocationHide",
@@ -469,6 +473,7 @@ fn perform(id: &str, cx: &mut App) {
         "About" => crate::about::show(cx),
         "CheckForUpdate" => jolt_workbench::check_for_updates(cx),
         "ShowLog" => crate::log_file::show(cx),
+        "FocusProjectList" => jolt_workbench::focus_project_list(cx),
         "CreateLauncherScript" => crate::terminal::show_instructions(cx),
         "ToggleInlayHintsGloballyAction" => {
             let mut settings = jolt_editor::GeneralSettings::get(cx);

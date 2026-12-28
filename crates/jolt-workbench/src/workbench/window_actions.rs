@@ -48,7 +48,7 @@ const TOOL_OPTION: &str = "ToolWindowOption:";
 
 impl Workbench {
     /// `ToolWindowManagerImpl.activateEditorComponent`: the focus goes to the open editor.
-    pub(super) fn activate_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn activate_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |editors, cx| editors.focus_active(window, cx));
     }
 

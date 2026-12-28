@@ -19,6 +19,7 @@ use jolt_ui::menu_bar::CHANGE_MODE;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
 use super::*;
+use crate::project_sidebar::SidebarState;
 
 /// `StatusBarActionManager.TOGGLE_ACTION_ID_PREFIX`.
 const TOGGLE_WIDGET: &str = "StatusBarWidgets.Toggle.";
@@ -126,6 +127,7 @@ pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
         "ViewStatusBar" => Some(options(cx).status_bar),
         "ViewToolBar" => Some(options(cx).main_toolbar),
         PROJECT_GRADIENT => Some(options(cx).project_colors_in_toolbar),
+        _ if let Some(state) = SidebarState::of_action(id) => Some(project_sidebar::state(cx) == Some(state)),
         _ if menu_mode(id).is_some() => menu_mode(id).map(|mode| options(cx).main_menu == mode),
         _ => match id.strip_prefix(TOGGLE_WIDGET) {
             Some(widget) => WIDGETS.iter().find(|factory| factory.id == widget && factory.ported).map(|_| is_widget_on(widget, cx)),
@@ -137,6 +139,10 @@ pub fn frame_option(id: &str, cx: &App) -> Option<bool> {
 /// Turns an option of the frame's on or off (`ToggleAction.setSelected`); false for another action.
 pub fn choose_frame_option(id: &str, cx: &mut App) -> bool {
     if choose_nav_bar_option(id, cx) {
+        return true;
+    }
+    if let Some(state) = SidebarState::of_action(id) {
+        project_sidebar::set_state(Some(state), cx);
         return true;
     }
     let Some(on) = frame_option(id, cx) else { return false };

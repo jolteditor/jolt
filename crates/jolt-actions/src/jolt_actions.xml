@@ -1,0 +1,19 @@
+<!-- Jolt's own actions, which have no counterpart in IntelliJ. They are read after IntelliJ's descriptors. -->
+<idea-plugin>
+  <actions>
+    <group id="ProjectListGroup" popup="true" text="Projects">
+      <add-to-group group-id="UIToggleActions" anchor="last"/>
+      <action id="ProjectList.open" text="Names">
+        <override-text place="GoToAction" text="Project List: Names"/>
+      </action>
+      <action id="ProjectList.folded" text="Icons Only">
+        <override-text place="GoToAction" text="Project List: Icons Only"/>
+      </action>
+      <action id="ProjectList.hidden" text="Hidden">
+        <override-text place="GoToAction" text="Project List: Hidden"/>
+      </action>
+      <separator/>
+      <action id="FocusProjectList" text="Focus Project List"/>
+    </group>
+  </actions>
+</idea-plugin>

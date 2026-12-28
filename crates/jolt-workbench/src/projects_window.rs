@@ -368,13 +368,23 @@ impl ProjectsWindow {
 
     /// The project in front isn't there from now on.
     fn leave_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = window.focused(cx);
+        // The list isn't part of the project.
+        let focused = self.sidebar.update(cx, |list, _| list.gives_back(window)).unwrap_or_else(|| window.focused(cx));
         let Some(front) = self.front.take() else { return };
         OpenProjects::hide(front, cx);
         let Some(last) = self.projects.iter_mut().find(|project| project.id() == Some(front)) else { return };
         last.focused = focused;
         if let Some(workbench) = last.workbench.clone() {
             workbench.update(cx, |workbench, cx| workbench.left_front(window, cx));
+        }
+    }
+
+    /// The focus goes to what the window shows.
+    fn focus_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workbench) = self.front() {
+            workbench.update(cx, |workbench, cx| workbench.activate_editor(window, cx));
+        } else if let Some(empty) = &self.empty {
+            empty.update(cx, |empty, cx| empty.take_focus(window, cx));
         }
     }
 
@@ -513,6 +523,16 @@ pub fn describe_empty(cx: &App) -> Vec<String> {
 /// The window that the project at `root` is open in.
 pub(crate) fn window_of(root: &Path, cx: &App) -> Option<WindowHandle<ProjectsWindow>> {
     AnyWindowHandle::downcast(&crate::project_window(root, cx)?)
+}
+
+/// The focus goes to the list of projects, which shows then.
+pub fn focus_project_list(cx: &mut App) {
+    with_window(cx, |this, window, cx| this.sidebar.update(cx, |list, cx| list.take_focus(window, cx)));
+}
+
+/// The focus goes from the list to what the window shows.
+pub(crate) fn focus_shown(cx: &mut App) {
+    with_window(cx, |this, window, cx| this.focus_shown(window, cx));
 }
 
 /// Puts the project at `root` above or `below` another one in the list.

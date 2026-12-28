@@ -230,14 +230,16 @@ impl State {
             // What the window shows without a project: the kind of its list, then the rows.
             "empty" => return jolt_workbench::describe_empty(cx).join("\n"),
             "menubar" => {
-                // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
+                // menubar NAME: the menu bar menu's items, disabled ones in brackets, those that are on with a check mark, submenus' items
+                // indented.
                 jolt_workbench::main_menu::catch_up(cx);
                 fn list(items: &[gpui::MenuItem], depth: usize, out: &mut Vec<String>) {
                     for item in items {
                         match item {
-                            gpui::MenuItem::Action { name, disabled, .. } => out.push(format!(
-                                "{}{}",
+                            gpui::MenuItem::Action { name, disabled, checked, .. } => out.push(format!(
+                                "{}{}{}",
                                 "  ".repeat(depth),
+                                if *checked { "\u{2713} " } else { "" },
                                 if *disabled { format!("[{name}]") } else { name.to_string() }
                             )),
                             gpui::MenuItem::Submenu(menu) => {

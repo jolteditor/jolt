@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledText, Subscription, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div, px,
 };
 use jolt_settings::AppProperties;
 use jolt_ui::current_theme::{
@@ -45,6 +45,11 @@ impl SidebarState {
     /// Each with its name in the settings and in the menu.
     const ALL: [(Self, &str, &str); 3] =
         [(Self::Open, "open", "Names"), (Self::Folded, "folded", "Icons Only"), (Self::Hidden, "hidden", "Hidden")];
+
+    /// The one that an action of `ProjectListGroup` shows.
+    pub(crate) fn of_action(id: &str) -> Option<Self> {
+        id.strip_prefix("ProjectList.").and_then(Self::named)
+    }
 
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.iter().find(|(_, known, _)| *known == name).map(|(state, ..)| *state)
@@ -113,6 +118,7 @@ pub fn set_state(state: Option<SidebarState>, cx: &mut App) {
         let name = SidebarState::ALL.iter().find(|(known, ..)| *known == state).map(|(_, name, _)| *name);
         AppProperties::set(PROPERTY, name.into());
     }
+    crate::main_menu::rebuild(cx);
     cx.refresh_windows();
 }
 
@@ -303,6 +309,11 @@ pub struct ProjectSidebar {
     scroll: ScrollHandle,
     scrollbar: gpui::Entity<Scrollbar>,
     dragging: RowDragging,
+    focus: FocusHandle,
+    /// What had the focus before the list, if an action brought it here.
+    came_from: Option<FocusHandle>,
+    /// The line that the keys go to: a project, or after them one that is being cloned.
+    lead: usize,
     menu: ContextMenu,
     _projects: Subscription,
 }
@@ -337,6 +348,9 @@ impl ProjectSidebar {
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
             dragging,
+            focus: cx.focus_handle(),
+            came_from: None,
+            lead: 0,
             menu: ContextMenu::default(),
             _projects: cx.observe_global::<OpenProjects>(Self::update),
         };
@@ -416,6 +430,101 @@ impl ProjectSidebar {
         let clone = |row: &CloneRow| format!("{} {}\t{}", if row.in_front { "*" } else { " " }, row.name, row.status);
         let head = format!("{}{shut}, {} closed", this_computer(), self.closed);
         std::iter::once(head).chain(self.rows.iter().map(line)).chain(self.clones.iter().map(clone)).collect()
+    }
+
+    /// The focus comes to the list, at the project in front.
+    pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match state(cx) {
+            None => return,
+            Some(SidebarState::Hidden) => set_state(Some(SidebarState::Open), cx),
+            Some(_) => {}
+        }
+        if self.focus.is_focused(window) || self.rows.is_empty() && self.clones.is_empty() {
+            return;
+        }
+        self.is_shut = false;
+        self.came_from = window.focused(cx);
+        window.focus(&self.focus, cx);
+        let in_front = self.rows.iter().map(|row| row.in_front).chain(self.clones.iter().map(|row| row.in_front)).position(|front| front);
+        self.go_to(in_front.unwrap_or(0), cx);
+    }
+
+    /// What the focus goes back to if the list has it, for a project that remembers its focus.
+    pub(crate) fn gives_back(&mut self, window: &Window) -> Option<Option<FocusHandle>> {
+        self.focus.is_focused(window).then(|| self.came_from.take())
+    }
+
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.came_from.take() {
+            Some(came_from) => window.focus(&came_from, cx),
+            None => projects_window::focus_shown(cx),
+        }
+    }
+
+    fn go_to(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.lead = line;
+        // After this computer's own line.
+        self.scroll.scroll_to_item(line + 1);
+        cx.notify();
+    }
+
+    /// Up, Down, Home and End go through the lines, Enter and Space show one, Alt+Up and Alt+Down move a project
+    /// (`CommonShortcuts.MOVE_UP`, `MOVE_DOWN`), and Escape goes back to where the focus was.
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let moves = modifiers == gpui::Modifiers::alt() && matches!(key, "up" | "down");
+        if modifiers.modified() && !moves {
+            return;
+        }
+        let count = if self.is_shut { 0 } else { self.rows.len() + self.clones.len() };
+        let Some(last) = count.checked_sub(1).filter(|_| key != "escape") else {
+            if key == "escape" {
+                self.leave(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        };
+        let lead = self.lead.min(last);
+        let to = match key {
+            "up" => lead.saturating_sub(1),
+            "down" => (lead + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            "enter" | "space" => {
+                self.leave(window, cx);
+                match (self.rows.get(lead), self.clones.get(lead.saturating_sub(self.rows.len()))) {
+                    (Some(row), _) => show(&row.root, cx),
+                    (None, Some(clone)) => projects_window::show_clone(clone.cloning.entity_id(), cx),
+                    (None, None) => {}
+                }
+                return cx.stop_propagation();
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        if !moves {
+            self.go_to(to, cx);
+        } else if to != lead
+            && let (Some(moved), Some(other)) = (self.rows.get(lead), self.rows.get(to))
+        {
+            projects_window::move_project(moved.root.clone(), other.root.clone(), to > lead, cx);
+            self.go_to(to, cx);
+        }
+    }
+
+    /// The list, which the keys go to while it has the focus. A press in it leaves the focus where it is.
+    fn with_keys(&self, list: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let has_lines = !self.is_shut && !(self.rows.is_empty() && self.clones.is_empty());
+        let list = list.track_focus(&self.focus.clone().tab_stop(has_lines)).on_key_down(cx.listener(Self::key_down));
+        row_dragging::droppable(self, list.on_any_mouse_down(|_, window, _| window.prevent_default()), cx)
+    }
+
+    /// The ring around the line that the keys are at.
+    fn lead_ring(&self, line: usize, radius: Pixels, window: &Window, cx: &App) -> Option<AnyElement> {
+        let last = (self.rows.len() + self.clones.len()).checked_sub(1)?;
+        let has_keys = self.focus.is_focused(window) && window.is_window_active();
+        let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., cx.theme()).top_0().left_0().size_full();
+        (has_keys && line == self.lead.min(last)).then(|| ring().into_any_element())
     }
 
     fn show_row_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,7 +626,7 @@ impl ProjectSidebar {
             let none = (rows.is_empty() && self.closed == 0).then(|| none().text_color(window_theme::info_foreground(cx.theme())));
             list.children(rows).children(none)
         });
-        let list = row_dragging::droppable(self, list, cx);
+        let list = self.with_keys(list, cx);
         let list = scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).children(row_dragging::drop_mark(self, cx));
         let content = div()
             .size_full()
@@ -671,6 +780,7 @@ impl ProjectSidebar {
         let line = line(("project", index), &group, row.in_front, theme).child(avatar);
         let line = line.child(line_text(&group).child(StyledText::new(text).with_highlights([muted])));
         let line = self.on_project(line, row, cx).child(line_buttons(group, more, close));
+        let line = line.children(self.lead_ring(index, row_radius(cx.theme()), window, cx));
         let line = row_dragging::draggable(self, index, line, window, cx);
         card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
     }
@@ -694,6 +804,7 @@ impl ProjectSidebar {
         let line = line(("clone", index), &group, row.in_front, theme).child(avatar);
         let line = line.child(line_text(&group).child(row.name.clone())).child(status);
         let line = self.on_clone(line, index, id, cx).child(line_buttons(group, more, close));
+        let line = line.children(self.lead_ring(self.rows.len() + index, row_radius(cx.theme()), window, cx));
         clone_card(row).install_on(line, ("clone-card", index), window, cx).into_any_element()
     }
 
@@ -734,7 +845,7 @@ impl ProjectSidebar {
             .items_center()
             .child(place)
             .children(cells);
-        let list = row_dragging::droppable(self, list, cx);
+        let list = self.with_keys(list, cx);
         let list = div().relative().size_full().child(list).children(row_dragging::drop_mark(self, cx));
         let theme = cx.theme();
         let button = |id: &'static str, path: &'static str, text: SharedString, widget: ToolbarWidget| {
@@ -775,7 +886,9 @@ impl ProjectSidebar {
     fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
         let cell = cell(("project", index), row.in_front, cx.theme()).child(avatar);
-        let cell = row_dragging::draggable(self, index, self.on_project(cell, row, cx), window, cx);
+        let cell = self.on_project(cell, row, cx);
+        let cell = cell.children(self.lead_ring(index, toolbar_theme::button_radius(cx.theme()), window, cx));
+        let cell = row_dragging::draggable(self, index, cell, window, cx);
         card(row).install_on(cell, ("project-card", index), window, cx).into_any_element()
     }
 
@@ -783,6 +896,8 @@ impl ProjectSidebar {
         let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
         let cell = cell(("clone", index), row.in_front, cx.theme()).child(avatar);
         let cell = self.on_clone(cell, index, row.cloning.entity_id(), cx);
+        let line = self.rows.len() + index;
+        let cell = cell.children(self.lead_ring(line, toolbar_theme::button_radius(cx.theme()), window, cx));
         clone_card(row).install_on(cell, ("clone-card", index), window, cx).into_any_element()
     }
 }
@@ -862,6 +977,9 @@ fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::State
 
 impl Render for ProjectSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(state(cx), None | Some(SidebarState::Hidden)) && self.focus.is_focused(window) {
+            cx.defer_in(window, |this, window, cx| this.leave(window, cx));
+        }
         let content = self.frame.clone().and_then(|frame| match state(cx)? {
             SidebarState::Open => Some(self.render_open(frame, window, cx)),
             SidebarState::Folded => Some(self.render_rail(frame, window, cx)),

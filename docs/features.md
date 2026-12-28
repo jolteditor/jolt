@@ -1573,14 +1573,16 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - The field at the top lists all projects. "N closed" lists the closed ones. A click on the computer's name folds its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
+  - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
+    and Space show a project, Alt+Up and Alt+Down move it, Escape goes back to where the focus was. Find Action has all four.
   - Dragging a project up or down changes the order, which is kept. A line shows where it goes, Escape ends it, and the list scrolls
     near its ends.
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
 - **Missing:**
-  - The keyboard: its lines can't be reached with Tab or arrows. Its buttons in the toolbar can.
-  - With the list hidden and no main toolbar, only showing the toolbar brings it back: no menu has it.
+  - The keyboard: closing a project, its menu, and typing to search in the list. View | Appearance | Projects | Focus Project List has
+    no shortcut until one is set in Settings | Keymap.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change.

@@ -298,12 +298,20 @@ fn restart(cx: &mut TestAppContext) {
     // Under the last one, which is the nearest.
     drag(0., 6., cx);
     assert_eq!((open(cx), kept()), (["(a)", "B", "(c)", "(d)"].map(String::from).to_vec(), roots.to_vec()));
-    let click = |row: f32, cx: &mut TestAppContext| {
-        let place = gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
-        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+    // The keyboard does the same, from the project in front.
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
         cx.run_until_parked_with_frame();
     };
-    click(2., cx);
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(jolt_workbench::SidebarState::Hidden), cx));
+    perform("FocusProjectList", window, cx);
+    assert_eq!(cx.read(jolt_workbench::sidebar_state), Some(jolt_workbench::SidebarState::Open));
+    press("alt-down", cx);
+    assert_eq!(open(cx), ["(a)", "(c)", "B", "(d)"]);
+    press("alt-up down enter", cx);
+    assert_eq!(open(cx), ["(a)", "b", "C", "(d)"]);
+    // The list doesn't have the focus any more.
+    press("alt-up", cx);
     assert_eq!(open(cx), ["(a)", "b", "C", "(d)"]);
     // Closing one shows the nearest that is loaded, though one that is waiting is nearer.
     perform("CloseProject", window, cx);
