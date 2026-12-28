@@ -17,16 +17,25 @@ pub enum LogOption {
     CommitDate,
     /// `MainVcsLogUiProperties.SHOW_CHANGES_FROM_PARENTS`: what a merge changed as against each of its parents.
     ChangesToParents,
+    /// `CommonUiProperties.COMPACT_REFERENCES_VIEW`: one label for a commit's branches and tags.
+    CompactReferences,
+    /// `CommonUiProperties.SHOW_TAG_NAMES`.
+    TagNames,
+    /// `CommonUiProperties.LABELS_LEFT_ALIGNED`: the labels before the commit's message.
+    ReferencesOnTheLeft,
 }
 
 impl LogOption {
-    const ALL: [Self; 2] = [Self::CommitDate, Self::ChangesToParents];
+    const ALL: [Self; 5] = [Self::CommitDate, Self::ChangesToParents, Self::CompactReferences, Self::TagNames, Self::ReferencesOnTheLeft];
 
     /// What it is stored under (`VcsLogApplicationSettings.State`).
     fn key(self) -> &'static str {
         match self {
             Self::CommitDate => "Vcs.Log.PREFER_COMMIT_DATE",
             Self::ChangesToParents => "Vcs.Log.SHOW_CHANGES_FROM_PARENTS",
+            Self::CompactReferences => "Vcs.Log.COMPACT_REFERENCES_VIEW",
+            Self::TagNames => "Vcs.Log.SHOW_TAG_NAMES",
+            Self::ReferencesOnTheLeft => "Vcs.Log.LABELS_LEFT_ALIGNED",
         }
     }
 
@@ -35,11 +44,24 @@ impl LogOption {
         match self {
             Self::CommitDate => "Vcs.Log.PreferCommitDate",
             Self::ChangesToParents => "Vcs.Log.ShowChangesFromParents",
+            Self::CompactReferences => "Vcs.Log.CompactReferencesView",
+            Self::TagNames => "Vcs.Log.ShowTagNames",
+            Self::ReferencesOnTheLeft => "Vcs.Log.AlignLabels",
         }
     }
 
+    /// The option that an action turns over.
+    pub fn of_action(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|option| option.action() == id)
+    }
+
+    /// Whether it is on unless it was turned off (`VcsLogApplicationSettings.State`).
+    fn is_on_at_first(self) -> bool {
+        self == Self::CompactReferences
+    }
+
     pub fn is_on(self, cx: &App) -> bool {
-        cx.try_global::<LogOptions>().is_some_and(|options| options.0[self as usize])
+        cx.try_global::<LogOptions>().copied().unwrap_or_default().0[self as usize]
     }
 
     pub fn set(self, on: bool, cx: &mut App) {
@@ -54,14 +76,20 @@ impl LogOption {
 }
 
 /// Every [`LogOption`], for those that follow them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogOptions([bool; LogOption::ALL.len()]);
+
+impl Default for LogOptions {
+    fn default() -> Self {
+        Self(LogOption::ALL.map(LogOption::is_on_at_first))
+    }
+}
 
 impl Global for LogOptions {}
 
 /// Reads the options, and stores them when they change.
 pub(crate) fn load(cx: &mut App) {
-    let stored = |option: LogOption| AppProperties::get(option.key()).and_then(|value| value.as_bool()).unwrap_or(false);
+    let stored = |option: LogOption| AppProperties::get(option.key()).and_then(|value| value.as_bool()).unwrap_or(option.is_on_at_first());
     let mut known = LogOptions(LogOption::ALL.map(stored));
     cx.set_global(known);
     cx.observe_global::<LogOptions>(move |cx| {

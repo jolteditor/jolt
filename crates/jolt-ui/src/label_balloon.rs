@@ -34,8 +34,9 @@ struct Shown {
     text: SharedString,
     /// How much of its content's width a window too narrow for it takes away.
     cut: f32,
-    /// What kind of message it is, which has an icon, or none for a label alone.
+    /// What kind of message it is, or none for a label alone.
     message: Option<MessageType>,
+    has_icon: bool,
     style: BalloonStyle,
     placement: Placement,
     /// The window's size when it was placed.
@@ -84,9 +85,27 @@ impl<V: 'static> LabelBalloons<V> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let (fill, border, _) = message_colors(kind, cx.theme());
-        let style = BalloonStyle { fill, border, ..Self::error_style(cx.theme()) };
-        self.show_as(Some(kind), text.into(), point, position, style, fadeout, window, cx);
+        let style = Self::message_style(kind, cx.theme());
+        self.show_as(Some(kind), true, text.into(), point, position, style, fadeout, window, cx);
+    }
+
+    /// The same without its icon, below `point`.
+    pub fn show_plain_message(
+        &mut self,
+        kind: MessageType,
+        text: impl Into<SharedString>,
+        point: Point<Pixels>,
+        fadeout: Duration,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let style = Self::message_style(kind, cx.theme());
+        self.show_as(Some(kind), false, text.into(), point, Position::Below, style, fadeout, window, cx);
+    }
+
+    fn message_style(kind: MessageType, theme: &Theme) -> BalloonStyle {
+        let (fill, border, _) = message_colors(kind, theme);
+        BalloonStyle { fill, border, ..Self::error_style(theme) }
     }
 
     /// `Balloon.show(point, Position.below)`: `text` below `point` (in the window), for `fadeout`
@@ -100,13 +119,14 @@ impl<V: 'static> LabelBalloons<V> {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        self.show_as(None, text.into(), point, Position::Below, style, fadeout, window, cx);
+        self.show_as(None, false, text.into(), point, Position::Below, style, fadeout, window, cx);
     }
 
     #[expect(clippy::too_many_arguments, reason = "what the two kinds of balloon differ in")]
     fn show_as(
         &mut self,
         message: Option<MessageType>,
+        has_icon: bool,
         text: SharedString,
         point: Point<Pixels>,
         position: Position,
@@ -122,7 +142,8 @@ impl<V: 'static> LabelBalloons<V> {
         let content = (natural_width(&runs, theme.ui_font_size, window, cx), metrics.height as f32);
         let content = if message.is_some() {
             let (left, top) = MESSAGE_BORDER;
-            (left + ICON_SIZE + ICON_GAP + content.0 + left, top + content.1.max(ICON_SIZE) + top)
+            let icon = if has_icon { (ICON_SIZE + ICON_GAP, ICON_SIZE) } else { (0., 0.) };
+            (left + icon.0 + content.0 + left, top + content.1.max(icon.1) + top)
         } else {
             content
         };
@@ -138,6 +159,7 @@ impl<V: 'static> LabelBalloons<V> {
             text,
             cut: cut.max(0.),
             message,
+            has_icon,
             style,
             placement,
             pane: window.viewport_size(),
@@ -245,7 +267,8 @@ impl<V: 'static> LabelBalloons<V> {
                         .whitespace_nowrap()
                         .text_color(color)
                         .map(|text| {
-                            let borders = if shown.message.is_some() { MESSAGE_BORDER.0 * 2. + ICON_SIZE + ICON_GAP } else { 0. };
+                            let borders = if shown.message.is_some() { MESSAGE_BORDER.0 * 2. } else { 0. };
+                            let borders = borders + if shown.has_icon { ICON_SIZE + ICON_GAP } else { 0. };
                             let insets = shown.style.insets.1 + shown.style.insets.3;
                             text.w(px(shown.placement.width - insets - borders)).overflow_hidden().text_ellipsis()
                         })
@@ -261,8 +284,9 @@ impl<V: 'static> LabelBalloons<V> {
                         MessageType::Error => "expui/status/error.svg",
                     };
                     let icon = div().absolute().left(px(MESSAGE_BORDER.0)).top(px(MESSAGE_BORDER.1)).child(crate::icon(icon));
-                    let text = text.pl(px(MESSAGE_BORDER.0 + ICON_SIZE + ICON_GAP)).pt(px(MESSAGE_BORDER.1));
-                    div().relative().child(icon).child(text).into_any_element()
+                    let before = MESSAGE_BORDER.0 + if shown.has_icon { ICON_SIZE + ICON_GAP } else { 0. };
+                    let text = text.pl(px(before)).pt(px(MESSAGE_BORDER.1));
+                    div().relative().children(shown.has_icon.then_some(icon)).child(text).into_any_element()
                 } else {
                     text.into_any_element()
                 };

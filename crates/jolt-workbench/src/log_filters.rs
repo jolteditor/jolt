@@ -235,16 +235,27 @@ pub(crate) fn highlights_current_branch(values: Option<&[String]>, refs: &crate:
     let Some(current) = current else { return false };
     let Some(values) = values else { return true };
     let names = branch_names(&refs.refs);
-    let filter = BranchFilter::new(values, &names);
+    let single = single_filtered_branch(&BranchFilter::new(values, &names), &names);
+    single.is_none_or(|single| single != "HEAD" && single != current)
+}
+
+/// `VcsLogUtil.getSingleFilteredBranch`: the one of the branches `names` that the filter lets through.
+fn single_filtered_branch<'a>(filter: &BranchFilter, names: &'a HashSet<String>) -> Option<&'a str> {
     if !filter.has_branches() || !filter.revisions.is_empty() || !filter.ranges.is_empty() {
-        return true;
+        return None;
     }
-    // `VcsLogUtil.getSingleFilteredBranch`.
     let mut shown = names.iter().filter(|name| filter.matches(name));
-    match (shown.next(), shown.next()) {
-        (Some(single), None) => single != "HEAD" && single != current,
-        _ => true,
-    }
+    let single = shown.next()?;
+    shown.next().is_none().then_some(single)
+}
+
+/// The only branch that `values` let through, or the end of their only range
+/// (`CherryPickedCommitsHighlighter.getComparedBranchFromFilters`).
+pub(crate) fn compared_branch(values: &[String], refs: &crate::log_refs::LogRefs) -> Option<String> {
+    let names = branch_names(&refs.refs);
+    let filter = BranchFilter::new(values, &names);
+    let end_of_range = || if let [(_, end)] = filter.ranges.as_slice() { Some(end.clone()) } else { None };
+    single_filtered_branch(&filter, &names).map(str::to_owned).or_else(end_of_range)
 }
 
 /// A user as the log knows them (`VcsUser`): a name and an email in lower case.
@@ -658,6 +669,18 @@ mod tests {
         assert!(filter.matches("feature/a") && !filter.matches("main"));
         let filter = BranchFilter::new(&["main..feature/a".into()], &existing);
         assert_eq!(filter.ranges, vec![("main".to_owned(), "feature/a".to_owned())]);
+    }
+
+    #[test]
+    fn one_branch_is_compared() {
+        let named = |name: &str| jolt_git::Ref { name: name.into(), kind: RefKind::LocalBranch, target: String::new(), upstream: None };
+        let refs = crate::log_refs::LogRefs { refs: vec![named("main"), named("fix/a"), named("fix/b")], ..Default::default() };
+        let compared = |values: &[&str]| compared_branch(&values.iter().map(|value| value.to_string()).collect::<Vec<_>>(), &refs);
+        assert_eq!(compared(&["fix/a"]).as_deref(), Some("fix/a"));
+        assert_eq!(compared(&["main..fix/b"]).as_deref(), Some("fix/b"));
+        assert_eq!(compared(&["fix/a", "fix/b"]), None);
+        assert_eq!(compared(&["main..fix/a", "main..fix/b"]), None);
+        assert_eq!(compared(&["fix/.*"]), None);
     }
 
     #[test]

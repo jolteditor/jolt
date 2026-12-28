@@ -32,6 +32,8 @@ pub struct TipText {
     runs: Vec<Run>,
     lines: Vec<Line>,
     width: f32,
+    /// The room after the text.
+    after: f32,
 }
 
 impl TipText {
@@ -41,6 +43,19 @@ impl TipText {
     pub fn new(html: &str, window: &Window, cx: &App) -> Self {
         /// `LimitedWidthJBHtmlPane.getPreferredSize`.
         const WIDEST: f32 = 0.8;
+        let widest = (f32::from(window.viewport_size().width) * WIDEST).trunc();
+        let runs = Self::runs(html, cx);
+        let width = wrapped_text::natural_width(&runs, crate::ActiveTheme::theme(cx).ui_font_size, window, cx).min(widest);
+        // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
+        Self::laid_out(runs, width, crate::text_metrics::TEXT_PANE_CARET_WIDTH, window, cx)
+    }
+
+    /// A label's text of a width of its own ("<div style='width: …'>").
+    pub fn with_width(html: &str, width: f32, window: &Window, cx: &App) -> Self {
+        Self::laid_out(Self::runs(html, cx), width, 0., window, cx)
+    }
+
+    fn runs(html: &str, cx: &App) -> Vec<Run> {
         let theme = crate::ActiveTheme::theme(cx);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let style = HtmlStyle {
@@ -49,20 +64,18 @@ impl TipText {
             color: theme.color_or("ToolTip.foreground", 0xBFBFBF),
             link: theme.color_or("Link.activeForeground", 0x548AF7),
         };
-        let runs: Vec<Run> = html::runs(html, &style).into_iter().map(|part| part.run).collect();
-        let size = theme.ui_font_size;
-        let widest = (f32::from(window.viewport_size().width) * WIDEST).trunc();
-        let width = wrapped_text::natural_width(&runs, size, window, cx).min(widest);
-        let lines = wrapped_text::layout(&runs, width, size, false, window, cx);
-        Self { runs, lines, width }
+        html::runs(html, &style).into_iter().map(|part| part.run).collect()
+    }
+
+    fn laid_out(runs: Vec<Run>, width: f32, after: f32, window: &Window, cx: &App) -> Self {
+        let lines = wrapped_text::layout(&runs, width, crate::ActiveTheme::theme(cx).ui_font_size, false, window, cx);
+        Self { runs, lines, width, after }
     }
 
     /// The content's size, for [`IdeTooltips::show_with`].
     pub fn size(&self) -> (f32, f32) {
         let (top, left, bottom, right) = Self::BORDER;
-        // `BasicTextUI.getPreferredSize` adds the caret's width to the text's.
-        let width = self.width + crate::text_metrics::TEXT_PANE_CARET_WIDTH;
-        (width + left + right, wrapped_text::height(&self.lines) + top + bottom)
+        (self.width + self.after + left + right, wrapped_text::height(&self.lines) + top + bottom)
     }
 
     pub fn render(self, cx: &App) -> AnyElement {

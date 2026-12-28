@@ -15,6 +15,8 @@
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
 
+mod view_options;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +36,8 @@ use jolt_ui::{ActionButton, ActiveTheme};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::expand_stripe_button::ExpandStripeButton;
+use jolt_ui::label_balloon::LabelBalloons;
+use jolt_ui::list_popup::PopupChain;
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::change_diff::ChangeRequest;
@@ -56,6 +60,7 @@ use jolt_ui::status_text::StatusLine;
 const SHOW_DETAILS: &str = "SHOW_DETAILS";
 /// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
 const SHOW_ONLY_AFFECTED: &str = "SHOW_ONLY_AFFECTED_CHANGES";
+const PRESENTATION_SETTINGS: &str = "Vcs.Log.PresentationSettings";
 /// `vcs.log.max.changes.shown`.
 const SHOWN_CHANGES_LIMIT: usize = 50_000;
 /// How many commits' changes stay loaded.
@@ -126,6 +131,16 @@ pub enum LogRequest {
     GetVersions(Vec<ChangeRequest>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
+    /// A branch to choose, whose commits to look for in the current one (`HighlightCherryPickedCommitsAction`).
+    ChooseBranchToCompare,
+    /// Which commits of `branch` weren't picked to `target`, for [`GitLogView::compared`].
+    CompareBranches {
+        branch: String,
+        target: String,
+        number: usize,
+    },
+    /// The commits of this branch aren't compared any more, as others show.
+    ComparisonEnded(String),
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
     CommitNotShown {
         target: CommitTarget,
@@ -166,6 +181,11 @@ pub struct GitLogView {
     shown: Vec<String>,
     /// The selected commits' details.
     details: Entity<CommitDetailsList>,
+    options_popup: Option<PopupChain>,
+    compared: Option<view_options::ComparedBranch>,
+    /// How many comparisons were asked for.
+    comparisons: usize,
+    balloons: LabelBalloons<Self>,
     /// The selected commits' changes (`VcsLogUtil.collectChanges`), once they are read.
     read_changes: Option<Rc<CommitChanges>>,
     /// Those of them that the tree shows, for their comparisons.
@@ -409,6 +429,10 @@ impl GitLogView {
             collapsed: Collapsed::default(),
             shown: Vec::new(),
             details: cx.new(CommitDetailsList::new),
+            options_popup: None,
+            compared: None,
+            comparisons: 0,
+            balloons: LabelBalloons::new(|this: &mut Self| &mut this.balloons),
         };
         view.refresh(cx);
         view
@@ -516,15 +540,24 @@ impl GitLogView {
             self.measured_filters = filters;
             self.table.update(cx, |table, _| table.measure_columns_again());
         }
+        self.update_comparison(permanent_changed, cx);
         let filtered_by_me = self.filter.set.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
+        let highlights = |name: &str| self.properties.is_on(name, true);
+        let highlights_branch = highlights(view_options::CURRENT_BRANCH)
+            && log_filters::highlights_current_branch(self.filter.set.branch.as_deref(), &self.log.refs);
+        let show_long_edges = self.properties.is_on(view_options::LONG_EDGES, false);
+        let collapsed = self.collapsible().then_some(&self.collapsed);
         let rows = CommitRows {
             highlight,
-            bold_users: if filtered_by_me { HashSet::new() } else { self.data.read(cx).bold_users() },
-            highlighted: log_filters::highlights_current_branch(self.filter.set.branch.as_deref(), &self.log.refs)
-                .then_some(HighlightedRows::CurrentBranch)
-                .unwrap_or_default(),
-            grays_merges: true,
-            ..self.log.graph().visible_rows(commits, &self.log.refs, self.collapsible().then_some(&self.collapsed), false)
+            bold_users: if filtered_by_me || !highlights(view_options::MY_COMMITS) {
+                HashSet::new()
+            } else {
+                self.data.read(cx).bold_users()
+            },
+            highlighted: if highlights_branch { HighlightedRows::CurrentBranch } else { HighlightedRows::None },
+            grays_merges: highlights(view_options::MERGE_COMMITS),
+            not_picked: self.compared.as_ref().and_then(|compared| compared.not_picked.clone()),
+            ..self.log.graph().visible_rows(commits, &self.log.refs, collapsed, show_long_edges)
         };
         self.table.update(cx, |table, cx| table.set_rows(rows, permanent_changed, scroll, cx));
         // `VcsLogAsyncChangesTreeModel.affectedPaths`.
@@ -1386,7 +1419,7 @@ impl GitLogView {
             }
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
             let id = item.id.clone();
-            let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick");
+            let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick" | PRESENTATION_SETTINGS);
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path);
             // `VcsCherryPickAction.update`: Git's cherry-picker's title (`GitCherryPicker.getActionTitle`).
             let button = if item.id == "Vcs.CherryPick" {
@@ -1398,14 +1431,20 @@ impl GitLogView {
             let button = button
                 .dropdown(item.submenu.is_some())
                 // `VcsCherryPickAction`: with commits selected.
-                .disabled(item.id == "Vcs.CherryPick" && self.table.read(cx).selection().is_empty())
-                .on_click(cx.listener(move |this, _, _, cx| match id.as_ref() {
+                .disabled(item.id == "Vcs.CherryPick" && self.table.read(cx).selection().is_empty());
+            corner = corner.button(if id == PRESENTATION_SETTINGS {
+                let view = cx.weak_entity();
+                button.on_click_bounds(move |bounds, window, cx| {
+                    view.update(cx, |this, cx| this.show_view_options(bounds, window, cx)).ok();
+                })
+            } else {
+                button.on_click(cx.listener(move |this, _, _, cx| match id.as_ref() {
                     // `RefreshLogAction`.
                     "Vcs.Log.Refresh" => this.refresh(cx),
                     "Vcs.CherryPick" => cx.emit(LogRequest::CherryPick),
                     _ => {}
-                }));
-            corner = corner.button(button);
+                }))
+            });
         }
 
         div()
@@ -1832,7 +1871,8 @@ impl Render for GitLogView {
             Some(branches) => Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, panel(branches), main).into_any_element(),
             None => main.into_any_element(),
         };
-        div().size_full().flex().child(strip).child(div().flex_1().min_w_0().h_full().child(beside)).into_any_element()
+        let content = div().flex_1().min_w_0().h_full().child(beside);
+        div().size_full().flex().child(strip).child(content).children(self.balloons.render(&cx.entity(), window, cx)).into_any_element()
     }
 }
 

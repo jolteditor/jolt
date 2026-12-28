@@ -30,7 +30,6 @@ use crate::change_diff::ChangeRequest;
 use crate::change_preview::ChangePreview;
 use crate::changes_tree::toggle_entry;
 use crate::commit_details_list::CommitDetailsList;
-use crate::commit_table::cells::LogColumn;
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
 use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
@@ -55,10 +54,6 @@ const PRESENTATION_SETTINGS: &str = "Vcs.FileHistory.PresentationSettings";
 const SELECT_IN_LOG: &str = "Vcs.Log.SelectInLog";
 const PREVIEW_LOCATION: &str = "Vcs.Log.Diff.Preview.Location";
 const COMMIT_TIMESTAMP: &str = "Vcs.Log.PreferCommitDate";
-/// The columns' names in VcsLogBundle, by which their entries are told apart too.
-const AUTHOR: &str = "vcs.log.column.author";
-const HASH: &str = "vcs.log.column.hash";
-const DATE: &str = "vcs.log.column.date";
 
 /// What a history asks of the workbench.
 #[derive(Clone)]
@@ -405,31 +400,27 @@ impl FileHistoryView {
         if group.is_some() {
             return vec![entry("Vcs.Log.MoveDiffPreviewToBottom", at_the_bottom), entry("Vcs.Log.MoveDiffPreviewToRight", !at_the_bottom)];
         }
-        let column =
-            |column: LogColumn, id: &'static str| toggle_entry(id, log_message(id, &[], cx), self.properties.is_visible(column), cx);
         let group = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
         let location = jolt_ui::list_popup::ListItem::new(PREVIEW_LOCATION, group(PREVIEW_LOCATION)).submenu(true);
-        vec![
+        let mut entries = vec![
             ListEntry::Header(log_message("action.vcs.log.show.separator", &[], cx)),
             entry(COMMIT_TIMESTAMP, LogOption::CommitDate.is_on(cx)),
             ListEntry::Header(group("Vcs.Log.ToggleColumns")),
-            column(LogColumn::Author, AUTHOR),
-            column(LogColumn::Hash, HASH),
-            column(LogColumn::Date, DATE),
+        ];
+        entries.extend(self.properties.column_entries(cx));
+        entries.extend([
             ListEntry::Header(log_message("group.Vcs.Log.LayoutConfiguration.separator.text", &[], cx)),
             entry("Vcs.Log.ShowDetailsAction", self.is_on(SHOW_DETAILS)),
             entry("Vcs.Log.ShowDiffPreview", self.is_on(SHOW_PREVIEW)),
             ListEntry::Item(location),
-        ]
+        ]);
+        entries
     }
 
     fn choose_option(&mut self, id: &str, cx: &mut Context<Self>) {
         let toggle = |(name, default): (&str, bool)| self.properties.toggle(name, default);
         match id {
             COMMIT_TIMESTAMP => return LogOption::CommitDate.toggle(cx),
-            AUTHOR => self.properties.toggle_column(LogColumn::Author),
-            HASH => self.properties.toggle_column(LogColumn::Hash),
-            DATE => self.properties.toggle_column(LogColumn::Date),
             "Vcs.Log.ShowDetailsAction" => {
                 self.shown.clear();
                 toggle(SHOW_DETAILS)
@@ -437,25 +428,14 @@ impl FileHistoryView {
             "Vcs.Log.ShowDiffPreview" => toggle(SHOW_PREVIEW),
             "Vcs.Log.MoveDiffPreviewToBottom" => self.properties.turn(PREVIEW_AT_THE_BOTTOM.0, true),
             "Vcs.Log.MoveDiffPreviewToRight" => self.properties.turn(PREVIEW_AT_THE_BOTTOM.0, false),
+            _ if self.properties.toggle_column_entry(id) => {}
             _ => return,
         }
         cx.emit(OptionsChanged);
     }
 
-    fn show_options(&mut self, bounds: &gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (shown, chosen) = (cx.weak_entity(), cx.weak_entity());
-        let origin = window.bounds().origin + gpui::point(bounds.left() + px(2.), bounds.bottom());
-        let entries =
-            move |group: Option<&str>, cx: &App| shown.read_with(cx, |this, cx| this.option_entries(group, cx)).unwrap_or_default();
-        let choose = move |id: SharedString, cx: &mut App| {
-            chosen.update(cx, |this, cx| this.choose_option(&id, cx)).ok();
-        };
-        // The popup asks for its entries, which this view has, once it is updated no longer.
-        let view = cx.entity();
-        window.defer(cx, move |window, cx| {
-            let popup = PopupChain::open_groups(entries, origin, window, choose, cx);
-            view.update(cx, |this, _| this.options_popup = Some(popup));
-        });
+    fn options_popup(&mut self) -> &mut Option<PopupChain> {
+        &mut self.options_popup
     }
 
     /// What Show Diff is called with several commits (`CompareRevisionsFromFileHistoryActionProvider.setTextAndDescription`).
@@ -482,7 +462,8 @@ impl FileHistoryView {
             toolbar = toolbar.button(if id == PRESENTATION_SETTINGS {
                 let view = cx.weak_entity();
                 button.action(id, None).dropdown(true).on_click_bounds(move |bounds, window, cx| {
-                    view.update(cx, |this, cx| this.show_options(bounds, window, cx)).ok();
+                    let (entries, choose) = (Self::option_entries, Self::choose_option);
+                    view.update(cx, |_, cx| PopupChain::open_groups_below(bounds, entries, choose, Self::options_popup, window, cx)).ok();
                 })
             } else {
                 let button = if let Some(text) = self.compare_text(cx).filter(|_| id == SHOW_DIFF) {

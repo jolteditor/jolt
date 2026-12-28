@@ -11,7 +11,7 @@
 
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
+use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, canvas, div, px};
 use jolt_git::Commit;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::tree;
@@ -19,7 +19,7 @@ use jolt_ui::date_format::pretty_date;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use super::graph_painter::{GraphMetrics, element_width, paint_graph_row};
-use super::labels::{RefLabel, render_label};
+use super::labels::{Labels, RIGHT_PADDING};
 use crate::log_graph::Row as GraphRow;
 
 /// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
@@ -34,6 +34,10 @@ pub(crate) fn row_height(cx: &App) -> f32 {
 /// The text inset of a cell: `SimpleColoredComponent`'s 1 pixel border and 2 pixel ipad.
 const CELL_INSET: f32 = 3.;
 const TEXT_IPAD: f32 = 2.;
+
+/// What `SimpleColoredComponent.getPreferredSize` adds to the commits' text: its ipad and its border at both sides, though the
+/// graph's padding places the text.
+pub(crate) const COLORED_BORDERS: f32 = 2. * (jolt_ui::colored_text::IPAD_LEFT + jolt_ui::colored_text::TEXT_BORDER);
 
 /// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
 pub(crate) const CELL_PADDING: f32 = 6.;
@@ -99,12 +103,13 @@ pub(crate) struct CellData {
     /// A merge commit, unless its row is selected.
     pub(crate) is_gray: bool,
     pub(crate) subject_matches: Option<Vec<std::ops::Range<usize>>>,
-    pub(crate) label: Option<RefLabel>,
+    pub(crate) labels: Labels,
+    pub(crate) labels_on_the_left: bool,
     pub(crate) prefer_commit_date: bool,
 }
 
 /// `CommitTable::render_cell` for a cell's data.
-pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx: &App) -> AnyElement {
+pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElement {
     {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
@@ -120,6 +125,9 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx:
         // `SimpleGraphCellPainter.MARK_COLOR`: `JBColor.BLACK`, the label's foreground in dark themes.
         let mark = if theme.is_dark() { theme.color_or("Label.foreground", 0xBBBBBB) } else { gpui::black() };
         let (graph_width, is_head, row_background, is_bold) = (data.graph_width, data.is_head, data.row_background, data.is_bold);
+        let labels_width = data.labels.width();
+        let labels_before_text = data.labels_on_the_left && labels_width > 0.;
+        let text_x = graph_width + if labels_before_text { labels_width + RIGHT_PADDING } else { 0. };
         let row_foreground = if data.is_gray { merge_foreground } else { foreground };
         let subject_matches = data.subject_matches.clone();
 
@@ -141,10 +149,10 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx:
         let width = (width - left_pad - right_pad).max(0.);
         let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).w(px(width)).overflow_hidden();
         // `SimpleColoredComponent.doPaintText`: no text that would start in the padding at the right.
-        let has_subject = graph_width < width - TEXT_IPAD;
+        let has_subject = text_x < width - TEXT_IPAD;
         match data.column {
             // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
-            // the end.
+            // the end or between the two.
             LogColumn::Commit => inner
                 .children(has_subject.then(|| {
                     match subject_matches.clone() {
@@ -170,7 +178,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx:
                             }
                             div()
                                 .absolute()
-                                .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
+                                .left(px(text_x - jolt_ui::colored_text::TEXT_BORDER))
                                 .right_0()
                                 .top_0()
                                 .bottom_0()
@@ -180,7 +188,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx:
                         }
                         None => div()
                             .absolute()
-                            .left(px(graph_width))
+                            .left(px(text_x))
                             .right_0()
                             .top(metrics.top_for_baseline(baseline))
                             .line_height(metrics.line_height())
@@ -192,7 +200,10 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx:
                             .into_any_element(),
                     }
                 }))
-                .children(data.label.clone().map(|label| render_label(label, graph_width, row_background, window, cx)))
+                .children({
+                    let x = if labels_before_text { graph_width } else { graph_width.max(width - labels_width) };
+                    data.labels.render(x, row_background, cx)
+                })
                 // Over the text and the labels, whose room it can reach into.
                 .children(graph.clone().map(|graph| {
                     canvas(

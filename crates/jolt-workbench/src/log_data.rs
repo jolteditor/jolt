@@ -286,6 +286,7 @@ impl LogData {
                 remotes: repository.remotes()?,
                 head: repository.head(),
                 current_branch: repository.current_branch(),
+                rebased_branch: repository.rebased_branch(),
             };
             Ok::<_, jolt_git::Error>((commits, refs, repository.user_name().zip(repository.user_email())))
         });

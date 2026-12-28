@@ -71,6 +71,7 @@ pub(crate) mod app_updates;
 mod applying;
 mod bookmarks;
 mod changes;
+mod comparing_branches;
 mod content_tabs;
 mod custom_layouts;
 mod docked_areas;
@@ -491,6 +492,13 @@ impl Workbench {
             crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),
             // `ContentMainUiHolder`: the tab takes the log's new name.
             crate::log_view::LogRequest::DisplayNameChanged => cx.notify(),
+            crate::log_view::LogRequest::ChooseBranchToCompare => this.choose_branch_to_compare(window, cx),
+            crate::log_view::LogRequest::CompareBranches { branch, target, number } => {
+                this.compare_branches(branch.clone(), target.clone(), *number, window, cx)
+            }
+            crate::log_view::LogRequest::ComparisonEnded(branch) => {
+                this.log_view.update(cx, |view, cx| view.tell_comparison_ended(branch, window, cx))
+            }
             crate::log_view::LogRequest::CommitNotShown { target, filtered_out } => {
                 this.tell_commit_not_shown(target.clone(), *filtered_out, window, cx)
             }

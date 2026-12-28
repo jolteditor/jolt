@@ -3275,6 +3275,32 @@ impl PopupChain {
         Self::open_groups_at(None, entries, move |_, _| origin, parent, perform, cx)
     }
 
+    /// The same below a toolbar's button at `button` (`AbstractPopup.showUnderneathOf`), with items that are the view's own.
+    /// The view keeps the popup in `popup`.
+    pub fn open_groups_below<V: 'static>(
+        button: &gpui::Bounds<Pixels>,
+        entries: fn(&V, Option<&str>, &App) -> Vec<ListEntry>,
+        perform: fn(&mut V, &str, &mut gpui::Context<V>),
+        popup: fn(&mut V) -> &mut Option<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<V>,
+    ) {
+        /// `AbstractPopup.pointUnderneathOf`.
+        const X: f32 = 2.;
+        let origin = window.bounds().origin + gpui::point(button.left() + px(X), button.bottom());
+        let (shown, performed) = (cx.weak_entity(), cx.weak_entity());
+        let entries = move |group: Option<&str>, cx: &App| shown.read_with(cx, |view, cx| entries(view, group, cx)).unwrap_or_default();
+        let perform = move |id: SharedString, cx: &mut App| {
+            performed.update(cx, |view, cx| perform(view, &id, cx)).ok();
+        };
+        // The popup asks the view for its items, once it is updated no longer.
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            let chain = Self::open_groups(entries, origin, window, perform, cx);
+            view.update(cx, |view, _| *popup(view) = Some(chain));
+        });
+    }
+
     /// The same with a title, in the middle of `owner` on the screen (`showInCenterOf`).
     pub fn open_groups_over(
         title: SharedString,
@@ -3347,6 +3373,8 @@ impl PopupChain {
 
     fn open_window(&self, popup: gpui::Entity<ListPopup>, origin: Point<Pixels>, size: gpui::Size<f32>, cx: &mut App) {
         let origin = crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx));
+        let bounds = gpui::Bounds::new(origin, size.map(px));
+        popup.update(cx, |popup, _| popup.screen_bounds = Some(bounds));
         let (level, owner) = {
             let mut state = self.0.borrow_mut();
             let owner = state.steps.last().and_then(|(_, window)| *window).map_or(state.owner, Into::into);
@@ -3382,7 +3410,7 @@ impl PopupChain {
         })
         .detach();
         let options = gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(origin, gpui::size(px(size.width), px(size.height))))),
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: true,
             kind: crate::popup_window::kind_in(Some(owner)),

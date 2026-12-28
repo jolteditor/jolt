@@ -3,6 +3,7 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/column/VcsLogColumnUtil.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUiProperties.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogApplicationSettings.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/ToggleLogColumnsActionGroup.java
 
 //! What is kept of the look of a table of commits, the log's or a file history's: its columns, their order and
 //! their widths.
@@ -11,10 +12,13 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Entity};
 use jolt_settings::{AppProperties, ProjectProperties};
+use jolt_ui::list_popup::ListEntry;
 use serde_json::Value;
 
+use crate::changes_tree::toggle_entry;
 use crate::commit_table::CommitTable;
 use crate::commit_table::cells::LogColumn;
+use crate::main_menu::log_message;
 
 /// The properties of one kind of table (`VcsLogUiProperties`).
 #[derive(Clone)]
@@ -27,6 +31,10 @@ pub(crate) struct TableProperties {
 }
 
 const COLUMN_ORDER: &str = "COLUMN_ID_ORDER";
+
+/// The columns that can be hidden (`getDefaultDynamicColumns`), and their names in the log's messages.
+const OPTIONAL_COLUMNS: [(LogColumn, &str); 3] =
+    [(LogColumn::Author, "vcs.log.column.author"), (LogColumn::Hash, "vcs.log.column.hash"), (LogColumn::Date, "vcs.log.column.date")];
 
 fn visibility(column: LogColumn) -> String {
     format!("Table.{}.ColumnIdVisibility", column.id())
@@ -122,6 +130,17 @@ impl TableProperties {
         }
         self.set_of_columns(&visibility(column), shown);
         self.set_order(&columns);
+    }
+
+    /// The toggles of the columns (`ToggleLogColumnsActionGroup`).
+    pub(crate) fn column_entries(&self, cx: &App) -> impl Iterator<Item = ListEntry> {
+        OPTIONAL_COLUMNS.into_iter().map(|(column, name)| toggle_entry(name, log_message(name, &[], cx), self.is_visible(column), cx))
+    }
+
+    /// Turns over the column whose toggle has this id, if it is one.
+    pub(crate) fn toggle_column_entry(&self, id: &str) -> bool {
+        let column = OPTIONAL_COLUMNS.iter().find(|(_, name)| *name == id);
+        column.inspect(|(column, _)| self.toggle_column(*column)).is_some()
     }
 
     /// Has the table look as kept.

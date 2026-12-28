@@ -45,11 +45,11 @@ use crate::log_refs::LogRefs;
 use crate::main_menu::log_message;
 use crate::repository_colors;
 use cells::{
-    ADDITIONAL_GAP, CELL_PADDING, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
-    row_height, shown_time,
+    ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background,
+    render_cell_data, row_height, shown_time,
 };
 use graph_painter::{GraphMetrics, PrintElement, graph_width};
-use labels::label_width;
+use labels::Labels;
 
 /// `VcsLogGraphTable.BORDER_THICKNESS`: how near a column's edge a double click resets its width.
 const BORDER_THICKNESS: f32 = 3.;
@@ -123,6 +123,8 @@ pub(crate) struct CommitRows {
     pub(crate) highlighted: HighlightedRows,
     /// Whether merge commits are grey (`MergeCommitsHighlighter`).
     pub(crate) grays_merges: bool,
+    /// The commits that aren't grey, while a branch is compared with another (`CherryPickedCommitsHighlighter`).
+    pub(crate) not_picked: Option<Arc<HashSet<String>>>,
     pub(crate) paths: RowPaths,
     pub(crate) refs: Arc<LogRefs>,
     /// The users whose commits show in bold (`MyCommitsHighlighter`): the current one's names.
@@ -211,6 +213,7 @@ impl Default for CommitRows {
             on_current_branch: HashSet::new(),
             highlighted: HighlightedRows::None,
             grays_merges: false,
+            not_picked: None,
             paths: Default::default(),
             refs: Default::default(),
             bold_users: HashSet::new(),
@@ -256,6 +259,8 @@ impl Default for GraphSelection {
 enum Tip {
     /// The labels of a row's commit.
     Labels(usize),
+    /// "Detached HEAD" among them.
+    DetachedHead(usize),
     /// An arrow, by its row and its half of an edge there.
     Arrow(usize, usize),
 }
@@ -267,15 +272,18 @@ impl Tip {
     fn key(self) -> u64 {
         match self {
             Self::Labels(row) => row as u64 * Self::HALVES,
+            Self::DetachedHead(row) => (row as u64 + 1) * Self::HALVES - 1,
             Self::Arrow(row, half) => row as u64 * Self::HALVES + half as u64 + 1,
         }
     }
 
     fn of_key(key: u64) -> Self {
+        const LAST: u64 = Tip::HALVES - 1;
         let row = (key / Self::HALVES) as usize;
-        match (key % Self::HALVES) as usize {
+        match key % Self::HALVES {
             0 => Self::Labels(row),
-            half => Self::Arrow(row, half - 1),
+            LAST => Self::DetachedHead(row),
+            half => Self::Arrow(row, half as usize - 1),
         }
     }
 }
@@ -515,6 +523,11 @@ impl CommitTable {
         cx.emit(CommitTableEvent::SelectionChanged);
     }
 
+    /// What shows of the table, in its window.
+    pub(crate) fn visible_bounds(&self) -> gpui::Bounds<Pixels> {
+        self.table_scroll.0.borrow().base_handle.bounds()
+    }
+
     /// The selection as the debug port reports it.
     pub(crate) fn describe_selection(&self, cx: &App) -> String {
         let viewport = self.table_viewport(cx);
@@ -522,7 +535,7 @@ impl CommitTable {
         let last = ((viewport.offset + viewport.height - 1.) / row_height(cx)).floor() as usize;
         let rows: Vec<String> = self.selection.rows().map(|row| row.to_string()).collect();
         let index = |row: Option<usize>| row.map_or(-1, |row| row as isize);
-        let bounds = self.table_scroll.0.borrow().base_handle.bounds();
+        let bounds = self.visible_bounds();
         format!(
             "rows={} anchor={} lead={} visible={first}..{} y={} view={},{} {}x{}",
             rows.join(","),
@@ -1012,12 +1025,9 @@ impl CommitTable {
         let right = if view + 1 == self.columns.len() { ADDITIONAL_GAP } else { 0. };
         let content = match column {
             LogColumn::Commit => {
-                let graph = self.rows.graph.get(index).map_or(0., |graph| graph_width(graph, self.rows.recommended_width, row_height(cx)));
-                let labels = self.rows.refs.ref_label(&commit.hash).map_or(0., |label| label_width(&label, window, cx));
-                // `SimpleColoredComponent.getPreferredSize` counts its ipad and its border at both
-                // sides, though the graph's padding places the text.
-                let colored = 2. * (jolt_ui::colored_text::IPAD_LEFT + jolt_ui::colored_text::TEXT_BORDER);
-                graph + width(&commit.subject) + colored + labels
+                let labels = self.labels(index, self.view_widths(self.table_width(cx), window, cx)[view], window, cx).width();
+                let before_the_text = if LogOption::ReferencesOnTheLeft.is_on(cx) && labels > 0. { labels::RIGHT_PADDING } else { 0. };
+                self.graph_and_message_width(index, window, cx) + before_the_text + labels
             }
             LogColumn::Author => width(&author_presentation(commit)) + CELL_PADDING,
             LogColumn::Hash => width(crate::change_diff::short_hash(&commit.hash)) + CELL_PADDING,
@@ -1054,14 +1064,53 @@ impl CommitTable {
         }
     }
 
-    /// `GraphCommitCellRenderer.getTooltip`'s test for right-aligned labels: the point (in the
-    /// cell's data) at or past the column's width less the labels' width. The data starts after
-    /// the New UI's gap, so the area begins that much before the labels.
-    fn on_labels(&self, row: usize, x: f32, window: &Window, cx: &App) -> bool {
-        let Some(label) = self.rows.refs.ref_label(&self.rows.commits[row].hash) else { return false };
-        let Some(view) = self.columns.iter().position(|&column| column == LogColumn::Commit) else { return false };
+    /// What tells of the labels at `x` of a row's commit cell (`GraphCommitCellRenderer.getTooltip`). For labels at the end the
+    /// point (in the cell's data) counts from the column's width less theirs. The data starts after the New UI's gap, so their
+    /// area begins that much before them.
+    fn tip_of_labels(&self, row: usize, x: f32, window: &Window, cx: &App) -> Option<Tip> {
+        let view = self.columns.iter().position(|&column| column == LogColumn::Commit)?;
         let width = self.view_widths(self.table_width(cx), window, cx)[view];
-        width - label_width(&label, window, cx) <= x
+        let labels = self.labels(row, width, window, cx);
+        let on_labels = if LogOption::ReferencesOnTheLeft.is_on(cx) {
+            let x = x - self.graph_width(row, cx);
+            (x > 0. && x <= labels.width()).then_some(x)
+        } else {
+            let x = x - (width - labels.width());
+            (x >= 0. && labels.width() > 0.).then_some(x)
+        };
+        on_labels.map(|x| if labels.is_on_warning(x) { Tip::DetachedHead(row) } else { Tip::Labels(row) })
+    }
+
+    fn graph_width(&self, row: usize, cx: &App) -> f32 {
+        self.rows.graph.get(row).map_or(0., |graph| graph_width(graph, self.rows.recommended_width, row_height(cx)))
+    }
+
+    /// The width that a row's renderer would like without its labels.
+    fn graph_and_message_width(&self, row: usize, window: &Window, cx: &App) -> f32 {
+        let commit = &self.rows.commits[row];
+        let (font, size) = (self.cell_font(commit, LogColumn::Commit, cx), cx.theme().ui_font_size);
+        let message = f32::from(jolt_ui::text_metrics::java_string_width(&commit.subject, &font, size, window));
+        self.graph_width(row, cx) + message + COLORED_BORDERS
+    }
+
+    /// The labels of a row in a commit column `width` wide (`RealCommitRendererComponent.customize` with `getAvailableWidth`).
+    fn labels(&self, row: usize, width: f32, window: &Window, cx: &App) -> Labels {
+        /// What the labels leave of a message at least, where they aren't compact.
+        const DISPLAYED_MESSAGE_PART: f32 = 80.;
+        let compact = LogOption::CompactReferences.is_on(cx);
+        let groups = self.rows.refs.label_groups(&self.rows.commits[row].hash, compact, LogOption::TagNames.is_on(cx));
+        if groups.is_empty() {
+            return Labels::default();
+        }
+        let room = width - self.graph_width(row, cx);
+        // On the left they are measured before the renderer has its text.
+        let on_the_left = LogOption::ReferencesOnTheLeft.is_on(cx);
+        let free = room - if on_the_left { COLORED_BORDERS } else { self.graph_and_message_width(row, window, cx) };
+        let available = match compact {
+            true => free.min((room / 3.).trunc()),
+            false => free.max((room / 2.).trunc()).max(room - DISPLAYED_MESSAGE_PART),
+        };
+        Labels::new(&groups, available.max(0.), compact, window, cx)
     }
 
     /// The commit column's row under `position`, and the point in its data
@@ -1136,13 +1185,16 @@ impl CommitTable {
         // on them and no cell shows expanded, else the tooltip may hide.
         let element = self.print_element_at(row, x, y, window, cx);
         if element.is_none() {
-            if self.expandable.expanded().is_none() && self.on_labels(row, x, window, cx) {
-                let size = labels::refs_tooltip_size(&self.rows.refs.refs_tooltip_lines(&self.rows.commits[row].hash), window, cx);
+            let tip = if self.expandable.expanded().is_none() { self.tip_of_labels(row, x, window, cx) } else { None };
+            if let Some(tip) = tip {
+                let size = match tip {
+                    Tip::DetachedHead(_) => labels::detached_head_tooltip(window, cx).size(),
+                    _ => labels::refs_tooltip_size(&self.rows.refs.refs_tooltip_lines(&self.rows.commits[row].hash), window, cx),
+                };
                 // `showTooltip`: the expandable items handler goes off, its hint with it, so the
                 // cell doesn't expand under the labels while their tooltip shows.
                 self.expandable.set_enabled(false, cx);
-                let key = Tip::Labels(row).key();
-                self.label_tooltip.show(key, position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                self.label_tooltip.show(tip.key(), position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
             } else {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
             }
@@ -1199,9 +1251,9 @@ impl CommitTable {
         self.expanded_width = width;
         let background = self.row_background(index, window, cx);
         // The cell as it is now, drawn by the hint without reading the log.
-        let data = self.cell_data(index, view, window, cx);
-        let painter: jolt_ui::expandable_items::ItemPainter =
-            std::rc::Rc::new(move |window, cx| render_cell_data(&data, width, window, cx));
+        let column_width = self.view_widths(self.table_width(cx), window, cx)[view];
+        let data = self.cell_data(index, view, column_width, window, cx);
+        let painter: jolt_ui::expandable_items::ItemPainter = std::rc::Rc::new(move |_, cx| render_cell_data(&data, width, cx));
         Some(jolt_ui::expandable_items::ExpandableDetails { item, background, painter })
     }
 
@@ -1229,13 +1281,13 @@ impl CommitTable {
     /// outer side, before or after the cell's renderer), `width` wide: as its column, or, expanded, as its renderer would like to
     /// be (`ExpandedItemRendererComponentWrapper`), its labels after its text.
     fn render_cell(&self, index: usize, view: usize, width: f32, window: &Window, cx: &App) -> AnyElement {
-        render_cell_data(&self.cell_data(index, view, window, cx), width, window, cx)
+        render_cell_data(&self.cell_data(index, view, width, window, cx), width, cx)
     }
 
     /// What a cell's renderer draws, taken from the log: the hint draws a copy of it, so that its
     /// window never reads the log (GPUI runs an entity's window updates in the window that last
     /// drew it).
-    fn cell_data(&self, index: usize, view: usize, window: &Window, cx: &App) -> CellData {
+    fn cell_data(&self, index: usize, view: usize, column_width: f32, window: &Window, cx: &App) -> CellData {
         let commit = self.rows.commits[index].clone();
         let graph = self.rows.graph.get(index).cloned();
         // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
@@ -1250,7 +1302,7 @@ impl CommitTable {
                 GraphSelection::Half(row, selected) => (false, halves.map(|(half, _)| *row == index && half == *selected).collect()),
             }
         });
-        let graph_width = graph.as_ref().map_or(0., |graph| graph_width(graph, self.rows.recommended_width, row_height(cx)));
+        let is_message = self.columns[view] == LogColumn::Commit;
         CellData {
             view,
             count: self.columns.len(),
@@ -1258,18 +1310,22 @@ impl CommitTable {
             is_head: self.rows.refs.head.as_deref() == Some(commit.hash.as_str()),
             row_background: self.row_background(index, window, cx),
             is_bold: self.is_bold(&commit, self.columns[view]),
-            is_gray: self.rows.grays_merges && commit.parents.len() > 1 && !self.selection.contains(index),
+            // A selected row has the selection's color (`TableCellState.modifyAttributes`).
+            is_gray: !self.selection.contains(index)
+                && (self.rows.grays_merges && commit.parents.len() > 1
+                    || self.rows.not_picked.as_ref().is_some_and(|not_picked| !not_picked.contains(&commit.hash))),
             subject_matches: self
                 .rows
                 .highlight
                 .as_ref()
                 .map(|filter| filter.matching_ranges(&commit.subject))
                 .filter(|ranges| !ranges.is_empty()),
-            label: self.rows.refs.ref_label(&commit.hash),
+            labels: if is_message { self.labels(index, column_width, window, cx) } else { Labels::default() },
+            labels_on_the_left: LogOption::ReferencesOnTheLeft.is_on(cx),
             prefer_commit_date: self.prefer_commit_date,
             graph,
             graph_selected,
-            graph_width,
+            graph_width: self.graph_width(index, cx),
             commit,
         }
     }
@@ -1524,6 +1580,7 @@ impl CommitTable {
                 let commit = self.rows.commits.get(row)?;
                 Some(labels::refs_tooltip(self.rows.refs.refs_tooltip_lines(&commit.hash), window, cx))
             }
+            Tip::DetachedHead(_) => Some(labels::detached_head_tooltip(window, cx).render(cx)),
             Tip::Arrow(row, half) => {
                 self.rows.graph.get(row)?.edges.get(half)?;
                 Some(TipText::new(&self.rows.arrow_text(row, half, cx), window, cx).render(cx))

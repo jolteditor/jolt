@@ -275,6 +275,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Fork:** keep the tooltip while the mouse stays over the labels, test the labels where they are
   painted, and update a moved balloon's content.
 
+### The compact view has several labels when all branches are tracked
+
+- **IntelliJ:** Compact References View shows one label for all of a commit's references. When there are only the current branch and
+  local branches with the remote ones they track, `SimpleRefGroup.buildGroups` has nothing left to group and returns before it
+  merges them, so each pair keeps its label. One more branch or tag on the commit makes a single label of them all.
+- **Jolt:** `LogRefs::with_rest`.
+- **Fork:** one label, always.
+
+### Highlighting of not cherry-picked commits stops without a word when it fails
+
+- **IntelliJ:** the highlighter (`CherryPickedCommitsHighlighter`) counts as on while it has a branch to compare with, whether the
+  comparison ended well or not. After an error the option stays checked and nothing is gray. When another branch was checked out, a
+  refresh switches it off, without the balloon that tells of a changed filter.
+- **Jolt:** `GitLogView::{compared, update_comparison}`.
+- **Fork:** switch the option off after an error, and tell why it went off in both cases.
+
 ### The date picker's "none" fails the dialog
 
 - **IntelliJ:** microba's calendar has a "none" button that empties the date picker, and

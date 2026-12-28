@@ -86,6 +86,7 @@ mod navigation;
 mod new_branch_dialog;
 mod parallel;
 mod partial_changes;
+mod picked_commits;
 mod place_history;
 mod problems_view;
 mod process_popup;

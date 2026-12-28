@@ -1082,8 +1082,13 @@ impl Repository {
         if new_branch {
             self.log_with(&[source, "--not", &format!("--remotes={remote}"), "--max-count=1000"])
         } else {
-            self.log_with(&[&format!("{target}..{source}")])
+            self.commits_between(target, source)
         }
+    }
+
+    /// The commits that `to` reaches and `from` doesn't.
+    pub fn commits_between(&self, from: &str, to: &str) -> Result<Vec<Commit>> {
+        self.log_with(&[&format!("{from}..{to}")])
     }
 
     /// The commits of the log that touch `paths` (relative to the root), as the log's structure

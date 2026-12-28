@@ -4710,15 +4710,24 @@ Apache 2.0.
   - Cmd+D and a double click compare the selected commit. The navigation bar shows what is selected.
   - Cut-off cells show a hint (see Expanded item hints).
   - Up to 1000 commits.
+  - View Options (the eye): Compact References View, Tag Names, Long Edges, Commit Timestamp, References on the Left, Columns; My
+    Commits, Merge Commits, Current Branch. The popup stays open for them. Long Edges and the highlighting are kept per project, the
+    rest for all, with the file histories.
+  - Not Cherry-Picked Commits: grays the commits of a branch that the current one has too, itself or as a pick (the same author, time
+    and message, or named by "cherry picked from commit"). It takes the branch that the log is filtered to, or asks for one; a
+    refresh compares again, another filter ends it, which a balloon tells.
 - **Checked:** selection, anchor, lead and scroll after each click and key; selection runs; column
-  resize, move and mid-drag, pixel for pixel.
+  resize, move and mid-drag, pixel for pixel. View Options: the popup and its submenus, each option on and off, the branches to
+  compare with and where that popup opens by click and by key, grayed commits, a selected one, the balloon.
+- **Not checked:** a long submenu moved to stay on the screen, which was asleep.
 - **Differs:** Git > Selected Directory offers .git/info/exclude while the log's table has the focus. IntelliJ takes the selected
   commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
 - **Missing:**
   - Dragging past the table's ends doesn't scroll it.
   - Go to Parent/Child on a merge or fork has no choice popup.
   - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
-  - Presentation Settings (marked): the columns shown and Commit Timestamp, which a file's history has.
+  - The GPG Signature column.
+  - "Comparing Branches…" can't be canceled.
 - **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`);
   links in subjects (`vcs.log.render.commit.links`).
 
@@ -4787,8 +4796,7 @@ Apache 2.0.
     selection and scroll; collapses last until the log reloads.
 - **Checked:** filtered and unfiltered edges, hovered nodes and edges, a branch head, a fork, a
   collapse and its expansion, arrows, one of them hovered, its tooltip and its click, pixel for pixel.
-- **Missing:** the option to show long edges (`Graph.ShowLongEdges`); Collapse/Expand Linear Branches; Linear Bek merge
-  collapsing.
+- **Missing:** Collapse/Expand Linear Branches; Linear Bek merge collapsing.
 
 **Labels**
 
@@ -4797,9 +4805,14 @@ Apache 2.0.
     "... N more in details pane", over the labels (from 8 px before them).
   - While the pointer is on a cut-off cell's labels, the cell doesn't expand, so their tooltip
     shows.
+  - One label for all, or one for each branch and one for the tags; a branch and the one it tracks share one ("origin & main"). Long
+    names are shortened, and what has no room becomes icons. On the right, or on the left before the subject.
+  - "Detached HEAD" with a warning and its tooltip while no branch is checked out.
 - **Checked:** HEAD with a branch, two branches of one type, a tag at the bottom (balloon above),
-  delays, a move, a click, leaving the table, a cut-off subject's labels.
-- **Missing:** the detached HEAD warning's tooltip, bookmarks, left-aligned labels.
+  delays, a move, a click, leaving the table, a cut-off subject's labels. In wide and narrow columns, on both sides, compact and not,
+  with and without tag names: tags alone, two tracked branches on one commit, seven branches, long names, a detached HEAD; in dark.
+- **Not checked:** the label of a branch being rebased, on screen.
+- **Missing:** bookmarks.
 
 **Text filter**
 
