@@ -30,7 +30,7 @@ use gpui::{
     Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
 use jolt_git::{Commit, RefKind};
-use jolt_settings::{LogOption, LogOptions};
+use jolt_settings::{LogColumn, LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::{self, pretty_date};
 use jolt_ui::ide_tooltip::{TipText, TooltipLook};
@@ -47,8 +47,8 @@ use crate::log_refs::LogRefs;
 use crate::main_menu::log_message;
 use crate::repository_colors;
 use cells::{
-    ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background,
-    render_cell_data, row_height, shown_time,
+    ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
+    row_height, shown_time,
 };
 use graph_painter::{GraphMetrics, PrintElement, graph_width};
 use labels::Labels;

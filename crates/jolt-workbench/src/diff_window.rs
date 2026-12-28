@@ -41,6 +41,7 @@ impl DiffWindow {
                     cx.with_window(own, |window, cx| DialogWrapper::set_title(title, window, cx));
                 }
                 // `createAfterNavigateCallback`: the file isn't left behind the dialogs.
+                ChangePreviewEvent::WentTo(_) => {}
                 ChangePreviewEvent::JumpedToSource => cx.defer(move |cx| {
                     if let Some(window) = DialogWrapper::window_of(own, cx) {
                         DialogWrapper::cancel_with_owners(window, cx);

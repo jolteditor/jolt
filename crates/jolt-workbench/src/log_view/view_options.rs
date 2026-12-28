@@ -14,25 +14,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Context, Pixels, Window};
-use jolt_settings::LogOption;
+use jolt_settings::log_properties::LogProperty;
+use jolt_settings::{LogColumn, LogOption, LogProperties};
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::tool_window_balloon::MessageType;
 
 use super::{GitLogView, LogRequest};
 use crate::changes_tree::toggle_entry;
-use crate::commit_table::cells::LogColumn;
 use crate::log_filters;
 use crate::main_menu::{log_message, message};
+use crate::table_properties;
 
 /// `MainVcsLogUiProperties.SHOW_LONG_EDGES`.
-pub(super) const LONG_EDGES: &str = "SHOW_LONG_EDGES";
+pub(super) const LONG_EDGES: LogProperty = ("SHOW_LONG_EDGES", false);
 /// `VcsLogHighlighterProperty` of the factories, whose highlighters are on at first.
-pub(super) const MY_COMMITS: &str = "Highlighter.MY_COMMITS";
-pub(super) const MERGE_COMMITS: &str = "Highlighter.MERGE_COMMITS";
-pub(super) const CURRENT_BRANCH: &str = "Highlighter.CURRENT_BRANCH";
+pub(super) const MY_COMMITS: LogProperty = ("Highlighter.MY_COMMITS", true);
+pub(super) const MERGE_COMMITS: LogProperty = ("Highlighter.MERGE_COMMITS", true);
+pub(super) const CURRENT_BRANCH: LogProperty = ("Highlighter.CURRENT_BRANCH", true);
 
-const HIGHLIGHTERS: [(&str, &str); 3] = [
+const HIGHLIGHTERS: [(LogProperty, &str); 3] = [
     (MY_COMMITS, "vcs.log.action.highlight.my.commits"),
     (MERGE_COMMITS, "vcs.log.action.highlight.merge.commits"),
     (CURRENT_BRANCH, "vcs.log.action.highlight.current.branch"),
@@ -56,7 +57,7 @@ impl GitLogView {
     /// The entries of the popup, or of its group of columns.
     fn view_option_entries(&self, group: Option<&str>, cx: &App) -> Vec<ListEntry> {
         if group.is_some() {
-            return self.properties.column_entries(cx).collect();
+            return table_properties::column_entries(&self.properties, cx);
         }
         let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
         let item = |id: &'static str, on: bool, enabled: bool| match toggle_entry(id, text(id), on, cx) {
@@ -69,31 +70,35 @@ impl GitLogView {
             ListEntry::Header(log_message("action.vcs.log.show.separator", &[], cx)),
             option(LogOption::CompactReferences, true),
             option(LogOption::TagNames, true),
-            item(SHOW_LONG_EDGES, self.properties.is_on(LONG_EDGES, false), !is_empty),
+            item(SHOW_LONG_EDGES, self.properties.is_on(LONG_EDGES), !is_empty),
             option(LogOption::CommitDate, self.properties.is_visible(LogColumn::Date)),
             option(LogOption::ReferencesOnTheLeft, true),
             ListEntry::Item(ListItem::new(COLUMNS, text(COLUMNS)).submenu(true)),
             ListEntry::Header(log_message("action.vcs.log.highlight.separator", &[], cx)),
         ];
         entries.extend(
-            HIGHLIGHTERS.map(|(name, title)| toggle_entry(name, log_message(title, &[], cx), self.properties.is_on(name, true), cx)),
+            HIGHLIGHTERS
+                .map(|(property, title)| toggle_entry(property.0, log_message(title, &[], cx), self.properties.is_on(property), cx)),
         );
         entries.push(item(NOT_PICKED, self.compared.is_some(), true));
         entries
     }
 
     fn choose_view_option(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(option) = LogOption::of_action(id) {
-            return option.toggle(cx);
+        if LogOption::perform(id, cx) {
+            return;
         }
-        if self.properties.toggle_column_entry(id) {
-            return self.properties.apply(&self.table, cx);
+        if table_properties::toggle_column(&self.properties, id) {
+            return LogProperties::tell_changed(cx);
         }
+        let highlighter = || HIGHLIGHTERS.into_iter().map(|(property, _)| property).find(|(name, _)| *name == id);
         match id {
-            SHOW_LONG_EDGES => self.properties.toggle(LONG_EDGES, false),
             NOT_PICKED => return self.toggle_comparison(cx),
-            _ if HIGHLIGHTERS.iter().any(|(name, _)| *name == id) => self.properties.toggle(id, true),
-            _ => return,
+            SHOW_LONG_EDGES => self.properties.toggle(LONG_EDGES),
+            _ => match highlighter() {
+                Some(property) => self.properties.toggle(property),
+                None => return,
+            },
         }
         self.show_commits(false, false, cx);
     }
@@ -102,7 +107,7 @@ impl GitLogView {
         PopupChain::open_groups_below(button, Self::view_option_entries, Self::choose_view_option, Self::options_popup, window, cx);
     }
 
-    fn options_popup(&mut self) -> &mut Option<PopupChain> {
+    pub(super) fn options_popup(&mut self) -> &mut Option<PopupChain> {
         &mut self.options_popup
     }
 

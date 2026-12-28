@@ -23,10 +23,25 @@ pub enum LogOption {
     TagNames,
     /// `CommonUiProperties.LABELS_LEFT_ALIGNED`: the labels before the commit's message.
     ReferencesOnTheLeft,
+    /// `CommonUiProperties.SHOW_DIFF_PREVIEW`: a comparison of the changes selected.
+    DiffPreview,
+    /// `MainVcsLogUiProperties.DIFF_PREVIEW_VERTICAL_SPLIT`: that below the rest, not beside it.
+    PreviewAtTheBottom,
+    /// `CommonUiProperties.SHOW_ISSUE_PREVIEW_ON_HOVER`.
+    IssuePreview,
 }
 
 impl LogOption {
-    const ALL: [Self; 5] = [Self::CommitDate, Self::ChangesToParents, Self::CompactReferences, Self::TagNames, Self::ReferencesOnTheLeft];
+    const ALL: [Self; 8] = [
+        Self::CommitDate,
+        Self::ChangesToParents,
+        Self::CompactReferences,
+        Self::TagNames,
+        Self::ReferencesOnTheLeft,
+        Self::DiffPreview,
+        Self::PreviewAtTheBottom,
+        Self::IssuePreview,
+    ];
 
     /// What it is stored under (`VcsLogApplicationSettings.State`).
     fn key(self) -> &'static str {
@@ -36,10 +51,13 @@ impl LogOption {
             Self::CompactReferences => "Vcs.Log.COMPACT_REFERENCES_VIEW",
             Self::TagNames => "Vcs.Log.SHOW_TAG_NAMES",
             Self::ReferencesOnTheLeft => "Vcs.Log.LABELS_LEFT_ALIGNED",
+            Self::DiffPreview => "Vcs.Log.SHOW_DIFF_PREVIEW",
+            Self::PreviewAtTheBottom => "Vcs.Log.DIFF_PREVIEW_VERTICAL_SPLIT",
+            Self::IssuePreview => "Vcs.Log.SHOW_ISSUE_PREVIEW_ON_HOVER",
         }
     }
 
-    /// The action that turns it over.
+    /// The action that turns it over, or on ([`Self::perform`]).
     pub fn action(self) -> &'static str {
         match self {
             Self::CommitDate => "Vcs.Log.PreferCommitDate",
@@ -47,17 +65,26 @@ impl LogOption {
             Self::CompactReferences => "Vcs.Log.CompactReferencesView",
             Self::TagNames => "Vcs.Log.ShowTagNames",
             Self::ReferencesOnTheLeft => "Vcs.Log.AlignLabels",
+            Self::DiffPreview => "Vcs.Log.ShowDiffPreview",
+            Self::PreviewAtTheBottom => "Vcs.Log.MoveDiffPreviewToBottom",
+            Self::IssuePreview => "Vcs.Log.ShowIssuePreviewOnHover",
         }
     }
 
-    /// The option that an action turns over.
-    pub fn of_action(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|option| option.action() == id)
+    /// Does what an action does with an option, if it is for one.
+    pub fn perform(action: &str, cx: &mut App) -> bool {
+        match Self::ALL.into_iter().find(|option| option.action() == action) {
+            Some(Self::PreviewAtTheBottom) => Self::PreviewAtTheBottom.set(true, cx),
+            None if action == "Vcs.Log.MoveDiffPreviewToRight" => Self::PreviewAtTheBottom.set(false, cx),
+            Some(option) => option.toggle(cx),
+            None => return false,
+        }
+        true
     }
 
     /// Whether it is on unless it was turned off (`VcsLogApplicationSettings.State`).
     fn is_on_at_first(self) -> bool {
-        self == Self::CompactReferences
+        matches!(self, Self::CompactReferences | Self::PreviewAtTheBottom | Self::IssuePreview)
     }
 
     pub fn is_on(self, cx: &App) -> bool {
@@ -86,6 +113,17 @@ impl Default for LogOptions {
 }
 
 impl Global for LogOptions {}
+
+/// `CommonUiProperties.SHOW_ISSUE_PREVIEW_ON_HOVER_DELAY`, in milliseconds.
+const ISSUE_PREVIEW_DELAY: &str = "Vcs.Log.SHOW_ISSUE_PREVIEW_ON_HOVER_DELAY";
+
+pub(crate) fn issue_preview_delay() -> u32 {
+    AppProperties::get(ISSUE_PREVIEW_DELAY).and_then(|value| value.as_u64()?.try_into().ok()).unwrap_or(500)
+}
+
+pub(crate) fn set_issue_preview_delay(delay: u32) {
+    AppProperties::set(ISSUE_PREVIEW_DELAY, delay.into());
+}
 
 /// Reads the options, and stores them when they change.
 pub(crate) fn load(cx: &mut App) {

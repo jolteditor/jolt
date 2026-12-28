@@ -230,6 +230,14 @@ pub struct PreviewChange {
     pub(crate) from_refresh: bool,
 }
 
+impl PreviewChange {
+    /// The place in the chain of what a preview shows next, which has `shown` now.
+    pub(crate) fn next_shown(&self, shown: Option<&crate::change_diff::ChangeRequest>) -> usize {
+        let place = |shown| self.chain.iter().position(|request| request.is_of_same_file(shown));
+        shown.filter(|_| !self.has_one_selected).and_then(place).unwrap_or(self.index)
+    }
+}
+
 impl EventEmitter<PreviewChange> for CommitView {}
 
 /// Emitted to roll back changes (`RollbackAction`): the files from the repository root that the

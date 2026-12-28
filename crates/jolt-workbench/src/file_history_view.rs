@@ -17,12 +17,12 @@ use gpui::{
     SharedString, Styled as _, Window, div, px,
 };
 use jolt_git::Repository;
-use jolt_settings::LogOption;
+use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTORY_PREVIEW_AT_THE_BOTTOM};
+use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupChain};
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
-use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
@@ -35,24 +35,15 @@ use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_data::{LogData, LogDataEvent, WholeLog};
+use crate::log_layout;
 use crate::main_menu::log_message;
-use crate::table_properties::TableProperties;
-
-/// The splitters' default proportions: `vcs.log.history.details.splitter.proportion` and `vcs.history.diff.splitter.proportion`.
-const DETAILS_PROPORTION: f32 = 0.7;
-const PREVIEW_PROPORTION: f32 = 0.7;
-
-/// The options kept (`FileHistoryUiProperties.State`), and what they are at first.
-const SHOW_DETAILS: (&str, bool) = ("SHOW_DETAILS", false);
-const SHOW_PREVIEW: (&str, bool) = ("SHOW_DIFF_PREVIEW", true);
-const PREVIEW_AT_THE_BOTTOM: (&str, bool) = ("DIFF_PREVIEW_VERTICAL_SPLIT", false);
+use crate::table_properties::{self, PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT};
 
 const SHOW_DIFF: &str = "Diff.ShowDiff";
 const REFRESH: &str = "Vcs.Log.Refresh";
 const SHOW_ALL_AFFECTED: &str = "Vcs.Log.ShowAllAffected";
 const PRESENTATION_SETTINGS: &str = "Vcs.FileHistory.PresentationSettings";
 const SELECT_IN_LOG: &str = "Vcs.Log.SelectInLog";
-const PREVIEW_LOCATION: &str = "Vcs.Log.Diff.Preview.Location";
 const COMMIT_TIMESTAMP: &str = "Vcs.Log.PreferCommitDate";
 
 /// The commit to go to.
@@ -108,7 +99,7 @@ pub(crate) struct FileHistoryView {
     of: HistoryOf,
     data: Entity<LogData>,
     log: WholeLog,
-    properties: TableProperties,
+    properties: LogProperties,
     table: Entity<CommitTable>,
     details: Entity<CommitDetailsList>,
     preview: Entity<ChangePreview>,
@@ -141,14 +132,15 @@ impl FileHistoryView {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
             CommitTable::new(Vec::new(), empty_text, cx)
         });
-        let properties = TableProperties::of_histories(project_root);
-        properties.apply(&table, cx);
+        let properties = LogProperties::of_histories(project_root);
+        table_properties::apply(&properties, &table, cx);
+        cx.observe_global_in::<LogPropertiesChanged>(window, |this, window, cx| this.follow_options(window, cx)).detach();
         cx.subscribe_in(&table, window, |this, table, event: &CommitTableEvent, window, cx| match event {
             CommitTableEvent::SelectionChanged => this.selection_changed(window, cx),
             CommitTableEvent::ContextMenu(position) => cx.emit(HistoryRequest::ContextMenu(*position)),
             CommitTableEvent::DoubleClicked => this.perform(SHOW_DIFF, cx),
             CommitTableEvent::Perform(id) => this.perform(id, cx),
-            CommitTableEvent::LayoutChanged => this.properties.keep(table.read(cx)),
+            CommitTableEvent::LayoutChanged => table_properties::keep(&this.properties, table.read(cx)),
             CommitTableEvent::GraphClicked(_) => {}
             CommitTableEvent::OpenCommit(hash) => this.follow_link(hash, cx),
         })
@@ -336,10 +328,10 @@ impl FileHistoryView {
         if let Some(request) = &request {
             cx.emit(HistoryRequest::PreviewDiff(request.clone()));
         }
-        if self.is_on(SHOW_PREVIEW) {
+        if self.properties.is_on(HISTORY_DIFF_PREVIEW) {
             self.preview.update(cx, |preview, cx| preview.preview(request, window, cx));
         }
-        if self.is_on(SHOW_DETAILS) {
+        if self.properties.is_on(HISTORY_DETAILS) {
             self.show_details(cx);
         }
         cx.notify();
@@ -357,13 +349,9 @@ impl FileHistoryView {
         self.details.update(cx, |details, cx| details.show(&commits, log, &repository, cx));
     }
 
-    fn is_on(&self, (name, default): (&str, bool)) -> bool {
-        self.properties.is_on(name, default)
-    }
-
     /// The options were changed here or in another history (`PropertiesChangeListener`).
     fn follow_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.properties.apply(&self.table.clone(), cx);
+        table_properties::apply(&self.properties, &self.table, cx);
         self.selection_changed(window, cx);
     }
 
@@ -437,43 +425,32 @@ impl FileHistoryView {
 
     /// The presentation settings' entries (`Vcs.FileHistory.PresentationSettings`), or those of its group of the preview's places.
     fn option_entries(&self, group: Option<&str>, cx: &App) -> Vec<ListEntry> {
-        let entry = |id: &'static str, on: bool| toggle_entry(id, ActionTexts::text(id, None, cx).unwrap_or_default(), on, cx);
-        let at_the_bottom = self.is_on(PREVIEW_AT_THE_BOTTOM);
+        let is_on = |property| self.properties.is_on(property);
         if group.is_some() {
-            return vec![entry("Vcs.Log.MoveDiffPreviewToBottom", at_the_bottom), entry("Vcs.Log.MoveDiffPreviewToRight", !at_the_bottom)];
+            return table_properties::location_entries(is_on(HISTORY_PREVIEW_AT_THE_BOTTOM), cx);
         }
-        let group = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
-        let location = jolt_ui::list_popup::ListItem::new(PREVIEW_LOCATION, group(PREVIEW_LOCATION)).submenu(true);
+        let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
         let mut entries = vec![
             ListEntry::Header(log_message("action.vcs.log.show.separator", &[], cx)),
-            entry(COMMIT_TIMESTAMP, LogOption::CommitDate.is_on(cx)),
-            ListEntry::Header(group("Vcs.Log.ToggleColumns")),
+            toggle_entry(COMMIT_TIMESTAMP, text(COMMIT_TIMESTAMP), LogOption::CommitDate.is_on(cx), cx),
+            ListEntry::Header(text("Vcs.Log.ToggleColumns")),
         ];
-        entries.extend(self.properties.column_entries(cx));
-        entries.extend([
-            ListEntry::Header(log_message("group.Vcs.Log.LayoutConfiguration.separator.text", &[], cx)),
-            entry("Vcs.Log.ShowDetailsAction", self.is_on(SHOW_DETAILS)),
-            entry("Vcs.Log.ShowDiffPreview", self.is_on(SHOW_PREVIEW)),
-            ListEntry::Item(location),
-        ]);
+        entries.extend(table_properties::column_entries(&self.properties, cx));
+        entries.extend(table_properties::layout_entries(is_on(HISTORY_DETAILS), is_on(HISTORY_DIFF_PREVIEW), cx));
         entries
     }
 
     fn choose_option(&mut self, id: &str, cx: &mut Context<Self>) {
-        let toggle = |(name, default): (&str, bool)| self.properties.toggle(name, default);
         match id {
             COMMIT_TIMESTAMP => return LogOption::CommitDate.toggle(cx),
-            "Vcs.Log.ShowDetailsAction" => {
-                self.shown.clear();
-                toggle(SHOW_DETAILS)
+            table_properties::SHOW_DETAILS => self.properties.toggle(HISTORY_DETAILS),
+            table_properties::SHOW_DIFF_PREVIEW => self.properties.toggle(HISTORY_DIFF_PREVIEW),
+            PREVIEW_TO_THE_BOTTOM | PREVIEW_TO_THE_RIGHT => {
+                self.properties.turn(HISTORY_PREVIEW_AT_THE_BOTTOM, id == PREVIEW_TO_THE_BOTTOM)
             }
-            "Vcs.Log.ShowDiffPreview" => toggle(SHOW_PREVIEW),
-            "Vcs.Log.MoveDiffPreviewToBottom" => self.properties.turn(PREVIEW_AT_THE_BOTTOM.0, true),
-            "Vcs.Log.MoveDiffPreviewToRight" => self.properties.turn(PREVIEW_AT_THE_BOTTOM.0, false),
-            _ if self.properties.toggle_column_entry(id) => {}
-            _ => return,
+            _ => _ = table_properties::toggle_column(&self.properties, id),
         }
-        cx.emit(OptionsChanged);
+        LogProperties::tell_changed(cx);
     }
 
     fn options_popup(&mut self) -> &mut Option<PopupChain> {
@@ -522,21 +499,24 @@ impl FileHistoryView {
         toolbar
     }
 
-    fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The toolbar, with its least size and its height.
+    fn render_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, gpui::Size<f32>, f32) {
         let insets = action_toolbar::insets(cx.theme());
         let height = FilterComponent::preferred_height(cx).max(action_toolbar::BUTTON_HEIGHT) + insets.top + insets.bottom;
         let (width, branch) = self.filter_component(FilterKind::Branch, window, cx);
         let toolbar = ActionToolbar::new("history-toolbar").height(height).custom(width, branch).separator();
         let toolbar = self.with_group(toolbar, "Vcs.FileHistory.Toolbar", cx);
         let corner = self.with_group(ActionToolbar::new("history-corner").height(height), "Vcs.FileHistory.Toolbar.RightCorner", cx);
-        let corner_width = corner.preferred_width(cx.theme());
-        div()
+        let theme = cx.theme();
+        let corner_width = corner.preferred_width(theme);
+        let least = gpui::size(toolbar.minimum_width(theme) + corner.minimum_width(theme), action_toolbar::minimum_height(theme));
+        let toolbar = div()
             .flex_none()
             .h(px(height))
             .flex()
             .child(div().flex_1().min_w_0().overflow_hidden().child(toolbar))
-            .child(div().flex_none().w(px(corner_width)).child(corner))
-            .into_any_element()
+            .child(div().flex_none().w(px(corner_width)).child(corner));
+        (toolbar.into_any_element(), least, height)
     }
 }
 
@@ -573,23 +553,23 @@ impl Render for FileHistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The table takes the height left in a column.
         let mut table = div().size_full().flex().flex_col().child(self.table.clone()).into_any_element();
-        if self.is_on(SHOW_DETAILS) {
-            table = Splitter::new("history-details-splitter", true, DETAILS_PROPORTION, table, self.details.clone()).into_any_element();
+        let shows_details = self.properties.is_on(HISTORY_DETAILS);
+        if shows_details {
+            let least = log_layout::TABLE_LEAST_HEIGHT;
+            table = log_layout::with_details("history-details-splitter", table, least, &self.details).into_any_element();
         }
-        let toolbar = self.render_toolbar(window, cx);
+        let (toolbar, least_toolbar, height) = self.render_toolbar(window, cx);
         let commits = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().child(table));
-        if !self.is_on(SHOW_PREVIEW) {
+        if !self.properties.is_on(HISTORY_DIFF_PREVIEW) {
             return commits.into_any_element();
         }
-        let at_the_bottom = self.is_on(PREVIEW_AT_THE_BOTTOM);
-        Splitter::new("history-preview-splitter", at_the_bottom, PREVIEW_PROPORTION, commits, self.preview.clone()).into_any_element()
+        let at_the_bottom = self.properties.is_on(HISTORY_PREVIEW_AT_THE_BOTTOM);
+        let below = log_layout::least_with_details(log_layout::TABLE_LEAST_HEIGHT, shows_details);
+        let least = least_toolbar + gpui::size(0., below);
+        let least = least.map(|least| least.max(log_layout::least_with_toolbar(height)));
+        log_layout::with_preview("history-preview-splitter", at_the_bottom, commits, least, &self.preview).into_any_element()
     }
 }
-
-/// The options were changed, which all histories share.
-struct OptionsChanged;
-
-impl gpui::EventEmitter<OptionsChanged> for FileHistoryView {}
 
 /// The histories that are open, in one tab (`FileHistoryTabsManager`).
 pub(crate) struct FileHistories {
@@ -651,12 +631,6 @@ impl FileHistories {
         });
         let title = of.tab_name().into();
         let view = cx.new(|cx| FileHistoryView::new(of, &self.project_root, data, window, cx));
-        cx.subscribe_in(&view, window, |this, _, _: &OptionsChanged, window, cx| {
-            for tab in &this.contents.tabs {
-                tab.view.update(cx, |view, cx| view.follow_options(window, cx));
-            }
-        })
-        .detach();
         let requests = cx.subscribe(&view, |_, view, request: &HistoryRequest, cx| cx.emit((view, request.clone())));
         self.contents.push(Content { view: view.clone(), title, pinned: false, _events: requests });
         cx.notify();

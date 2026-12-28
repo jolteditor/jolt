@@ -25,7 +25,7 @@ pub const ID: &str = "preferences.editor";
 const BUNDLE: &str = "messages.ApplicationBundle";
 /// `COLUMNS_LARGE` and `COLUMNS_TINY`, a number field's columns.
 const LARGE: usize = 36;
-const TINY: usize = 6;
+pub(super) const TINY: usize = 6;
 
 const WHEEL: &str = if cfg!(target_os = "macos") {
     "checkbox.enable.ctrl.mousewheel.changes.font.size.macos"

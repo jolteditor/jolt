@@ -316,13 +316,14 @@ impl ChangesTree {
         Grouping { directory: self.keys.contains(DIRECTORY), module: self.keys.contains(MODULE) }
     }
 
-    /// Shows other files (`updateTreeModel`), whose nodes `build` makes. The Commit window's trees keep what they can of their state.
+    /// Shows other files (`updateTreeModel`), whose nodes `build` makes. The Commit window's trees keep what they can of their state,
+    /// a browser's nothing (`ALWAYS_RESET`): its owner opens the nodes.
     pub fn set_nodes(&mut self, place: Place, build: impl Fn(&Place, Grouping) -> Vec<Node> + 'static, cx: &mut Context<Self>) {
         self.place = place;
         self.build = Box::new(build);
         if self.options.kind == TreeKind::Browser {
             let roots = self.replace_nodes();
-            self.tree.update(cx, |tree, cx| tree.set_roots(roots, cx));
+            self.tree.update(cx, |tree, cx| tree.set_state(roots, HashSet::new(), Vec::new(), cx));
         } else {
             self.rebuild_keeping_state(cx);
         }
@@ -415,7 +416,7 @@ impl ChangesTree {
     }
 
     /// Performs a toggle of its view options (`SetChangesGroupingAction`, `ToggleShowIgnoredAction`), if `id` is one.
-    fn toggle_option(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn toggle_option(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let (kind, project) = (self.options.kind, &self.options.project);
         let key = match id {
             GROUP_BY_DIRECTORY => DIRECTORY,
@@ -442,7 +443,7 @@ impl ChangesTree {
     }
 
     /// `ChangesView.GroupBy`, and the ignored files' toggle where the tree has it.
-    fn option_entries(&self, cx: &App) -> Vec<ListEntry> {
+    pub(crate) fn option_entries(&self, cx: &App) -> Vec<ListEntry> {
         let grouping = self.grouping();
         let mut entries = vec![
             // ActionsBundle `group.ChangesView.GroupBy.text`.
@@ -533,6 +534,23 @@ impl ChangesTree {
         if let Some(id) = find(&self.nodes, &is_shown) {
             self.tree.update(cx, |tree, cx| tree.reveal_path_nearby(id, cx));
         }
+    }
+
+    /// Selects the files with these paths.
+    #[cfg(test)]
+    pub(crate) fn select_files(&mut self, paths: &[&str], cx: &mut Context<Self>) {
+        fn find(nodes: &[Node], paths: &[&str], ids: &mut Vec<NodeId>) {
+            for node in nodes {
+                if node.file.as_ref().is_some_and(|file| paths.iter().any(|path| file.path == Path::new(path))) {
+                    ids.push(node.id.clone());
+                }
+                find(&node.children, paths, ids);
+            }
+        }
+        let mut ids = Vec::new();
+        find(&self.nodes, paths, &mut ids);
+        assert_eq!(ids.len(), paths.len());
+        self.tree.update(cx, |tree, cx| tree.select_many(ids, cx));
     }
 
     /// Where a popup for the selection shows, in window coordinates.
@@ -737,29 +755,11 @@ pub(crate) fn browser_panel(
 /// Has `button` show the tree's view options (`ChangesView.GroupBy` and the groups around it), a popup group: it has the dropdown mark,
 /// and its popup shows under it (`showUnderneathOf`: 2 in from its left).
 pub(crate) fn with_view_options(button: ActionButton, tree: &Entity<ChangesTree>) -> ActionButton {
-    with_more_view_options(button, tree, |_| Vec::new(), |_, _| {})
-}
-
-/// The same with the owner's own entries after the tree's, which `perform` performs.
-pub(crate) fn with_more_view_options(
-    button: ActionButton,
-    tree: &Entity<ChangesTree>,
-    more: impl Fn(&App) -> Vec<ListEntry> + Clone + 'static,
-    perform: impl Fn(&str, &mut App) + Clone + 'static,
-) -> ActionButton {
     let tree = tree.downgrade();
     button.dropdown(true).on_click_bounds(move |bounds, window, cx| {
-        let (shown, chosen, more, perform) = (tree.clone(), tree.clone(), more.clone(), perform.clone());
-        let entries = move |cx: &mut App| {
-            let mut entries = shown.read_with(cx, |tree, cx| tree.option_entries(cx)).ok()?;
-            entries.extend(more(cx));
-            Some(entries)
-        };
-        let choose = move |id: SharedString, cx: &mut App| {
-            if !chosen.update(cx, |tree, cx| tree.toggle_option(&id, cx)).unwrap_or(false) {
-                perform(&id, cx);
-            }
-        };
+        let (shown, chosen) = (tree.clone(), tree.clone());
+        let entries = move |cx: &mut App| shown.read_with(cx, |tree, cx| tree.option_entries(cx)).ok();
+        let choose = move |id: SharedString, cx: &mut App| _ = chosen.update(cx, |tree, cx| tree.toggle_option(&id, cx));
         let origin = window.bounds().origin + point(bounds.left() + px(2.), bounds.bottom());
         let popup = PopupWindow::open_group(entries, origin, window, choose, cx);
         tree.update(cx, |tree, _| tree.popup = popup).ok();

@@ -678,6 +678,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ClipboardDiff::choose_setting`, `SimpleDiffViewer::set_highlight_policy`).
 - **Fork:** one rule for both, or show which are for this comparison only.
 
+### A comparison's settings differ by where it is
+
+- **IntelliJ:** the log's comparison, the file histories', the Commit window's and all others each keep their own settings, except
+  Align Changes, which is one for all (`TextDiffSettingsHolder.State.PLACES_MAP`). Nothing in the popup tells, and Settings | Tools |
+  Diff & Merge changes the number of context lines only for "all others".
+- **Jolt:** the same for the log and the histories (`DiffPlace` in `crates/jolt-settings/src/text_diff.rs`).
+- **Fork:** one set for all, with only the collapsed fragments apart.
+
 ### Collapsing unchanged fragments reaches other comparisons late
 
 - **IntelliJ:** the switch folds or unfolds the comparison it is used in at once. Others that are open, and any after the number of
@@ -886,6 +894,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   disabled until Apply.
 - **Jolt:** the toolbar cell in `pages/appearance.rs` reads `ThemeSync`.
 - **Fork:** enable the gear from the check box.
+
+### The popup of the log's options has no entry for what it switches on
+
+- **IntelliJ:** turning on Show Diff Preview in the changes' View Options leaves the popup without Diff Preview Location until it is
+  opened again. Turning it off there leaves that entry greyed (`ActionPopupStep` keeps the items it was made with).
+- **Jolt:** the same (`ListPopup::update_items`).
+- **Fork:** always show the entry, disabled while there is no preview.
 
 ### Log columns measured once
 

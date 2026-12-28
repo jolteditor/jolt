@@ -96,6 +96,7 @@ impl ClipboardDiff {
 
     fn menu_entries(&self, side: usize, place: Place, cx: &App) -> Vec<MenuEntry> {
         let viewer = self.viewer.read(cx);
+        let settings = viewer.settings(cx);
         let own_group = |group: &str| self.group_entries(group, side, cx);
         match (place, viewer.is_one_sided()) {
             (Place::Text, true) => own_group("Diff.EditorPopupMenu"),
@@ -105,13 +106,13 @@ impl ClipboardDiff {
                 entries.push(MenuEntry::Separator);
                 entries.extend(own_group("Diff.EditorPopupMenu"));
                 entries.push(MenuEntry::Separator);
-                entries.extend(settings_items(true, cx));
+                entries.extend(settings_items(true, settings, cx));
                 entries
             }
             (Place::Gutter, one_sided) => {
                 let mut entries = own_group("Diff.EditorGutterPopupMenu");
-                entries.extend(settings_items(!one_sided, cx));
-                entries.extend(appearance_items(cx));
+                entries.extend(settings_items(!one_sided, settings, cx));
+                entries.extend(appearance_items(settings, cx));
                 entries
             }
         }
@@ -282,19 +283,18 @@ fn changelist_items(viewer: &SimpleDiffViewer, side: usize, cx: &App) -> Vec<Men
 }
 
 /// `MyToggleExpandByDefaultAction` and, with both sides, `addTwoSideSettingsActions`.
-pub(super) fn settings_items(two_sides: bool, cx: &App) -> Vec<MenuEntry> {
-    let settings = TextDiffSettings::get(cx);
+pub(super) fn settings_items(two_sides: bool, settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
     let collapse = toggle(COLLAPSE_UNCHANGED, message(DIFF_BUNDLE, "collapse.unchanged.fragments", &[], cx), !settings.expand_by_default);
     let mut items: Vec<_> = settings.context_range.map(|_| MenuEntry::Item(collapse)).into_iter().collect();
     if two_sides {
-        items.extend(two_side_items(cx));
+        items.extend(two_side_items(settings, cx));
     }
     items
 }
 
 /// `SimpleDiffViewer.addTwoSideSettingsActions`.
-pub(super) fn two_side_items(cx: &App) -> Vec<MenuEntry> {
-    let TextDiffSettings { align_changes, sync_scroll, .. } = TextDiffSettings::get(cx);
+pub(super) fn two_side_items(settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
+    let TextDiffSettings { align_changes, sync_scroll, .. } = settings;
     let align = toggle(ALIGN_CHANGES, ActionTexts::text(ALIGN_CHANGES, None, cx).unwrap_or_default(), align_changes);
     // `ToggleAutoScrollAction.update`: aligned sides always scroll together.
     let synchronize = toggle(SYNCHRONIZE_SCROLLING, message(DIFF_BUNDLE, "synchronize.scrolling", &[], cx), sync_scroll || align_changes);
@@ -302,19 +302,18 @@ pub(super) fn two_side_items(cx: &App) -> Vec<MenuEntry> {
 }
 
 /// `SetEditorSettingsActionGroup.AppearanceGroup`, as the context menus have it.
-fn appearance_items(cx: &App) -> Vec<MenuEntry> {
+fn appearance_items(settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
     let mut entries = vec![MenuEntry::Header(message(DIFF_BUNDLE, "settings.appearance", &[], cx))];
-    entries.extend(appearance_toggles(cx));
+    entries.extend(appearance_toggles(settings, cx));
     entries.push(MenuEntry::Item(MenuItem {
-        submenu: Some(breadcrumbs_items(cx)),
+        submenu: Some(breadcrumbs_items(settings, cx)),
         ..MenuItem::new("EditorBreadcrumbsSettings", message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx))
     }));
     entries
 }
 
 /// Its toggles, but for the highlighting level, which the registry hides (`diff.highlighting.level.visible`).
-pub(super) fn appearance_toggles(cx: &App) -> Vec<MenuEntry> {
-    let mut settings = TextDiffSettings::get(cx);
+pub(super) fn appearance_toggles(mut settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     for id in [
         "EditorToggleShowWhitespaces",
@@ -330,9 +329,9 @@ pub(super) fn appearance_toggles(cx: &App) -> Vec<MenuEntry> {
 }
 
 /// `EditorBreadcrumbsPlacementGroup`.
-pub(super) fn breadcrumbs_items(cx: &App) -> Vec<MenuEntry> {
+pub(super) fn breadcrumbs_items(settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
     let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
-    let chosen = TextDiffSettings::get(cx).breadcrumbs;
+    let chosen = settings.breadcrumbs;
     let items = BreadcrumbsPlacement::ALL.map(|placement| toggle(placement.action(), text(placement.action()), placement == chosen));
     items.map(MenuEntry::Item).to_vec()
 }

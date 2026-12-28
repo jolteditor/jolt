@@ -586,7 +586,7 @@ impl EditorArea {
         let chain = &event.chain;
         let Some(shown) = requested.chain.get(requested.index).cloned() else { return };
         let place = chain.iter().position(|request| request.is_of_same_file(&shown));
-        let index = if event.has_one_selected { event.index } else { place.unwrap_or(event.index) };
+        let index = event.next_shown(Some(&shown));
         // `forceKeepCurrentFileWhileFocused`: a file that was edited here until it had no more changes stays.
         let keeps = event.from_refresh && source == DiffSource::Commit && place != Some(index);
         if keeps && window.is_window_active() && diff.view.read(cx).viewer().read(cx).has_focus(window, cx) {

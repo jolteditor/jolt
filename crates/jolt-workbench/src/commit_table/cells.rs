@@ -18,6 +18,7 @@ use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, canvas, div, px};
 use jolt_git::{Commit, Signature};
+use jolt_settings::LogColumn;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::tree;
 use jolt_ui::date_format::pretty_date;
@@ -57,52 +58,6 @@ pub(crate) const SELECTION_INSET: f32 = 4.;
 
 /// `VcsLogNewUiCellWrapper.additionalGap`: the room the New UI adds to the outer columns.
 pub(crate) const ADDITIONAL_GAP: f32 = 8.;
-
-/// The table's columns after its root column (`VcsLogDefaultColumn`): the commit with the graph, its author, its hash and its
-/// date; and git's own (`GitCommitSignatureStatusProvider`), whether its signature is good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum LogColumn {
-    Commit,
-    Author,
-    Hash,
-    Date,
-    Signature,
-}
-
-impl LogColumn {
-    /// `VcsLogDefaultColumn.id`.
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            LogColumn::Commit => "Default.Subject",
-            LogColumn::Author => "Default.Author",
-            LogColumn::Hash => "Default.Hash",
-            LogColumn::Date => "Default.Date",
-            LogColumn::Signature => "Git.CommitSignature",
-        }
-    }
-
-    /// `VcsLogColumnManager.defaultColumns`, without the root column, and git's.
-    pub(crate) const ALL: [Self; 5] = [LogColumn::Commit, LogColumn::Author, LogColumn::Date, LogColumn::Hash, LogColumn::Signature];
-
-    pub(crate) fn by_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|column| column.id() == id)
-    }
-
-    /// `isDynamic`: sized from its data, and resizable to a stored width.
-    pub(crate) fn is_dynamic(self) -> bool {
-        self != LogColumn::Commit
-    }
-
-    pub(crate) fn is_resizable(self) -> bool {
-        self != LogColumn::Signature
-    }
-
-    /// `VcsLogCellRenderer.PreferredWidth.Fixed`: its width doesn't come from the rows. It is worked out with each layout, as a gap
-    /// comes with the column's place.
-    pub(crate) fn has_fixed_width(self) -> bool {
-        matches!(self, Self::Hash | Self::Signature)
-    }
-}
 
 /// `VcsCommitMetadata`'s time the Date column shows, the commit's own with `PREFER_COMMIT_DATE`.
 pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {

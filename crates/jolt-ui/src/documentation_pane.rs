@@ -1659,13 +1659,11 @@ pub fn is_absolute(link: &str) -> bool {
 }
 
 const SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move";
-const DO_NOT_SHOW_ON_HOVER: &str = "javadoc.show.on.mouse.move.off";
 const ADJUST_FONT_SIZE: &str = "javadoc.adjust.font.size";
 const RESTORE_SIZE: &str = "javadoc.restore.size";
 const COPY: &str = "QuickDocCopy";
 const EDIT_SOURCE: &str = "Documentation.EditSource";
 const SHOW_IN_COMPLETION: &str = "Documentation.ToggleAutoShow";
-const DO_NOT_SHOW_IN_COMPLETION: &str = "Documentation.ToggleAutoShow.off";
 
 /// What the menu of a popup with documentation depends on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1682,8 +1680,10 @@ pub struct MenuState {
 
 /// What the menu of a popup with documentation can do.
 pub enum MenuChoice {
-    ShowOnHover(bool),
-    ShowInCompletion(bool),
+    /// Switches [`MenuState::shows_on_hover`].
+    ShowOnHover,
+    /// Switches [`MenuState::shows_in_completion`].
+    ShowInCompletion,
     /// Shows [`crate::documentation_font_size::FontSizePopup`].
     AdjustFontSize,
     RestoreSize,
@@ -1694,10 +1694,8 @@ pub enum MenuChoice {
 impl MenuChoice {
     pub fn of(id: &str) -> Option<Self> {
         match id {
-            SHOW_ON_HOVER => Some(Self::ShowOnHover(true)),
-            DO_NOT_SHOW_ON_HOVER => Some(Self::ShowOnHover(false)),
-            SHOW_IN_COMPLETION => Some(Self::ShowInCompletion(true)),
-            DO_NOT_SHOW_IN_COMPLETION => Some(Self::ShowInCompletion(false)),
+            SHOW_ON_HOVER => Some(Self::ShowOnHover),
+            SHOW_IN_COMPLETION => Some(Self::ShowInCompletion),
             ADJUST_FONT_SIZE => Some(Self::AdjustFontSize),
             RESTORE_SIZE => Some(Self::RestoreSize),
             COPY => Some(Self::Copy),
@@ -1746,17 +1744,14 @@ pub fn menu(state: MenuState, cx: &App) -> Vec<ListEntry> {
     let open = ListItem::new("OpenInToolWindow", code_insight("action.Documentation.OpenInToolWindow.text"));
     let open = ListItem { shortcut: ActionShortcuts::text("QuickJavaDoc", cx), ..open };
     let in_popup = ListItem::new("ToggleShowInPopup", action_text("Documentation.ToggleShowInPopup", cx));
-    let on_hover = if shows_on_hover { DO_NOT_SHOW_ON_HOVER } else { SHOW_ON_HOVER };
     let mut entries = vec![
         ListEntry::Item(open.unported()),
         ListEntry::Item(in_popup.toggle(true).unported()),
-        ListEntry::Item(ListItem::new(on_hover, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
+        ListEntry::Item(ListItem::new(SHOW_ON_HOVER, code_insight(SHOW_ON_HOVER)).toggle(shows_on_hover)),
     ];
     // `ToggleAutoShowAction`.
-    entries.extend(shows_in_completion.map(|shows| {
-        let id = if shows { DO_NOT_SHOW_IN_COMPLETION } else { SHOW_IN_COMPLETION };
-        ListEntry::Item(ListItem::new(id, action_text(SHOW_IN_COMPLETION, cx)).toggle(shows))
-    }));
+    let in_completion = |shows| ListItem::new(SHOW_IN_COMPLETION, action_text(SHOW_IN_COMPLETION, cx)).toggle(shows);
+    entries.extend(shows_in_completion.map(|shows| ListEntry::Item(in_completion(shows))));
     entries.push(ListEntry::Item(ListItem::new(ADJUST_FONT_SIZE, code_insight(ADJUST_FONT_SIZE))));
     if resized {
         entries.push(ListEntry::Item(ListItem::new(RESTORE_SIZE, code_insight(RESTORE_SIZE))));

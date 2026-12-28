@@ -1368,11 +1368,13 @@ impl BesideLookup {
         // `AbstractPopup.defaultPointUnderneathOf`.
         let at = point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match MenuChoice::of(&id) {
-            Some(MenuChoice::ShowOnHover(shows)) => {
+            Some(MenuChoice::ShowOnHover) => {
+                let shows = !this.list.read(cx).contents.documents_on_hover;
                 this.list.update(cx, |list, _| list.contents.documents_on_hover = shows);
                 (this.on_event.clone())(LookupEvent::DocumentsOnHover(shows), cx);
             }
-            Some(MenuChoice::ShowInCompletion(shows)) => {
+            Some(MenuChoice::ShowInCompletion) => {
+                let shows = !this.list.read(cx).contents.documents;
                 this.list.update(cx, |list, _| list.contents.documents = shows);
                 (this.on_event.clone())(LookupEvent::DocumentsByItself(shows), cx);
             }

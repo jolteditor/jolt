@@ -41,25 +41,29 @@ use jolt_ui::list_popup::PopupChain;
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::change_diff::ChangeRequest;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
+use crate::change_preview::{ChangePreview, ChangePreviewEvent};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind};
 use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
+use crate::commit_view::PreviewChange;
 use crate::context_menus;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement};
+use crate::log_layout;
 use crate::main_menu::{git_message, log_message};
 use crate::stage_tree::{self, Kind, Place};
-use crate::table_properties::TableProperties;
-use jolt_settings::{LogOption, LogOptions};
+use crate::table_properties;
+use jolt_settings::log_properties::LogProperty;
+use jolt_settings::{LogOption, LogOptions, LogProperties, LogPropertiesChanged};
 use jolt_ui::status_text::StatusLine;
 
 /// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
-const SHOW_DETAILS: &str = "SHOW_DETAILS";
+const SHOW_DETAILS: LogProperty = ("SHOW_DETAILS", true);
 /// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
-const SHOW_ONLY_AFFECTED: &str = "SHOW_ONLY_AFFECTED_CHANGES";
+const SHOW_ONLY_AFFECTED: LogProperty = ("SHOW_ONLY_AFFECTED_CHANGES", false);
 const PRESENTATION_SETTINGS: &str = "Vcs.Log.PresentationSettings";
 /// `vcs.log.max.changes.shown`.
 const SHOWN_CHANGES_LIMIT: usize = 50_000;
@@ -71,9 +75,10 @@ const CHANGES_CACHE_SIZE: usize = 1000;
 /// and `DETAILS_SPLITTER_PROPORTION`).
 const BRANCHES_PROPORTION: f32 = 0.3;
 /// `SHOW_GIT_BRANCHES_LOG_PROPERTY`.
-const SHOW_BRANCHES: &str = "Show.Git.Branches";
+const SHOW_BRANCHES: LogProperty = ("Show.Git.Branches", true);
 const CHANGES_PROPORTION: f32 = 0.7;
-const DETAILS_PROPORTION: f32 = 0.7;
+/// How long after a change of what is selected the comparison follows it (`TreeHandlerChangesTreeTracker.updatePreviewQueue`).
+const PREVIEW_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 /// The log toolbar's row, under which the table's 1 pixel border runs.
 /// `Vcs.Log.TextFilterSettings`: regex and case matching, as buttons in the field.
 /// The text filter's options: their buttons, icons and actions (`Vcs.Log.TextFilterSettings`).
@@ -221,12 +226,16 @@ pub struct GitLogView {
     regex: bool,
     match_case: bool,
     project_root: PathBuf,
-    properties: TableProperties,
+    properties: LogProperties,
     /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
     branches_tree: Entity<Tree<String>>,
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
     /// The selected commit's changes (`VcsLogChangesBrowser`'s tree).
     changes_tree: Entity<ChangesTree>,
+    /// The comparison of its selected change (`FrameDiffPreview`), and whether it has to follow the tree once it shows.
+    preview: Entity<ChangePreview>,
+    preview_is_due: bool,
+    preview_update: Option<gpui::Task<()>>,
     /// The filters the table's columns were measured for.
     measured_filters: Option<MeasuredFilters>,
     /// The Branch, User and Date filters (`VcsLogClassicFilterUi`'s models), the values filtered
@@ -262,7 +271,7 @@ impl FilterOwner for GitLogView {
 }
 
 impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
-impl gpui::EventEmitter<crate::commit_view::PreviewChange> for GitLogView {}
+impl gpui::EventEmitter<PreviewChange> for GitLogView {}
 
 impl GitLogView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -281,8 +290,13 @@ impl GitLogView {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
             CommitTable::new(Vec::new(), empty_text, cx)
         });
-        let properties = TableProperties::of_log(&root);
-        properties.apply(&table, cx);
+        let properties = LogProperties::of_log(&root);
+        table_properties::apply(&properties, &table, cx);
+        cx.observe_global::<LogPropertiesChanged>(|this: &mut Self, cx| {
+            table_properties::apply(&this.properties, &this.table, cx);
+            cx.notify();
+        })
+        .detach();
         let kept = properties.clone();
         cx.subscribe(&table, move |this: &mut Self, table, event: &CommitTableEvent, cx| match event {
             CommitTableEvent::SelectionChanged => this.selection_changed(cx),
@@ -290,7 +304,7 @@ impl GitLogView {
             CommitTableEvent::GraphClicked(element) => this.graph_clicked(*element, cx),
             CommitTableEvent::DoubleClicked => {}
             CommitTableEvent::Perform(id) => this.perform_on_changes(id, cx),
-            CommitTableEvent::LayoutChanged => kept.keep(table.read(cx)),
+            CommitTableEvent::LayoutChanged => table_properties::keep(&kept, table.read(cx)),
             CommitTableEvent::OpenCommit(hash) => this.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: true }, cx),
         })
         .detach();
@@ -371,12 +385,25 @@ impl GitLogView {
             _ => {}
         })
         .detach();
-        let (show_details, only_affected) = (properties.is_on(SHOW_DETAILS, true), properties.is_on(SHOW_ONLY_AFFECTED, false));
+        let (show_details, only_affected) = (properties.is_on(SHOW_DETAILS), properties.is_on(SHOW_ONLY_AFFECTED));
         let mut to_parents = LogOption::ChangesToParents.is_on(cx);
         cx.observe_global::<LogOptions>(move |this: &mut Self, cx| {
             let now = LogOption::ChangesToParents.is_on(cx);
             if std::mem::replace(&mut to_parents, now) != now {
                 this.rebuild_changes(cx);
+                this.update_preview(cx);
+            }
+            if !LogOption::DiffPreview.is_on(cx) {
+                this.preview.update(cx, |preview, cx| preview.clear(cx));
+                this.preview_is_due = true;
+            }
+            cx.notify();
+        })
+        .detach();
+        let preview = cx.new(|cx| ChangePreview::of_tree(root.clone(), cx));
+        cx.subscribe(&preview, |this: &mut Self, _, event: &ChangePreviewEvent, cx| {
+            if let ChangePreviewEvent::WentTo(change) = event {
+                this.select_shown(change, cx);
             }
         })
         .detach();
@@ -415,6 +442,9 @@ impl GitLogView {
             branch_filtering: None,
             branch_no_hits: false,
             changes_tree,
+            preview,
+            preview_is_due: true,
+            preview_update: None,
             measured_filters: None,
             filter: Default::default(),
             path_commits: None,
@@ -550,10 +580,10 @@ impl GitLogView {
         }
         self.update_comparison(permanent_changed, cx);
         let filtered_by_me = self.filter.set.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
-        let highlights = |name: &str| self.properties.is_on(name, true);
+        let highlights = |property| self.properties.is_on(property);
         let highlights_branch = highlights(view_options::CURRENT_BRANCH)
             && log_filters::highlights_current_branch(self.filter.set.branch.as_deref(), &self.log.refs);
-        let show_long_edges = self.properties.is_on(view_options::LONG_EDGES, false);
+        let show_long_edges = self.properties.is_on(view_options::LONG_EDGES);
         let collapsed = self.collapsible().then_some(&self.collapsed);
         let rows = CommitRows {
             highlight,
@@ -572,6 +602,7 @@ impl GitLogView {
         // `VcsLogAsyncChangesTreeModel.affectedPaths`.
         if self.only_affected && self.affected_paths != self.filter.set.paths {
             self.rebuild_changes(cx);
+            self.update_preview(cx);
         }
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
@@ -845,8 +876,8 @@ impl GitLogView {
         self.rebuild_changes(cx);
         if self.read_changes.is_some() {
             self.select_awaited_path(cx);
-            self.update_preview(cx);
         }
+        self.update_preview(cx);
     }
 
     /// The tree for what is read and the options (`VcsLogAsyncChangesTreeModel.buildTreeModelSync`).
@@ -925,25 +956,32 @@ impl GitLogView {
         self.only_affected = on;
         self.properties.turn(SHOW_ONLY_AFFECTED, on);
         self.rebuild_changes(cx);
+        self.update_preview(cx);
     }
 
     fn repository_root(&self, cx: &App) -> PathBuf {
         self.repository(cx).map(|repository| repository.root().to_path_buf()).unwrap_or_default()
     }
 
-    /// The layout's toggles in the changes browser's presentation settings (`Vcs.Log.LayoutConfiguration`).
-    fn layout_entries(&self, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
-        use jolt_ui::list_popup::ListEntry;
-        let mut preview = toggle_entry("Vcs.Log.ShowDiffPreview", "Show Diff Preview", false, cx);
-        if let ListEntry::Item(item) = &mut preview {
-            item.unported = true;
+    /// The changes browser's presentation settings (`Vcs.Log.ChangesBrowser.PresentationSettings`), or those of its group of the
+    /// comparison's places.
+    fn changes_option_entries(&self, group: Option<&str>, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+        if group.is_some() {
+            return table_properties::location_entries(LogOption::PreviewAtTheBottom.is_on(cx), cx);
         }
-        vec![
-            // VcsLogBundle `group.Vcs.Log.LayoutConfiguration.separator.text`.
-            ListEntry::Header("Layout".into()),
-            toggle_entry("Vcs.Log.ShowDetailsAction", "Show Details", self.show_details, cx),
-            preview,
-        ]
+        let mut entries = self.changes_tree.read(cx).option_entries(cx);
+        entries.extend(table_properties::layout_entries(self.show_details, LogOption::DiffPreview.is_on(cx), cx));
+        entries
+    }
+
+    fn choose_changes_option(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == table_properties::SHOW_DETAILS {
+            self.show_details = !self.show_details;
+            self.properties.turn(SHOW_DETAILS, self.show_details);
+            cx.notify();
+        } else if !LogOption::perform(id, cx) {
+            self.changes_tree.update(cx, |tree, cx| tree.toggle_option(id, cx));
+        }
     }
 
     /// Keeps a commit's loaded changes, up to `CHANGES_CACHE_SIZE` commits.
@@ -997,7 +1035,7 @@ impl GitLogView {
 
     /// Whether the branches show beside the log (`SHOW_GIT_BRANCHES_LOG_PROPERTY`).
     fn shows_branches(&self) -> bool {
-        self.properties.is_on(SHOW_BRANCHES, true)
+        self.properties.is_on(SHOW_BRANCHES)
     }
 
     /// `HideBranchesAction`, and the button that brings them back. The focus goes on to what can have it.
@@ -1328,8 +1366,8 @@ impl GitLogView {
     /// The log's toolbar (`VcsLogComponents.createActionsToolbar`), a `MigLayout` row of three:
     /// the text filter with its options, the filters and the log toolbar group (`AutoLayoutStrategy`,
     /// what does not fit behind the expand icon), and the right corner group at its own width. The
-    /// first two give up equal amounts when the row is narrower than they want.
-    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// first two give up equal amounts when the row is narrower than they want. With the least width of the row.
+    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, f32) {
         // `onFocusLost`: leaving the field applies its text.
         let focused = self.text_filter.read(cx).is_focused(window);
         if self.filter_focused.replace(focused) && !focused {
@@ -1340,16 +1378,13 @@ impl GitLogView {
         // options at its right end.
         let options = TEXT_FILTER_OPTIONS.len() as f32 * jolt_ui::action_toolbar::BUTTON_WIDTH;
         let text_filter_width = search_field::preferred_width(options, window, cx);
+        // The text field's (`TextFilterField.getMinimumSize`, at least 150) and the options toolbar's
+        // (`AutoLayoutStrategy.calcMinimumSize`, the expand icon).
+        let least_text_filter = search_field::least_width(Some(TEXT_FILTER_MIN_WIDTH), jolt_ui::action_toolbar::EXPAND_ICON_SIZE, cx);
         let text_filter = div()
             .flex_shrink(1. / text_filter_width)
             .flex_basis(px(text_filter_width))
-            // Its least width: the text field's (`TextFilterField.getMinimumSize`, at least 150) and
-            // the options toolbar's (`AutoLayoutStrategy.calcMinimumSize`, the expand icon), in the
-            // field's borders.
-            .min_w(px(2. * search_field::BORDER_INSET
-                + 2. * search_field::CONTENT_INSET
-                + TEXT_FILTER_MIN_WIDTH
-                + jolt_ui::action_toolbar::EXPAND_ICON_SIZE))
+            .min_w(px(least_text_filter))
             .h(px(search_field::height(cx)))
             // `textEditor.addActionListener`: Enter applies the text.
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
@@ -1462,7 +1497,9 @@ impl GitLogView {
             });
         }
 
-        div()
+        let least_toolbar = jolt_ui::action_toolbar::EXPAND_ICON_SIZE + toolbar_insets.left + toolbar_insets.right;
+        let corner_width = corner.preferred_width(cx.theme());
+        let row = div()
             .flex_none()
             .h(px(search_field::height(cx)))
             .flex()
@@ -1475,7 +1512,7 @@ impl GitLogView {
                     .mt(px(mig_center(search_field::height(cx), main_height)))
                     .flex_shrink(1. / main_width)
                     .flex_basis(px(main_width))
-                    .min_w(px(jolt_ui::action_toolbar::EXPAND_ICON_SIZE + toolbar_insets.left + toolbar_insets.right))
+                    .min_w(px(least_toolbar))
                     .child(toolbar),
             )
             .child(div().flex_1())
@@ -1483,10 +1520,10 @@ impl GitLogView {
                 div()
                     .mt(px(mig_center(search_field::height(cx), jolt_ui::action_toolbar::height(cx.theme()))))
                     .flex_none()
-                    .w(px(corner.preferred_width(cx.theme())))
+                    .w(px(corner_width))
                     .child(corner),
-            )
-            .into_any_element()
+            );
+        (row.into_any_element(), least_text_filter + least_toolbar + corner_width)
     }
 
     /// The commits filtered by branches alone (`VisiblePackBuilder` matches no commits), so the
@@ -1582,12 +1619,35 @@ impl GitLogView {
     }
 
     /// Lets the diff preview follow the changes' selection and the shown commits' changes
-    /// (`VcsLogEditorDiffPreview`'s tracker), if it is open.
+    /// (`VcsLogEditorDiffPreview`'s tracker), if it is open, and the one beside the changes.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some((chain, index)) = self.preview_chain(cx) {
-            let has_one_selected = self.changes_tree.read(cx).selected_files(cx).len() == 1;
-            cx.emit(crate::commit_view::PreviewChange { chain, index, has_one_selected, from_refresh: false });
+        if let Some(change) = self.read_changes.as_ref().and_then(|_| self.preview_change(cx)) {
+            cx.emit(change);
         }
+        self.preview_is_due = true;
+        self.preview_update = None;
+        cx.notify();
+    }
+
+    fn preview_change(&self, cx: &App) -> Option<PreviewChange> {
+        let (chain, index) = self.preview_chain(cx)?;
+        let has_one_selected = self.changes_tree.read(cx).selected_files(cx).len() == 1;
+        Some(PreviewChange { chain, index, has_one_selected, from_refresh: false })
+    }
+
+    /// Has the comparison beside the changes, which shows, follow them soon if it has to.
+    fn follow_with_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.preview_is_due) {
+            return;
+        }
+        self.preview_update = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_DELAY).await;
+            let follow = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let change = this.preview_change(cx);
+                this.preview.update(cx, |preview, cx| preview.follow(change, window, cx));
+            };
+            this.update_in(cx, follow).ok();
+        }));
     }
 
     /// The diff preview shows `request` now, which the changes' selection follows (`VcsLogDiffPreviewHandler.selectChange`).
@@ -1779,7 +1839,7 @@ impl GitLogView {
         // tree with rows (`DefaultTreeExpander.isEnabled`).
         let changes_view = cx.weak_entity();
         let expand = changes_view.clone();
-        let (shown, options) = (changes_view.clone(), changes_view.clone());
+        let options = changes_view.clone();
         let (has_rows, selected_changes) = {
             let tree = self.changes_tree.read(cx);
             (tree.has_rows(cx), tree.selected_files(cx).len())
@@ -1818,22 +1878,17 @@ impl GitLogView {
                 toolbar.button(button.selected(self.only_affected, cx.theme().color_or("ActionButton.pressedBackground", 0x4E5157), None))
             })
             // `Vcs.Log.ChangesBrowser.PresentationSettings`.
-            .button(with_more_view_options(
-                ActionButton::new("log-view-options", "expui/general/show.svg").action("ChangesView.ViewOptions", None),
-                &self.changes_tree,
-                move |cx| shown.read_with(cx, |this, cx| this.layout_entries(cx)).unwrap_or_default(),
-                move |id, cx| {
-                    let toggle = |this: &mut Self, cx: &mut Context<Self>| {
-                        // `ShowDetailsAction`.
-                        if id == "Vcs.Log.ShowDetailsAction" {
-                            this.show_details = !this.show_details;
-                            this.properties.turn(SHOW_DETAILS, this.show_details);
-                            cx.notify();
-                        }
-                    };
-                    options.update(cx, toggle).ok();
-                },
-            ))
+            .button(
+                ActionButton::new("log-view-options", "expui/general/show.svg")
+                    .action("ChangesView.ViewOptions", None)
+                    .dropdown(true)
+                    .on_click_bounds(move |bounds, window, cx| {
+                        let (entries, choose) = (Self::changes_option_entries, Self::choose_changes_option);
+                        options
+                            .update(cx, |_, cx| PopupChain::open_groups_below(bounds, entries, choose, Self::options_popup, window, cx))
+                            .ok();
+                    }),
+            )
             .spacer()
             .button(ActionButton::new("log-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
                 move |_, _, cx| {
@@ -1851,7 +1906,8 @@ impl GitLogView {
         if !self.show_details {
             return browser.into_any_element();
         }
-        Splitter::new("log-details-splitter", true, DETAILS_PROPORTION, browser, self.details.clone()).into_any_element()
+        let least = log_layout::least_with_toolbar(jolt_ui::action_toolbar::height(cx.theme()));
+        log_layout::with_details("log-details-splitter", browser, least, &self.details).into_any_element()
     }
 }
 
@@ -1872,7 +1928,7 @@ impl Render for GitLogView {
         }
         let strip = self.render_strip(cx);
         let branches = self.shows_branches().then(|| self.render_branches(cx));
-        let filters = self.render_filters(window, cx);
+        let (filters, least_log) = self.render_filters(window, cx);
         let details = self.render_details(cx);
         // The strip, then the branches (their panel's own line at the left, `SideBorder.LEFT`)
         // split from the log, whose table is split from the details.
@@ -1881,10 +1937,25 @@ impl Render for GitLogView {
             div().size_full().flex().child(line).child(div().flex_1().min_w_0().child(branches))
         };
         let log = div().size_full().flex().flex_col().child(filters).child(self.table.clone());
-        let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details);
+        let least_changes = log_layout::least_with_toolbar(jolt_ui::action_toolbar::height(cx.theme()));
+        let main = Splitter::new("log-changes-splitter", false, CHANGES_PROPORTION, log, details).minimum_sizes(least_log, least_changes);
+        let least = gpui::Size {
+            width: least_log + jolt_ui::splitter::DIVIDER_WIDTH + least_changes,
+            height: log_layout::least_with_details(least_changes, self.show_details)
+                .max(search_field::height(cx) + log_layout::TABLE_LEAST_HEIGHT),
+        };
+        let mut main = main.into_any_element();
+        if LogOption::DiffPreview.is_on(cx) {
+            self.follow_with_preview(window, cx);
+            let at_the_bottom = LogOption::PreviewAtTheBottom.is_on(cx);
+            main = log_layout::with_preview("log-preview-splitter", at_the_bottom, main, least, &self.preview).into_any_element();
+        }
         let beside = match branches {
-            Some(branches) => Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, panel(branches), main).into_any_element(),
-            None => main.into_any_element(),
+            Some(branches) => {
+                let split = Splitter::new("log-branches-splitter", false, BRANCHES_PROPORTION, panel(branches), main);
+                split.minimum_sizes(1. + search_field::least_width(None, 0., cx), least.width).into_any_element()
+            }
+            None => main,
         };
         let content = div().flex_1().min_w_0().h_full().child(beside);
         div().size_full().flex().child(strip).child(content).children(self.balloons.render(&cx.entity(), window, cx)).into_any_element()
@@ -1965,6 +2036,7 @@ fn branch_action_tooltip(bundle: &str, key: &str, shortcut_of: Option<&str>, cx:
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use jolt_ui::list_popup::ListEntry;
 
     use super::*;
 
@@ -2023,5 +2095,80 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(listed(&view, cx), own);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_preview_follows_the_selected_changes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (repository, hash, _) = log_changes::tests::merge(dir.path());
+        let root = repository.root().to_path_buf();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.clone(), cx));
+        let cx = &mut cx;
+        view.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked_with_frame();
+        let show = |hash: &str, cx: &mut gpui::VisualTestContext| {
+            let target = CommitTarget { hash: hash.to_owned(), path: None, is_text: false };
+            view.update(cx, |view, cx| view.show_commit(target, cx));
+        };
+        // The file that the preview shows, once it has followed.
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            cx.advance_clock(PREVIEW_DELAY);
+            cx.run_until_parked_with_frame();
+            let path =
+                view.read_with(cx, |view, cx| view.preview.read(cx).asked().and_then(|request| request.path().map(Path::to_path_buf)));
+            path.map(|path| path.strip_prefix(&root).unwrap().display().to_string())
+        };
+        let select = |names: &'static [&str], cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| view.changes_tree.update(cx, |tree, cx| tree.select_files(names, cx)));
+        };
+        show(&hash, cx);
+        assert_eq!(shown(cx), None);
+        cx.update(|_, cx| LogOption::DiffPreview.set(true, cx));
+        assert_eq!(shown(cx).as_deref(), Some("added"));
+        select(&["gone"], cx);
+        assert_eq!(shown(cx).as_deref(), Some("gone"));
+        // It stays at one of several, and goes to the first of others.
+        select(&["both", "gone"], cx);
+        assert_eq!(shown(cx).as_deref(), Some("gone"));
+        select(&["both", "new"], cx);
+        assert_eq!(shown(cx).as_deref(), Some("both"));
+
+        // Another commit's files aren't selected, whatever was before.
+        select(&["both"], cx);
+        let parent = view.read_with(cx, |view, cx| view.table.read(cx).selected_commits()[0].parents[0].clone());
+        show(&parent, cx);
+        assert!(shown(cx).is_some());
+        assert_eq!(view.read_with(cx, |view, cx| view.selected_changes(cx).len()), 0);
+
+        cx.update(|_, cx| LogOption::DiffPreview.set(false, cx));
+        assert_eq!(shown(cx), None);
+    }
+
+    #[gpui::test]
+    fn the_previews_place_is_an_option_while_it_shows(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        jolt_settings::ProjectProperties::keep_in_memory(dir.path());
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let view = cx.new(|cx| GitLogView::new(dir.path().to_path_buf(), cx));
+        let options = |group: Option<&str>, cx: &mut TestAppContext| {
+            let entries = view.read_with(cx, |view, cx| view.changes_option_entries(group, cx));
+            let id = |entry: ListEntry| match entry {
+                ListEntry::Item(item) => Some((item.id.to_string(), item.submenu)),
+                _ => None,
+            };
+            entries.into_iter().filter_map(id).collect::<Vec<_>>()
+        };
+        use table_properties::{PREVIEW_LOCATION, PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT, SHOW_DETAILS, SHOW_DIFF_PREVIEW};
+        let layout = [(SHOW_DETAILS.to_owned(), false), (SHOW_DIFF_PREVIEW.to_owned(), false)];
+        assert_eq!(options(None, cx)[2..], layout);
+        view.update(cx, |view, cx| view.choose_changes_option(SHOW_DIFF_PREVIEW, cx));
+        assert_eq!(options(None, cx)[4..], [(PREVIEW_LOCATION.to_owned(), true)]);
+        let places = [PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT].map(|id| (id.to_owned(), false));
+        assert_eq!(options(Some(PREVIEW_LOCATION), cx), places);
+        view.update(cx, |view, cx| view.choose_changes_option(PREVIEW_TO_THE_RIGHT, cx));
+        assert!(cx.update(|cx| !LogOption::PreviewAtTheBottom.is_on(cx)));
     }
 }

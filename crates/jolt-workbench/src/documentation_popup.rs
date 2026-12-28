@@ -541,12 +541,15 @@ impl DocumentationPopup {
         // `AbstractPopup.defaultPointUnderneathOf`.
         let at = point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match MenuChoice::of(&id) {
-            Some(MenuChoice::ShowOnHover(shown)) => CodeEditingSettings::show_documentation_on_hover(shown, cx),
+            Some(MenuChoice::ShowOnHover) => {
+                let shows = CodeEditingSettings::get(cx).documentation_on_hover;
+                CodeEditingSettings::show_documentation_on_hover(!shows, cx)
+            }
             Some(MenuChoice::AdjustFontSize) => FontSizePopup::show(this, |this| &mut this.font_size, Self::close, window, cx),
             Some(MenuChoice::RestoreSize) => this.restore_size(window, cx),
             Some(MenuChoice::Copy) => this.state.copy(cx),
             // Only beside a list of suggestions.
-            Some(MenuChoice::ShowInCompletion(_)) | None => {}
+            Some(MenuChoice::ShowInCompletion) | None => {}
         };
         ContextMenu::show_list(self, |this| &mut this.menu, None, shown, at, chosen, window, cx);
         ContextMenu::keep_list_for_toggles(self, |this| &mut this.menu, move |this, _, cx| entries(this, cx), window, cx);

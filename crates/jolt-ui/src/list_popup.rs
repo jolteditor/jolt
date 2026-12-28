@@ -677,6 +677,8 @@ pub struct ListPopup {
     style: ListStyle,
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
+    /// How wide it was drawn last.
+    drawn_width: f32,
     selected: Option<usize>,
     /// The selected row's active button (`ListWithInlineButtons`).
     selected_button: Option<usize>,
@@ -758,6 +760,7 @@ impl ListPopup {
             style: ListStyle::default(),
             title,
             entries,
+            drawn_width: 0.,
             selected,
             selected_button: None,
             on_select: None,
@@ -1684,7 +1687,7 @@ impl ListPopup {
         if on != is_on
             && let Some(toggles) = &self.toggles
         {
-            toggles.perform(item.id.clone(), Self::set_entries, cx);
+            toggles.perform(item.id.clone(), Self::update_items, cx);
         }
         true
     }
@@ -1693,7 +1696,7 @@ impl ListPopup {
     fn toggle_selected(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((item, _)) = self.selected_toggle() else { return false };
         if let Some(toggles) = &self.toggles {
-            toggles.perform(item.id.clone(), Self::set_entries, cx);
+            toggles.perform(item.id.clone(), Self::update_items, cx);
         }
         true
     }
@@ -1712,7 +1715,7 @@ impl ListPopup {
                 && let Some(toggles) = &self.toggles
                 && KeepPopup::of(&item.id, item.toggle).stays(clicked, cx)
             {
-                return toggles.perform(item.id.clone(), Self::set_entries, cx);
+                return toggles.perform(item.id.clone(), Self::update_items, cx);
             }
             cx.emit(match button {
                 Some(button) if button.opens_step => ListPopupEvent::Step(item.id.clone()),
@@ -1947,6 +1950,24 @@ impl ListPopup {
         }
         let is_selected = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if Some(&item.id) == selected.as_ref());
         self.selected = self.entries.iter().position(is_selected).or(self.selected.filter(|&index| index < self.entries.len()));
+        cx.notify();
+    }
+
+    /// The items as they are after one of them was performed: the popup keeps those it was opened with, and one that `entries`
+    /// doesn't have any more can't be chosen (`ActionPopupStep.updateStepItems`). It stays as wide as it is.
+    fn update_items(&mut self, entries: Vec<ListEntry>, cx: &mut Context<Self>) {
+        let update = |shown: &mut ListEntry| {
+            let ListEntry::Item(item) = shown else { return };
+            match entries.iter().find(|entry| matches!(entry, ListEntry::Item(now) if now.id == item.id)) {
+                Some(now) => *shown = now.clone(),
+                None => item.enabled = false,
+            }
+        };
+        self.entries.iter_mut().for_each(update);
+        self.style.min_width = self.style.min_width.max(self.drawn_width);
+        if let Some(search) = &mut self.speed_search {
+            search.all.iter_mut().for_each(update);
+        }
         cx.notify();
     }
 
@@ -2365,6 +2386,7 @@ impl Render for ListPopup {
         self.expandable_track(window, cx);
         self.fit_to_scale(window, cx);
         let size = self.size(window, cx);
+        self.drawn_width = size.width;
         let theme = cx.theme();
         let background = self.background(cx);
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);
@@ -3563,6 +3585,31 @@ mod step_tests {
         // A title takes the place of the inset at the top.
         let title = cx.update(|_, cx| TitlePanel::height(cx));
         assert_eq!(sizes, [gpui::size(256., 268.), gpui::size(256., 260. + title)]);
+    }
+
+    #[gpui::test]
+    fn an_open_popup_keeps_its_items(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let item = |id: &str| ListItem::new(id.to_owned(), id.to_owned());
+        let group = |id: &str| ListEntry::Item(item(id).submenu(true));
+        let before = vec![ListEntry::Item(item("Shown").toggle(true)), ListEntry::Separator, group("Where it is shown")];
+        let (popup, mut cx) = cx.add_window_view(|_, cx| ListPopup::new(None, before, cx));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let size = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| popup.read(cx).size(window, cx));
+        let was = size(cx);
+        // The group has gone, and there is an item that the popup doesn't have.
+        let now = vec![ListEntry::Item(item("Shown").toggle(false)), ListEntry::Item(item("Another"))];
+        popup.update(cx, |popup, cx| popup.update_items(now, cx));
+        popup.read_with(cx, |popup, _| {
+            let [ListEntry::Item(shown), ListEntry::Separator, ListEntry::Item(place)] = popup.entries.as_slice() else {
+                panic!("other items");
+            };
+            assert!(shown.enabled && shown.icon.is_none());
+            assert!(!place.enabled);
+            assert_eq!(popup.selected, Some(0));
+        });
+        assert_eq!(size(cx), was);
     }
 
     #[test]

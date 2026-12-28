@@ -15,7 +15,7 @@ use jolt_ui::slider::{self, Slider, SliderEvent};
 
 use crate::form::{Cell, Padding, Row, layout};
 use crate::text::message;
-use crate::text_diff::{CONTEXT_RANGES, TextDiffSettings};
+use crate::text_diff::{CONTEXT_RANGES, DiffPlace, TextDiffSettings};
 
 pub const ID: &str = "diff.base";
 
@@ -62,7 +62,7 @@ impl DiffPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let disable = message(BUNDLE, "configurable.diff.collapse.unchanged.ranges.disable", cx);
         let labels = CONTEXT_LINES.map(SharedString::from).into_iter().chain([disable]).collect();
-        let context_range = TextDiffSettings::get(cx).context_range;
+        let context_range = TextDiffSettings::of(DiffPlace::Default, cx).context_range;
         let context_lines = CONTEXT_RANGES.iter().position(|range| *range == context_range).unwrap_or_default();
         let context_lines = cx.new(|cx| Slider::of_choices(labels, context_lines, cx));
         let items = HISTORY.map(|key| message(BUNDLE, key, cx)).to_vec();
@@ -84,15 +84,15 @@ impl DiffPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.settings != DiffSettings::get(cx) || self.context_range(cx) != TextDiffSettings::get(cx).context_range
+        self.settings != DiffSettings::get(cx) || self.context_range(cx) != TextDiffSettings::of(DiffPlace::Default, cx).context_range
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         cx.set_global(self.settings);
         // Comparisons follow it when they compare again.
         let context_range = self.context_range(cx);
-        let settings = TextDiffSettings { context_range, ..TextDiffSettings::get(cx) };
-        cx.set_global(settings);
+        let settings = TextDiffSettings { context_range, ..TextDiffSettings::of(DiffPlace::Default, cx) };
+        settings.set(cx);
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {

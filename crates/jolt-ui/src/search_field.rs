@@ -51,6 +51,12 @@ pub fn preferred_width(extension: f32, window: &Window, cx: &App) -> f32 {
     2. * BORDER_INSET + 2. * CONTENT_INSET + field_preferred_width(window, cx) + extension
 }
 
+/// The component's least width with a field at least `field` wide, or as any is (`DarculaTextFieldUI`'s `TextField.minimumSize`).
+pub fn least_width(field: Option<f32>, extension: f32, cx: &App) -> f32 {
+    let field = field.unwrap_or_else(|| cx.theme().size("TextField.minimumSize", crate::Size::new(49, 24)).width.into());
+    2. * BORDER_INSET + 2. * CONTENT_INSET + field + extension
+}
+
 /// The text field's default margins (`DarculaTextFieldUI.getDefaultMargins` for a field whose
 /// border is not a `DarculaTextBorderNew`: `SearchFieldWithExtension` empties it).
 pub(crate) fn margins() -> gpui::Edges<gpui::Pixels> {

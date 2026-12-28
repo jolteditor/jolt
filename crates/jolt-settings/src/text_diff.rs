@@ -92,16 +92,18 @@ impl HighlightPolicy {
     }
 }
 
-/// `TextDiffSettingsHolder.TextDiffSettings`, for all comparisons together: every place Jolt has them in is `DiffPlaces.DEFAULT`.
+/// `TextDiffSettingsHolder.TextDiffSettings`: the settings of the comparisons in one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextDiffSettings {
+    pub place: DiffPlace,
     /// `isShowWhitespaces`, `isShowLineNumbers`, `isShowGutterIcons` and `isShowIndentLines`.
     pub decorations: Decorations,
     /// `isUseSoftWraps`.
     pub soft_wraps: bool,
     /// `isEnableSyncScroll`: a side scrolls with the other. Not kept for the next run.
     pub sync_scroll: bool,
-    /// `isEnableAligningChangesMode`: the same lines are beside each other, with empty rows where a side has fewer.
+    /// `isEnableAligningChangesMode`: the same lines are beside each other, with empty rows where a side has fewer. The same in all
+    /// places (`SharedSettings`).
     pub align_changes: bool,
     pub ignore: IgnorePolicy,
     /// What new comparisons start with: each has its own.
@@ -147,12 +149,11 @@ impl BreadcrumbsPlacement {
 /// `CONTEXT_RANGE_MODES`.
 pub const CONTEXT_RANGES: [Option<usize>; 5] = [Some(1), Some(2), Some(4), Some(8), None];
 
-impl Global for TextDiffSettings {}
-
 impl Default for TextDiffSettings {
     fn default() -> Self {
         let decorations = Decorations { whitespaces: false, line_numbers: true, gutter_icons: false, indent_guides: false };
         Self {
+            place: DiffPlace::Default,
             decorations,
             soft_wraps: false,
             sync_scroll: true,
@@ -170,12 +171,94 @@ impl Default for TextDiffSettings {
 const IGNORE: &str = "ignorePolicy";
 const HIGHLIGHT: &str = "highlightPolicy";
 const BREADCRUMBS: &str = "breadcrumbs";
+const ALIGN_CHANGES: &str = "alignChanges";
 /// As many lines as in IntelliJ, -1 for none.
 const CONTEXT_RANGE: &str = "contextRange";
 
+/// Where a comparison is, whose settings are its own (`DiffPlaces`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffPlace {
+    /// `DEFAULT`: the editor's tabs and windows.
+    #[default]
+    Default,
+    /// `VCS_LOG_VIEW`: beside the log's changes.
+    Log,
+    /// `VCS_FILE_HISTORY_VIEW`: in a file's history.
+    FileHistory,
+}
+
+impl DiffPlace {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Log, Self::FileHistory];
+
+    /// The name that its settings are kept by, among those of the first place.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Log => Some("VcsLogView"),
+            Self::FileHistory => Some("VcsFileHistoryView"),
+        }
+    }
+}
+
+/// The settings of the comparisons in all places, in the order of [`DiffPlace::ALL`] (`TextDiffSettingsHolder.State`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextDiffSettingsHolder([TextDiffSettings; DiffPlace::ALL.len()]);
+
+impl Global for TextDiffSettingsHolder {}
+
+impl Default for TextDiffSettingsHolder {
+    fn default() -> Self {
+        Self(DiffPlace::ALL.map(TextDiffSettings::at_first))
+    }
+}
+
+impl TextDiffSettingsHolder {
+    pub(crate) fn from_json(saved: &Map<String, Value>) -> Self {
+        let own = |place: DiffPlace| place.name().map_or(Some(saved), |name| saved.get(name)?.as_object());
+        let align_changes = saved.get(ALIGN_CHANGES).and_then(Value::as_bool).unwrap_or_default();
+        Self(DiffPlace::ALL.map(|place| {
+            let settings = own(place).map_or_else(|| TextDiffSettings::at_first(place), |saved| TextDiffSettings::from_json(place, saved));
+            TextDiffSettings { align_changes, ..settings }
+        }))
+    }
+
+    /// What differs from the defaults.
+    pub(crate) fn to_json(cx: &App) -> Map<String, Value> {
+        let mut all = Map::new();
+        for settings in cx.try_global::<Self>().copied().unwrap_or_default().0 {
+            let mut own = settings.to_json();
+            let Some(name) = settings.place.name() else {
+                all.extend(own);
+                continue;
+            };
+            own.remove(ALIGN_CHANGES);
+            if !own.is_empty() {
+                all.insert(name.to_owned(), Value::Object(own));
+            }
+        }
+        all
+    }
+}
+
 impl TextDiffSettings {
-    pub fn get(cx: &App) -> Self {
-        cx.try_global().copied().unwrap_or_default()
+    /// Those of the comparisons in a place.
+    pub fn of(place: DiffPlace, cx: &App) -> Self {
+        cx.try_global::<TextDiffSettingsHolder>().copied().unwrap_or_default().0[place as usize]
+    }
+
+    /// Those of a place before any are chosen (`defaultPlaceSettings`).
+    fn at_first(place: DiffPlace) -> Self {
+        Self { place, expand_by_default: place == DiffPlace::Default, ..Self::default() }
+    }
+
+    /// Gives the comparisons in its place these settings, and all the shared one.
+    pub fn set(self, cx: &mut App) {
+        let mut all = cx.try_global::<TextDiffSettingsHolder>().copied().unwrap_or_default();
+        all.0[self.place as usize] = self;
+        for settings in &mut all.0 {
+            settings.align_changes = self.align_changes;
+        }
+        cx.set_global(all);
     }
 
     /// The option that a toggle of a comparison's menus switches, by its action.
@@ -193,12 +276,12 @@ impl TextDiffSettings {
             ("indentGuides", indent_guides),
             ("softWraps", &mut self.soft_wraps),
             ("expandByDefault", &mut self.expand_by_default),
-            ("alignChanges", &mut self.align_changes),
+            (ALIGN_CHANGES, &mut self.align_changes),
         ]
     }
 
-    pub(crate) fn from_json(saved: &Map<String, Value>) -> Self {
-        let mut settings = Self::default();
+    fn from_json(place: DiffPlace, saved: &Map<String, Value>) -> Self {
+        let mut settings = Self::at_first(place);
         for (name, option) in settings.kept() {
             if let Some(value) = saved.get(name).and_then(Value::as_bool) {
                 *option = value;
@@ -220,8 +303,8 @@ impl TextDiffSettings {
     }
 
     /// What differs from the defaults.
-    pub(crate) fn to_json(mut self) -> Map<String, Value> {
-        let mut defaults = Self::default();
+    fn to_json(mut self) -> Map<String, Value> {
+        let mut defaults = Self::at_first(self.place);
         let options = self.kept().into_iter().zip(defaults.kept());
         let changed = options.filter(|((_, own), (_, default))| own != default);
         let mut saved: Map<_, _> = changed.map(|((name, own), _)| (name.to_owned(), json!(*own))).collect();
@@ -255,25 +338,38 @@ mod tests {
         }
         let saved = settings.to_json();
         assert_eq!(Value::Object(saved.clone()), json!({ "lineNumbers": false, "softWraps": true }));
-        assert_eq!(TextDiffSettings::from_json(&saved), settings);
+        assert_eq!(TextDiffSettings::from_json(DiffPlace::Default, &saved), settings);
         settings.ignore = IgnorePolicy::IgnoreWhitespacesChunks;
         settings.highlight = HighlightPolicy::ByChar;
         let saved = settings.to_json();
         assert_eq!((&saved[IGNORE], &saved[HIGHLIGHT]), (&json!("IGNORE_WHITESPACES_CHUNKS"), &json!("BY_CHAR")));
-        assert_eq!(TextDiffSettings::from_json(&saved), settings);
+        assert_eq!(TextDiffSettings::from_json(DiffPlace::Default, &saved), settings);
         for range in CONTEXT_RANGES {
             settings.context_range = range;
-            assert_eq!(TextDiffSettings::from_json(&settings.to_json()), settings);
+            assert_eq!(TextDiffSettings::from_json(DiffPlace::Default, &settings.to_json()), settings);
         }
         (settings.expand_by_default, settings.align_changes) = (false, true);
         assert_eq!(settings.to_json()["expandByDefault"], json!(false));
-        assert!(TextDiffSettings::from_json(&settings.to_json()).align_changes);
+        assert!(TextDiffSettings::from_json(DiffPlace::Default, &settings.to_json()).align_changes);
         // Scrolling together is on again in the next run.
         settings.sync_scroll = false;
-        assert!(TextDiffSettings::from_json(&settings.to_json()).sync_scroll);
+        assert!(TextDiffSettings::from_json(DiffPlace::Default, &settings.to_json()).sync_scroll);
         for placement in BreadcrumbsPlacement::ALL {
             settings.breadcrumbs = placement;
-            assert_eq!(TextDiffSettings::from_json(&settings.to_json()).breadcrumbs, placement);
+            assert_eq!(TextDiffSettings::from_json(DiffPlace::Default, &settings.to_json()).breadcrumbs, placement);
         }
+    }
+
+    #[test]
+    fn places_have_their_own() {
+        let mut all = TextDiffSettingsHolder::default();
+        assert_eq!(all.0.map(|settings| settings.expand_by_default), [true, false, false]);
+        all.0[DiffPlace::Log as usize].soft_wraps = true;
+        all.0[DiffPlace::FileHistory as usize].expand_by_default = true;
+        for settings in &mut all.0 {
+            settings.align_changes = true;
+        }
+        let saved = json!({ "alignChanges": true, "VcsLogView": { "softWraps": true }, "VcsFileHistoryView": { "expandByDefault": true } });
+        assert_eq!(TextDiffSettingsHolder::from_json(saved.as_object().unwrap()), all);
     }
 }

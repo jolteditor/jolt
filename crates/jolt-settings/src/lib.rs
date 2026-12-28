@@ -18,6 +18,7 @@ pub mod keymap;
 pub mod keymap_schemes;
 mod live_template_files;
 mod log_options;
+pub mod log_properties;
 mod pages;
 mod patterns_panel;
 pub use keymap::{Keymaps, Overrides};
@@ -51,6 +52,7 @@ pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use log_options::{LogOption, LogOptions};
+pub use log_properties::{LogColumn, LogProperties, LogPropertiesChanged};
 pub use pages::{
     AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES,
     UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
@@ -60,7 +62,9 @@ pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, logs_dir,
     save, saved_theme, search_history, set_editor_settings, set_tab_options, use_canary_folders,
 };
-pub use text_diff::{BreadcrumbsPlacement, CONTEXT_RANGES, HighlightPolicy, IgnorePolicy, TextDiffSettings};
+pub use text_diff::{
+    BreadcrumbsPlacement, CONTEXT_RANGES, DiffPlace, HighlightPolicy, IgnorePolicy, TextDiffSettings, TextDiffSettingsHolder,
+};
 pub use theme_sync::ThemeSync;
 
 /// How often to look for the dialog's window, 20 ms apart, once asked to open.

@@ -43,7 +43,7 @@ use jolt_editor::markup::{
     ADDITIONAL_SYNTAX_LAYER, DiffGutterMarker, GutterIcon, LineSeparator, PaintMode, RangeHighlighter, SeparatorPlacement, TargetArea,
 };
 use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
-use jolt_settings::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
+use jolt_settings::{DiffPlace, HighlightPolicy, IgnorePolicy, TextDiffSettings, TextDiffSettingsHolder};
 use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
@@ -522,6 +522,8 @@ pub struct SimpleDiffViewer {
     /// What the titles' revisions tell of their commits.
     revision_tooltips: [Option<SharedString>; 2],
     change_list: ChangeList,
+    /// Whose settings it has.
+    place: DiffPlace,
     policies: Policies,
     changes: Rc<Vec<Change>>,
     /// Whether the texts were too big to compare.
@@ -575,7 +577,7 @@ impl SimpleDiffViewer {
         }
     }
 
-    pub fn new(sides: [DiffSide; 2], change_list: ChangeList, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(sides: [DiffSide; 2], change_list: ChangeList, place: DiffPlace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let [left, right] = sides;
         let titles = [left.title.clone(), right.title.clone()];
@@ -592,7 +594,7 @@ impl SimpleDiffViewer {
             let (source, part) = (side.source.as_ref()?, side.part.clone()?);
             Some(source.update(cx, |source, _| source.mark_range(part)))
         });
-        let settings = TextDiffSettings::get(cx);
+        let settings = TextDiffSettings::of(place, cx);
         let mut languages = [path(0), path(1)].into_iter();
         let mut others = [right.source.clone(), left.source.clone()].into_iter();
         let editors = [left, right].map(|side| {
@@ -681,8 +683,8 @@ impl SimpleDiffViewer {
         }));
         subscriptions.push(cx.observe_window_activation(window, |_, _, cx| ControlKey::set(false, cx)));
         // `TextDiffProviderBase.MyListener`: what is ignored is so in all comparisons.
-        subscriptions.push(cx.observe_global::<TextDiffSettings>(|this: &mut Self, cx| {
-            let ignore = TextDiffSettings::get(cx).ignore;
+        subscriptions.push(cx.observe_global::<TextDiffSettingsHolder>(|this: &mut Self, cx| {
+            let ignore = this.settings(cx).ignore;
             // `SimpleAlignedDiffModel.alignModeChanged`.
             if this.policies.ignore != ignore || this.aligns(cx) != this.aligned.is_some() {
                 this.policies.ignore = ignore;
@@ -690,6 +692,7 @@ impl SimpleDiffViewer {
             }
         }));
         let mut this = Self {
+            place,
             editors,
             only,
             breadcrumbs: Default::default(),
@@ -1387,7 +1390,7 @@ impl SimpleDiffViewer {
     fn visible_area_changed(&mut self, side: usize, cx: &mut Context<Self>) {
         let position = self.editors[side].read(cx).scroll_position();
         let old = std::mem::replace(&mut self.scroll[side], position);
-        let is_enabled = || self.aligns(cx) || TextDiffSettings::get(cx).sync_scroll;
+        let is_enabled = || self.aligns(cx) || self.settings(cx).sync_scroll;
         if self.syncing || old == position || !self.ready || self.only.is_some() || !is_enabled() {
             return;
         }
@@ -1498,14 +1501,19 @@ impl SimpleDiffViewer {
         (previous, current)
     }
 
+    /// The settings of the comparisons in its place.
+    pub(crate) fn settings(&self, cx: &App) -> TextDiffSettings {
+        TextDiffSettings::of(self.place, cx)
+    }
+
     /// Switches what a menu of the comparison shows or hides (`EditorSettingToggleAction.setSelected`), for its own sides and
     /// those opened later. Whether `action` does so.
     pub fn toggle_option(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut settings = TextDiffSettings::get(cx);
+        let mut settings = self.settings(cx);
         let Some(option) = settings.option(action) else { return false };
         *option = !*option;
         let shown = *option;
-        cx.set_global(settings);
+        settings.set(cx);
         jolt_settings::save(cx);
         // `enterDisableScrollSection`.
         self.syncing = true;

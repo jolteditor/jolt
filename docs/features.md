@@ -339,6 +339,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - A list popup without rows has room for ten and a half, 256 wide, and says Nothing to show.
   - A press on the button, link, widget or field that opened a popup closes the popup and doesn't open it again.
   - A toolbar's overflow starts at the toolbar's left edge, in a tool window on the right it ends at its right edge.
+  - The buttons at a toolbar's right end (Expand and Collapse All) keep their place however narrow it gets, over those at the left.
   - On Windows 11 the system rounds popups, message dialogs and drag images, and draws the popup's border in its color (DWM).
 - **Checked on screen against the reference:**
   - Name popup with its error, branches popup: bounds, in Islands Dark and Light.
@@ -950,6 +951,7 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   - A row that can be chosen and also has a next step shows a "⋮" button for the step while it is selected (`ListItem::with_step`).
     The button, Right, or resting on the row in a popup that opens its steps on hover shows the step. No popup of Jolt has such a row yet.
   - A disabled row with a next step has no arrow.
+  - A popup that stays open for toggles keeps its rows and its width: an entry that went is disabled, one that came shows the next time.
   - Completion: the pressed or dragged row is selected; a double click inserts it when the button is let go.
 - **Checked** against the reference: about 80 moves, clicks, drags and keys in a list popup, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
@@ -4100,6 +4102,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Collapse Unchanged Fragments (`diff_viewer/folding.rs`), from the header, the menus and the popups: what is far from any change
     folds into a wavy line across both sides, one level more or less with each click on it, ⌘+ and ⌘-. Settings say how many lines
     stay around a change. What was unfolded stays so for the file, and the part with the caret isn't folded.
+  - The settings are kept apart for the log's comparison, the file histories' and all others (`DiffPlace`), but for aligned changes.
+    The first two collapse unchanged fragments from the start.
   - Align Changes (`diff_viewer/aligning.rs`, `editor/line_gaps.rs` in `jolt-editor`), from the popups and the menus: empty rows keep
     equal lines beside each other, in the color of what was added or deleted there. The sides then scroll as one. Off by default,
     kept between runs.
@@ -4212,7 +4216,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Not checked:** the background of a revision's commits while another branch is chosen, which IntelliJ failed to show; more tabs
   than there is room for; closing a tab by Close Active Tab.
 - **Differs:**
-  - The comparison is side by side at first. IntelliJ's is unified, with the unchanged parts collapsed.
+  - The comparison is side by side. IntelliJ's is unified at first.
   - With another branch chosen for a revision's history, IntelliJ shows an exception instead of the commits.
 - **Missing:**
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
@@ -4346,9 +4350,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 37 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+- **Works:** 38 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
   Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
-  [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), Default Exclusions, Actions on Save, Diff & Merge); the rest are
+  [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), [Log](#log), Default Exclusions, Actions on Save, Diff & Merge); the rest are
   empty.
 - **The tree:** scrolled, the name of the group at the top stays there, and what goes under it fades. The arrows keep two more rows in
   view past the chosen one, below that name. Checked against the reference: seven places while it scrolls, and 34 steps of the arrows
@@ -4372,7 +4376,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     the choice of an inspection profile.
   - Pages that the tree lacks: Gutter Icons, Advanced Settings, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
     Languages, TextMate Bundles, Passwords.
-  - Empty under Version Control: Changelists, Directory Mappings, File Status Colors, Issue Navigation, Log, Shelf.
+  - Empty under Version Control: Changelists, Directory Mappings, File Status Colors, Issue Navigation, Shelf.
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
   - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
@@ -4821,6 +4825,7 @@ Apache 2.0.
     Checkout, Reset Current Branch to Here, Undo Commit, Edit Commit Message, Fixup, Squash, Drop,
     Interactive Rebase, Push up to Here, New Branch, New Tag.
   - The branch operations group offers only Rebase onto the commit.
+  - Find Action doesn't have the options of the log and the file histories.
   - Checkout Revision is marked; Go to Ref and graph options do nothing.
 
 **Details and changes**
@@ -4849,6 +4854,11 @@ Apache 2.0.
   - Create Patch… with nothing selected takes all files.
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
     selection, and Show Details. Both kept per project.
+  - Show Diff Preview (the eye): the comparison of the selected file, or of the first of several, below the log or at its right (Diff
+    Preview Location). Previous and next file go through the commit's files and select them in the tree. For all projects.
+  - The dividers stop where IntelliJ's do (`log_layout.rs`), in a file's history too.
+  - Another commit's files come up with nothing selected.
+  - Settings | Version Control | Log: the options of the log and of the file histories with their columns. The open ones follow.
 - **Differs:**
   - A merge's file is compared in two columns, the first parent and the merge; IntelliJ shows both parents beside it (three columns).
   - Revert, Cherry-Pick and Create Patch… take a merge's file as against its first parent. A patch has each file once, where IntelliJ
@@ -4862,9 +4872,13 @@ Apache 2.0.
   commits and none; a merge in the Push dialog.
   - Also: stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
     several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
+- **Checked:** the preview at both places with one file, several and none, light and dark, in windows 620 and 1200 wide; going to the
+  next file; the popup as it opens and after each choice in it; each divider dragged to both ends. The settings page: scrolled, with
+  options off, a number out of range, the arrow keys, Revert changes, Apply with the log behind it, dark.
 - **Not checked:** the question for very many changes, and the text when no change affects the paths, on screen.
 - **Missing:**
-  - Show Diff Preview is marked, as are the menu's Extract and Drop Selected Changes.
+  - The menu's Extract and Drop Selected Changes are marked. On the settings page the issue preview and the index are, as Jolt has
+    neither.
   - The three-sided comparison of a merge's file.
 
 **Links in commit messages**

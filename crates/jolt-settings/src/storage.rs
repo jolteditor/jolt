@@ -35,7 +35,7 @@ use jolt_ui::name_matcher::MatchingMode;
 use jolt_ui::search_history::{SearchHistory, SearchHistoryEvent};
 use jolt_ui::text_field::TextField;
 
-use crate::TextDiffSettings;
+use crate::TextDiffSettingsHolder;
 use crate::annotations::AnnotationSettings;
 use crate::pages::{AppearanceOptions, DiffSettings, EditorAppearanceOptions, GeneralOptions, GitOptions, UpdateOptions};
 use crate::theme_sync::ThemeSync;
@@ -383,7 +383,7 @@ pub fn load(cx: &mut App) {
         cx.set_global(DiffSettings { go_to_next_file });
     }
     if let Some(Value::Object(comparisons)) = options.get("comparisons") {
-        cx.set_global(TextDiffSettings::from_json(comparisons));
+        cx.set_global(TextDiffSettingsHolder::from_json(comparisons));
     }
     if let Some(Value::Object(annotations)) = options.get("annotations") {
         cx.set_global(AnnotationSettings::from_json(annotations));
@@ -1059,7 +1059,7 @@ pub fn save(cx: &App) {
     if diff != DiffSettings::default() {
         options.insert("diff".into(), json!({ "goToNextFile": diff.go_to_next_file }));
     }
-    let comparisons = TextDiffSettings::get(cx).to_json();
+    let comparisons = TextDiffSettingsHolder::to_json(cx);
     if !comparisons.is_empty() {
         options.insert("comparisons".into(), Value::Object(comparisons));
     }

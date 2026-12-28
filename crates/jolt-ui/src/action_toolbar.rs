@@ -581,35 +581,40 @@ impl RenderOnce for ActionToolbar {
                         .into_any_element(),
                 );
             }
-            if let [Item::Spacer, right @ ..] = right {
-                if !overflows {
-                    row.push(div().flex_1().into_any_element());
-                }
-                row.push(div().flex_none().w(px(insets)).into_any_element());
-                row.extend(right.iter().cloned().map(|item| render(item, window, cx)));
-            }
-            let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
-            let toolbar = toolbar.when(is_low, |toolbar| toolbar.items_start().pt(px(own_insets.top)));
+            let toolbar = |width: Pixels, items: Vec<AnyElement>| {
+                let toolbar = div().h_full().w(width).overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
+                toolbar
+                    .when(is_low, |toolbar| toolbar.items_start().pt(px(own_insets.top)))
+                    .when(vertical, |toolbar| toolbar.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col())
+                    .children(items)
+            };
+            // `BorderLayout`: the toolbar at the right end stands at its edge also where the panel is narrower, and nothing is
+            // left for the other then.
+            let left_width = bounds.size.width - px(right_width);
+            let right: Vec<AnyElement> = right.iter().skip(1).cloned().map(|item| render(item, window, cx)).collect();
+            let panel = div()
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .when(left_width > px(0.), |panel| panel.child(toolbar(left_width, row)))
+                .when(!right.is_empty(), |panel| panel.child(toolbar(px(right_width), right).absolute().top_0().right_0()));
             let moved = state.clone();
-            toolbar.when(vertical, |d| d.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col()).children(row).when(
-                popup.is_some(),
-                |toolbar| {
-                    // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
-                    toolbar.child(
-                        gpui::canvas(
-                            |_, _, _| {},
-                            move |_, _, window, _| {
-                                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
-                                    let pointer = window.bounds().origin + event.position;
-                                    moved.update(cx, |state, cx| state.mouse_moved(pointer, cx));
-                                });
-                            },
-                        )
-                        .absolute()
-                        .size_0(),
+            panel.when(popup.is_some(), |panel| {
+                // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
+                panel.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, cx| {
+                                let pointer = window.bounds().origin + event.position;
+                                moved.update(cx, |state, cx| state.mouse_moved(pointer, cx));
+                            });
+                        },
                     )
-                },
-            )
+                    .absolute()
+                    .size_0(),
+                )
+            })
         }))
     }
 }
@@ -671,5 +676,46 @@ mod tests {
                 true => assert_eq!(bounds.right() - frame, px(500. + border)),
             }
         }
+    }
+
+    /// A toolbar with a second one at its right end, in a pane this wide.
+    struct Halves {
+        width: f32,
+        clicked: Vec<usize>,
+    }
+
+    impl Render for Halves {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = |index: usize| {
+                ActionButton::new(("button", index), "expui/general/add.svg")
+                    .on_click(cx.listener(move |this, _, _, _| this.clicked.push(index)))
+            };
+            let toolbar = ActionToolbar::new("toolbar").button(button(0)).button(button(1)).spacer().button(button(2)).button(button(3));
+            div().ml(px(400.)).w(px(self.width)).child(toolbar)
+        }
+    }
+
+    #[gpui::test]
+    fn the_toolbar_at_the_right_end_keeps_its_place(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (view, mut cx) = cx.add_window_view(|_, _| Halves { width: 0., clicked: Vec::new() });
+        let cx = &mut cx;
+        let (left, right) = cx.update(|_, cx| (insets(cx.theme()).left, insets(cx.theme()).right));
+        let mut click = |width: f32, x: f32| {
+            view.update(cx, |view, cx| {
+                view.width = width;
+                view.clicked.clear();
+                cx.notify();
+            });
+            cx.run_until_parked_with_frame();
+            cx.simulate_click(point(px(400. + x), px(15.)), gpui::Modifiers::default());
+            view.update(cx, |view, _| view.clicked.clone())
+        };
+        let half = BUTTON_WIDTH / 2.;
+        assert_eq!(click(200., left + half), [0]);
+        assert_eq!(click(200., 200. - right - 3. * half), [2]);
+        // Too narrow for the one at the right end alone.
+        assert_eq!(click(50., 50. - right - half), [3]);
+        assert_eq!(click(50., 5.), [2]);
     }
 }

@@ -39,6 +39,14 @@ impl CopyableLabel {
         self.color = Some(color);
         self
     }
+
+    /// The room that a label with `text` takes (`JBLabel.getPreferredSize`, its text pane's).
+    pub fn preferred_size(text: &str, window: &Window, cx: &App) -> gpui::Size<Pixels> {
+        let theme = cx.theme();
+        let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+        let height = crate::FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx).height;
+        gpui::size(java_string_width(text, &font, size, window) + px(TEXT_PANE_CARET_WIDTH), px(height as f32))
+    }
 }
 
 impl RenderOnce for CopyableLabel {

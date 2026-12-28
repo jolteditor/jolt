@@ -76,6 +76,7 @@ mod log_data;
 mod log_filter;
 mod log_filters;
 mod log_graph;
+mod log_layout;
 mod log_refs;
 mod log_view;
 pub mod main_menu;

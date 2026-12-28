@@ -135,7 +135,7 @@ impl SimpleDiffViewer {
     /// Folds what has no changes, as what there was before is (`FoldingModelSupport.updateContext`, `install`).
     pub(super) fn install_folds(&mut self, cx: &mut Context<Self>) {
         self.folds.kept = self.fold_states(cx);
-        let settings = TextDiffSettings::get(cx);
+        let settings = self.settings(cx);
         let is_compared = !self.too_big && self.policies.compares();
         let documents = self.editors.each_ref().map(|editor| editor.read(cx).document().clone());
         let found = match settings.context_range.filter(|_| is_compared) {
@@ -295,7 +295,7 @@ impl SimpleDiffViewer {
             };
             self.folds.stretches.iter().filter_map(state).collect()
         });
-        Some(FoldStates { expand_by_default: TextDiffSettings::get(cx).expand_by_default, sides })
+        Some(FoldStates { expand_by_default: self.settings(cx).expand_by_default, sides })
     }
 
     /// Has the first comparison fold as was left.

@@ -75,10 +75,10 @@ impl ClipboardDiff {
         // `MyChangeDiffToolActionGroup`: the viewers but this one.
         let unified = MenuItem { unported: true, ..MenuItem::new(UNIFIED_VIEWER, message(DIFF_BUNDLE, "unified.viewer", &[], cx)) };
         let mut entries = vec![MenuEntry::Item(unified), MenuEntry::Separator];
-        entries.extend(policy_items(viewer.highlight_policy(), cx));
+        entries.extend(policy_items(viewer.highlight_policy(), viewer.settings(cx), cx));
         if !viewer.is_one_sided() {
             entries.push(MenuEntry::Separator);
-            entries.extend(settings_items(true, cx));
+            entries.extend(settings_items(true, viewer.settings(cx), cx));
         }
         // `ShowActionGroupPopupAction` has its popup leave out what can't be chosen now (`showDisabledActions`).
         entries.retain(|entry| !matches!(entry, MenuEntry::Item(item) if !item.enabled));
@@ -87,23 +87,24 @@ impl ClipboardDiff {
 
     /// `SetEditorSettingsActionGroup.getChildren`, or those of its group `group`.
     fn settings_entries(&self, group: Option<&str>, cx: &App) -> Vec<MenuEntry> {
+        let viewer = self.viewer.read(cx);
+        let settings = viewer.settings(cx);
         if group == Some(APPEARANCE) {
-            let mut entries = appearance_toggles(cx);
+            let mut entries = appearance_toggles(settings, cx);
             entries.push(MenuEntry::Header(message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx)));
-            entries.extend(breadcrumbs_items(cx));
+            entries.extend(breadcrumbs_items(settings, cx));
             return entries;
         }
-        let viewer = self.viewer.read(cx);
-        let mut entries = if viewer.is_one_sided() { Vec::new() } else { two_side_items(cx) };
+        let mut entries = if viewer.is_one_sided() { Vec::new() } else { two_side_items(viewer.settings(cx), cx) };
         entries.extend(present(ActionGroups::entries_at("Diff.DiffModes", PLACE, cx), &|item| {
             // `MoveDiffEditorAction`: for a comparison in a tab.
             item.enabled = item.id == "Vcs.Diff.ShowDiffInNewWindow" && !self.in_dialog;
             item.enabled
         }));
-        entries.extend(policy_items(viewer.highlight_policy(), cx));
+        entries.extend(policy_items(viewer.highlight_policy(), viewer.settings(cx), cx));
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::Item(MenuItem {
-            submenu: Some(appearance_toggles(cx)),
+            submenu: Some(appearance_toggles(settings, cx)),
             ..MenuItem::new(APPEARANCE, message(DIFF_BUNDLE, "settings.appearance", &[], cx))
         }));
         let help = jolt_icons::action_icon("AllIcons.Actions.Help").map_or(MenuIcon::None, |icon| MenuIcon::Path(icon.into()));
@@ -119,7 +120,7 @@ impl ClipboardDiff {
 
     /// Does what an item of this popup, or one of the settings in the context menus, says.
     pub(super) fn choose_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = TextDiffSettings::get(cx);
+        let settings = self.viewer.read(cx).settings(cx);
         let changed = if id == SYNCHRONIZE_SCROLLING {
             TextDiffSettings { sync_scroll: !settings.sync_scroll, ..settings }
         } else if id == ALIGN_CHANGES {
@@ -145,7 +146,7 @@ impl ClipboardDiff {
             return;
         };
         if changed != settings {
-            cx.set_global(changed);
+            changed.set(cx);
             jolt_settings::save(cx);
         }
         cx.notify();
@@ -153,9 +154,9 @@ impl ClipboardDiff {
 }
 
 /// `TextDiffProviderBase.getDiffSettingsActions`.
-fn policy_items(highlight: HighlightPolicy, cx: &App) -> Vec<MenuEntry> {
+fn policy_items(highlight: HighlightPolicy, settings: TextDiffSettings, cx: &App) -> Vec<MenuEntry> {
     let text = |key: &str| message(DIFF_BUNDLE, key, &[], cx);
-    let chosen = TextDiffSettings::get(cx).ignore;
+    let chosen = settings.ignore;
     let mut entries = vec![MenuEntry::Header(text("option.ignore.policy.group.name"))];
     entries.extend(
         IgnorePolicy::ALL

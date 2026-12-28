@@ -567,8 +567,7 @@ impl HighlightHoverPopup {
             ListEntry::Item(toggle(SHOW_FIXES, SHOW_FIXES, self.shows_fix, self.has_fix)),
             ListEntry::Item(ListItem { shortcut: ActionShortcuts::text(SHOW_ERROR_DESCRIPTION, cx), ..description }),
         ];
-        let shows_fix = self.shows_fix;
-        self.show_list(entries, at, move |id| (id == SHOW_FIXES).then_some(PopupEvent::ShowFixes(!shows_fix)), window, cx);
+        self.show_list(entries, at, |this, id| (id == SHOW_FIXES).then_some(PopupEvent::ShowFixes(!this.shows_fix)), window, cx);
     }
 
     /// The menu of the documentation, under its button.
@@ -576,25 +575,25 @@ impl HighlightHoverPopup {
         let selected = self.documentation.as_ref().is_some_and(|(_, state)| state.has_selection(cx));
         let state = move |this: &Self| MenuState { shows_on_hover: this.documents_on_hover, selected, ..MenuState::default() };
         let entries = documentation_pane::menu(state(self), cx);
-        let event = |id: &str| match MenuChoice::of(id)? {
-            MenuChoice::ShowOnHover(shown) => Some(PopupEvent::ShowOnHover(shown)),
+        let event = |this: &Self, id: &str| match MenuChoice::of(id)? {
+            MenuChoice::ShowOnHover => Some(PopupEvent::ShowOnHover(!this.documents_on_hover)),
             // The popup does those itself.
             MenuChoice::AdjustFontSize | MenuChoice::RestoreSize | MenuChoice::Copy => None,
             // Only beside a list of suggestions.
-            MenuChoice::ShowInCompletion(_) => None,
+            MenuChoice::ShowInCompletion => None,
         };
         self.show_list(entries, point(button.left() + px(2.), button.bottom()), event, window, cx);
         let (this, shown) = (cx.weak_entity(), cx.weak_entity());
         let toggles = crate::keep_popup::Toggles::new(
             move |id, cx| {
-                let Some(event) = event(&id) else { return };
-                let on_event = this.update(cx, |this, _| {
+                let change = this.update(cx, |this, _| {
+                    let event = event(this, &id)?;
                     if let PopupEvent::ShowOnHover(shown) = event {
                         this.documents_on_hover = shown;
                     }
-                    this.on_event.clone()
+                    Some((this.on_event.clone(), event))
                 });
-                if let Ok(on_event) = on_event {
+                if let Ok(Some((on_event, event))) = change {
                     on_event(event, cx);
                 }
             },
@@ -610,7 +609,7 @@ impl HighlightHoverPopup {
         &mut self,
         entries: Vec<ListEntry>,
         at: Point<Pixels>,
-        event: impl Fn(&str) -> Option<PopupEvent> + 'static,
+        event: impl Fn(&Self, &str) -> Option<PopupEvent> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -636,7 +635,7 @@ impl HighlightHoverPopup {
                 if let (Some(MenuChoice::Copy), Some((_, state))) = (chosen.as_deref().and_then(MenuChoice::of), &this.documentation) {
                     state.copy(cx);
                 }
-                Some((this.on_event.clone(), event(chosen.as_deref()?)?))
+                Some((this.on_event.clone(), event(this, chosen.as_deref()?)?))
             });
             if let Ok(Some((on_event, event))) = update {
                 on_event(event, cx);

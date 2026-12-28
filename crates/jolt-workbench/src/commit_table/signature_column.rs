@@ -10,9 +10,9 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::{Context, Task};
+use jolt_settings::LogColumn;
 
 use super::CommitTable;
-use super::cells::LogColumn;
 use crate::commit_signatures::{SignatureLoader, Signatures};
 
 /// How many rows it loads before and after those in view.

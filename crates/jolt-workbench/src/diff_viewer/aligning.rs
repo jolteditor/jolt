@@ -62,7 +62,7 @@ fn gaps(changes: &[Change], counts: [usize; 2], rows: [&[usize]; 2], color: impl
 impl SimpleDiffViewer {
     /// `needAlignChanges`.
     pub(super) fn aligns(&self, cx: &App) -> bool {
-        self.only.is_none() && TextDiffSettings::get(cx).align_changes
+        self.only.is_none() && self.settings(cx).align_changes
     }
 
     /// Puts gaps between the lines, or takes them away, where that isn't done yet for the changes there are and the rows that

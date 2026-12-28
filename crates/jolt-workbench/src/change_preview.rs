@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/diff-impl/src/com/intellij/diff/impl/CacheDiffRequestProcessor.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/SingleFileDiffPreviewProcessor.kt
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ChangeViewDiffRequestProcessor.java
 
 //! A comparison of changes inside another view (`CacheDiffRequestProcessor`): a history's preview, or what a comparison's own window
 //! shows. The project's window has the documents of the files that it compares.
@@ -12,18 +13,33 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window, div,
 };
+use jolt_settings::DiffPlace;
 use jolt_ui::ActiveTheme as _;
 
 use crate::change_diff::ChangeRequest;
-use crate::clipboard_diff::{ChainPlace, ClipboardDiff, CompareWithClipboard, GoToChange, JumpToSource};
+use crate::clipboard_diff::{ChainPlace, ClipboardDiff, CompareWithClipboard, GoToChange, JumpToSource, empty_header, message_panel};
+use crate::commit_view::PreviewChange;
 use crate::diff_places::DiffPlaces;
 use crate::diff_viewer::Start;
 use crate::editor_area::EditorArea;
+
+/// What it goes through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The one change of a history of a file, in its tool window.
+    Single,
+    /// The files of a chain, in a window of its own, whose focus it takes.
+    Chain,
+    /// The changes of the log's tree beside it (`TreeHandlerDiffRequestProcessor`).
+    Tree,
+}
 
 /// What it tells its owner.
 pub(crate) enum ChangePreviewEvent {
     /// It shows a change with this title.
     Shown(SharedString),
+    /// It goes on to another change of its tree.
+    WentTo(Box<ChangeRequest>),
     /// A file is opened from it.
     JumpedToSource,
 }
@@ -31,9 +47,10 @@ pub(crate) enum ChangePreviewEvent {
 pub(crate) struct ChangePreview {
     /// The project's folder, whose window has the editors.
     root: PathBuf,
+    kind: Kind,
+    /// The changes, and the one asked for last.
     chain: Vec<ChangeRequest>,
-    /// Whether it goes through the files of a chain, rather than showing the one its owner has.
-    steps: bool,
+    index: usize,
     /// Counts what was asked for, of which the last is shown.
     load: usize,
     diff: Option<Entity<ClipboardDiff>>,
@@ -57,8 +74,9 @@ impl ChangePreview {
     pub(crate) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         Self {
             root,
+            kind: Kind::Single,
             chain: Vec::new(),
-            steps: false,
+            index: 0,
             load: 0,
             diff: None,
             places: DiffPlaces::default(),
@@ -69,7 +87,49 @@ impl ChangePreview {
 
     /// One that goes through the changes of `chain`, and takes the focus.
     pub(crate) fn of_chain(root: PathBuf, chain: Vec<ChangeRequest>, cx: &mut Context<Self>) -> Self {
-        Self { chain, steps: true, ..Self::new(root, cx) }
+        Self { kind: Kind::Chain, chain, ..Self::new(root, cx) }
+    }
+
+    /// One that follows the changes selected in a tree beside it.
+    pub(crate) fn of_tree(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self { kind: Kind::Tree, ..Self::new(root, cx) }
+    }
+
+    /// Shows the change that is selected now, or stays at the one it shows if that is one of several
+    /// (`ChangeViewDiffRequestProcessor.refresh`).
+    pub(crate) fn follow(&mut self, change: Option<PreviewChange>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(change) = change else { return self.clear(cx) };
+        let asked = self.chain.get(self.index).cloned();
+        let index = change.next_shown(asked.as_ref());
+        self.chain = change.chain;
+        self.index = index;
+        let request = &self.chain[index];
+        if let Some(diff) = self.diff.as_ref().filter(|_| self.places.shows(request)) {
+            let (place, counter) = ((index, self.chain.len()), crate::change_diff::counter(&self.chain, index));
+            let changes = request.change_list();
+            diff.update(cx, |diff, cx| diff.set_place(place, counter, changes, cx));
+            // What was asked for since isn't any more.
+            self.load += 1;
+        } else if asked.as_ref() != Some(request) || self.diff.is_none() {
+            self.show(index, None, window, cx);
+        }
+    }
+
+    /// The change it was asked for last.
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> Option<&ChangeRequest> {
+        self.chain.get(self.index)
+    }
+
+    /// Shows nothing.
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        self.chain.clear();
+        self.load += 1;
+        if let Some(diff) = self.diff.take() {
+            self.places.leave(&diff, cx);
+        }
+        self._subscriptions.clear();
+        cx.notify();
     }
 
     /// Shows a single change, or nothing (`updatePreview`).
@@ -82,23 +142,14 @@ impl ChangePreview {
                 self.chain = vec![request];
                 self.show(0, None, window, cx);
             }
-            None => {
-                self.chain.clear();
-                self.load += 1;
-                if let Some(diff) = self.diff.take() {
-                    self.places.leave(&diff, cx);
-                }
-                self._subscriptions.clear();
-                cx.notify();
-            }
+            None => self.clear(cx),
         }
     }
 
     /// Shows the chain's change at `index`, from `start`.
     pub(crate) fn show(&mut self, index: usize, start: Option<Start>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.chain.get(index).cloned() else { return };
-        let count = self.chain.len();
-        let counter = crate::change_diff::counter(&self.chain, index);
+        self.index = index;
         self.load += 1;
         let load = self.load;
         let root = self.root.clone();
@@ -110,8 +161,8 @@ impl ChangePreview {
                 project.update(cx, |_, window, cx| editors.update(cx, |editors, cx| editors.load_change(request.clone(), window, cx)));
             let Ok(task) = asked else { return };
             let loaded = task.await;
-            let steps = this.read_with(cx, |this, _| this.steps && this.load == load).unwrap_or_default();
-            if steps {
+            let has_window = this.read_with(cx, |this, _| this.kind == Kind::Chain && this.load == load).unwrap_or_default();
+            if has_window {
                 let release = |window: &mut Window, cx: &mut App| {
                     editors.update(cx, |editors, cx| editors.release_compared(Some(&request), window, cx));
                 };
@@ -122,24 +173,38 @@ impl ChangePreview {
             this.update_in(cx, |this, window, cx| match loaded {
                 _ if this.load != load => {}
                 Ok(contents) => {
-                    let place = if this.steps {
-                        ChainPlace::of(&request, Some((index, count)).filter(|_| count > 1), Some(counter), cx)
-                    } else {
-                        ChainPlace::of(&request, None, None, cx)
+                    let (index, count) = (this.index, this.chain.len());
+                    // `isNavigationEnabled`: a tree can get other files.
+                    let chain = match this.kind {
+                        Kind::Single => None,
+                        Kind::Chain => Some((index, count)).filter(|_| count > 1),
+                        Kind::Tree => Some((index, count)),
                     };
-                    let (title, titles) = (request.title(), request.side_titles(!this.steps));
+                    let counter = (this.kind != Kind::Single).then(|| crate::change_diff::counter(&this.chain, index));
+                    let settings = match this.kind {
+                        Kind::Single => DiffPlace::FileHistory,
+                        Kind::Chain => DiffPlace::Default,
+                        Kind::Tree => DiffPlace::Log,
+                    };
+                    let place = ChainPlace { settings, ..ChainPlace::of(&request, chain, counter, cx) };
+                    let (title, titles) = (request.title(), request.side_titles(this.kind != Kind::Chain));
                     let diff = cx.new(|cx| ClipboardDiff::change(title.clone(), titles, contents, place, window, cx));
                     editors.update(cx, |editors, cx| editors.update_formats(&diff, cx));
                     let changes = editors.read(cx).partial_changes().clone();
                     diff.update(cx, |diff, cx| {
                         diff.track(&request, &changes, cx);
-                        if !this.steps {
+                        if this.kind != Kind::Chain {
                             diff.set_in_tool_window();
                         }
                     });
                     this._subscriptions = vec![
                         cx.subscribe_in(&diff, window, |this, _, event: &GoToChange, window, cx| {
-                            this.show(event.0, event.1.clone(), window, cx)
+                            this.show(event.0, event.1.clone(), window, cx);
+                            if this.kind == Kind::Tree
+                                && let Some(request) = this.chain.get(event.0)
+                            {
+                                cx.emit(ChangePreviewEvent::WentTo(Box::new(request.clone())));
+                            }
                         }),
                         cx.subscribe(&diff, |this, _, event: &JumpToSource, cx| {
                             let source = event.clone();
@@ -152,7 +217,7 @@ impl ChangePreview {
                         }),
                     ];
                     // One that has the focus passes it on to what takes its place.
-                    let mut takes_focus = this.steps || jolt_ui::popup_window::has_focus(&this.focus, window);
+                    let mut takes_focus = this.kind == Kind::Chain || jolt_ui::popup_window::has_focus(&this.focus, window);
                     if let Some(left) = &this.diff {
                         this.places.leave(left, cx);
                         takes_focus |=
@@ -200,7 +265,7 @@ impl Focusable for ChangePreview {
 }
 
 impl Render for ChangePreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let panel = div()
             .size_full()
@@ -208,13 +273,11 @@ impl Render for ChangePreview {
             .bg(jolt_ui::current_theme::editor::background(theme));
         match &self.diff {
             Some(diff) => panel.child(diff.clone()),
-            // `NoDiffRequest`, in the middle (`DiffUtil.createMessagePanel`).
-            None if !self.steps => panel
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(jolt_ui::current_theme::window::info_foreground(theme))
-                .child(jolt_ui::status_text::NOTHING_TO_SHOW),
+            // `NoDiffRequest`.
+            None if self.kind != Kind::Chain => {
+                let message = message_panel(jolt_ui::status_text::NOTHING_TO_SHOW, cx);
+                panel.flex().flex_col().child(empty_header(self.kind == Kind::Tree, window, cx)).child(message)
+            }
             None => panel,
         }
     }

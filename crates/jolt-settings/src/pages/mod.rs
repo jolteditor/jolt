@@ -24,6 +24,7 @@ pub mod keymap;
 mod language_boxes;
 mod language_smart_keys;
 mod live_templates;
+mod log;
 mod postfix_templates;
 mod smart_keys;
 mod sticky_lines;
@@ -52,6 +53,7 @@ pub use general::{GeneralOptions, GeneralPage};
 pub use git::{GitOptions, GitPage};
 pub use inlay_hints::InlayHintsPage;
 pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template, save_as_live_template};
+pub use log::LogPage;
 pub use postfix_templates::{PostfixTemplatesPage, edit_postfix_template};
 pub use smart_keys::SmartKeysPage;
 pub use sticky_lines::{ID as STICKY_LINES, StickyLinesPage};
@@ -255,6 +257,7 @@ settings_page!(UpdatesPage, Dsl { set_width preferred_width });
 settings_page!(GitPage, Dsl { set_width preferred_width });
 settings_page!(CommitPage, Dsl { set_width preferred_width });
 settings_page!(ConfirmationPage, Dsl { set_width preferred_width });
+settings_page!(LogPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
 settings_page!(FileEncodingsPage, Dsl, scrolls_itself: true { minimum_width });
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
@@ -357,7 +360,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 30] = {
+const PORTED: [PortedPage; 31] = {
     use language_smart_keys::{JSON, LanguageSmartKeysPage, MARKDOWN, WEB, YAML};
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
@@ -380,6 +383,7 @@ const PORTED: [PortedPage; 30] = {
         page!("vcs.Git", GitPage::new, git::search_hits),
         page!(commit::ID, CommitPage::new, commit::search_hits),
         page!(confirmation::ID, ConfirmationPage::new, confirmation::search_hits),
+        page!(log::ID, LogPage::new, log::search_hits),
         page!(completion::ID, |_| CompletionPage, completion::search_hits),
         page!(completion::POPUP_ID, CompletionPopupPage::new, completion::popup_search_hits),
         page!(general::ID, GeneralPage::new, general::search_hits),
