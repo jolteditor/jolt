@@ -277,14 +277,16 @@ impl<T: TreeId> Tree<T> {
         Bounds::from_corners(self.origin, point(right, self.origin.y + px(self.view_height)))
     }
 
+    /// How far down in the tree a place in the view is.
+    fn y_in_tree(&self, position: Point<Pixels>) -> f32 {
+        f32::from(position.y - self.origin.y - self.scroll_handle.0.borrow().base_handle.offset().y)
+    }
+
     /// The row at a height in the view.
-    fn row_at(&self, position: Point<Pixels>) -> Option<usize> {
-        if !self.viewport().contains(&position) {
-            return None;
-        }
-        let top = self.origin.y + self.scroll_handle.0.borrow().base_handle.offset().y + px(self.layout.inset_top);
-        let index = ((position.y - top) / px(self.layout.row_height)).floor();
-        (index >= 0. && (index as usize) < self.rows.len()).then_some(index as usize)
+    fn row_under(&self, position: Point<Pixels>) -> Option<usize> {
+        let y = self.y_in_tree(position);
+        let shows = self.viewport().contains(&position) && y >= self.layout.inset_top;
+        Some(self.row_at(y)).filter(|&index| shows && index < self.rows.len())
     }
 
     /// The row nearest to a place in the view (`getClosestPathForLocation`).
@@ -292,12 +294,12 @@ impl<T: TreeId> Tree<T> {
         if !self.viewport().contains(&position) || self.rows.is_empty() {
             return None;
         }
-        let height = px(self.layout.row_height);
-        let top = self.origin.y + self.scroll_handle.0.borrow().base_handle.offset().y + px(self.layout.inset_top);
-        let index = ((position.y - top) / height).floor().clamp(0., (self.rows.len() - 1) as f32);
-        let from_top = position.y - top - height * index;
-        let at = AtRow { strict: from_top >= px(0.) && from_top < height, above_middle: from_top < height / 2. };
-        Some((index as usize, at))
+        let y = self.y_in_tree(position);
+        let index = self.row_at(y).min(self.rows.len() - 1);
+        let (top, height) = self.row_place(index);
+        let from_top = y - top;
+        let at = AtRow { strict: from_top >= 0. && from_top < height, above_middle: from_top < height / 2. };
+        Some((index, at))
     }
 
     /// Where what is dragged would drop.
@@ -312,7 +314,7 @@ impl<T: TreeId> Tree<T> {
             let (index, at) = self.nearest_row(position)?;
             return Some((index, place_at(dragged, &self.rows[index].id, at, cx)?));
         }
-        let index = self.row_at(position)?;
+        let index = self.row_under(position)?;
         if dragging.cells_only {
             let width = self.cell_width.as_ref().map_or(0., |width| width(&self.rows[index], window, cx));
             self.renderer_bounds(&self.rows[index].id, width).filter(|cell| cell.contains(&position))?;
@@ -371,7 +373,7 @@ impl<T: TreeId> Tree<T> {
         let dragging = tree.dragging.clone();
         let rows: Vec<_> = tree.rows.iter().filter(|row| tree.is_selected(&row.id)).cloned().collect();
         let pressed = tree.rows.iter().position(|row| row.id == drag.pressed);
-        let layout = tree.layout();
+        let pressed_height = pressed.map_or(0., |index| tree.row_place(index).1);
         let (renderer, cell_width) = (tree.renderer.clone(), tree.cell_width.clone());
         let (mut opacity, mut background) = (1., None);
         let has_image = dragging.as_ref().is_some_and(|dragging| !matches!(dragging.image, Image::None));
@@ -382,9 +384,9 @@ impl<T: TreeId> Tree<T> {
                 let row = tree.rows[index].clone();
                 opacity = ROW_OPACITY;
                 background = Some(crate::current_theme::tree::background(cx.theme()));
-                let state = CellState { index, expanded: row.expanded, ..CellState::measuring(&row, layout.row_height) };
+                let state = CellState { index, expanded: row.expanded, ..CellState::measuring(&row, pressed_height) };
                 let width = cell_width.map_or(0., |width| width(&row, window, cx));
-                vec![(renderer(&row, state, window, cx), size(width, layout.row_height))]
+                vec![(renderer(&row, state, window, cx), size(width, pressed_height))]
             }
             _ => Vec::new(),
         };
@@ -530,9 +532,9 @@ impl<T: TreeId> Tree<T> {
     pub(super) fn drop_outline(&self, cx: &App) -> Option<AnyElement> {
         let (index, place) = self.drag_over.target.filter(|&(index, _)| cx.has_active_drag() && !self.is_over_itself(index))?;
         let dragging = self.dragging.as_ref().filter(|dragging| dragging.outlines || dragging.place_at.is_some())?;
-        let height = self.layout.row_height;
+        let (top, height) = self.row_place(index);
         let offset = self.scroll_handle.0.borrow().base_handle.offset();
-        let top = f32::from(offset.y) + self.layout.inset_top + index as f32 * height;
+        let top = f32::from(offset.y) + top;
         // `DnDManagerImpl.showHighlighter`: a rectangle takes all that shows of the row, a line starts at the row's cell.
         let left = match place {
             DropPlace::On => 0.,

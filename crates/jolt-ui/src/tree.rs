@@ -301,6 +301,19 @@ pub(crate) fn row_above<T>(rows: &[TreeRow<T>], index: usize) -> Option<usize> {
     parent.or_else(|| (index > 0).then(|| above.iter().rposition(|row| row.expanded).unwrap_or(0)))
 }
 
+type RendererSize<T> = Rc<dyn Fn(&TreeRow<T>, f32, &Window, &App) -> gpui::Size<f32>>;
+type MeasuredRenderers<T> = Rc<std::cell::RefCell<std::collections::HashMap<T, gpui::Size<f32>>>>;
+
+/// The heights of rows that are as high as their renderers (`JTree.setRowHeight(0)`).
+struct RowHeights<T> {
+    renderer_size: RendererSize<T>,
+    /// What they were measured at: the view's width and the font's size.
+    measured_at: (f32, Pixels),
+    measured: MeasuredRenderers<T>,
+    /// Where each row ends from the first one's top.
+    ends: Rc<[f32]>,
+}
+
 /// What a tree's rows say under the pointer, and where in a row it has to be.
 struct RowTooltips<T> {
     text: Rc<dyn Fn(&T, &App) -> Option<SharedString>>,
@@ -445,6 +458,7 @@ pub struct Tree<T: TreeId> {
     /// `setEnabled`: a disabled tree takes no mouse and no keys, and looks the same.
     enabled: bool,
     layout: TreeLayout,
+    row_heights: Option<RowHeights<T>>,
     style: TreeStyle,
     /// `TreeHoverListener`: the hovered row is painted like a selection.
     hover_painting: bool,
@@ -687,6 +701,7 @@ impl<T: TreeId> Tree<T> {
             restores_selection: false,
             collapses_moved: false,
             root_handles: true,
+            row_heights: None,
             row_background: None,
             hover_icon: None,
             empty_text: None,
@@ -763,8 +778,7 @@ impl<T: TreeId> Tree<T> {
     fn row_at_location(&self, at: Point<Pixels>, window: &Window, cx: &App) -> Option<&TreeRow<T>> {
         let layout = self.layout();
         let at = (at - self.origin - self.scroll_handle.0.borrow().base_handle.offset()).map(f32::from);
-        let index = ((at.y - layout.inset_top) / layout.row_height).floor();
-        let row = self.rows.get(index as usize).filter(|_| index >= 0.)?;
+        let row = self.rows.get(self.row_at(at.y)).filter(|_| at.y >= layout.inset_top)?;
         (self.tooltips.as_ref()?.across)(row, window, cx).contains(&at.x).then_some(row)
     }
 
@@ -806,16 +820,16 @@ impl<T: TreeId> Tree<T> {
         }
         let width = self.cell_width.as_ref()?;
         let layout = self.layout();
-        let row_height = layout.row_height;
         let (offset, view) = self.view();
         let (view_width, view_height) = if view.width > px(0.) && view.height > px(0.) {
             (f32::from(view.width), f32::from(view.height))
         } else {
-            (1. + layout.inset_left + layout.inset_right, row_height * VISIBLE_ROW_COUNT as f32 + layout.inset_top + layout.inset_bottom)
+            let rows = layout.row_height * VISIBLE_ROW_COUNT as f32;
+            (1. + layout.inset_left + layout.inset_right, rows + layout.inset_top + layout.inset_bottom)
         };
         let (left, top) = (-f32::from(offset.x), -f32::from(offset.y));
-        let first = (((top - layout.inset_top) / row_height).floor().max(0.) as usize).min(self.rows.len().checked_sub(1)?);
-        let end = (((top + view_height - layout.inset_top) / row_height).ceil().max(0.) as usize).max(first + VISIBLE_ROW_COUNT);
+        let first = self.row_at(top).min(self.rows.len().checked_sub(1)?);
+        let end = self.rows_above(top + view_height).max(first + VISIBLE_ROW_COUNT);
         let (widest, content) = self.rows[first..end.min(self.rows.len())]
             .iter()
             .enumerate()
@@ -958,16 +972,105 @@ impl<T: TreeId> Tree<T> {
     pub fn selected_row_top(&self) -> Option<Pixels> {
         let index = self.selected_index()?;
         let scroll = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
-        Some(self.origin.y + px(self.layout.inset_top + index as f32 * self.layout.row_height + scroll))
+        Some(self.origin.y + px(self.row_place(index).0 + scroll))
     }
 
     /// `getPathBounds`: where a row's renderer, `width` wide, is in the window.
     pub fn renderer_bounds(&self, id: &T, width: f32) -> Option<gpui::Bounds<Pixels>> {
         let index = self.rows.iter().position(|row| &row.id == id)?;
         let scroll = self.scroll_handle.0.borrow().base_handle.offset();
-        let top = self.layout.inset_top + index as f32 * self.layout.row_height;
+        let (top, height) = self.row_place(index);
         let origin = self.origin + scroll + point(px(self.layout.renderer_x(self.rows[index].depth)), px(top));
-        Some(gpui::Bounds::new(origin, gpui::size(px(width), px(self.layout.row_height))))
+        Some(gpui::Bounds::new(origin, gpui::size(px(width), px(height))))
+    }
+
+    /// `JTree.setRowHeight(0)`: rows as high as their renderers. `size` gives a renderer's size for its row and the width there is
+    /// for it in the view. It is asked once for each row, until the width changes, the nodes are set again or
+    /// [`Self::measure_rows_again`].
+    pub fn set_renderer_size(&mut self, size: impl Fn(&TreeRow<T>, f32, &Window, &App) -> gpui::Size<f32> + 'static) {
+        let measured = MeasuredRenderers::<T>::default();
+        self.set_cell_width({
+            let measured = measured.clone();
+            move |row, _, _| measured.borrow().get(&row.id).map_or(0., |size| size.width)
+        });
+        self.row_heights = Some(RowHeights { renderer_size: Rc::new(size), measured_at: Default::default(), measured, ends: Rc::from([]) });
+    }
+
+    /// For rows of their own heights whose cells have changed (`TreeUtil.invalidateCacheAndRepaint`).
+    pub fn measure_rows_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(heights) = &self.row_heights {
+            heights.measured.borrow_mut().clear();
+            cx.notify();
+        }
+    }
+
+    /// Measures the rows that have heights of their own and haven't been in a view this wide.
+    fn measure_rows(&mut self, view_width: f32, window: &Window, cx: &App) {
+        let Some(heights) = &mut self.row_heights else { return };
+        let measured_at = (view_width, cx.theme().ui_font_size);
+        let mut measured = heights.measured.borrow_mut();
+        if heights.measured_at != measured_at {
+            heights.measured_at = measured_at;
+            measured.clear();
+        }
+        // `MultilineTreeCellRenderer.getAvailableWidth`: a node's level counts the root, whether it shows or not.
+        let layout = &self.layout;
+        let (sides, indent) = (layout.inset_left + layout.inset_right, (layout.left_indent + layout.right_indent) as f32);
+        let depth_of_top_nodes = usize::from(self.root_handles);
+        for row in &self.rows {
+            if !measured.contains_key(&row.id) {
+                let level = row.depth + 1 - depth_of_top_nodes;
+                let available = view_width - (sides + indent * level as f32) - 2.;
+                measured.insert(row.id.clone(), (heights.renderer_size)(row, available, window, cx));
+            }
+        }
+        drop(measured);
+        self.place_rows();
+    }
+
+    /// Where the rows end that have heights of their own, one that hasn't been measured with the usual one.
+    fn place_rows(&mut self) {
+        let Some(heights) = &mut self.row_heights else { return };
+        let measured = heights.measured.borrow();
+        let mut end = 0.;
+        let ends = self.rows.iter().map(|row| {
+            end += measured.get(&row.id).map_or(self.layout.row_height, |size| size.height);
+            end
+        });
+        heights.ends = ends.collect();
+    }
+
+    /// `JTree.getRowBounds`: a row's top in the tree, its inset included, and its height.
+    fn row_place(&self, index: usize) -> (f32, f32) {
+        let height = self.layout.row_height;
+        let (top, height) = match &self.row_heights {
+            Some(heights) => {
+                let end = |index: usize| heights.ends.get(index).copied();
+                let top = index.checked_sub(1).and_then(end).unwrap_or(0.);
+                (top, end(index).map_or(height, |end| end - top))
+            }
+            None => (index as f32 * height, height),
+        };
+        (self.layout.inset_top + top, height)
+    }
+
+    /// The row at `y` in the tree, the first one above the rows, and one after the last below them.
+    fn row_at(&self, y: f32) -> usize {
+        let y = y - self.layout.inset_top;
+        match &self.row_heights {
+            Some(heights) => heights.ends.partition_point(|&end| end <= y),
+            None => (y / self.layout.row_height).floor().max(0.) as usize,
+        }
+    }
+
+    /// How many rows start above `y` in the tree.
+    fn rows_above(&self, y: f32) -> usize {
+        let y = y - self.layout.inset_top;
+        match &self.row_heights {
+            Some(heights) if y > 0. => heights.ends.partition_point(|&end| end < y) + 1,
+            Some(_) => 0,
+            None => (y / self.layout.row_height).ceil().max(0.) as usize,
+        }
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1127,10 +1230,9 @@ impl<T: TreeId> Tree<T> {
 
     /// Whether any part of the row shows in the view.
     fn row_shows(&self, index: usize) -> bool {
-        let layout = self.layout();
         let offset = -f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
-        let top = layout.inset_top + index as f32 * layout.row_height;
-        offset < top + layout.row_height && top < offset + self.view_height
+        let (top, height) = self.row_place(index);
+        offset < top + height && top < offset + self.view_height
     }
 
     /// `AsyncTreeModel`: nodes that change places with others below the same one are collapsed.
@@ -1207,6 +1309,9 @@ impl<T: TreeId> Tree<T> {
             } else {
                 self.also_selected.clear();
             }
+        }
+        if let Some(heights) = &self.row_heights {
+            heights.measured.borrow_mut().clear();
         }
         self.rebuild_rows();
         // `removeDescendantSelectedPaths`: what has gone isn't selected any more, and the last one left leads if the lead has.
@@ -1461,14 +1566,14 @@ impl<T: TreeId> Tree<T> {
     fn select_path_nearby(&mut self, id: T, center: bool, cx: &mut Context<Self>) {
         self.set_selected(Some(id), false, cx);
         let Some(index) = self.selected_index() else { return };
-        let row_height = f32::from(self.layout.row_height);
         let handle = self.scroll_handle.0.borrow().base_handle.clone();
         let (top, height) = (-f32::from(handle.offset().y), f32::from(handle.bounds().size.height));
-        let row_top = self.layout.inset_top + index as f32 * row_height;
+        let (row_top, row_height) = self.row_place(index);
         let row_bottom = row_top + row_height;
+        let padded_top = index.checked_sub(ROW_PADDING).map(|index| self.row_place(index).0);
         if center && (height <= 0. || row_bottom <= top || row_top >= top + height) {
             self.center_row = Some(index);
-        } else if row_top - ROW_PADDING as f32 * row_height < top {
+        } else if padded_top.is_none_or(|padded_top| padded_top < top) {
             self.scroll_handle.scroll_to_item(index.saturating_sub(ROW_PADDING), ScrollStrategy::Nearest);
         } else {
             self.scroll_handle.scroll_to_item((index + ROW_PADDING).min(self.rows.len() - 1), ScrollStrategy::Nearest);
@@ -1508,7 +1613,7 @@ impl<T: TreeId> Tree<T> {
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let (width, height) = (f32::from(view.width), f32::from(view.height));
         let tree_height = height + f32::from(base.max_offset().y);
-        let row_height = self.layout.row_height;
+        let (row_top, row_height) = self.row_place(index);
 
         let (left, shown) = if self.scrolls_sideways || centered {
             let left = (self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.);
@@ -1518,8 +1623,7 @@ impl<T: TreeId> Tree<T> {
         } else {
             (-f32::from(base.offset().x), width)
         };
-        let (mut top, mut bottom) = (self.layout.inset_top + index as f32 * row_height, row_height);
-        bottom += top;
+        let (mut top, mut bottom) = (row_top, row_top + row_height);
         if height > row_height && height < tree_height {
             let (above, shown) = if centered || height < row_height * 5. {
                 (((height - row_height) / 2.).floor(), height)
@@ -1543,7 +1647,7 @@ impl<T: TreeId> Tree<T> {
         let Some(row) = self.rows.get(index) else { return };
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let left = px((self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.));
-        let top = px(self.layout.inset_top + index as f32 * self.layout.row_height);
+        let top = px(self.row_place(index).0);
         base.set_offset(point(-left.min(base.max_offset().x), -top.min(base.max_offset().y)));
     }
 
@@ -1551,14 +1655,14 @@ impl<T: TreeId> Tree<T> {
     /// as the view shows (`scrollRectToVisible`: no further than it takes).
     fn show_centered(&mut self, index: usize) {
         let base = self.scroll_handle.0.borrow().base_handle.clone();
-        let (row_height, inset) = (self.layout.row_height, self.layout.inset_top);
         let last = self.rows.len().saturating_sub(1);
         let scroll = -f32::from(base.offset().y);
-        let row_at = |y: f32| (((y - inset) / row_height).max(0.) as usize).min(last);
+        let row_at = |y: f32| self.row_at(y).min(last);
         let visible = row_at(scroll + self.view_height) - row_at(scroll) + 1;
         let top = index.saturating_sub((visible - 1) / 2);
         let bottom = (index + visible - 1).saturating_sub((visible - 1) / 2).min(last);
-        let (top, bottom) = (inset + top as f32 * row_height, inset + (bottom + 1) as f32 * row_height);
+        let (top, (bottom, last_height)) = (self.row_place(top).0, self.row_place(bottom));
+        let bottom = bottom + last_height;
         let target = if top < scroll { top } else { scroll.max(bottom - self.view_height).min(top.max(scroll)) };
         base.set_offset(gpui::point(base.offset().x, px(-target)));
     }
@@ -1621,7 +1725,8 @@ impl<T: TreeId> Tree<T> {
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let scroll = f32::from(base.offset().y);
         let x = self.layout().renderer_x(row.depth) + 2.;
-        let y = self.layout.inset_top + (index + 1) as f32 * self.layout.row_height - 1. + scroll;
+        let (top, height) = self.row_place(index);
+        let y = top + height - 1. + scroll;
         Some(Point { x: self.origin.x + px(x), y: self.origin.y + px(y) })
     }
 
@@ -1641,6 +1746,7 @@ impl<T: TreeId> Tree<T> {
             all_ids(&self.roots, &mut self.all_nodes);
         }
         self.rows = rows;
+        self.place_rows();
         self.rows_generation += 1;
     }
 
@@ -1770,11 +1876,10 @@ impl<T: TreeId> Tree<T> {
     fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         let last = self.rows.len().saturating_sub(1);
         let Some(lead) = self.lead_index() else { return self.go_to(if down { last } else { 0 }, extend, cx) };
-        let (row_height, inset) = (self.layout.row_height, self.layout.inset_top);
-        let top = inset + lead as f32 * row_height;
+        let (top, row_height) = self.row_place(lead);
         let height = (self.view_height - row_height * 4.).max(1.);
         let at = if down { top + row_height + height } else { top - height };
-        let next = (((at - inset) / row_height).floor().max(0.) as usize).min(last);
+        let next = self.row_at(at).min(last);
         if next != lead {
             self.go_to(next, extend, cx);
         }
@@ -2091,12 +2196,12 @@ impl<T: TreeId> Tree<T> {
             return None;
         }
         let row = self.rows[index].clone();
-        let layout = self.layout();
+        let row_height = self.row_place(index).1;
         let renderer_x = self.renderer_x(row.depth);
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(
                 gpui::point(bounds.origin.x + px(renderer_x), bounds.origin.y),
-                gpui::size(px(width(&row, window, cx)), px(layout.row_height)),
+                gpui::size(px(width(&row, window, cx)), px(row_height)),
             ),
             visible_right: view_right,
             arc: 2. * f32::from(tree::selection_radius(cx.theme())),
@@ -2128,7 +2233,7 @@ impl<T: TreeId> Tree<T> {
             lead: self.selected.as_ref() == Some(&row.id),
             speed_search: self.speed_search.shown_matcher(),
             hovered,
-            row_height: layout.row_height,
+            row_height,
         };
         // The renderer reads the cell here, in the tree's window; the hint only paints it.
         let painter = (self.renderer.clone())(&row, state, window, cx);
@@ -2139,7 +2244,7 @@ impl<T: TreeId> Tree<T> {
         let theme = cx.theme();
         let row = self.rows[index].clone();
         let layout = self.layout();
-        let height = layout.row_height;
+        let height = self.row_place(index).1;
         // A separator: a line across the row's middle, 8 from the tree's sides
         // (`Popup.separatorInsets`), whatever the tree's insets.
         if self.is_separator(&row.id) {
@@ -2469,6 +2574,9 @@ impl<T: TreeId> Tree<T> {
             self.appearance = appearance;
         }
         let layout = self.layout();
+        // Opaque scroll bars take their room from the viewport (`JBScrollPane.Layout`).
+        let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
+        self.measure_rows(size.width - f32::from(bar_room), window, cx);
         // The scroll pane: the range the list laid out, for the overlay scroll bar.
         let range = self.scrollbar.read(cx).range();
         let horizontal_range = self.horizontal_scrollbar.read(cx).range();
@@ -2482,8 +2590,6 @@ impl<T: TreeId> Tree<T> {
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let horizontal_scrollbar = self.horizontal_scrollbar.clone();
-        // Opaque scroll bars take their room from the viewport (`JBScrollPane.Layout`).
-        let bar_room = if self.scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let horizontal_room = if self.horizontal_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let shows = |bar: &Entity<Scrollbar>| {
             let range = bar.read(cx).range().get();
@@ -2553,6 +2659,7 @@ impl<T: TreeId> Tree<T> {
                         range.map(|index| this.render_row(index, focused, window, cx)).collect::<Vec<_>>()
                     }),
                 )
+                .with_ends(self.row_heights.as_ref().map(|heights| heights.ends.clone()))
                 .track_scroll(&self.scroll_handle)
                 .when_some(widest, |list, (index, _)| {
                     list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)

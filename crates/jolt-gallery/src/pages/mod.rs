@@ -101,7 +101,7 @@ pub const PAGES: &[Page] = &[
         ["color_panel", "color_picker/mod", "color_chooser", "color_selection", "check_box_with_color"],
         fields::colors
     ),
-    page!("tree", "Tree", LISTS, ["tree", "speed_search"], trees::tree),
+    page!("tree", "Tree", LISTS, ["tree", "multiline_cell", "speed_search"], trees::tree),
     page!("tree-table", "Tree table", LISTS, ["tree_table"], trees::tree_table),
     page!("checkbox-tree", "Check box tree", LISTS, ["checkbox_tree"], trees::checkbox_tree),
     page!("list", "List", LISTS, ["jb_list", "list_filter", "elements_chooser", "check_box_list", "lcr_row"], lists::list),

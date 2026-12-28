@@ -621,6 +621,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `Tree::widest_row` in `crates/jolt-ui/src/tree.rs`.
 - **Fork:** keep the width of all rows, measured in the background for large trees.
 
+### Rows with several lines are higher than their text
+
+- **IntelliJ:** a cell that breaks its text into lines is measured for less width than it is painted in
+  (`MultilineTreeCellRenderer.getAvailableWidth` takes off the tree's right inset and 2 pixels more). The painted text then often needs
+  fewer lines, and an empty one is left at the row's end. The text also reaches past the selection's right side.
+- **Jolt** does the same (`Tree::measure_rows`, `MultilineCell::render`).
+- **Fork** could measure and paint at one width, that of the selection.
+
 ### Every toolbar item reserves the expand icon's room
 
 - **IntelliJ:** `AutoLayoutStrategy` lets each item except the last show only if the expand icon

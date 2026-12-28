@@ -770,6 +770,15 @@ pub mod tree {
         t.color_chain(&["Tree.foreground", "Label.foreground"], 0xDFE1E5)
     }
 
+    /// `Tree.Selection.foreground`.
+    pub fn selection_foreground(t: &Theme, focused: bool) -> Hsla {
+        if focused {
+            t.color_chain(&["Tree.selectionForeground", "Label.selectedForeground", "Label.foreground"], 0xDFE1E5)
+        } else {
+            t.color_chain(&["Tree.selectionInactiveForeground", "Tree.foreground", "Label.foreground"], 0xDFE1E5)
+        }
+    }
+
     /// The color a focused tree's selected rows take whatever their own, in the themes that say so
     /// (`JBUI.CurrentTheme.Component.forceFocusedSelectionForeground`,
     /// `UIUtil.getTreeSelectionForeground`).

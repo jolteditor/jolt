@@ -1052,9 +1052,14 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
     dialog's does.
   - A node that collapses closes those under it (IntelliJ's "When collapsing a node, also collapse all expanded nodes under it",
     which is on by default), and is selected if something under it was.
-- **Missing:** that setting itself, on the Advanced Settings page.
+  - Rows as high as what they show (`Tree::set_renderer_size`), and cells for them with an icon, a prefix and texts that go on in
+    further lines where the view is too narrow (`multiline_cell.rs`). Nothing in Jolt uses them yet; in IntelliJ the messages of a
+    build do.
+- **Missing:** that setting itself, on the Advanced Settings page; a row that is edited as high as its field, where rows have heights
+  of their own.
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
-  the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's.
+  the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's; cells with several
+  lines at three widths in both Islands themes (the same pixels), and where lines break at six widths, in a unit test.
 - **Not checked:** the keys in the Structure, Find and Hierarchy trees; the turning icon beside the reference's.
 
 #### Tree tables

@@ -104,6 +104,7 @@ pub mod mnemonic;
 pub mod mouse_drag;
 pub mod multi_line_label;
 pub mod multi_select_combo_box;
+pub mod multiline_cell;
 pub mod name_matcher;
 pub mod notification_balloon;
 pub mod on_off_button;

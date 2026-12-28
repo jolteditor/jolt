@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::multiline_cell::{self, MultilineCell};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
 use jolt_ui::tree::{self, CellState, Dragging, Tree, TreeDrop, TreeEvent, TreeLayout, TreeNode, TreeRow};
@@ -174,6 +175,49 @@ fn edited_tree(selected: Path, cx: &mut App) -> Entity<Tree<Path>> {
     tree
 }
 
+/// The messages of a build, below the files they are about.
+fn messages(icon_in_middle: bool, selected: usize, cx: &mut App) -> Entity<Tree<usize>> {
+    let cell = move |icon: Option<&'static str>, prefix: &'static str, lines: &[&'static str]| MultilineCell {
+        icon: icon.map(Into::into),
+        prefix: prefix.into(),
+        lines: lines.iter().map(|&line| line.into()).collect(),
+        bold: icon.is_none(),
+        icon_in_middle,
+    };
+    let (error, information) = (Some("expui/status/error.svg"), Some("expui/status/info.svg"));
+    let cells = [
+        cell(information, "", &["Compiling the project: 2 errors, 1 warning"]),
+        cell(None, "", &["src/main.rs"]),
+        cell(error, "Error:(12, 5)", &["cannot find value `count` in this scope"]),
+        cell(
+            error,
+            "Error:(27, 18)",
+            &["mismatched types:", "expected a reference to a string slice, found an integer", "", "help: consider borrowing here"],
+        ),
+        cell(None, "", &["src/lib.rs"]),
+        cell(
+            Some("expui/status/warning.svg"),
+            "Warning:(3, 1)",
+            &["unused import: `std::collections::a_very_long_name_that_has_no_spaces_to_break_at`"],
+        ),
+        cell(information, "", &["Finished"]),
+    ];
+    let roots = vec![
+        TreeNode::leaf(0),
+        TreeNode::branch(1, vec![TreeNode::leaf(2), TreeNode::leaf(3)]),
+        TreeNode::branch(4, vec![TreeNode::leaf(5)]),
+        TreeNode::leaf(6),
+    ];
+    cx.new(|cx| {
+        let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| tree::paint_nothing(), cx);
+        tree.set_roots(roots, cx);
+        multiline_cell::install(&mut tree, move |&index, _| cells[index].clone(), cx);
+        tree.expand_all(cx);
+        tree.select(Some(selected), cx);
+        tree
+    })
+}
+
 pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let regular = file_tree(|_, _| {}, cx);
     let several = file_tree(|tree, cx| tree.select_many(vec!["jolt/src", "jolt/Cargo.toml", "jolt/README.md"], cx), cx);
@@ -187,7 +231,9 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     );
     let dragged = [0; 2].map(|_| dragged_tree(cx));
     let edited = ["notes.txt", "main.rs", "editor"].map(|selected| edited_tree(selected, cx));
+    let built = [(false, 3), (false, 2), (true, 3)].map(|(icon_in_middle, selected)| messages(icon_in_middle, selected, cx));
     Content::new(move |window, cx| {
+        let built_in = |index: usize, width: f32, height: f32| div().w(px(width)).h(px(height)).child(built[index].clone());
         let sized = |tree: &Entity<Tree<Path>>| div().w(px(260.)).h(px(190.)).child(tree.clone());
         let bordered = |tree: &Entity<Tree<Path>>| div().w(px(240.)).h(px(190.)).child(pane_border(tree.clone(), window, cx));
         let (into, between) = (bordered(&dragged[0]), bordered(&dragged[1]));
@@ -219,6 +265,15 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("F2 edits the selected name. Enter keeps the new one; Escape or a press on a row doesn't."),
+            section(
+                "Cells with several lines",
+                vec![
+                    focusable("Wide", built_in(0, 420., 260.)),
+                    focusable("Narrow", built_in(1, 240., 330.)),
+                    focusable("Icons in the middle", built_in(2, 300., 260.)),
+                ],
+            )
+            .note("The texts go on in further lines where the tree is too narrow, and the rows are as high as they need."),
         ]
     })
 }
