@@ -102,6 +102,11 @@ impl BusyIcon {
         self.0.is_some()
     }
 
+    /// The icon itself, for a place of its own.
+    pub fn icon(&self) -> Option<Entity<SpinningIcon>> {
+        self.0.clone()
+    }
+
     /// The icon, for a corner that is `right` from the parent's right edge and `top` from its top.
     pub fn in_corner(&self, top: Pixels, right: Pixels) -> Option<gpui::Div> {
         self.0.clone().map(|icon| gpui::div().absolute().top(top).right(right).child(icon))

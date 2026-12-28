@@ -858,13 +858,16 @@ In `jolt-ui`; nothing in Jolt uses them yet.
 
 #### Labels with a state
 
-In `jolt-ui`; nothing in Jolt shows them yet.
+In `jolt-ui`. Jolt shows only the last one yet, in the header of a comparison.
 
 - **Works:** a label with a wavy line and a tooltip for what is wrong with it (`error_label`); a line that says how something went, with
   a turning icon until then (`status_panel`); colored text with a turning icon at its end (`text_with_progress`); a blue label that is
-  underlined under the mouse (`LinkLabel::blue`).
+  underlined under the mouse (`LinkLabel::blue`); what a comparison found, with an icon and a color where it has them, after a turning
+  icon while it is at work (`diff_status`).
+- **Missing:** the turning icon in Jolt's comparisons, which don't tell yet that they are slow (`onSlowRediff`).
 - **Differs:** a long status is cut off, where IntelliJ breaks it into lines that its place may have no room for.
-- **Checked:** against the reference, each in Islands Light and Dark: with and without an icon, in the middle, in progress, failed, done.
+- **Checked:** against the reference, each in Islands Light and Dark: with and without an icon, in the middle, in progress, failed, done;
+  a comparison's status in four states.
 
 #### Popups for the name of a new item
 

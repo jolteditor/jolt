@@ -120,6 +120,7 @@ platform/icons/src/expui/general/close.svg
 platform/icons/src/expui/general/left.svg
 platform/icons/src/expui/general/right.svg
 platform/icons/src/expui/general/pin.svg
+platform/icons/src/expui/general/greenCheckmark.svg
 platform/icons/src/expui/general/help.svg
 platform/icons/src/expui/general/projectConfigurable.svg
 platform/icons/src/expui/general/questionMark.svg

@@ -32,6 +32,7 @@ use jolt_ui::action_toolbar::{ActionToolbar, BUTTON_HEIGHT};
 use jolt_ui::balloon;
 use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::current_theme::editor;
+use jolt_ui::diff_status::DiffStatus;
 use jolt_ui::editor_hint::EditorHint;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
@@ -531,8 +532,6 @@ const HEADER_GAP: f32 = 10.;
 const ISLAND_INSETS: (f32, f32) = (2., 6.);
 const ISLAND_HEIGHT: f32 = 40.;
 const ISLAND_ARC_RADIUS: f32 = 6.;
-/// `StatusPanel`: its border `empty(0, 2)` and its label's `GridBag` insets `(0, 2)`.
-const STATUS_INSET: f32 = 2. + 2.;
 
 impl ClipboardDiff {
     pub(crate) fn set_in_tool_window(&mut self) {
@@ -747,17 +746,12 @@ fn header_panel(
     let theme = cx.theme();
     let insets = jolt_ui::action_toolbar::insets(theme);
     let islands = theme.defaults().string("Diff.HeaderToolbarPanelUI").is_some_and(|ui| ui.ends_with("DiffToolbarIslandPanelUI"));
-    let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-    let ui_size = theme.ui_font_size;
     let toolbar_widths = (toolbar.minimum_width(theme), toolbar.preferred_width(theme));
     let right_width = right_toolbar.as_ref().map_or(0., |toolbar| toolbar.preferred_width(theme));
     let chooser_padding = SegmentedButton::VISUAL_PADDING;
 
-    let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, ui_size, gpui::FontWeight::NORMAL, cx);
-    let status_height = metrics.height as f32;
-    let status_width = status
-        .as_ref()
-        .map_or(0., |text| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, ui_size, window)) + 2. * STATUS_INSET);
+    let status = DiffStatus::new(status.map(SharedString::from));
+    let status_height = status.size(window, cx).height;
 
     // The row's cells as (visual height, top padding): the toolbars' insets and the chooser's
     // `VISUAL_PADDINGS` are left out of their visual bounds. The grid's outside gaps
@@ -833,20 +827,7 @@ fn header_panel(
                         .mt(px(top(toolbar_visual, insets.top)))
                         .child(div().max_w(px(toolbar_widths.1)).overflow_hidden().child(toolbar)),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .ml(px(HEADER_GAP - insets.right))
-                        .mt(px(top(status_height, 0.)))
-                        .w(px(status_width))
-                        .h(px(status_height))
-                        .px(px(if status.is_some() { STATUS_INSET } else { 0. }))
-                        .flex()
-                        .items_center()
-                        .whitespace_nowrap()
-                        .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
-                        .children(status),
-                )
+                .child(div().flex_none().ml(px(HEADER_GAP - insets.right)).mt(px(top(status_height, 0.))).child(status))
                 .child(
                     div()
                         .flex_none()

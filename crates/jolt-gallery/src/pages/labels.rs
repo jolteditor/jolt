@@ -4,7 +4,9 @@ use gpui::{App, AppContext as _, Entity, IntoElement as _, ParentElement as _, S
 use jolt_ui::button::Button;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme;
+use jolt_ui::diff_status::DiffStatus;
 use jolt_ui::error_label::ErrorLabel;
+use jolt_ui::spinning_icon::BusyIcon;
 use jolt_ui::status_panel::StatusPanel;
 use jolt_ui::text_with_progress::TextWithProgress;
 
@@ -25,6 +27,8 @@ pub fn labels(_: &mut Window, cx: &mut App) -> Content {
         ("An error", status(&|action, cx| action.failed("Can't connect to the server", cx), cx)),
         ("Done", status(&|action, cx| action.done_with("Connected", cx), cx)),
     ];
+    let mut busy = BusyIcon::default();
+    busy.set(true, cx);
     let tried = cx.new(|_| StatusPanel::default());
     let foreground = current_theme::window::foreground(jolt_ui::ActiveTheme::theme(cx));
     let height = ColoredCell::preferred_height(cx);
@@ -37,6 +41,7 @@ pub fn labels(_: &mut Window, cx: &mut App) -> Content {
         })
     });
     Content::new(move |_, cx| {
+        let theme = jolt_ui::ActiveTheme::theme(cx);
         let label = |id: &'static str| ErrorLabel::new(id, "Shared profile");
         let wrong = |id: &'static str| label(id).error("The name is taken", ErrorLabel::red(cx));
         let wide = |panel: &Entity<StatusPanel>| div().w(px(WIDTH)).child(panel.clone());
@@ -66,6 +71,20 @@ pub fn labels(_: &mut Window, cx: &mut App) -> Content {
                 ],
             ),
             section("Status", statuses.iter().map(|(name, panel)| still(*name, wide(panel))).collect()),
+            section(
+                "What a comparison found",
+                vec![
+                    still("A count", DiffStatus::new(Some("3 differences".into()))),
+                    still("At work", DiffStatus::new(None).busy(&busy)),
+                    still("At work again", DiffStatus::new(Some("3 differences".into())).busy(&busy)),
+                    still(
+                        "All resolved",
+                        DiffStatus::new(Some("All changes have been processed".into()))
+                            .icon("expui/general/greenCheckmark.svg")
+                            .color(theme.color_or("VersionControl.Merge.Status.NoConflicts.foreground", 0x57965C)),
+                    ),
+                ],
+            ),
             section(
                 "Try a status",
                 vec![still(

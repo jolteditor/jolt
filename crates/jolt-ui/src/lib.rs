@@ -43,6 +43,7 @@ pub mod date_format;
 pub mod date_picker;
 pub mod details_component;
 pub mod dialog;
+pub mod diff_status;
 pub mod disclosure_button;
 pub mod documentation_font_size;
 pub mod documentation_pane;
