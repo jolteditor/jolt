@@ -222,6 +222,7 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         ("Text of its own", 120., start(Middle, |decorator| decorator.text(Some("Reading the log\u{2026}".into())))),
         ("Without a text", 120., start(Middle, |decorator| decorator.text(None))),
         ("Over a background", 120., start(Middle, |decorator| decorator.covers(true))),
+        ("Over a grayed picture", 120., start(Middle, |decorator| decorator.grays(true))),
         ("Too small", 40., start(Middle, |decorator| decorator)),
         ("At the end of a preview", 120., start(Corner, |decorator| decorator)),
     ];
@@ -231,6 +232,8 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         let fading = |place| loaded(120., LoadingLayer::new(place, None).opacity(0.5), cx);
         shown.push(still("Fading out", fading(Middle)));
         shown.push(still("Fading out at the end", fading(Corner)));
+        let hidden = LoadingLayer::new(Middle, None).opacity(0.5).covers(true);
+        shown.push(still("Fading out over a grayed picture", loaded(120., hidden, cx)));
         let button = |id: &'static str, name: &'static str, act: fn(&mut LoadingDecorator, &mut Context<LoadingDecorator>)| {
             let tried = tried.clone();
             Button::new(id, name).on_click(move |_, _, cx| tried.update(cx, act))

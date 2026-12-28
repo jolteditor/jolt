@@ -35,6 +35,8 @@ const BIG_ICON: i32 = 32;
 const CORNER_GAP: i32 = 2;
 const CORNER_ICON: i32 = 16;
 const CORNER_VEIL: f32 = 0.6;
+/// `LoadingLayer.paintComponent`: what grays the picture of what was there, `Color(200, 200, 200, 240)`.
+const GRAY: gpui::Rgba = gpui::Rgba { r: 200. / 255., g: 200. / 255., b: 200. / 255., a: 240. / 255. };
 
 /// `LoadingLayerAnimator`.
 const FADING: Animator = Animator::new(10, 500);
@@ -53,6 +55,7 @@ pub struct LoadingLayer {
     place: LoadingPlace,
     text: Option<SharedString>,
     covers: bool,
+    grays: bool,
     icon: Option<Entity<SpinningIcon>>,
     opacity: f32,
 }
@@ -60,7 +63,7 @@ pub struct LoadingLayer {
 impl LoadingLayer {
     /// One with a spinner of its place's size, at rest without one.
     pub fn new(place: LoadingPlace, icon: Option<Entity<SpinningIcon>>) -> Self {
-        Self { place, text: Some(LOADING.into()), covers: false, icon, opacity: 1. }
+        Self { place, text: Some(LOADING.into()), covers: false, grays: false, icon, opacity: 1. }
     }
 
     pub fn text(mut self, text: Option<SharedString>) -> Self {
@@ -71,6 +74,12 @@ impl LoadingLayer {
     /// Whether what is under it is hidden (`overlayBackground` set to `OVERLAY_BACKGROUND`).
     pub fn covers(mut self, covers: bool) -> Self {
         self.covers = covers;
+        self
+    }
+
+    /// Whether what is under it is grayed (`startLoading(true)`).
+    pub fn grays(mut self, grays: bool) -> Self {
+        self.grays = grays;
         self
     }
 
@@ -136,7 +145,8 @@ impl RenderOnce for LoadingLayer {
             Some(background) => layer.bg(background),
             None => layer,
         };
-        layer.child(panel)
+        let gray = self.grays.then(|| div().absolute().top_0().left_0().size_full().bg(GRAY));
+        layer.children(gray).child(panel)
     }
 }
 
@@ -155,6 +165,7 @@ pub struct LoadingDecorator {
     place: LoadingPlace,
     text: Option<SharedString>,
     covers: bool,
+    grays: bool,
     delay: Duration,
     icon: Entity<SpinningIcon>,
     phase: Phase,
@@ -166,7 +177,16 @@ impl LoadingDecorator {
     /// One that shows as soon as the loading starts.
     pub fn new(place: LoadingPlace, cx: &mut Context<Self>) -> Self {
         let icon = cx.new(|_| if place == LoadingPlace::Middle { SpinningIcon::big() } else { SpinningIcon::default() });
-        Self { place, text: Some(LOADING.into()), covers: false, delay: Duration::ZERO, icon, phase: Phase::Hidden, wait: None }
+        Self {
+            place,
+            text: Some(LOADING.into()),
+            covers: false,
+            grays: false,
+            delay: Duration::ZERO,
+            icon,
+            phase: Phase::Hidden,
+            wait: None,
+        }
     }
 
     /// Loading that takes less than this doesn't show (`startDelayMs`).
@@ -184,6 +204,12 @@ impl LoadingDecorator {
     /// See [`LoadingLayer::covers`].
     pub fn covers(mut self, covers: bool) -> Self {
         self.covers = covers;
+        self
+    }
+
+    /// See [`LoadingLayer::grays`]. While it fades out, a plain background hides what is under it.
+    pub fn grays(mut self, grays: bool) -> Self {
+        self.grays = grays;
         self
     }
 
@@ -254,7 +280,10 @@ impl Render for LoadingDecorator {
             // `LoadingLayerAnimator.paintNow`, with the spinner at rest (`progress.suspend`).
             Phase::Fading(frame, _) => (None, 1. - frame as f32 / FADING.frames() as f32),
         };
-        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).covers(self.covers).opacity(opacity);
+        let loads = self.is_loading();
+        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).opacity(opacity);
+        // `snapshotBg` stays when the picture goes.
+        let layer = layer.covers(self.covers || self.grays && !loads).grays(self.grays && loads);
         div().absolute().top_0().left_0().size_full().child(layer)
     }
 }

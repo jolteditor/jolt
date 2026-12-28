@@ -529,12 +529,15 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 actions has the small one in its corner, the changes in the Push dialog the big one.
 
 - **Works:** the big spinner with a text under it, or none; over what was there, or hiding it; in places too small for it; the small one
-  in the corner over a pale editor background; the wait before it shows; fading out, with the spinner at rest.
-- **Missing:** a picture of what was there, grayed (`startLoading(true)`, which nothing in the platform asks for). The places where
-  IntelliJ shows the big one and Jolt nothing yet: the log's changes and commit details. Comparing
+  in the corner over a pale editor background; the wait before it shows; fading out, with the spinner at rest; graying what was there
+  (`LoadingDecorator::grays`, `startLoading(true)`), which nothing in Jolt or the platform asks for.
+- **Missing:** the places where IntelliJ shows the big one and Jolt nothing yet: the log's changes and commit details. Comparing
   branches isn't ported.
-- **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ.
-  The wait and the fade by their frames.
+- **Differs:** what is grayed is what is there, not a picture taken at the start, so changes under it show. IntelliJ's picture shows only
+  on screens without scaling, and not the first time: `LoadingLayer` compares its size in pixels with its own, and otherwise hides
+  all behind the panel's background.
+- **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 20 pictures: only glyph edges differ,
+  and those of the grayed text, for which the reference was given a picture. The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.
 
 #### Badges
