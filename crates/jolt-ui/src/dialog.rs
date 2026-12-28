@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/openapi/ui/DialogWrapper.java
 // - platform/platform-impl/src/com/intellij/openapi/ui/impl/DialogWrapperPeerImpl.java
+// - platform/platform-impl/src/com/intellij/util/ui/OwnerOptional.java
 
 //! A dialog (`DialogWrapper`): a window centered over the window it belongs to, its title in the
 //! title bar, its content inside the content pane's insets, and the south panel under it: the help
@@ -111,6 +112,34 @@ pub fn modeless_dialogs(owner: &Window, cx: &App) -> Vec<gpui::AnyWindowHandle> 
     let owner = owner.window_handle();
     let windows = cx.try_global::<ModelessWindows>().map(|windows| windows.0.as_slice()).unwrap_or_default();
     windows.iter().filter(|(of, _)| *of == owner).map(|(_, dialog)| *dialog).collect()
+}
+
+/// Where the window is that a dialog opened from another one belongs to: its handle, bounds and display.
+struct Owner {
+    window: gpui::AnyWindowHandle,
+    bounds: Bounds<Pixels>,
+    display: Option<std::rc::Rc<dyn gpui::PlatformDisplay>>,
+}
+
+impl Owner {
+    fn new(window: &Window, cx: &App) -> Self {
+        // macOS tells no window's display while they sleep. Dialogs open then too, as at the end of a long task.
+        let display = window.display(cx).or_else(|| cx.primary_display());
+        Self { window: window.window_handle(), bounds: window.bounds(), display }
+    }
+
+    /// That of a dialog opened from `parent`. Dialogs that aren't modal own no others, so it's the window behind them
+    /// (`OwnerOptional.findOwner`).
+    fn of(parent: &Window, cx: &mut App) -> Self {
+        let mut owner = parent.window_handle();
+        while let Some((behind, _)) =
+            cx.try_global::<ModelessWindows>().and_then(|windows| windows.0.iter().find(|(_, dialog)| *dialog == owner))
+        {
+            owner = *behind;
+        }
+        let behind = (owner != parent.window_handle()).then(|| owner.update(cx, |_, window, cx| Self::new(window, cx)).ok());
+        behind.flatten().unwrap_or_else(|| Self::new(parent, cx))
+    }
 }
 
 /// Keeps `window` as a dialog of `owner` for as long as `dialog`, its root, lives; it closes with it.
@@ -664,8 +693,9 @@ impl DialogWrapper {
         let window_size = options.initial_size.map_or(window_size, |initial| initial.map(px).max(&min_size));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
         // `Window.setLocationRelativeTo`): half the room left, or half of what the dialog is larger, without its fraction.
+        let owner = parent.map(|parent| Owner::of(parent, cx));
         let screen = || cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default();
-        let parent_bounds = parent.map_or_else(screen, |parent| parent.bounds());
+        let parent_bounds = owner.as_ref().map_or_else(screen, |owner| owner.bounds);
         let beside = |room: Pixels| px((f32::from(room) / 2.).trunc());
         let mut bounds = Bounds::new(
             point(
@@ -678,7 +708,7 @@ impl DialogWrapper {
         let last = options.place.as_ref().and_then(|place| place.last);
         let display = last
             .and_then(|(display, _)| cx.find_display(display))
-            .or_else(|| parent.map_or_else(|| cx.primary_display(), |parent| parent.display(cx)));
+            .or_else(|| owner.as_ref().map_or_else(|| cx.primary_display(), |owner| owner.display.clone()));
         let last_size = last.map(|(_, last)| last.size).filter(|size| *size != Default::default());
         if let Some((_, last)) = last {
             bounds = Bounds::new(last.origin, last_size.map_or(window_size, |size| size.max(&min_size)));
@@ -728,7 +758,7 @@ impl DialogWrapper {
         let on_close: CloseHandler = Box::new(on_close);
         let (left_count, right_count) = (left_buttons.len(), buttons.len());
         let modal = options.modal.then(ModalGuard::new);
-        let owner = parent.map(|parent| parent.window_handle());
+        let owner = owner.map(|owner| owner.window);
         cx.open_window(window_options, move |window, cx| {
             show_native_title(window);
             crate::owned_window::decorate_window_header(window, cx);
@@ -1306,6 +1336,37 @@ mod tests {
         assert_eq!(answer("ctrl-f4", cx), Some(DialogResult::Cancel));
         // Not a letter alone, as in message dialogs.
         assert_eq!(answer("s alt-s", cx), Some(DialogResult::Button(1)));
+    }
+
+    #[gpui::test]
+    fn a_dialog_from_one_that_is_not_modal_belongs_to_the_window_behind_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let frame = cx.add_window(|_, _| Content);
+        let mut open_from = |from: gpui::AnyWindowHandle, modal: bool| {
+            let before = cx.windows();
+            from.update(cx, |_, window, cx| {
+                let size = size(300., 100.);
+                let options = DialogOptions {
+                    modal,
+                    buttons: vec![DialogButton::default("OK")],
+                    ..DialogOptions::new("Test", cx.new(|_| Content), size)
+                };
+                DialogWrapper::open(options, window, |_, _| {}, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let opened = cx.windows().into_iter().find(|window| !before.contains(window)).expect("a dialog");
+            let owner = opened.downcast::<DialogWrapper>().unwrap().update(cx, |dialog, _, _| dialog.owner).unwrap();
+            (opened, owner)
+        };
+        let (modeless, owner) = open_from(frame.into(), false);
+        assert_eq!(owner, Some(frame.into()));
+        let (_, owner) = open_from(modeless, false);
+        assert_eq!(owner, Some(frame.into()));
+        let (modal, owner) = open_from(modeless, true);
+        assert_eq!(owner, Some(frame.into()));
+        let (_, owner) = open_from(modal, true);
+        assert_eq!(owner, Some(modal));
     }
 
     #[gpui::test]

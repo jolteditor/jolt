@@ -402,6 +402,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     line included. The close button cancels.
   - Most remember their place, and their size once changed: Commit's Rollback, the Git dialogs, Settings, Paste from History,
     Edit Template Variables.
+  - A dialog opens over the window it was opened from. From one that leaves the other windows usable (Save as Live Template), it
+    opens over the main window.
   - Merge, Pull and Rebase fit their height again when an option is added or taken away.
   - Popups that would leave the screen are moved or made smaller (`popup_window::fitted`).
   - The buttons are in each system's order (`ButtonOrder`): Cancel, Apply, OK on macOS; OK, Cancel, Apply on Windows and Linux.
@@ -411,11 +413,10 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     branch name opens Rename Branch and New Branch wider.
 - **Checked** against the reference: least sizes of ten Git dialogs, and of Copy, Rename, Delete, New Branch, Rename Branch (with names
   of three lengths, with and without an upstream), Checkout and the date filter, those seven and Move also as opened and enlarged; each
-  option of Merge, Pull and Rebase added and removed; the remembered places of five; on Windows, the order of the settings dialog's
-  buttons.
+  option of Merge, Pull and Rebase added and removed; the remembered places of eight, with Unstash, Edit Template Variables and the
+  Live Templates page opened alone; on Windows, the order of the settings dialog's buttons.
 - **Differs:** Move's least height is 2 points more, as its path field doesn't get lower.
-- **Not checked:** the remembered places of Unstash, Edit Template Variables and settings pages opened alone; a second display; on
-  Windows, the other dialogs' buttons, whose order follows the source.
+- **Not checked:** a second display; on Windows, the other dialogs' buttons, whose order follows the source.
 
 #### Editable tables
 
