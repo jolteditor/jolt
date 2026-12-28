@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext as _, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size,
 };
 use jolt_ui::checkbox::{self, CheckBox};
+use jolt_ui::multi_line_label::MultiLineLabel;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::wrapped_text;
 use jolt_ui::{ActiveTheme, FontMetrics};
@@ -287,48 +288,33 @@ impl Render for IconMessage {
 /// `RefactoringMessageDialog`'s north panel: the icon, then the message's lines (`MultiLineLabelUI`)
 /// centered beside it.
 struct RefactoringMessage {
-    lines: Vec<SharedString>,
+    text: MultiLineLabel,
 }
 
 impl RefactoringMessage {
     fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
-        let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        let text = self.lines.iter().map(|line| f32::from(java_string_width(line, &font, theme.ui_font_size, window))).fold(0., f32::max);
-        size(MESSAGE_ICON + MESSAGE_GAP + text, MESSAGE_ICON.max((metrics.height as usize * self.lines.len()) as f32))
+        let text = self.text.preferred_size(window, cx);
+        size(MESSAGE_ICON + MESSAGE_GAP + text.width, MESSAGE_ICON.max(text.height))
     }
 }
 
 impl Render for RefactoringMessage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = self.preferred_size(window, cx).height;
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         // The label fills the panel's height, its lines centered in it as Swing centers.
-        let text_height = metrics.height * self.lines.len() as i32;
-        let top = (height as i32 - text_height) / 2;
+        let top = (height as i32 - self.text.preferred_size(window, cx).height as i32) / 2;
         let icon_top = ((height - MESSAGE_ICON) / 2.).floor();
         div()
             .relative()
             .size_full()
             .child(div().absolute().left_0().top(px(icon_top)).child(jolt_ui::icon("expui/general/errorDialog.svg").size(px(MESSAGE_ICON))))
-            .children(self.lines.iter().enumerate().map(|(index, line)| {
-                div()
-                    .absolute()
-                    .left(px(MESSAGE_ICON + MESSAGE_GAP))
-                    .top(metrics.top_for_baseline(top + index as i32 * metrics.height + metrics.ascent))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
-                    .child(line.clone())
-            }))
+            .child(div().absolute().left(px(MESSAGE_ICON + MESSAGE_GAP)).top(px(top as f32)).child(self.text.clone()))
     }
 }
 
 /// `CommonRefactoringUtil.showErrorMessage`: a refactoring that cannot go on says why, with the topic of its help.
 pub(crate) fn show_refactoring_error(title: &str, message: String, help: &'static str, window: &mut Window, cx: &mut App) {
-    let content = RefactoringMessage { lines: message.lines().map(|line| SharedString::from(line.to_owned())).collect() };
+    let content = RefactoringMessage { text: MultiLineLabel::new(&message) };
     let content_size = content.preferred_size(window, cx);
     let options = jolt_ui::dialog::DialogOptions {
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],

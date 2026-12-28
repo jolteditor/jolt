@@ -236,11 +236,12 @@ impl Workbench {
             match item.id.as_ref() {
                 "Diff.ShowDiff"
                 | "Diff.ShowStandaloneDiff"
+                | "Vcs.GetVersion"
                 | "Vcs.Log.OpenRepositoryVersion"
                 | "Vcs.ShowDiffWithLocal"
                 | "Vcs.Log.AnnotateRevisionAction"
                 | "Vcs.Log.SelectInLog" => item.set_enabled(history.can_perform(&item.id, cx)),
-                "Vcs.GetVersion" | "Vcs.Log.ShowAllAffected" if !history.can_perform(&item.id, cx) => item.set_enabled(false),
+                "Vcs.Log.ShowAllAffected" if !history.can_perform(&item.id, cx) => item.set_enabled(false),
                 "Git.Fixup.To.Commit" | "Git.Squash.Into.Commit" => return commits.len() == 1,
                 _ => present_commit_action(item, &commits),
             }
@@ -278,6 +279,8 @@ impl Workbench {
             ("Vcs.Log.AnnotateRevisionAction", Some(version)) => {
                 self.editors.update(cx, |editors, cx| editors.annotate_version(version, window, cx));
             }
+            // `GetVersionFromHistoryAction`: into the file that the history is of, wherever it was then.
+            ("Vcs.GetVersion", Some(version)) => self.get_versions(version.root, vec![(local, version.after)], window, cx),
             ("Vcs.Log.SelectInLog", _) => {
                 let Some(commit) = commits.first() else { return };
                 self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: commit.hash.clone(), path: None }, window, cx);

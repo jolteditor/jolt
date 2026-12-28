@@ -403,6 +403,27 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`Workbench::ask_about`).
 - **Fork:** the buttons say it ("Never Add"), and Escape changes nothing.
 
+### Changes are looked for in the wrong direction
+
+- **IntelliJ:** a patch's change that isn't at its own line is looked for near there. A part before it is then checked, but the place
+  found counts forward from there instead of back; and where the text has become shorter than the change's line, nothing above is
+  searched (`GenericPatchApplier`).
+- **Jolt:** the same (`crates/jolt-diff/src/patch_applier.rs`).
+- **Fork:** search both ways from the nearest line that exists.
+
+### A patch with nothing left to do was "partially" applied
+
+- **IntelliJ:** when all files of a patch are skipped, it says that some changes were. "All changes … are already contained" shows when
+  as many were skipped as are left (`PatchApplier.nonWriteActionPreCheck` compares with the list it has just taken them out of).
+- **Jolt:** the same (`Checked::status` in `crates/jolt-workbench/src/change_patches.rs`).
+- **Fork:** compare with the number of all files.
+
+### Folders stay when their last file goes
+
+- **IntelliJ:** reverting changes that made or moved files leaves their empty folders (`PatchApplier`), though git doesn't know folders.
+- **Jolt:** the same (`EditorArea::apply_patches`).
+- **Fork:** remove the folders that a patch has emptied.
+
 ## Layout
 
 ### Encodings lose their underscore in the popup

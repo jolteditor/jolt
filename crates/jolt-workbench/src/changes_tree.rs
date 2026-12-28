@@ -697,7 +697,12 @@ const SCROLL_BORDER: f32 = 1.;
 
 /// The preferred size of a [`browser_panel`], as a dialog packs it before the tree has its files.
 pub(crate) fn browser_size(cx: &App) -> Size<f32> {
-    size(VIEWPORT.0 + 2. * SCROLL_BORDER, action_toolbar::height(cx.theme()) + VIEWPORT.1 + 2. * SCROLL_BORDER)
+    pane_size() + size(0., action_toolbar::height(cx.theme()))
+}
+
+/// That of a tree's scroll pane.
+pub(crate) fn pane_size() -> Size<f32> {
+    size(VIEWPORT.0 + 2. * SCROLL_BORDER, VIEWPORT.1 + 2. * SCROLL_BORDER)
 }
 
 /// A dialog's tree in its scroll pane, under a toolbar that ends as all of these do: with the view options and, at the right, the

@@ -15,6 +15,7 @@ mod branch_widget;
 mod branches_popup;
 mod cannot_undo_dialog;
 mod change_diff;
+mod change_patches;
 mod change_preview;
 mod changes_comparator;
 mod changes_tree;

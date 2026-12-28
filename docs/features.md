@@ -4062,8 +4062,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     table; all kept for each project.
   - A comparison of the selected commit, or of the first and the last of several: in the preview, and in a tab "History: file" by
     Show Diff, a double click or ⌘D.
-  - The menu: copying the revision, Cherry-Pick, Show File at Revision, Compare with Local, Show Diff in a New Tab, Annotate, Show
-    in Git Log, Revert Commit. Select in Git Log in the toolbar.
+  - The menu: copying the revision, Cherry-Pick, Get, Show File at Revision, Compare with Local, Show Diff in a New Tab, Annotate,
+    Show in Git Log, Revert Commit. Select in Git Log in the toolbar.
 - **Checked** against the reference: the table, with rows selected, hovered and without the focus; the header; one path and two; the
   details; the preview at both places; the options' popup and the branch filter's; the menu for one and for several commits, by
   entries and size; the lists of tabs. Light and dark, windows from 520 to 1200 points wide. A file deleted on another branch.
@@ -4075,7 +4075,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
-  - Marked: Show All Affected Files, Get, Fixup, Squash Into and New Tag.
+  - Marked: Show All Affected Files, Fixup, Squash Into and New Tag.
   - The GPG Signature column; the Console tab.
   - Branches filtered by lately aren't kept.
 
@@ -4658,13 +4658,14 @@ Apache 2.0.
   - Open Repository Version opens the selected files as the commit left them ([Files at a revision](#files-at-a-revision)).
   - Compare with Local and Compare Before with Local compare the files after or before the commit with those on the disk, a renamed one
     with its new name; Edit Source (Cmd+Down) opens those that are there.
+  - Revert Selected Changes, Cherry-Pick Selected Changes and Get from Revision
+    ([Changes of single files](#changes-of-single-files)).
   - Presentation settings (the eye): Group By Directory and Module (Ctrl+P, Ctrl+M) keeping the
     selection, and Show Details. Both kept per project.
 - **Checked:** stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
   several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
 - **Missing:**
-  - Show Diff Preview and Revert Selected Changes are marked, as are the menu's
-    Cherry-Pick, Extract and Drop Selected Changes, Get from Revision and Show Changes to Parents.
+  - Show Diff Preview is marked, as are the menu's Extract and Drop Selected Changes and Show Changes to Parents.
   - A merge shows what it changed against its first parent. IntelliJ shows what differs from all its parents, then a group for each.
 
 **Graph**
@@ -4865,6 +4866,34 @@ Apache 2.0.
     dialog to choose them in.
   - Apply Patch and Apply Patch from Clipboard; Create Patch in a comparison.
   - The chooser for the file has no title of its own.
+
+#### Changes of single files
+
+`patch_applier.rs` in `jolt-diff`; `change_patches.rs`, `editor_area/patching.rs` and `workbench/applying.rs` in `jolt-workbench`.
+
+- **Works:**
+  - Revert Selected Changes and Cherry-Pick Selected Changes, from the changed files of the log's commits: files changed, made,
+    deleted, moved and made executable, links and binary files. A text that has changed since keeps what is its own.
+  - Get, from there and from a file's history: the file as the commit has it, or gone if it isn't in it.
+  - Files that are in the way: a list of what can't be found or is there already, and a question about new files that are there.
+    Get asks before it overwrites a changed file.
+  - When a file fails, a dialog offers to take back the rest.
+  - One Undo for everything, from a changed file or the Project view.
+  - Made files are added to git and deleted ones taken out without a question; about moved ones it asks as about any other.
+- **Checked** against the reference: the dialogs, light and dark; the notifications; the menu's entries; the files and git's index
+  after reverting eight files of different kinds, missing files, files that are there, one of them refused. In Jolt only: taking
+  back, undo and redo, links, Get in a history.
+- **Not checked:** Windows and Linux; read-only files; repositories in a project opened through a link.
+- **Differs:**
+  - New and untouched files come as git has them, byte for byte. IntelliJ writes them in the project's encoding and line separators,
+    damages binary files that look like UTF-16, and drops the mark that a file can be run.
+  - Taking back or undoing brings binary files back too, and leaves git's index alone after a failure.
+  - A deleted file makes room for one that moves to its place.
+  - The dialog about failed files has no yellow rows; IntelliJ takes them for files outside the project by mistake.
+- **Missing:**
+  - Merging by hand where a text has no place for a change: the file fails. IntelliJ opens a window with three texts, where the rest
+    can also be skipped or everything taken back.
+  - Choosing a change list, which IntelliJ asks for without the staging area: Jolt has only one.
 
 #### New, moved and deleted files
 

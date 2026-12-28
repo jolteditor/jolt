@@ -81,7 +81,7 @@ pub struct FilePatch {
 }
 
 /// `LineTokenizer.tokenizeIntoList`: the lines without their breaks; a break at the end starts no other line.
-fn lines(text: &str) -> (Vec<&str>, bool) {
+pub(crate) fn lines(text: &str) -> (Vec<&str>, bool) {
     let mut lines = Vec::new();
     let mut rest = text;
     while let Some(end) = rest.find(['\n', '\r']) {

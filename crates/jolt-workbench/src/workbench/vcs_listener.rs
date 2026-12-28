@@ -196,17 +196,18 @@ fn common_folder(files: &[RepositoryFile], project: &Path) -> PathBuf {
     shortest.into_iter().chain([project]).find(has_all).unwrap_or(Path::new("/")).to_owned()
 }
 
-/// What to do with the files made, deleted and moved, one question after another (`StateProcessor.executePendingTasks`).
-async fn process(this: &WeakEntity<Workbench>, pending: Pending, cx: &mut AsyncWindowContext) -> Option<()> {
+/// What to do with the files made, deleted and moved, one question after another (`StateProcessor.executePendingTasks`). When it
+/// `is_silent`, those made and deleted are told of without a question (`TriggerAdditionOrDeletion.processIt`).
+async fn process(this: &WeakEntity<Workbench>, pending: Pending, is_silent: bool, cx: &mut AsyncWindowContext) -> Option<()> {
     let Pending { added, deleted, moved, changed_case } = pending;
     let stages = this.read_with(cx, |_, cx| crate::VcsSettings::get(cx).staging_area).ok()?;
-    let added = choose(this, FileQuestion::Add, added, true, cx).await?;
+    let added = if is_silent { added } else { choose(this, FileQuestion::Add, added, true, cx).await? };
     let add = move |repository: &Repository, paths: &[PathBuf]| {
         // With the staging area the text is left to be staged (`executeAddingToIndex`).
-        if stages { repository.add_as_empty(paths) } else { repository.add(paths) }
+        if stages && !is_silent { repository.add_as_empty(paths) } else { repository.add(paths) }
     };
     run(this, "add.adding", !added.is_empty(), move || in_each(added, add), cx).await?;
-    let deleted = choose(this, FileQuestion::Remove, deleted, false, cx).await?;
+    let deleted = if is_silent { deleted } else { choose(this, FileQuestion::Remove, deleted, false, cx).await? };
     let remove = |repository: &Repository, paths: &[PathBuf]| repository.remove_from_index(paths, true);
     run(this, "remove.removing", !deleted.is_empty(), move || in_each(deleted, remove), cx).await?;
 
@@ -279,6 +280,16 @@ async fn choose(
 impl Workbench {
     /// `VcsVFSListener.commandFinished`.
     pub(super) fn tell_git(&mut self, events: FileEvents, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_git_with(events, false, window, cx);
+    }
+
+    /// What a patch did (`TriggerAdditionOrDeletion`): files that it made are added, and those that it deleted taken out, unasked.
+    pub(super) fn tell_git_of_patch(&mut self, events: FileEvents, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_vcs(cx);
+        self.tell_git_with(events, true, window, cx);
+    }
+
+    fn tell_git_with(&mut self, events: FileEvents, is_silent: bool, window: &mut Window, cx: &mut Context<Self>) {
         if events.is_empty() || !self.trusted {
             return;
         }
@@ -289,7 +300,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let pending = pending.await;
             if !pending.is_empty() {
-                process(&this, pending, cx).await;
+                process(&this, pending, is_silent, cx).await;
             }
         })
         .detach();

@@ -1966,6 +1966,22 @@ impl Repository {
         Ok(self.run(self.git().args(["cat-file", "--filters"]).arg(spec))?.stdout)
     }
 
+    /// The modes that files have at `revision`, as the index writes them: `100755` for one that can be run, `120000` for a link.
+    pub fn file_modes(&self, revision: &str, paths: &[PathBuf]) -> Result<HashMap<PathBuf, String>> {
+        let mut modes = HashMap::new();
+        for paths in paths.chunks(500) {
+            // It takes paths as they are.
+            let paths = paths.iter().map(|path| self.relative(path));
+            let output = self.run(self.git().args(["ls-tree", "-z", "--full-tree", revision, "--"]).args(paths))?;
+            for line in String::from_utf8_lossy(&output.stdout).split('\0') {
+                if let Some((attributes, path)) = line.split_once('\t') {
+                    modes.insert(self.root.join(path), attributes.split(' ').next().unwrap_or_default().to_owned());
+                }
+            }
+        }
+        Ok(modes)
+    }
+
     /// The commit a revision names (`git rev-parse --verify`), if it names one.
     pub fn resolve(&self, revision: &str) -> Option<String> {
         let output = self.run(self.git().args(["rev-parse", "--verify", "-q", &format!("{revision}^{{commit}}")])).ok()?;
@@ -2380,6 +2396,30 @@ mod tests {
         assert_eq!(git(&["diff", "--name-only", "--", "whole.txt", "gone.txt", "old.sh"]), "");
         assert_eq!(git(&["diff", "-U0", "--", "new.sh"]).lines().filter(|line| line.starts_with(['+', '-'])).skip(2).count(), 2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tells_the_modes_of_files() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-modes-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for file in ["plain", "in/run", "in/[a]*"].into_iter().filter(|file| cfg!(unix) || !file.contains('*')) {
+            std::fs::write(dir.join(file), "text").unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["update-index", "--chmod=+x", "in/run"]);
+        git(&["-c", "user.name=A", "-c", "user.email=a@b", "commit", "-q", "-m", "one"]);
+        let repository = Repository::discover(&dir).unwrap();
+        let at = |path: &str| repository.root().join(path);
+        let modes = repository.file_modes("HEAD", &[at("plain"), PathBuf::from("in/run"), at("none"), at("in/[a]*")]).unwrap();
+        let mode = |path: &str| modes.get(&at(path)).map(String::as_str);
+        assert_eq!((mode("plain"), mode("in/run"), mode("none")), (Some("100644"), Some("100755"), None));
+        assert_eq!(mode("in/[a]*").is_some(), cfg!(unix));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

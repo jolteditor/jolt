@@ -12,6 +12,7 @@ mod iterable;
 mod lcs;
 mod manager;
 pub mod patch;
+pub mod patch_applier;
 mod ranges_builder;
 mod trim;
 

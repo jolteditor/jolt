@@ -68,6 +68,7 @@ use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
 pub(crate) mod app_updates;
+mod applying;
 mod bookmarks;
 mod changes;
 mod content_tabs;
@@ -548,6 +549,17 @@ impl Workbench {
             crate::log_view::LogRequest::CreatePatch { changes, copies } => {
                 let changes = changes.clone();
                 if *copies { this.copy_as_patch(changes, None, window, cx) } else { this.create_patch(changes, None, window, cx) }
+            }
+            crate::log_view::LogRequest::ApplyChanges { changes, reverse } => {
+                this.apply_changes(changes.clone(), *reverse, window, cx);
+            }
+            crate::log_view::LogRequest::GetVersions(changes) => {
+                let Some(root) = changes.first().map(|change| change.root.clone()) else { return };
+                let path = |change: &crate::change_diff::ChangeRequest| {
+                    change.after.as_ref().or(change.before.as_ref()).map(|(_, path)| path.clone()).unwrap_or_default()
+                };
+                let files = changes.iter().map(|change| (path(change), change.after.clone())).collect();
+                this.get_versions(root, files, window, cx);
             }
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
@@ -4427,7 +4439,12 @@ fn log_changes_menu(
                 item.set_enabled(can_perform(&item.id));
                 true
             }
-            "Vcs.ShowDiffWithLocal" | "Vcs.ShowDiffWithLocal.Before" | context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => {
+            "Vcs.ShowDiffWithLocal"
+            | "Vcs.ShowDiffWithLocal.Before"
+            | "Vcs.RevertSelectedChanges"
+            | "Vcs.ApplySelectedChanges"
+            | context_menus::CREATE_PATCH
+            | context_menus::COPY_AS_PATCH => {
                 item.set_enabled(can_perform(&item.id));
                 true
             }
@@ -4438,6 +4455,7 @@ fn log_changes_menu(
             // `GetVersionFromRepositoryActionProvider`.
             "Vcs.GetVersion" => {
                 item.text = "Get from Revision".into();
+                item.set_enabled(can_perform(&item.id));
                 selected
             }
             // `GitSingleCommitEditingAction`s.

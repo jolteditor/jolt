@@ -133,7 +133,7 @@ fn read_side<'a>(
 }
 
 /// `IdeaTextPatchBuilder.isBinaryRevision`.
-fn text_of(bytes: &[u8], path: &Path) -> Option<String> {
+pub(crate) fn text_of(bytes: &[u8], path: &Path) -> Option<String> {
     jolt_editor::charset::is_text(bytes).then(|| crate::encodings::text_of_revision(bytes, path))
 }
 
@@ -185,13 +185,13 @@ fn relative_path(base: &Path, path: &Path) -> String {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     path.metadata().is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-fn is_executable(_: &Path) -> bool {
+pub(crate) fn is_executable(_: &Path) -> bool {
     false
 }
 

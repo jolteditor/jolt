@@ -23,10 +23,10 @@ impl FileEvents {
         let mut events = Self::default();
         for step in steps {
             match step {
-                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } => events.create(path),
+                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } | FileStep::Make(path, _) => events.create(path),
                 FileStep::Delete(path, _) => events.delete(path),
                 FileStep::Rename { old, new } => events.relocate(old, new),
-                FileStep::CreateFolder(_) | FileStep::Encoding(_) => {}
+                FileStep::CreateFolder(_) | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable(..) => {}
             }
         }
         events
@@ -37,13 +37,13 @@ impl FileEvents {
         let mut events = Self::default();
         for step in steps.iter().rev() {
             match step {
-                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } => events.delete(path),
+                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } | FileStep::Make(path, _) => events.delete(path),
                 FileStep::Delete(_, kept) => {
                     let files = kept.iter().flatten().filter(|kept| !kept.is_folder());
                     files.for_each(|kept| events.create(kept.path()));
                 }
                 FileStep::Rename { old, new } => events.relocate(new, old),
-                FileStep::CreateFolder(_) | FileStep::Encoding(_) => {}
+                FileStep::CreateFolder(_) | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable(..) => {}
             }
         }
         events

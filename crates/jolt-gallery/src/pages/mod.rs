@@ -121,7 +121,16 @@ pub const PAGES: &[Page] = &[
         "text",
         "Text",
         TEXT,
-        ["colored_text", "copyable_label", "selectable_text", "wrapped_text", "text_effect", "shortcut_text", "keymap_text"],
+        [
+            "colored_text",
+            "copyable_label",
+            "multi_line_label",
+            "selectable_text",
+            "wrapped_text",
+            "text_effect",
+            "shortcut_text",
+            "keymap_text"
+        ],
         text::text
     ),
     page!("software-list", "List of software", TEXT, ["software_list"], text::software_list),

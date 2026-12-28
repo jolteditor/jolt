@@ -103,6 +103,13 @@ pub enum LogRequest {
         changes: Vec<crate::change_diff::ChangeRequest>,
         copies: bool,
     },
+    /// `RevertCommittedStuffAbstractAction`: files' changes to make here too, or to take back.
+    ApplyChanges {
+        changes: Vec<crate::change_diff::ChangeRequest>,
+        reverse: bool,
+    },
+    /// `GetVersionAction`: the changes' files as the commit has them.
+    GetVersions(Vec<crate::change_diff::ChangeRequest>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
     DisplayNameChanged,
     /// The log doesn't show a commit it was to go to: the filters leave it out, or it isn't there (`handleCommitNotFound`).
@@ -1484,7 +1491,11 @@ impl GitLogView {
             "Vcs.ShowHistoryForRevision" => self.file_and_revision(cx).is_some(),
             "Vcs.ShowDiffWithLocal" => self.chain_with_local(false, cx).is_some(),
             "Vcs.ShowDiffWithLocal.Before" => self.chain_with_local(true, cx).is_some(),
-            context_menus::CREATE_PATCH | context_menus::COPY_AS_PATCH => !self.selected_changes(cx).is_empty(),
+            context_menus::CREATE_PATCH
+            | context_menus::COPY_AS_PATCH
+            | "Vcs.RevertSelectedChanges"
+            | "Vcs.ApplySelectedChanges"
+            | "Vcs.GetVersion" => !self.selected_changes(cx).is_empty(),
             _ => false,
         }
     }
@@ -1513,6 +1524,10 @@ impl GitLogView {
                 cx.emit(LogRequest::CreatePatch { changes: self.selected_changes(cx), copies: id == context_menus::COPY_AS_PATCH })
             }
             "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
+            "Vcs.RevertSelectedChanges" | "Vcs.ApplySelectedChanges" => {
+                cx.emit(LogRequest::ApplyChanges { changes: self.selected_changes(cx), reverse: id == "Vcs.RevertSelectedChanges" })
+            }
+            "Vcs.GetVersion" => cx.emit(LogRequest::GetVersions(self.selected_changes(cx))),
             "Vcs.ShowHistoryForRevision" => {
                 if let Some((path, hash)) = self.file_and_revision(cx) {
                     cx.emit(LogRequest::ShowHistory(path, hash));
@@ -1551,7 +1566,7 @@ impl GitLogView {
                 ActionButton::new("log-revert", "expui/vcs/revert.svg")
                     .action("Vcs.RevertSelectedChanges", None)
                     .disabled(!change_selected)
-                    .unported(),
+                    .on_click(cx.listener(|this, _, _, cx| this.perform_on_changes("Vcs.RevertSelectedChanges", cx))),
             )
             // `TabbedShowHistoryForRevisionAction` shows only with a VCS for the browser: that of the
             // shown changes' roots (`VcsLogChangesTreeComponents.getSelectedVcs`), so once a commit's

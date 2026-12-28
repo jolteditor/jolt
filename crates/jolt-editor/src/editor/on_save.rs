@@ -179,21 +179,32 @@ impl Editor {
     /// `reloadFromDisk`: takes the text that the file has now, as a change that can be undone. The carets stay on their
     /// lines, wherever these went (`CaretImpl`'s `translateLineViaDiff`), and the view where it is.
     pub fn reload(&mut self, new: &Document, cx: &mut Context<Self>) {
+        let name = ActionTexts::message("messages.UIBundle", "file.cache.conflict.action", &[], cx);
+        let is_changed = !self.document.same_text(new);
+        self.in_named_command(name, |this| this.take_contents(new, cx));
+        if is_changed && let Some(step) = self.undo.last_mut() {
+            step.asks = true;
+        }
+    }
+
+    /// Has the text of `new`, and what is known of its file; the carets stay on their lines, wherever these went.
+    pub fn take_contents(&mut self, new: &Document, cx: &mut Context<Self>) {
         let document = std::sync::Arc::make_mut(&mut self.document);
         (document.format, document.detected, document.misread) = (new.format, new.detected, new.misread.clone());
-        let (old, new) = (self.document.contents(), new.contents());
-        if old != new {
-            let hunks = crate::line_status::compute(&old, &new);
-            let (range, text) = difference(&old, &new);
-            let name = ActionTexts::message("messages.UIBundle", "file.cache.conflict.action", &[], cx);
-            self.in_named_command(name, |this| this.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx));
-            if let Some(step) = self.undo.last_mut() {
-                step.asks = true;
-            }
-        }
+        self.take_text(&new.contents(), cx);
         self.changed_lines.keep(&[]);
         self.strip_later = false;
         cx.notify();
+    }
+
+    /// Has the text `new`, of which only the part that differs is a change; the carets stay on their lines, too.
+    pub fn take_text(&mut self, new: &str, cx: &mut Context<Self>) {
+        let old = self.document.contents();
+        if old != new {
+            let hunks = crate::line_status::compute(&old, new);
+            let (range, text) = difference(&old, new);
+            self.edit_beneath(range, text.to_owned(), |line| line_after(line, &hunks), false, cx);
+        }
     }
 
     /// `Document.setText`: the whole text as one change. The carets stay on their lines, wherever these went, and the view

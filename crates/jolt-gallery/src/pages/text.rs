@@ -8,6 +8,7 @@ use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::html::{self, HtmlStyle};
+use jolt_ui::multi_line_label::MultiLineLabel;
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::shortcut_text::ShortcutsCell;
 use jolt_ui::software_list::{Software, SoftwareList};
@@ -119,6 +120,7 @@ pub fn text(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("One line, to select and copy as well."),
+            section("Several lines", vec![still("Label", MultiLineLabel::new("The first line\nand a second one"))]),
             section(
                 "Effects",
                 vec![

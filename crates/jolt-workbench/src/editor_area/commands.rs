@@ -78,7 +78,80 @@ pub(crate) enum FileStep {
         made: std::cell::Cell<Option<Stamp>>,
     },
     Encoding(super::encodings::EncodingChange),
+    /// Other contents for a file, and those it had, if they weren't too much to keep.
+    Write {
+        path: PathBuf,
+        before: Option<Arc<[u8]>>,
+        after: Arc<[u8]>,
+    },
+    /// A file or link where there was nothing, just as it is given.
+    Make(PathBuf, Contents),
+    /// Whether a file can be run, which was the other way round.
+    Executable(PathBuf, bool),
 }
+
+/// What a file or link has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Contents {
+    File(Arc<[u8]>),
+    /// Where it leads.
+    Link(PathBuf),
+}
+
+impl Contents {
+    /// Whether they are what is at the path.
+    fn are_at(&self, path: &Path) -> bool {
+        match self {
+            Self::File(bytes) => fs::read(path).is_ok_and(|now| now[..] == bytes[..]),
+            Self::Link(target) => fs::read_link(path).is_ok_and(|now| now == *target),
+        }
+    }
+
+    fn make(&self, path: &Path) -> io::Result<()> {
+        match self {
+            Self::File(bytes) => fs::File::create_new(path).and_then(|mut file| io::Write::write_all(&mut file, bytes)),
+            Self::Link(target) => make_link(target, path),
+        }
+    }
+}
+
+fn make_link(target: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(not(unix))]
+    std::os::windows::fs::symlink_file(target, path)
+}
+
+/// Replaces what a file has. `known` is that, if it is known.
+fn write_over(path: &Path, known: Option<&[u8]>, bytes: &[u8]) -> Result<(), String> {
+    let is_small = |bytes: &[u8]| bytes.len() as u64 <= jolt_editor::document::CONTENT_LOAD_LIMIT;
+    match known.filter(|known| is_small(known) && is_small(bytes)) {
+        Some(known) => super::storage::write(path, Some(known), bytes).map_err(|failure| match failure {
+            super::storage::Failure::Conflict => format!("{} has changed", path.display()),
+            super::storage::Failure::Write(error) => at(path)(error),
+        }),
+        None => fs::write(path, bytes).map_err(at(path)),
+    }
+}
+
+/// `File.setExecutable`; elsewhere files have no such mode.
+fn set_executable(path: &Path, executable: bool) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut permissions = fs::metadata(path)?.permissions();
+        let mode = permissions.mode();
+        // For those who may read it.
+        permissions.set_mode(if executable { mode | (mode & 0o444) >> 2 } else { mode & !0o111 });
+        fs::set_permissions(path, permissions)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, executable);
+    Ok(())
+}
+
+/// Changes a document's text.
+pub(super) type TextChange = Box<dyn FnOnce(&mut Editor, &mut Context<Editor>)>;
 
 /// A file's size and when it was changed.
 type Stamp = (u64, std::time::SystemTime);
@@ -167,10 +240,7 @@ fn put_back(kept: &[Kept]) -> Result<(), String> {
         match content {
             Content::Folder => fs::create_dir(path),
             Content::File(bytes) => fs::File::create_new(path).and_then(|mut file| io::Write::write_all(&mut file, bytes)),
-            #[cfg(unix)]
-            Content::Link(target) => std::os::unix::fs::symlink(target, path),
-            #[cfg(not(unix))]
-            Content::Link(target) => std::os::windows::fs::symlink_file(target, path),
+            Content::Link(target) => make_link(target, path),
         }
         .map_err(at(path))?;
     }
@@ -233,14 +303,29 @@ impl FileStep {
             Self::Create(new, text) => new == path && fs::metadata(new).is_ok_and(|metadata| metadata.len() == text.len() as u64),
             Self::Copy { to, made, .. } => to == path && stamp(to) == made.get(),
             Self::Rename { new, .. } => path.starts_with(new),
-            Self::CreateFolder(_) | Self::Delete(..) | Self::Encoding(_) => false,
+            Self::Write { path: written, after, .. } => written == path && fs::read(path).is_ok_and(|now| now[..] == after[..]),
+            Self::Make(new, contents) => new == path && contents.are_at(path),
+            Self::CreateFolder(_) | Self::Delete(..) | Self::Encoding(_) | Self::Executable(..) => false,
+        }
+    }
+
+    /// The text that the file at `path` had before the step wrote another into it.
+    fn text_before(&self, path: &Path) -> Option<Arc<Document>> {
+        match self {
+            Self::Write { path: written, before: Some(before), .. } if written == path => {
+                match jolt_editor::document::opened(before, path) {
+                    jolt_editor::document::Opened::Text(text) => Some(text),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
     /// Where a file that is at `path` after the step was before it; none if it wasn't there.
     fn before(&self, path: PathBuf) -> Option<PathBuf> {
         match self {
-            Self::Create(new, _) | Self::Copy { to: new, .. } if *new == path => None,
+            Self::Create(new, _) | Self::Copy { to: new, .. } | Self::Make(new, _) if *new == path => None,
             Self::Rename { old, new } => Some(moved(&path, new, old).unwrap_or(path)),
             _ => Some(path),
         }
@@ -334,7 +419,7 @@ impl EditorArea {
     }
 
     /// A closed editor's focus goes to the one shown instead.
-    fn files_changed(&mut self, events: FileEvents, had_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn files_changed(&mut self, events: FileEvents, had_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if had_focus {
             self.focus_active(window, cx);
         }
@@ -353,8 +438,14 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let used = self.used_document(cx);
-        let edits = edits.into_iter().map(|(path, editor, edits)| (Stored::Disk(path), editor, edits)).collect();
-        self.run_command_in(used, name, asks, files, edits, live, cx);
+        let changes = edits.into_iter().map(|(path, editor, edits)| {
+            let live = live.as_ref().filter(|(of, ..)| *of == path).map(|(_, index, snippet)| (*index, snippet.clone()));
+            let change: TextChange = Box::new(move |editor, cx| {
+                editor.replace_ranges_with_snippet(&edits, live.as_ref().map(|(index, snippet)| (*index, &**snippet)), cx);
+            });
+            (Stored::Disk(path), editor, change)
+        });
+        self.run_command_in(used, name, asks, files, changes.collect(), cx);
     }
 
     /// The text of the editor in use (`CommandBuilder.originalDocument`).
@@ -404,20 +495,20 @@ impl EditorArea {
     ) {
         let Some(file) = self.stored_of(editor) else { return };
         let used = beside.upgrade().and_then(|beside| self.stored_of(&beside));
-        self.run_command_in(used, &name.unwrap_or_default(), true, Vec::new(), vec![(file, editor.clone(), edits)], None, cx);
+        let change: TextChange = Box::new(move |editor, cx| editor.replace_ranges_with_snippet(&edits, None, cx));
+        self.run_command_in(used, &name.unwrap_or_default(), true, Vec::new(), vec![(file, editor.clone(), change)], cx);
     }
 
-    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-    fn run_command_in(
+    /// Gives the command's number if it is one to undo here, not just in an editor.
+    pub(super) fn run_command_in(
         &mut self,
         used: Option<Stored>,
         name: &str,
         asks: bool,
         files: Vec<FileStep>,
-        edits: Vec<(Stored, Entity<Editor>, Vec<(std::ops::Range<usize>, String)>)>,
-        live: Option<(PathBuf, usize, String)>,
+        edits: Vec<(Stored, Entity<Editor>, TextChange)>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<u64> {
         self.commands.last_id += 1;
         let id = self.commands.last_id;
         // `CommandBuilder.originalDocument`: the editor in use has the command to undo too, whatever it changes.
@@ -425,28 +516,28 @@ impl EditorArea {
         let is_elsewhere = |(file, ..): &(Stored, _, _)| used.as_ref().is_some_and(|used| used != file);
         let is_global = !files.is_empty() || edits.len() > 1 || edits.iter().any(is_elsewhere);
         let mut texts = Vec::new();
-        for (file, editor, edits) in edits {
-            let is_of = |of: &PathBuf| matches!(&file, Stored::Disk(path) if path == of);
-            let live = live.as_ref().filter(|(of, ..)| is_of(of)).map(|(_, index, snippet)| (*index, snippet.as_str()));
+        for (file, editor, change) in edits {
             editor.update(cx, |editor, cx| {
                 let before = editor.document().clone();
                 if !is_global {
-                    editor.in_named_command(Some(name.to_owned().into()), |editor| editor.replace_ranges_with_snippet(&edits, live, cx));
-                } else if editor.in_command(id, |editor| editor.replace_ranges_with_snippet(&edits, live, cx)) {
+                    editor.in_named_command(Some(name.to_owned().into()), |editor| change(editor, cx));
+                } else if editor.in_command(id, |editor| change(editor, cx)) {
                     texts.push(TextStep { file, before, after: editor.document().clone() });
                 }
             });
         }
-        if is_global && !(files.is_empty() && texts.is_empty()) {
+        let is_kept = is_global && !(files.is_empty() && texts.is_empty());
+        if is_kept {
             for command in std::mem::take(&mut self.commands.redo) {
                 self.forget_redo(&command, cx);
             }
             let staged = used.iter().filter(|used| matches!(used, Stored::Index(_))).cloned();
             for file in self.document_paths().into_iter().map(Stored::Disk).chain(staged) {
                 let is_of_step = |step: &FileStep| match (step, &file) {
-                    (FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. }, Stored::Disk(path)) => {
-                        path.starts_with(new)
-                    }
+                    (
+                        FileStep::Create(new, _) | FileStep::Rename { new, .. } | FileStep::Copy { to: new, .. } | FileStep::Make(new, _),
+                        Stored::Disk(path),
+                    ) => path.starts_with(new),
                     (FileStep::Encoding(change), Stored::Disk(path)) => *path == change.path,
                     _ => false,
                 };
@@ -465,6 +556,7 @@ impl EditorArea {
             self.commands.undo.push(Command { id, name: name.to_owned(), asks, files, texts });
         }
         cx.notify();
+        is_kept.then_some(id)
     }
 
     /// Tells a file's editor, made after them, of the commands to undo there: those that changed, made or moved the file.
@@ -481,8 +573,10 @@ impl EditorArea {
             } else if matches!(&at, Stored::Disk(path) if command.files.iter().rev().any(|step| step.leads_to(path))) {
                 // As if it had been open then.
                 let text = recalled.last().map_or(&text, |(_, before, _)| before).clone();
-                command.texts.push(TextStep { file: at.clone(), before: text.clone(), after: text.clone() });
-                recalled.push((command.id, text.clone(), text));
+                let written = command.files.iter().find_map(|step| step.text_before(at.path()));
+                let before = written.unwrap_or_else(|| text.clone());
+                command.texts.push(TextStep { file: at.clone(), before: before.clone(), after: text.clone() });
+                recalled.push((command.id, before, text));
             }
             match command.files.iter().rev().try_fold(at, |file, step| step.stored_before(file)) {
                 Some(before) => at = before,
@@ -666,7 +760,7 @@ impl EditorArea {
     }
 
     /// `findOrCreateParentDir`.
-    fn create_folders(&mut self, path: &Path, done: &mut Vec<FileStep>) -> Result<(), String> {
+    pub(super) fn create_folders(&mut self, path: &Path, done: &mut Vec<FileStep>) -> Result<(), String> {
         let missing: Vec<_> = path.ancestors().skip(1).take_while(|folder| !folder.exists()).map(Path::to_owned).collect();
         for folder in missing.into_iter().rev() {
             fs::create_dir(&folder).map_err(at(&folder))?;
@@ -687,7 +781,7 @@ impl EditorArea {
         self.make_step(FileStep::Delete(path.to_owned(), is_kept.then_some(kept)), done, cx)
     }
 
-    fn make_step(&mut self, step: FileStep, done: &mut Vec<FileStep>, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn make_step(&mut self, step: FileStep, done: &mut Vec<FileStep>, cx: &mut Context<Self>) -> Result<(), String> {
         self.do_step(&step, cx)?;
         done.push(step);
         Ok(())
@@ -705,6 +799,9 @@ impl EditorArea {
             FileStep::Copy { .. } => step.make_copy(),
             // `execute_writable` changes it once everything else is done.
             FileStep::Encoding(_) => Ok(()),
+            FileStep::Write { path, before, after } => write_over(path, before.as_deref(), after),
+            FileStep::Make(path, contents) => contents.make(path).map_err(at(path)),
+            FileStep::Executable(path, executable) => set_executable(path, *executable).map_err(at(path)),
             FileStep::Rename { old, new } => self.rename_file(old, new, cx).map_err(at(old)),
             FileStep::Delete(path, _) => {
                 crate::dialogs::delete_files(std::slice::from_ref(path));
@@ -719,7 +816,7 @@ impl EditorArea {
 
     fn reverse_step(&mut self, step: &FileStep, cx: &mut Context<Self>) -> Result<(), String> {
         match step {
-            FileStep::Create(path, _) | FileStep::Copy { to: path, .. } => {
+            FileStep::Create(path, _) | FileStep::Copy { to: path, .. } | FileStep::Make(path, _) => {
                 fs::remove_file(path).map_err(at(path))?;
                 self.close_missing(cx);
                 Ok(())
@@ -731,7 +828,9 @@ impl EditorArea {
             }
             FileStep::Rename { old, new } => self.rename_file(new, old, cx).map_err(at(new)),
             FileStep::Delete(_, kept) => put_back(kept.as_deref().unwrap_or_default()),
-            FileStep::Encoding(_) => Ok(()),
+            FileStep::Write { path, before: Some(before), after } => write_over(path, Some(after), before),
+            FileStep::Executable(path, executable) => set_executable(path, !executable).map_err(at(path)),
+            FileStep::Encoding(_) | FileStep::Write { before: None, .. } => Ok(()),
         }
     }
 
@@ -839,19 +938,8 @@ impl EditorArea {
 
     fn execute_writable(&mut self, command: Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
         let had_focus = self.focus_handle.contains_focused(window, cx);
-        let (files, mut done) = (&command.files, 0);
-        let result = if redo {
-            let mut redone = files.iter().map(|step| self.do_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
-            redone.try_for_each(|step| step).and_then(|()| self.undo_texts(&command, redo, window, cx))
-        } else {
-            self.undo_texts(&command, redo, window, cx).and_then(|()| {
-                let mut undone =
-                    files.iter().rev().map(|step| self.reverse_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
-                undone.try_for_each(|step| step)
-            })
-        };
-        if !files.is_empty() {
-            let events = if redo { FileEvents::of(&files[..done]) } else { FileEvents::of_undoing(&files[files.len() - done..]) };
+        let (result, events) = self.repeat(&command, redo, window, cx);
+        if !command.files.is_empty() {
             self.files_changed(events, had_focus, window, cx);
         }
         self.commands.stack(redo).pop();
@@ -878,6 +966,57 @@ impl EditorArea {
             jolt_ui::alert_dialog::AlertDialog::show(options, window, |_, _| {}, cx);
         }
         cx.notify();
+    }
+
+    /// Undoes or redoes the last command without the question.
+    #[cfg(test)]
+    pub(super) fn repeat_last(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let command = self.commands.stack(redo).last().expect("a command").clone();
+        self.execute_writable(command, redo, window, cx);
+    }
+
+    /// Takes back all that the last command did, which is as if it had never been then.
+    pub(super) fn take_back(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(command) = self.commands.undo.pop_if(|last| last.id == id) else {
+            return Err("something else has changed since".into());
+        };
+        let had_focus = self.focus_handle.contains_focused(window, cx);
+        let (result, _) = self.repeat(&command, false, window, cx);
+        self.forget_redo(&command, cx);
+        for text in &command.texts {
+            if let Stored::Disk(path) = &text.file {
+                self.save_now(path, window, cx);
+            }
+        }
+        self.files_changed(FileEvents::default(), had_focus, window, cx);
+        cx.notify();
+        result
+    }
+
+    /// Does everything again, or takes it back, and tells what that did to files.
+    fn repeat(&mut self, command: &Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> (Result<(), String>, FileEvents) {
+        let (files, mut done) = (&command.files, 0);
+        let result = if redo {
+            let mut redone = files.iter().map(|step| self.do_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
+            redone.try_for_each(|step| step).and_then(|()| self.undo_texts(command, redo, window, cx))
+        } else {
+            self.undo_texts(command, redo, window, cx).and_then(|()| {
+                let mut undone =
+                    files.iter().rev().map(|step| self.reverse_step(step, cx)).inspect(|step| done += usize::from(step.is_ok()));
+                undone.try_for_each(|step| step)
+            })
+        };
+        // The documents have the text already, but not how the file has it.
+        for (index, step) in files.iter().enumerate() {
+            let FileStep::Write { path, .. } = step else { continue };
+            // It may have been moved before that.
+            let moves = if redo { &[][..] } else { &files[..index] };
+            let place = moves.iter().rev().try_fold(path.clone(), |path, step| step.before(path));
+            if let Some(path) = place.filter(|path| self.entry(path).is_some()) {
+                self.replace(&path, window, cx);
+            }
+        }
+        (result, if redo { FileEvents::of(&files[..done]) } else { FileEvents::of_undoing(&files[files.len() - done..]) })
     }
 
     fn undo_texts(&mut self, command: &Command, redo: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
@@ -948,6 +1087,29 @@ impl EditorArea {
         for step in steps {
             let (needed, free) = match step {
                 FileStep::Encoding(_) => (None, None),
+                FileStep::Executable(path, _) => (Some(path), None),
+                FileStep::Write { path, before, after } => {
+                    let has_text = command.texts.iter().any(|text| text.file == Stored::Disk(path.clone()));
+                    match (before, redo) {
+                        (None, false) => found.not_undoable.push(path.clone()),
+                        (Some(before), _) if !has_text => {
+                            let expected = if redo { before } else { after };
+                            // One that isn't there is told of below.
+                            if fs::read(path).is_ok_and(|now| now[..] != expected[..]) {
+                                found.changed.push(Stored::Disk(path.clone()));
+                            }
+                        }
+                        _ => {}
+                    }
+                    (Some(path), None)
+                }
+                FileStep::Make(path, contents) => {
+                    let has_text = command.texts.iter().any(|text| text.file == Stored::Disk(path.clone()));
+                    if !redo && !has_text && is_there(path) && !contents.are_at(path) {
+                        found.changed.push(Stored::Disk(path.clone()));
+                    }
+                    if redo { (None, Some(path)) } else { (Some(path), None) }
+                }
                 FileStep::CreateFolder(path) => {
                     if redo {
                         (None, Some(path))
