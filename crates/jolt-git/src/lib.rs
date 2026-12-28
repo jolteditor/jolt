@@ -57,7 +57,7 @@ use std::sync::{Arc, RwLock};
 pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use cloning::{clone, clone_fraction, clone_name, clone_url, is_clone_url};
 pub use file_history::FileRevision;
-pub use progress::Progress;
+pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
@@ -1721,8 +1721,8 @@ impl Repository {
     }
 
     /// `GitImpl.push` with `--porcelain` (`GitPushOperation.doPush`): the refs' results git reports,
-    /// or, when it reports none, its error output.
-    pub fn push(&self, options: &PushOptions) -> PushOutput {
+    /// or, when it reports none, its error output. None once cancelled.
+    pub fn push(&self, options: &PushOptions, progress: &Progress) -> Option<PushOutput> {
         let mut command = self.git();
         command.args(["push", "--progress", "--porcelain", &options.remote, &options.spec]);
         if options.set_upstream {
@@ -1743,7 +1743,7 @@ impl Repository {
         if options.skip_hooks {
             command.arg("--no-verify");
         }
-        match command.output() {
+        Some(match progress.output(&mut command).transpose()? {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let results = parse_push_output(stdout.lines());
@@ -1754,7 +1754,7 @@ impl Repository {
                 PushOutput { results, error }
             }
             Err(error) => PushOutput { results: Vec::new(), error: Some(format!("cannot run git: {error}")) },
-        }
+        })
     }
 
     /// The number of commits in a range (`GitHistoryUtils.history(range).size`).

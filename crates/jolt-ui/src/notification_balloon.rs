@@ -114,6 +114,8 @@ pub struct Notification {
     /// through [`escape_html`].
     pub content: SharedString,
     pub actions: Vec<NotificationAction>,
+    /// The title and the text of the tooltip that a help icon after the actions has (`setContextHelpAction`).
+    pub help: Option<(SharedString, SharedString)>,
     /// `isSuggestionType`: the first action shows as a button.
     pub suggestion: bool,
     /// Its group shows it as a `STICKY_BALLOON`, which stays far longer.
@@ -135,6 +137,7 @@ impl Notification {
             title: title.into(),
             content: content.into(),
             actions: Vec::new(),
+            help: None,
             suggestion: false,
             sticky: false,
         }
@@ -245,6 +248,7 @@ enum ActionItem {
     Link(usize),
     /// The "More" drop-down link holding these actions.
     More(Vec<usize>),
+    Help,
 }
 
 /// Where everything of a balloon goes, in the card's coordinates.
@@ -303,7 +307,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
     let measure = |text: &str, font: &gpui::Font| f32::from(java_string_width(text, font, size, window));
     let has_title = notification.has_title();
     let has_content = notification.has_content();
-    let has_actions = !notification.actions.is_empty();
+    let has_actions = !notification.actions.is_empty() || notification.help.is_some();
     // `NotificationsUtil.buildHtml`: a title in bold above content.
     let title_font = if has_content { &bold } else { &font };
     let center_width = FIXED_WIDTH - 2. * SHADOW - BORDER_LEFT - ICON_PANEL_WIDTH - ICON_GAP;
@@ -358,7 +362,9 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
     let mut items: Vec<ActionItem> = Vec::new();
     if has_actions {
         let count = notification.actions.len();
-        if notification.suggestion {
+        // Always the last one.
+        let help_width = if notification.help.is_some() { ACTION_GAP + ICON_SIZE } else { 0. };
+        if notification.suggestion && count > 0 {
             items.push(ActionItem::Button(0));
             match count {
                 1 => {}
@@ -375,9 +381,10 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
                             ActionItem::Button(index) => button_width(*index),
                             ActionItem::Link(index) => link_size(&notification.actions[*index].text, false).0,
                             ActionItem::More(_) => link_size(more_text, true).0,
+                            ActionItem::Help => ICON_SIZE,
                         })
                         .collect();
-                    widths.iter().sum::<f32>() + ACTION_GAP * widths.len().saturating_sub(1) as f32
+                    widths.iter().sum::<f32>() + ACTION_GAP * widths.len().saturating_sub(1) as f32 + help_width
                 };
                 let mut hidden = Vec::new();
                 while width(&items) > actions_width && items.iter().filter(|item| matches!(item, ActionItem::Link(_))).count() > 0 {
@@ -391,6 +398,9 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
                 }
             }
         }
+        if notification.help.is_some() {
+            items.push(ActionItem::Help);
+        }
     }
     let mut item_sizes: Vec<(f32, f32)> = items
         .iter()
@@ -398,6 +408,7 @@ fn layout(notification: &Notification, expanded: bool, window: &Window, cx: &App
             ActionItem::Button(index) => (button_width(*index), crate::button::height(cx)),
             ActionItem::Link(index) => link_size(&notification.actions[*index].text, false),
             ActionItem::More(_) => link_size(more_text, true),
+            ActionItem::Help => (ICON_SIZE, ICON_SIZE),
         })
         .collect();
     // `checkActionWidth`: a button and what is beside it are cut to fit, neither to less than a half. Two halves leave no room for
@@ -601,10 +612,11 @@ impl NotificationBalloons {
         ids.into_iter().for_each(|id| self.remove(id, cx));
     }
 
-    /// Hides the notifications with this id (`VcsNotifier.hideAllNotificationsById`).
-    pub fn expire_id(&mut self, display_id: &str, cx: &mut Context<Self>) {
+    /// Hides the notifications with this id (`VcsNotifier.hideAllNotificationsById`) that `gone` tells of.
+    pub fn expire_id(&mut self, display_id: &str, gone: impl Fn(&Notification) -> bool, cx: &mut Context<Self>) {
         let has_id = |notification: &Notification| notification.display_id.as_ref().is_some_and(|id| id.as_ref() == display_id);
-        let ids: Vec<_> = self.balloons.iter().filter(|it| has_id(&it.notification)).map(|balloon| balloon.id).collect();
+        let is_gone = |notification: &Notification| has_id(notification) && gone(notification);
+        let ids: Vec<_> = self.balloons.iter().filter(|it| is_gone(&it.notification)).map(|balloon| balloon.id).collect();
         ids.into_iter().for_each(|id| self.remove(id, cx));
     }
 
@@ -1061,6 +1073,10 @@ impl NotificationBalloons {
                             this.show_more_actions(id, actions.clone(), Bounds::new(place, gpui::size(px(width), px(height))), window, cx)
                         }))
                         .into_any_element()
+                }
+                ActionItem::Help => {
+                    let Some((title, text)) = notification.help.clone() else { continue };
+                    crate::form::titled_context_help(("balloon-help", id), title, text, window, cx)
                 }
             };
             let mut place = div().id(("balloon-action", id * 100 + *x as u64)).absolute().left(px(*x)).top(px(*y)).child(element);

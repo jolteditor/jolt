@@ -306,9 +306,21 @@ pub fn context_help() -> AnyElement {
 
 /// `ContextHelpLabel.create`: that icon with a tooltip.
 pub fn context_help_for(id: &'static str, description: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyElement {
+    titled_context_help(id, "", description, window, cx)
+}
+
+/// The same with a title over the text.
+pub fn titled_context_help(
+    id: impl Into<gpui::ElementId>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     use crate::help_tooltip::{Alignment, HelpTooltip};
-    let tooltip = HelpTooltip::new("").description(description).never_hide_on_timeout().location(Alignment::HelpButton);
-    tooltip.install_on(div().id(id).relative().child(context_help()), id, window, cx).into_any_element()
+    let id = id.into();
+    let tooltip = HelpTooltip::new(title).description(description).never_hide_on_timeout().location(Alignment::HelpButton);
+    tooltip.install_on(div().id(id.clone()).relative().child(context_help()), id, window, cx).into_any_element()
 }
 
 /// A label placed on a baseline, whose mnemonic, if its text has one, leads to the component after it.

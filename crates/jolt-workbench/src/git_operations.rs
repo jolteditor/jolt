@@ -14,8 +14,11 @@
 
 use std::path::Path;
 
+use gpui::App;
 use jolt_git::FetchResult;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
+
+use crate::main_menu::message;
 
 /// `VcsNotifier.standardNotification`'s group.
 pub(crate) const VCS_NOTIFICATIONS: &str = "Vcs Notifications";
@@ -245,42 +248,43 @@ pub(crate) fn push_repo_result(
     PushRepoResult { kind, commits, source: source_name, target: target_name, fetch_first: result.is_fetch_first(), error: None }
 }
 
-fn commits_text(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "commit" } else { "commits" })
-}
-
-/// `GitPushResultNotification.formRepoDescription`, without tags: a rejection after an update
-/// says how the update went.
-fn push_description(result: &PushRepoResult, update: Option<crate::update_process::UpdateResult>) -> String {
+/// `GitPushResultNotification.formRepoDescription`, without tags: a rejection after an update says how the update went,
+/// and one without how many commits of the remote's are in the way, if that is known.
+fn push_description(
+    result: &PushRepoResult,
+    update: Option<crate::update_process::UpdateResult>,
+    remote_commits: Option<usize>,
+    cx: &App,
+) -> String {
     use crate::update_process::UpdateResult;
     use jolt_ui::notification_balloon::escape_html;
-    let (source, target) = (&escape_html(&result.source), &escape_html(&result.target));
-    match result.kind {
-        PushResultType::Success => format!("Pushed {} to {target}", commits_text(result.commits.unwrap_or(0))),
-        PushResultType::NewBranch => format!("Pushed {source} to new branch {target}"),
-        PushResultType::UpToDate => "Everything is up to date".to_owned(),
-        PushResultType::Forced => format!("Force pushed {source} to {target}"),
-        // `GitPushDivergenceDetector` on: a rejection for unfetched commits says so.
-        PushResultType::RejectedNoFf if update.is_some() => match update.unwrap_or(UpdateResult::Error) {
-            UpdateResult::Success | UpdateResult::NothingToUpdate => format!("Push to {target} was rejected"),
-            UpdateResult::SuccessWithResolvedConflicts => {
-                "Push was canceled, because there were conflicts during the update.<br/>Check that conflicts were resolved correctly, and invoke push again.".to_owned()
-            }
-            UpdateResult::Incomplete => {
-                "Push was canceled, because not all conflicts were resolved during the update.<br/>Resolve the conflicts and try pushing again".to_owned()
-            }
-            UpdateResult::Cancel => "Push was rejected, and update was canceled".to_owned(),
-            UpdateResult::Error | UpdateResult::NotReady => "Push was rejected, and update failed with an error".to_owned(),
+    let (source, target) = (&*escape_html(&result.source), &*escape_html(&result.target));
+    let text = |key: &str, args: &[&str]| message("messages.GitBundle", &format!("push.notification.description.{key}"), args, cx);
+    match (result.kind, update) {
+        (PushResultType::Success, _) => text("pushed", &[&result.commits.unwrap_or(0).to_string(), target]),
+        (PushResultType::NewBranch, _) => text("new.branch", &[source, target]),
+        (PushResultType::UpToDate, _) => text("up.to.date", &[]),
+        (PushResultType::Forced, _) => text("force.pushed", &[source, target]),
+        (PushResultType::RejectedNoFf, Some(update)) => match update {
+            UpdateResult::Success | UpdateResult::NothingToUpdate => text("rejected", &[target]),
+            UpdateResult::SuccessWithResolvedConflicts => text("rejected.and.conflicts", &[]),
+            UpdateResult::Incomplete => text("rejected.and.incomplete", &[]),
+            UpdateResult::Cancel => text("rejected.and.cancelled", &[]),
+            UpdateResult::Error | UpdateResult::NotReady => text("rejected.and.failed", &[]),
         },
-        PushResultType::RejectedNoFf if result.fetch_first => {
-            format!("Push to {target} was rejected. The remote has commits that are not fetched. Fetch them to see what the push replaces.")
-        }
-        PushResultType::RejectedNoFf => format!("Push to {target} was rejected"),
-        PushResultType::RejectedStaleInfo => format!("Force-with-lease push {source} to {target} was rejected"),
-        PushResultType::RejectedOther => format!("Push {source} to {target} was rejected by the remote"),
-        PushResultType::Error => jolt_ui::notification_balloon::escape_html(result.error.as_deref().unwrap_or_default()),
+        (PushResultType::RejectedNoFf, None) if result.fetch_first => text("rejected.fetch.first", &[target]),
+        (PushResultType::RejectedNoFf, None) => match remote_commits {
+            Some(count) => text("rejected.remote.commits", &[target, &count.to_string(), source]),
+            None => text("rejected", &[target]),
+        },
+        (PushResultType::RejectedStaleInfo, _) => text("push.with.lease.rejected", &[source, target]),
+        (PushResultType::RejectedOther, _) => text("rejected.by.remote", &[source, target]),
+        (PushResultType::Error, _) => escape_html(result.error.as_deref().unwrap_or_default()).to_string(),
     }
 }
+
+/// The id of a push's notification (`GitNotificationIdsHolder.PUSH_RESULT`).
+pub(crate) const PUSH_RESULT: &str = "git.push.result";
 
 /// `GitPushResultNotification.create` for a project's only repository: a success, in the
 /// standard group, says what it pushed; a rejection is a warning and an error an error, in the
@@ -291,24 +295,26 @@ pub(crate) fn push_notification(
     result: &PushRepoResult,
     update: Option<crate::update_process::UpdateResult>,
     received: Option<usize>,
+    remote_commits: Option<usize>,
+    cx: &App,
 ) -> Notification {
     use PushResultType::*;
+    let text = |key: &str, args: &[&str]| message("messages.GitBundle", &format!("push.notification.{key}"), args, cx);
+    let description = push_description(result, update, remote_commits, cx);
     let (title, description, kind, group) = match result.kind {
-        Error => ("Push failed".to_owned(), push_description(result, update), NotificationType::Error, "Vcs Important Notifications"),
+        Error => (text("push.failed.title", &[]), description, NotificationType::Error, crate::update_process::IMPORTANT),
         RejectedNoFf | RejectedStaleInfo | RejectedOther => {
-            ("Push rejected".to_owned(), push_description(result, update), NotificationType::Warning, "Vcs Important Notifications")
+            (text("rejected.title", &[]), description, NotificationType::Warning, crate::update_process::IMPORTANT)
         }
         _ => {
-            let description = received
-                .filter(|count| *count > 0)
-                .map(|count| format!("{} received during the push operation", commits_text(count)))
-                .unwrap_or_default();
-            (push_description(result, update), description, NotificationType::Information, VCS_NOTIFICATIONS)
+            let received = received.filter(|count| *count > 0);
+            let received = received.map(|count| text("single.repo.success.description", &[&count.to_string()])).unwrap_or_default();
+            (description, received, NotificationType::Information, VCS_NOTIFICATIONS)
         }
     };
     let content = format!("<b>{}</b><br/>{description}", jolt_ui::notification_balloon::escape_html(&title));
     let mut notification = Notification::new(group, "", content, kind);
-    notification.display_id = Some("git.push.result".into());
+    notification.display_id = Some(PUSH_RESULT.into());
     notification.sticky = group != VCS_NOTIFICATIONS;
     notification
 }

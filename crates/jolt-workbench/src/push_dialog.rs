@@ -48,7 +48,6 @@ use jolt_ui::icons::general;
 use jolt_ui::inline_banner::InlineBanner;
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
-use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::progress_dialog::{ProgressDialog, ProgressWindow};
 use jolt_ui::text_icon::TextIcon;
@@ -61,14 +60,15 @@ use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details;
 use crate::main_menu::{control_text, git_message, message};
 use crate::push_divergence::{self, PushDivergence, dvcs_message};
-use crate::push_targets;
+use crate::{push_targets, update_process};
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
 const LOG_HEIGHT: f32 = 450.;
-/// `VcsPushDialog.OptionsPanel` under the log: its top border (`emptyTop(2)`) with nothing in it,
-/// as Git's options go to the south panel.
-const OPTIONS_PANEL_HEIGHT: f32 = 2.;
+/// `VcsPushDialog.OptionsPanel` under the log: its top border (`emptyTop(2)`), and the border of what is in it at the top and at
+/// the left. Git's options go to the south panel, so that only the dialog after a commit has something in it.
+const OPTIONS_PANEL_BORDER: f32 = 2.;
+const OPTION_BORDER: (f32, f32) = (5., 15.);
 /// The log's tree and changes, side by side (`TREE_SPLITTER_PROPORTION`), and its default.
 const TREE_SPLITTER: (&str, f32) = ("Vcs.Push.Splitter.Tree.Proportion", 0.5);
 /// The changes over the commit's details (`DETAILS_SPLITTER_PROPORTION`).
@@ -157,6 +157,14 @@ impl PushTarget {
         Self { remote: remote.to_owned(), branch: branch.to_owned(), new_branch, sets_upstream: false }
     }
 
+    /// What a push without a dialog pushes, and where to.
+    pub(crate) fn of_push(repository: &Repository) -> Option<(PushSource, Self)> {
+        let (source, current) = (PushSource::current(repository)?, repository.current_branch());
+        let (refs, remotes) = (repository.refs().ok()?, repository.remotes().ok()?);
+        let target = Self::default_for(&source, current.as_deref(), &refs, &remotes)?;
+        Some((source, target))
+    }
+
     /// The commit that a remote's branch was at when it was last asked, if it has that branch.
     fn commit_of(remote: &str, branch: &str, refs: &[Ref]) -> Option<String> {
         let is_it = |r: &&Ref| {
@@ -234,6 +242,7 @@ impl PushSource {
 }
 
 /// What the dialog decided to push (`PushSpec` with `GitPushOptionsPanel`'s value).
+#[derive(Clone)]
 pub(crate) struct PushRequest {
     /// The project's root.
     pub project: PathBuf,
@@ -361,6 +370,8 @@ pub(crate) struct PushDialog {
     tag_mode_width: f32,
     /// The settings' protected branches.
     protected: String,
+    /// "Preview commits before push", which only the dialog after a commit has.
+    previews: Option<bool>,
     show_details: bool,
     /// The selected commit's details (`CommitDetailsPanel.setCommit`), for one selected commit.
     details: Option<commit_details::Details>,
@@ -372,14 +383,26 @@ pub(crate) struct PushDialog {
 
 impl PushDialog {
     /// The dialog pushing `source`, or else what is checked out.
-    pub fn new(repository: Repository, root: PathBuf, source: Option<PushSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `source` is what is checked out unless given, and `target` where that goes by itself.
+    pub fn new(
+        repository: Repository,
+        root: PathBuf,
+        source: Option<PushSource>,
+        target: Option<PushTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let current = repository.current_branch();
         let source = source.or_else(|| PushSource::current(&repository));
         let current_source = matches!(&source, Some(PushSource::Branch(branch)) if Some(branch) == current.as_ref());
         let refs = repository.refs().unwrap_or_default();
         let remotes = repository.remotes().unwrap_or_default();
-        let target = source.as_ref().and_then(|source| PushTarget::default_for(source, current.as_deref(), &refs, &remotes));
+        // Whether the remote has the given one by now is known better here.
+        let given = target
+            .map(|target| PushTarget { sets_upstream: target.sets_upstream, ..PushTarget::named(&target.remote, &target.branch, &refs) });
+        let by_default = || PushTarget::default_for(source.as_ref()?, current.as_deref(), &refs, &remotes);
+        let target = given.or_else(by_default);
         let view = cx.weak_entity();
         // `PushLog`'s tree: the theme's indents, no insets but 10 above, each row its renderer's
         // height (`setRowHeight(0)`), the selection across the row (`WideSelectionTreeUI`).
@@ -496,6 +519,7 @@ impl PushDialog {
             tag_mode,
             tag_mode_width,
             protected: options.protected_branches,
+            previews: None,
             show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
@@ -511,6 +535,10 @@ impl PushDialog {
         dialog
     }
 
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
     /// `PushLog.getPreferredFocusedComponent`: the tree.
     pub fn focus(&self, cx: &App) -> gpui::FocusHandle {
         use gpui::Focusable as _;
@@ -518,16 +546,50 @@ impl PushDialog {
     }
 
     /// The log and the options panel under it, edge to edge in the dialog.
-    pub fn preferred_size(&self) -> Size<f32> {
-        size(LOG_WIDTH, LOG_HEIGHT + OPTIONS_PANEL_HEIGHT)
+    pub fn preferred_size(&self, cx: &App) -> Size<f32> {
+        size(LOG_WIDTH, LOG_HEIGHT + self.options_panel_height(cx))
+    }
+
+    fn options_panel_height(&self, cx: &App) -> f32 {
+        OPTIONS_PANEL_BORDER + self.previews.map_or(0., |_| OPTION_BORDER.0 + CheckBox::height(1, cx))
     }
 
     /// The least size: the tree's scroll pane and the divider beside it (the changes have none), over the log's line
     /// and the options panel.
-    pub fn minimum_size() -> Size<f32> {
+    pub fn minimum_size(&self, window: &Window, cx: &App) -> Size<f32> {
         const LINE: f32 = 1.;
         let (width, height) = jolt_ui::scrollbar::scroll_pane_minimum_size(0., false);
-        size(width + LINE, height + LINE + OPTIONS_PANEL_HEIGHT)
+        let option = self.previews.map_or(0., |_| OPTION_BORDER.1 + CheckBox::width(&previews_text(cx), window, cx));
+        size((width + LINE).max(option), height + LINE + self.options_panel_height(cx))
+    }
+
+    /// `GitPushAfterCommitDialog.createOptionsPanel`: the dialog of "Commit and Push" can say when it wants to be seen, unless the
+    /// branch is one of those for which it always is.
+    pub fn after_commit(&mut self, previews: bool) {
+        self.previews = Some(previews).filter(|_| !self.is_protected());
+    }
+
+    /// `GitPushAfterCommitDialog.push`: keeps that choice.
+    pub fn keep_previews(&self, cx: &mut App) {
+        if self.previews == Some(false) && update_process::git_options(cx).push_dialog {
+            update_process::update_git_options(cx, |options| options.push_dialog_protected_only = true);
+        }
+    }
+
+    /// Its check box, under the log.
+    fn render_options_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        let this = cx.weak_entity();
+        let check_box = self.previews.map(|previews| {
+            CheckBox::new("push-previews", previews_text(cx), previews).on_toggle(move |checked, _, cx| {
+                let toggled = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.previews = Some(checked);
+                    cx.notify();
+                };
+                this.update(cx, toggled).ok();
+            })
+        });
+        let option = check_box.map(|check_box| div().pt(px(OPTION_BORDER.0)).pl(px(OPTION_BORDER.1)).child(check_box));
+        div().flex_none().h(px(self.options_panel_height(cx))).pt(px(OPTIONS_PANEL_BORDER)).children(option)
     }
 
     /// `PushController.isPushAllowed`: a target to push to, in a repository with commits, and not while it is edited.
@@ -535,7 +597,7 @@ impl PushDialog {
         self.target.is_some() && self.source.is_some() && self.tree.read(cx).editing().is_none()
     }
 
-    fn is_protected(&self) -> bool {
+    pub fn is_protected(&self) -> bool {
         self.target.as_ref().is_some_and(|target| target.is_protected(&self.protected))
     }
 
@@ -651,20 +713,10 @@ impl PushDialog {
             self.outcome = Some(FORCED);
             return;
         }
-        let name = format!("'{}'", escape_html(&target.branch));
-        let question = match self.divergence.as_ref().map_or(0, PushDivergence::remote_commits) {
-            0 => dvcs_message("action.force.push.to.confirmation.text", &[&name], cx),
-            count => dvcs_message("action.force.push.to.confirmation.text.with.commits", &[&name, &count.to_string()], cx),
-        };
-        let options = jolt_ui::alert_dialog::AlertOptions {
-            title: dvcs_message("force.push.dialog.title", &[], cx).into(),
-            message: format!("<html>{question}</html>").into(),
-            options: vec![control_text("messages.DvcsBundle", "action.force.push", &[], cx), "Cancel".into()],
-            default: 0,
-            icon: jolt_ui::alert_dialog::AlertIcon::Warning,
-            do_not_ask: Some(dvcs_message("action.force.push.don.t.warn.about.this.target", &[], cx).into()),
-            help: None,
-        };
+        let commits = self.divergence.as_ref().map_or(0, PushDivergence::remote_commits);
+        let question = push_divergence::force_push_question(&target.branch, commits, cx);
+        let never_again = dvcs_message("action.force.push.don.t.warn.about.this.target", &[], cx);
+        let options = push_divergence::force_push_alert(&question, Some(never_again), cx);
         let (this, handle) = (cx.weak_entity(), window.window_handle());
         let answered = move |chosen: Option<usize>, never_again: bool, cx: &mut App| {
             if chosen != Some(0) {
@@ -1484,17 +1536,21 @@ impl PushDialog {
         let changes = self.render_changes(window, cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
         let splitter = jolt_settings::kept_splitter("push-log-splitter", false, TREE_SPLITTER, self.tree.clone(), changes);
-        // `PushLog`: the splitter over a line at its bottom (`SideBorder.BOTTOM`), then the empty
-        // options panel.
+        // `PushLog`: the splitter over a line at its bottom (`SideBorder.BOTTOM`), then the options panel.
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(banner)
             .child(div().flex_1().min_h_0().border_b_1().border_color(border).child(splitter))
-            .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
+            .child(self.render_options_panel(cx))
             .children(balloons)
     }
+}
+
+/// The text of the check box in the dialog after a commit.
+fn previews_text(cx: &App) -> SharedString {
+    control_text("messages.GitBundle", "push.dialog.preview.commits.before.push", &[], cx)
 }
 
 impl Render for PushDialog {
@@ -1658,7 +1714,7 @@ mod tests {
             crate::test_support::load_texts(cx);
         });
         let root = repository.root().to_owned();
-        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, window, cx));
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, None, window, cx));
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked_with_frame();
@@ -1728,36 +1784,9 @@ mod tests {
         assert!(!request(cx).set_upstream && request(cx).tracked_target);
     }
 
-    /// `main` tracks `origin/work`, where someone else has pushed two commits, the second of which isn't fetched. `main` has one of
-    /// its own.
-    fn diverged_project() -> (tempfile::TempDir, tempfile::TempDir, Repository) {
-        use crate::test_support::{commit, git, repository};
-        let (folder, repository) = repository(&[("a.txt", "a")]);
-        let root = repository.root();
-        jolt_settings::ProjectProperties::keep_in_memory(root);
-        let others = tempfile::tempdir().expect("a folder");
-        git(others.path(), &["init", "-q", "--bare", "remote"]);
-        let remote = others.path().join("remote").to_string_lossy().into_owned();
-        git(root, &["remote", "add", "origin", &remote]);
-        git(root, &["push", "-q", "-u", "origin", "main:work"]);
-        git(others.path(), &["clone", "-q", "-b", "work", &remote, "clone"]);
-        let clone = others.path().join("clone");
-        for setting in ["user.name=O", "user.email=o@example.org", "commit.gpgsign=false"] {
-            let (key, value) = setting.split_once('=').expect("a value");
-            git(&clone, &["config", key, value]);
-        }
-        commit(&clone, &[("b.txt", "b")], "theirs");
-        git(&clone, &["push", "-q", "origin", "work"]);
-        git(root, &["fetch", "-q", "origin"]);
-        commit(&clone, &[("b.txt", "bb")], "theirs, later");
-        git(&clone, &["push", "-q", "origin", "work"]);
-        commit(root, &[("a.txt", "ours")], "ours");
-        (folder, others, repository)
-    }
-
     #[gpui::test]
     fn commits_that_the_target_has_are_told_of(cx: &mut gpui::TestAppContext) {
-        use crate::test_support::git;
+        use crate::test_support::{diverged_project, git};
         let (_folder, _others, repository) = diverged_project();
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
@@ -1784,7 +1813,7 @@ mod tests {
 
         let (dialog, mut cx) = {
             let (repository, root) = (repository.clone(), root.clone());
-            cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, window, cx))
+            cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, None, window, cx))
         };
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());

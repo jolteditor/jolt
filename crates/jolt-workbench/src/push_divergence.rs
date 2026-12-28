@@ -100,6 +100,29 @@ pub(crate) fn banner_text(
     }
 }
 
+/// What is asked before a force push to `target` (`ForcePushAction.confirmForcePush`), which replaces `commits` of the
+/// remote's as far as is known. As HTML.
+pub(crate) fn force_push_question(target: &str, commits: usize, cx: &App) -> String {
+    let name = format!("'{}'", escape_html(target));
+    match commits {
+        0 => dvcs_message("action.force.push.to.confirmation.text", &[&name], cx),
+        commits => dvcs_message("action.force.push.to.confirmation.text.with.commits", &[&name, &commits.to_string()], cx),
+    }
+}
+
+/// The message dialog that asks it, whose first option is the push.
+pub(crate) fn force_push_alert(question: &str, do_not_ask: Option<String>, cx: &App) -> jolt_ui::alert_dialog::AlertOptions {
+    jolt_ui::alert_dialog::AlertOptions {
+        title: dvcs_message("force.push.dialog.title", &[], cx).into(),
+        message: format!("<html>{question}</html>").into(),
+        options: vec![crate::main_menu::control_text("messages.DvcsBundle", "action.force.push", &[], cx), "Cancel".into()],
+        default: 0,
+        icon: jolt_ui::alert_dialog::AlertIcon::Warning,
+        do_not_ask: do_not_ask.map(Into::into),
+        help: None,
+    }
+}
+
 /// `DvcsBundle.message`.
 pub(crate) fn dvcs_message(key: &str, args: &[&str], cx: &App) -> String {
     crate::main_menu::message("messages.DvcsBundle", key, args, cx)

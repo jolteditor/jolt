@@ -70,3 +70,29 @@ pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
     git(folder, &["add", "-A"]);
     git(folder, &["commit", "-q", "-m", message]);
 }
+
+/// A project whose `main` tracks `origin/work`, where someone else has pushed two commits, the second of which isn't fetched.
+/// `main` has one of its own.
+pub(crate) fn diverged_project() -> (tempfile::TempDir, tempfile::TempDir, Repository) {
+    let (folder, repository) = repository(&[("a.txt", "a")]);
+    let root = repository.root();
+    jolt_settings::ProjectProperties::keep_in_memory(root);
+    let others = tempfile::tempdir().expect("a folder");
+    git(others.path(), &["init", "-q", "--bare", "remote"]);
+    let remote = others.path().join("remote").to_string_lossy().into_owned();
+    git(root, &["remote", "add", "origin", &remote]);
+    git(root, &["push", "-q", "-u", "origin", "main:work"]);
+    git(others.path(), &["clone", "-q", "-b", "work", &remote, "clone"]);
+    let clone = others.path().join("clone");
+    for setting in ["user.name=O", "user.email=o@example.org", "commit.gpgsign=false"] {
+        let (key, value) = setting.split_once('=').expect("a value");
+        git(&clone, &["config", key, value]);
+    }
+    commit(&clone, &[("b.txt", "b")], "theirs");
+    git(&clone, &["push", "-q", "origin", "work"]);
+    git(root, &["fetch", "-q", "origin"]);
+    commit(&clone, &[("b.txt", "bb")], "theirs, later");
+    git(&clone, &["push", "-q", "origin", "work"]);
+    commit(root, &[("a.txt", "ours")], "ours");
+    (folder, others, repository)
+}

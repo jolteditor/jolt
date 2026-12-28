@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::checkbox::CheckBox;
 use crate::html::{self, HtmlStyle};
 use crate::scrollbar::{Scrollbar, vertical_pane};
 use crate::selectable_text::{Selectable, SelectableKind};
@@ -209,7 +210,8 @@ pub struct AlertOptions {
     pub options: Vec<SharedString>,
     pub default: usize,
     pub icon: AlertIcon,
-    /// The "do not ask" check box's text (`setDoNotAskOption`), if any.
+    /// The "do not ask" check box's text (`setDoNotAskOption`), if any; HTML if it says so, of which only a `<br/>` at its end is
+    /// known.
     pub do_not_ask: Option<SharedString>,
     /// The topic of its help (`getHelpId`); with one it has a help button.
     pub help: Option<&'static str>,
@@ -223,8 +225,8 @@ pub struct AlertDialog {
     options: Vec<SharedString>,
     default: usize,
     icon: AlertIcon,
-    /// The check box's text in lines, and whether it is checked.
-    do_not_ask: Option<Vec<SharedString>>,
+    do_not_ask: Option<DoNotAskBox>,
+    /// Whether it is checked.
     checked: bool,
     help: Option<&'static str>,
     on_close: Option<CloseHandler>,
@@ -273,12 +275,53 @@ fn button_width(option: &str, cx: &App) -> f32 {
     (width + 2 * grow) as f32
 }
 
-/// The lines of the check box's text at `width`.
-fn wrap(text: &str, width: f32, cx: &App) -> Vec<SharedString> {
+/// The "do not ask" check box: its text in lines, and whether it is laid out as text of several.
+struct DoNotAskBox {
+    lines: Vec<SharedString>,
+    multi_line_html: bool,
+}
+
+impl DoNotAskBox {
+    /// The text without its tags, and whether it has a `<br/>` (`DarculaUIUtil.isMultiLineHTML`).
+    fn parse(text: &str) -> (&str, bool) {
+        match text.strip_prefix("<html>") {
+            Some(html) => html.strip_suffix("<br/>").map_or((html, false), |text| (text, true)),
+            None => (text, false),
+        }
+    }
+
+    /// `text` wrapped to `width`.
+    fn new(text: &str, width: f32, cx: &App) -> Self {
+        let (text, multi_line_html) = Self::parse(text);
+        let theme = cx.theme();
+        let run = wrapped_text::Run::new(text.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
+        let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, cx, cx);
+        let text = |line: &wrapped_text::Line| line.pieces.iter().map(|piece| piece.text.as_ref()).collect::<String>();
+        Self { lines: lines.iter().map(|line| text(line).trim_end().to_owned().into()).collect(), multi_line_html }
+    }
+
+    fn height(&self, cx: &App) -> f32 {
+        match self.multi_line_html {
+            true => CheckBox::multi_line_html_height(self.lines.len(), cx),
+            false => CheckBox::height(self.lines.len(), cx),
+        }
+    }
+}
+
+/// How wide the dialog's content is right of the icon, and how wide the message in it, where the buttons need more than 348
+/// (`calculateInitialSize`): the message is as wide as they are, up to 450, and the dialog takes its preferred size, that of its
+/// widest part. The check box counts with its text unwrapped; it starts at the text's left less its own inset.
+fn preferred_widths(buttons_width: f32, options: &AlertOptions, cx: &App) -> (f32, f32) {
     let theme = cx.theme();
-    let run = wrapped_text::Run::new(text.to_owned(), crate::fonts::ui_font(&theme.ui_font_family), gpui::transparent_black());
-    let lines = wrapped_text::layout(&[run], width, theme.ui_font_size, true, cx, cx);
-    lines.iter().map(|line| line.pieces.iter().map(|piece| piece.text.as_ref()).collect::<String>().trim_end().to_owned().into()).collect()
+    let message = buttons_width.min(MAX_MESSAGE_WIDTH);
+    let title_font = crate::fonts::ui_font(&theme.ui_font_family).bold();
+    let title = f32::from(java_string_width(&options.title, &title_font, theme.ui_font_size + px(1.), cx));
+    let title = (title + crate::text_metrics::TEXT_PANE_CARET_WIDTH).min(MAX_MESSAGE_WIDTH);
+    let below = match &options.do_not_ask {
+        Some(text) => buttons_width.max(CheckBox::width(DoNotAskBox::parse(text).0, cx, cx)) - crate::checkbox::INSETS.1,
+        None => buttons_width,
+    };
+    (message.max(title).max(below), message)
 }
 
 /// The message's text pane (`createTextComponent`), in one that scrolls when it is long.
@@ -371,9 +414,30 @@ impl AlertDialog {
         Self::show_over(options, Some(parent.bounds()), on_close, cx);
     }
 
+    /// The same with the option whose button has the focus on macOS (`focusedOptionIndex`).
+    pub fn show_focused(
+        options: AlertOptions,
+        focused: usize,
+        parent: &Window,
+        on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        Self::open(options, Some(focused).filter(|_| cfg!(target_os = "macos")), Some(parent.bounds()), on_close, cx);
+    }
+
     /// The same over a window with the bounds `parent`, or in the middle of the screen.
     pub fn show_over(
         options: AlertOptions,
+        parent: Option<Bounds<gpui::Pixels>>,
+        on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        Self::open(options, None, parent, on_close, cx);
+    }
+
+    fn open(
+        options: AlertOptions,
+        focused: Option<usize>,
         parent: Option<Bounds<gpui::Pixels>>,
         on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
         cx: &mut App,
@@ -383,31 +447,28 @@ impl AlertDialog {
         // `calculateInitialSize`: 370 wide for a short message, its tags counted, and few buttons, else 440, or as
         // wide as many buttons need.
         let side = LEFT + ICON_SIZE + ICON_GAP + RIGHT;
-        let message_width = if buttons_width > 348. {
-            buttons_width.min(450.)
+        let (column_width, message_width) = if buttons_width > 348. {
+            preferred_widths(buttons_width, &options, cx)
         } else {
             let width = if buttons_width <= 278. && options.message.encode_utf16().count() <= 130 { 370. } else { 440. };
-            width - side
+            (width - side, width - side)
         };
-        // Past 348 the dialog takes its preferred size: the column as wide as its widest part, the
-        // buttons when they pass the message's 450.
-        let column_width = if buttons_width > 348. { message_width.max(buttons_width) } else { message_width };
         let width = side + column_width;
         let message = Message::new(&options.message, message_width, cx);
         let title = title_metrics(cx);
         // The check box's text wraps in the column past its box (its `<html>` text).
         let check_box_text_x = crate::checkbox::ICON_SIZE + crate::checkbox::TEXT_GAP;
-        let do_not_ask =
-            options.do_not_ask.as_ref().map(|text| wrap(text, message_width + crate::checkbox::INSETS.1 - check_box_text_x, cx));
+        let check_box_width = column_width + crate::checkbox::INSETS.1 - check_box_text_x;
+        let do_not_ask = options.do_not_ask.as_ref().map(|text| DoNotAskBox::new(text, check_box_width, cx));
         let below_text = match &do_not_ask {
-            Some(lines) => CHECK_BOX_TOP + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
+            Some(check_box) => CHECK_BOX_TOP + check_box.height(cx) + CHECK_BOX_BUTTONS_GAP,
             None => BUTTONS_TOP,
         };
         let height = TOP + title.height as f32 + TEXT_GAP + message.height + TEXT_GAP + below_text + button::height(cx) + BOTTOM;
         let window_size = size(px(width), px(height));
         let AlertOptions { title, options, default, icon, help, .. } = options;
         let on_close: CloseHandler = Box::new(on_close);
-        let (option_count, preferred) = (options.len(), preferred_focus(&options, default));
+        let (option_count, preferred) = (options.len(), focused.unwrap_or_else(|| preferred_focus(&options, default)));
         let build = move |window: &mut Window, cx: &mut App| {
             let dialog = cx.new(|cx| Self {
                 title,
@@ -467,17 +528,17 @@ impl Render for AlertDialog {
         let text_bottom = message_top + self.message.height + TEXT_GAP;
         let check_box_top = text_bottom + CHECK_BOX_TOP;
         let buttons_top = match &self.do_not_ask {
-            Some(lines) => check_box_top + crate::checkbox::CheckBox::height(lines.len(), cx) + CHECK_BOX_BUTTONS_GAP,
+            Some(check_box) => check_box_top + check_box.height(cx) + CHECK_BOX_BUTTONS_GAP,
             None => text_bottom + BUTTONS_TOP,
         };
         // The check box: its box at the left inset's room before the text, its lines past it.
-        let check_box = self.do_not_ask.clone().map(|lines| {
+        let check_box = self.do_not_ask.as_ref().map(|DoNotAskBox { lines, multi_line_html }| {
             let left = text_x - crate::checkbox::INSETS.1;
             let this = cx.weak_entity();
             let first = lines.first().cloned().unwrap_or_default();
             let rest: Vec<SharedString> = lines.iter().skip(1).cloned().collect();
             not_draggable(div()).absolute().left(px(left)).top(px(check_box_top)).child(
-                crate::checkbox::CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).on_toggle(
+                CheckBox::new("alert-do-not-ask", first, self.checked).more_lines(rest).multi_line_html(*multi_line_html).on_toggle(
                     move |checked, _, cx| {
                         this.update(cx, |this, cx| {
                             this.checked = checked;
@@ -597,6 +658,39 @@ impl Render for AlertDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_wide_dialog_goes_by_its_widest_part(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let widths = |buttons: f32, title: &str, do_not_ask: Option<&str>| {
+            let options = AlertOptions {
+                title: title.to_owned().into(),
+                message: "Message".into(),
+                options: vec!["OK".into()],
+                default: 0,
+                icon: AlertIcon::Question,
+                do_not_ask: do_not_ask.map(|text| text.to_owned().into()),
+                help: None,
+            };
+            cx.update(|cx| preferred_widths(buttons, &options, cx))
+        };
+        assert_eq!(widths(400., "Title", None), (400., 400.));
+        // The message stops at 450, a long title as well.
+        assert_eq!(widths(500., "Title", None), (500., 450.));
+        assert_eq!(widths(400., &"Title ".repeat(40), None), (450., 400.));
+        // The check box starts a little further left, and isn't wrapped.
+        let text = "Remember the answer. ".repeat(10);
+        let check_box = cx.update(|cx| CheckBox::width(&text, cx, cx));
+        assert_eq!(widths(400., "Title", Some(&text)), (check_box - 4., 400.));
+        assert_eq!(widths(400., "Title", Some(&format!("<html>{text}<br/>"))), (check_box - 4., 400.));
+        assert_eq!(widths(400., "Title", Some("Remember")), (400., 400.));
+        // One line of a text with a `<br/>` is laid out as several are.
+        let heights = |text: &str, width: f32| cx.update(|cx| DoNotAskBox::new(text, width, cx).height(cx));
+        assert_eq!(heights("Remember", 400.), 25.);
+        assert_eq!(heights("<html>Remember", 400.), 25.);
+        assert_eq!(heights("<html>Remember<br/>", 400.), 28.);
+        assert_eq!(heights("<html>Remember the answer<br/>", 80.), heights("<html>Remember the answer", 80.));
+    }
 
     #[gpui::test]
     fn long_messages_scroll(cx: &mut gpui::TestAppContext) {

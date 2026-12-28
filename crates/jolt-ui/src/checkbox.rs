@@ -152,6 +152,7 @@ pub struct CheckBox {
     group: Option<(RadioGroup, usize)>,
     /// The text's lines after the first, when it wraps (multi-line `<html>` text).
     more_lines: Vec<SharedString>,
+    multi_line_html: bool,
     /// The part of the text in bold (`<b>` in `<html>` text).
     bold: Option<std::ops::Range<usize>>,
     /// The text's color while enabled, where it isn't the theme's (`setForeground`).
@@ -201,6 +202,7 @@ impl CheckBox {
             radio: false,
             group: None,
             more_lines: Vec::new(),
+            multi_line_html: false,
             bold: None,
             color: None,
             note: None,
@@ -251,6 +253,12 @@ impl CheckBox {
     /// Text wrapped to lines (`<html>` text): the lines after the first, under it.
     pub fn more_lines(mut self, lines: Vec<SharedString>) -> Self {
         self.more_lines = lines;
+        self
+    }
+
+    /// Lays the text out as `DarculaUIUtil.isMultiLineHTML` text, which has a `<br>` somewhere, even at the end of its only line.
+    pub fn multi_line_html(mut self, multi_line_html: bool) -> Self {
+        self.multi_line_html = multi_line_html;
         self
     }
 
@@ -316,7 +324,23 @@ impl CheckBox {
         }
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        INSETS.0 + lines as f32 * metrics.height as f32 + INSETS.2
+        Self::multi_line_layout(lines, metrics.height).1
+    }
+
+    /// The height of [`Self::multi_line_html`] text of `lines`.
+    pub fn multi_line_html_height(lines: usize, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        Self::multi_line_layout(lines, metrics.height).1
+    }
+
+    /// Where the icon and such a text start, which goes at the icon's top (`verticalTextPosition TOP`), and the height:
+    /// `AbstractButtonLayout.getPreferredSize` adds the insets to the text only, and the two are centered in it.
+    fn multi_line_layout(lines: usize, line_height: i32) -> (i32, f32) {
+        let text = lines as i32 * line_height;
+        let label = text.max(ICON_SIZE as i32);
+        let height = label.max(text + INSETS.2 as i32) + INSETS.0 as i32;
+        (height / 2 - label / 2, height as f32)
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -386,19 +410,22 @@ impl CheckBox {
         };
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
         // `SwingUtilities.layoutCompoundLabel`: the text in the middle of the icon.
-        let baseline = if self.small { ICON_SIZE as i32 / 2 - metrics.height / 2 + metrics.ascent } else { BASELINE };
-        // `DarculaCheckBoxUI`: multi-line text goes at the icon's top (`verticalTextPosition TOP`),
-        // and the two are centered in the box less its insets, which the text fills; one line is
-        // shorter than the icon, which then starts at the box's top.
+        let centered = if self.small { ICON_SIZE as i32 / 2 - metrics.height / 2 + metrics.ascent } else { BASELINE };
+        // One line is shorter than the icon, which then starts at the box's top.
         let lines = 1 + self.more_lines.len();
-        let icon_top = if lines > 1 { INSETS.0 } else { 0. };
+        let (icon_top, baseline, height) = if lines > 1 || self.multi_line_html {
+            let (top, height) = Self::multi_line_layout(lines, metrics.height);
+            (top as f32, top + metrics.ascent, height)
+        } else {
+            (0., centered, HEIGHT)
+        };
         let line_height = metrics.height as f32;
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let more = self.more_lines.into_iter().enumerate().map(|(index, line)| {
             div()
                 .absolute()
                 .left(px(ICON_SIZE + TEXT_GAP))
-                .top(metrics.top_for_baseline(BASELINE + ((index + 1) as f32 * line_height) as i32))
+                .top(metrics.top_for_baseline(baseline + ((index + 1) as f32 * line_height) as i32))
                 .h(metrics.line_height())
                 .line_height(metrics.line_height())
                 .font(font.clone())
@@ -408,7 +435,7 @@ impl CheckBox {
                 .child(line)
         });
         let underline = self.mnemonic.filter(|_| crate::mnemonic::shows_letters(window, cx)).and_then(|index| {
-            let place = (ICON_SIZE + TEXT_GAP, BASELINE as f32);
+            let place = (ICON_SIZE + TEXT_GAP, baseline as f32);
             crate::mnemonic::label_line(&self.label, index, place, (&font, size, color), window)
         });
         let press: Option<crate::mnemonic::Press> = match (self.next.zip(self.on_state.clone()), self.on_toggle.clone()) {
@@ -430,7 +457,7 @@ impl CheckBox {
             .relative()
             .flex_none()
             .w(px(width))
-            .h(px(Self::height(lines, cx)))
+            .h(px(height))
             .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
             .children(more)
             .children(underline)

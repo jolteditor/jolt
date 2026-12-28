@@ -59,7 +59,7 @@ use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::read_only_status::ReadonlyStatusHandler;
 use crate::status_bar;
 use crate::tool_window::{self as layout, Anchor, ToolWindowInfo};
-use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons};
+use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBalloons, NotificationHandle, NotificationType};
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
 use crate::change_patches::WantedVersion;
@@ -504,7 +504,7 @@ impl Workbench {
             }
         });
         let commit_push = cx.subscribe_in(&commit_view, window, |this, _, after: &AfterCommit, window, cx| match after {
-            AfterCommit::Push => this.push(window, cx),
+            AfterCommit::Push => this.push_after_commit(window, cx),
             AfterCommit::Rebase(commit) => this.rebase_after_commit(commit.clone(), window, cx),
         });
         let log_requests = cx.subscribe_in(&log_view, window, |this, _, request: &crate::log_view::LogRequest, window, cx| match request {
@@ -5066,7 +5066,22 @@ pub(crate) fn notify(target: &(impl NotificationTarget + ?Sized), notification: 
 /// Hides the project's notifications with this id.
 pub(crate) fn hide_notifications(target: &(impl NotificationTarget + ?Sized), display_id: &str, cx: &mut App) {
     if let Some(target) = target.notifications(cx) {
-        target.balloons.update(cx, |balloons, cx| balloons.expire_id(display_id, cx)).ok();
+        target.balloons.update(cx, |balloons, cx| balloons.expire_id(display_id, |_| true, cx)).ok();
+    }
+}
+
+/// Hides those of them that told of a problem.
+pub(crate) fn hide_problem_notifications(target: &(impl NotificationTarget + ?Sized), display_id: &str, cx: &mut App) {
+    if let Some(target) = target.notifications(cx) {
+        let is_problem = |notification: &Notification| notification.kind != NotificationType::Information;
+        target.balloons.update(cx, |balloons, cx| balloons.expire_id(display_id, is_problem, cx)).ok();
+    }
+}
+
+/// Hides this notification (`Notification.expire`).
+pub(crate) fn expire_notification(target: &(impl NotificationTarget + ?Sized), handle: &NotificationHandle, cx: &mut App) {
+    if let Some(target) = target.notifications(cx) {
+        target.balloons.update(cx, |balloons, cx| balloons.expire(handle, cx)).ok();
     }
 }
 

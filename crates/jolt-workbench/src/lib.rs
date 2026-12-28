@@ -1036,8 +1036,25 @@ pub fn debug_notify(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Resu
         let run = move |_: &mut gpui::Window, _: &mut App| RUN.with_borrow_mut(|run| run.push(name.clone()));
         NotificationAction { expire: false, ..NotificationAction::expiring(text.to_string(), run) }
     };
+    // An action "?TITLE=TEXT" is the help icon.
+    let (help, actions): (Vec<&str>, Vec<&str>) = actions.iter().partition(|text| text.starts_with('?'));
+    let help = help.first().and_then(|text| text[1..].split_once('='));
+    notification.help = help.map(|(title, text)| (title.to_owned().into(), text.to_owned().into()));
     notification.actions = actions.iter().map(action).collect();
     workbench::notify(window, notification, cx);
+    Ok("ok".into())
+}
+
+/// For the debug port: the question after a rejected push, made up from `METHOD|PROBLEM|SOURCE|TARGET|COUNT|FORCE`, or else the
+/// Push dialog that a commit opens.
+pub fn debug_push(window: &mut gpui::Window, spec: Option<&str>, cx: &mut App) -> Result<String, String> {
+    match spec {
+        Some(spec) => push_operation::debug_rejected(spec, window, cx)?,
+        None => {
+            let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+            workbench.update(cx, |workbench, cx| workbench.show_or_push(true, window, cx));
+        }
+    }
     Ok("ok".into())
 }
 

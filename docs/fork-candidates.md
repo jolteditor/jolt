@@ -272,6 +272,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `PushDialog::row_cell` leaves the line breaks out.
 - **Fork:** a space for each, or the first line only and the rest in a tooltip.
 
+### Git's count of objects is read as a number of 5000
+
+- **IntelliJ:** the progress of a fetch or push reads "Counting objects: 50%" as 50 objects of an assumed 5000, from the time when git
+  gave no percentage, so that the first twentieth of the bar hardly moves (`GitStandardProgressAnalyzer.Operation`).
+- **Jolt:** the same (`transferred` in `jolt-git/src/progress.rs`).
+- **Fork:** take the percentage.
+
 ### The push dialog's speed search marks no matches, and matches its "..." row by a class name
 
 - **IntelliJ:** `PushLog`'s renderer (`CheckboxTreeCellRenderer`) runs its text renderer's

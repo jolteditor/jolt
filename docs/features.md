@@ -1425,10 +1425,12 @@ Settings are one.
   around them too. Three show at once; older ones are folded into a line under the next of their kind ("2 more
   notifications"), and a window too small for them shows fewer. A long text is shortened, and its arrow shows it whole: ten lines
   of it, the rest scrolls. A middle or ⇧-click anywhere in one closes it, ⌥-click (Alt) on the close button all of them. Its two
-  buttons have tooltips. A button and a link too long for it are shortened, with their texts as tooltips.
+  buttons have tooltips. A button and a link too long for it are shortened, with their texts as tooltips. One can have a help icon
+  after its links, whose tooltip explains more.
 - **Checked:** against the reference, light: a balloon with a button and a link, its links hovered and beside them; the cursor at
   900 points of it and at 296 of the main window.
 - **Checked** too: a button, a link and both too long to fit, light and dark, and which of them get a tooltip.
+- **Checked** too: the help icon after two links, after "More", alone, and its tooltip.
 - **Not checked:** the underline of links in tool windows' balloons; the rest in dark.
 - **Checked** too, in the reference: with the menu of the ⋮ button open, the buttons still react to the mouse, one click on the close
   button closes both, and the menu goes when its balloon does. The buttons stay while the mouse is on the part of the menu over the
@@ -5298,7 +5300,14 @@ Apache 2.0.
     window shows git's progress over the dialog. If that fails a row tells why, with "Retry", and pushing is allowed again.
   - The banner's links show both branches in the log, or go on to Update Project.
   - Force Push asks first, and tells how many commits it replaces. "Don't warn about this target" is kept for each target.
-  - Fetch shows in the status bar with git's progress, and can be cancelled there.
+  - A push of the current branch that the remote rejects asks what to do, and tells how many commits are in the way: merge, rebase,
+    or force push where that is allowed. Merging or rebasing pushes again afterwards, and can be made the rule for the future.
+  - The notification of a rejected push has "Force push…", or where commits aren't fetched "Fetch and review…", which opens the
+    dialog again. A force push never replaces commits that nobody has seen; "Force push anyway" does, after a question.
+  - "Commit and Push…" follows the Git page's options for the dialog: always, only for protected branches, or never. Without the
+    dialog it asks the remote first, and shows the dialog after all when the branches have diverged. The dialog has a check box
+    then, "For Commit and Push to non-protected branches, preview commits before push".
+  - Fetch and push show in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
 - **Checked** against the reference:
@@ -5308,18 +5317,25 @@ Apache 2.0.
   - Its banner, light and dark, in three sizes: diverged, not fetched, after a fetch that failed; its links, the row with "Retry", the
     buttons and their tooltips, also for a protected branch; the window that shows the fetch; the question before a force push. In
     Jolt only: a real force push over someone else's commit, and both links.
+  - The question after a rejected push in six variants, the dialog after a commit with its check box, and the notification with its
+    help icon and tooltip, light and dark. In Jolt only, with real pushes: each answer, a remote that changes meanwhile, a push
+    cancelled halfway, a commit pushed with and without the dialog.
 - **Not checked:** the field when the focus goes to the changed files; the edges of the window that shows the fetch, on screen.
 - **Differs:**
   - Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
   - Escape in the target's field also takes a new tick of "Set upstream" back. IntelliJ then says "Upstream", but sets none.
   - "Show divergence in Git log" filters the log's own tab, as there are no further ones yet.
+  - After "Fetch and review…" the dialog looks again whether the target exists. IntelliJ goes on calling a branch "New" that someone
+    else has made in the meantime, and doesn't warn of its commits.
   - The window that shows the fetch takes the focus, so that Escape cancels. IntelliJ's waits for a click.
 - **Missing:**
   - Edit Source does nothing.
   - A remote's own rules for where to push (`remote.<name>.push` in git's settings) don't change the proposed target.
   - IntelliJ's advanced settings for the check of the remote, for the question before a force push and for `--force-with-lease`; Jolt
     does all three.
-  - Push, pull and update can't be cancelled.
+  - Pull and update can't be cancelled, nor the update between two pushes.
+  - A push's notification has no "View received commits" (there are no further log tabs yet) and no "Show details" (no Console tab).
+  - With updating made the rule, a rebase of merge commits isn't asked about.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.
 
@@ -5494,10 +5510,10 @@ Apache 2.0.
 
 #### Git settings
 
-- **Works:** the Git executable path.
-- **Missing:** saved but not applied: CRLF, detached HEAD, large file and file name warnings,
-  cherry-pick suffix, push dialog options, protected branches, remote check, credential helper,
-  stash options.
+- **Works:** the Git executable path; the staging area; the cherry-pick suffix; the update method, and updating without asking after a
+  rejected push; when "Commit and Push…" shows its dialog; protected branches; the check for incoming commits, in the Push dialog.
+- **Missing:** saved but not applied: excluding ignored folders; the warnings about CRLF, a detached HEAD, large files and file names;
+  GitHub's protection rules; automatic fetch; the credential helper; the options of the stash view.
 
 ## Other bundled plugins
 

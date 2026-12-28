@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/backend/src/fetch/GitFetchSupportImpl.kt (the progress listener in doFetch)
 // - plugins/git4idea/backend/src/commands/GitTextHandler.java (MyOSProcessHandler)
+// - plugins/git4idea/backend/src/commands/GitStandardProgressAnalyzer.java
 
 //! A git command's run that tells how far it is and that can be stopped.
 
@@ -123,6 +124,28 @@ impl Progress {
     }
 }
 
+/// What one of git's long commands does, one after the other, and how much of the whole each is.
+const OPERATIONS: [(&str, f64); 4] =
+    [("counting objects:", 0.05), ("compressing objects:", 0.1), ("(?:receiving|writing) objects:", 0.8), ("resolving deltas:", 0.05)];
+/// How many objects are taken for all of them, as git used to count them without saying how many there are.
+const COUNTED_OBJECTS: f64 = 5000.;
+
+/// How far a command that transfers objects is, from 0 to 1, by a line of its messages
+/// (`GitStandardProgressAnalyzer.analyzeProgress`). None for a line that says nothing about it.
+pub fn transferred(line: &str) -> Option<f64> {
+    let mut before = 0.;
+    for (index, (operation, share)) in OPERATIONS.iter().enumerate() {
+        // The first one's number is a count, that of the others a percentage.
+        let (unit, whole) = if index == 0 { ("", COUNTED_OBJECTS) } else { ("%", 100.) };
+        let pattern = regex::Regex::new(&format!(r"(?i){operation} +(\d+){unit}")).ok()?;
+        if let Some(number) = pattern.captures(line).and_then(|captures| captures[1].parse::<f64>().ok()) {
+            return Some((before + share * (number / whole).min(1.)).min(1.));
+        }
+        before += share;
+    }
+    None
+}
+
 /// The last whole line of git's messages, whose progress goes over the same line again (`\r`).
 fn last_line(bytes: &[u8]) -> Option<String> {
     let is_end = |byte: &u8| matches!(byte, b'\r' | b'\n');
@@ -146,6 +169,16 @@ mod tests {
         assert_eq!(last_line(b"Counting: 1%\rCounting: 2%\rCoun").as_deref(), Some("Counting: 2%"));
         assert_eq!(last_line(b"From x\n * main\n\n").as_deref(), Some(" * main"));
         assert_eq!(last_line(b"Coun"), None);
+    }
+
+    #[test]
+    fn how_far_a_transfer_is() {
+        let of = |line| transferred(line).map(|fraction| (fraction * 1000.).round());
+        assert_eq!(of("remote: Counting objects: 2500, done."), Some(25.));
+        assert_eq!(of("Compressing objects:  50% (5/10)"), Some(100.));
+        assert_eq!(of("Writing objects: 100% (12/12), 1.10 KiB | 1.10 MiB/s, done."), Some(950.));
+        assert_eq!(of("remote: Resolving deltas:  20% (1/5)"), Some(960.));
+        assert_eq!(of("To /somewhere"), None);
     }
 
     #[test]
