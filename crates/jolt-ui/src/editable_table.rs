@@ -197,6 +197,8 @@ pub struct EditableTable {
     choose: Option<Choose>,
     /// Typing searches rather than edits (`TableSpeedSearch`).
     is_searched: bool,
+    /// See [`Self::set_space_ticks`].
+    space_ticks: Option<usize>,
     grid: f32,
     enabled: bool,
     /// What is wrong with the cell under the mouse (`CellTooltipManager`).
@@ -273,11 +275,11 @@ impl EditableTable {
                 if let Some(painter) = model.painter(row, column, &state, cell_height, cx) {
                     return painter;
                 }
-                let (checked, this, width) = (model.is_checked(row, column), this.clone(), state.width);
-                Rc::new(move |_: &mut Window, _: &mut App| {
+                let (checked, this, width, has_focus) = (model.is_checked(row, column), this.clone(), state.width, state.has_focus);
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let frame = has_focus.then(|| cells::box_focus_frame(cx));
                     let this = this.clone();
-                    // `BooleanTableCellRenderer`, and an editor as large as the cell: a check box without a
-                    // border, its icon in the middle.
+                    // `JTable.BooleanRenderer`, and an editor as large as the cell: a check box with its icon in the middle.
                     let icon = crate::icon(checkbox::icon_path(false, checked, true, false)).size(px(checkbox::ICON_SIZE));
                     let middle = |side: f32| px(((side - checkbox::ICON_SIZE) / 2.).floor());
                     div()
@@ -288,6 +290,7 @@ impl EditableTable {
                             this.update(cx, |this, cx| this.toggle(row, column, cx)).ok();
                         })
                         .child(div().absolute().left(middle(width)).top(middle(cell_height)).child(icon))
+                        .children(frame)
                         .into_any_element()
                 })
             };
@@ -380,11 +383,17 @@ impl EditableTable {
             edited: None,
             choose: None,
             is_searched: false,
+            space_ticks: None,
             grid,
             enabled: true,
             tooltip: Default::default(),
             _keys: keys,
         }
+    }
+
+    /// The row height of a table with check boxes: that of `JTable.BooleanRenderer`, which is measured with the focus.
+    pub fn box_row_height(cx: &App) -> f32 {
+        Table::row_height(cx).max(checkbox::ICON_SIZE + 2. * cells::BOX_FOCUS_INSET)
     }
 
     /// The row height at which the cells are as tall as the fields that edit them (`ValidatingTableCellRendererWrapper.bindToEditorSize`).
@@ -411,6 +420,11 @@ impl EditableTable {
     /// Several rows can be selected.
     pub fn set_multiple_selection(&mut self, cx: &mut Context<Self>) {
         self.table.update(cx, |table, _| table.set_multiple_selection());
+    }
+
+    /// Space ticks the check boxes of all selected rows in `column`, or clears them if all are ticked, wherever the lead is.
+    pub fn set_space_ticks(&mut self, column: usize) {
+        self.space_ticks = Some(column);
     }
 
     /// What was chosen from the list of the cell being edited, which ends the editing.
@@ -487,11 +501,27 @@ impl EditableTable {
     }
 
     fn toggle(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
-        if !self.enabled {
+        if !self.enabled || !self.model.borrow().is_editable(row, column) {
             return;
         }
         let checked = self.model.borrow().is_checked(row, column);
         self.model.borrow_mut().set_checked(row, column, !checked);
+        self.table.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    /// The Space of [`Self::set_space_ticks`]: nothing changes if one of the boxes can't.
+    fn tick_selected(&mut self, column: usize, cx: &mut Context<Self>) {
+        let selected = self.table.read(cx).selected_rows();
+        let model = self.model.borrow();
+        if !selected.iter().all(|row| model.is_editable(*row, column)) {
+            return;
+        }
+        let are_ticked = selected.iter().all(|row| model.is_checked(*row, column));
+        drop(model);
+        let mut model = self.model.borrow_mut();
+        selected.iter().for_each(|row| model.set_checked(*row, column, !are_ticked));
+        drop(model);
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
@@ -738,6 +768,10 @@ impl EditableTable {
             "escape" if editing.is_some() => {
                 self.stop(false, cx);
                 window.focus(&self.table.focus_handle(cx), cx);
+                return true;
+            }
+            "space" if is_table && self.space_ticks.is_some() => {
+                self.space_ticks.into_iter().for_each(|column| self.tick_selected(column, cx));
                 return true;
             }
             "backspace" | "delete" => return false,

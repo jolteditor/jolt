@@ -115,6 +115,7 @@ pub mod named_items;
 pub mod named_page;
 pub mod notification_balloon;
 pub mod on_off_button;
+pub mod order_panel;
 pub mod owned_window;
 pub mod parameter_info;
 pub mod path_completion;

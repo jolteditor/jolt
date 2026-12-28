@@ -28,7 +28,7 @@ use crate::table::{Table, TableColumn, TableLook};
 pub const PREFERRED_SIZE: gpui::Size<f32> = gpui::Size { width: 100., height: 155. };
 /// `TableUtil.setupCheckboxColumn`: a `JCheckBox` without a text, its icon after the border's left
 /// inset.
-const CHECK_COLUMN_WIDTH: f32 = checkbox::INSETS.1 + checkbox::ICON_SIZE;
+pub(crate) const CHECK_COLUMN_WIDTH: f32 = checkbox::INSETS.1 + checkbox::ICON_SIZE;
 
 /// An element to mark: its text and icon (`getItemText`, `getItemIcon`), and more about it (`ElementProperties`).
 #[derive(Clone, Default)]

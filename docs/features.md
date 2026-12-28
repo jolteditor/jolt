@@ -435,10 +435,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     opens a row, which grows to the editor's height. Tab goes round the fields; Enter closes the row and selects the next one; the
     arrows up and down open the next one where the field doesn't take them; the field that had the focus gets it in the next row
     too; Escape gives up what was entered, and removes an empty row; the focus going elsewhere keeps it.
+  - Entries to tick (`order_panel.rs`, `OrderPanel`), which nothing uses yet: check boxes in a narrow column, with or without a name
+    over them. Space ticks all the selected entries, or clears them if all are ticked, and does nothing if one of them can't be
+    changed. An entry can be painted by its owner.
   - Edit Template Variables: a row dragged onto another one changes places with it. A line shows where, the table scrolls near its
     edges, Escape ends the drag, and the setting that asks for ⌥ holds for it too (`row_dragging.rs`).
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
   before and after it is corrected; Git Remotes. The same pixels.
+- **Checked** too, in both Islands themes: the entries to tick, several selected, with a header, after Space, and a check box with the
+  focus: the same pixels. **Not checked:** the border of such a check box on Windows and Linux, which is the theme's there.
 - **Checked** too, in both Islands themes: cells with messages and with lists, selected, focused and edited, the lists themselves and
   where the messages are. The same pixels.
 - **Checked** too, in both Islands themes: rows that open into editors, closed, selected and open: the same pixels. A test has the

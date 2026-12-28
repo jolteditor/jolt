@@ -1791,6 +1791,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same in `EditableTable`. None of its tables with check boxes is ever disabled yet, except in the gallery.
 - **Fork** could draw the boxes of every disabled table as disabled ones.
 
+### A check box's cell has another border on macOS
+
+- **IntelliJ:** the theme names one border for all cells with the focus. On macOS Java's own look and feel replaces it for check boxes
+  (`JTable.BooleanRenderer`) as soon as a window with a table gains or loses the focus: a light blue line, two points wide, that is as
+  light in dark themes. It is the system's color for cells, so it changes with the accent color.
+- **Jolt** does the same (`box_focus_frame` in `crates/jolt-ui/src/editable_table/cells.rs`), with the blue of the default accent color.
+- **Fork** could draw the theme's border everywhere.
+
+### The name over the check boxes is cut off
+
+- **IntelliJ:** `OrderPanel` makes the column with the check boxes as wide as its name between two blanks and 4 points. The header's
+  insets need more, so "Export" shows as "Exp…".
+- **Jolt** does the same (`crates/jolt-ui/src/order_panel.rs`). `OrderPanel` can also leave out its check boxes, and then fails with an
+  exception; Jolt's has no such option.
+- **Fork** should make the column wide enough for its name.
+
 ### A row dragged back keeps the last row's line
 
 - **IntelliJ:** while a table's row is dragged, a line shows at the row it would change places with. Back over its own row nothing

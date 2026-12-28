@@ -16,6 +16,7 @@ use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::form::{self, BorderedField};
 use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
+use jolt_ui::order_panel::{EntryChecked, OrderEntry, OrderPanel};
 use jolt_ui::row_table::{self, RowEditor, RowTable, RowTableModel, code_row, labeled, labeled_height};
 use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
@@ -503,7 +504,7 @@ impl EditableModel for Variables {
     }
 }
 
-pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
+pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
     let mut new = |enabled: bool| {
         let rows = [("NAME", "className()", false), ("DATE", "date()", true), ("USER", "user()", true)];
         let rows = rows.map(|(name, expression, skipped)| (name.to_owned(), expression.to_owned(), skipped));
@@ -522,8 +523,29 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
     let [names, error, warning, changed, lists, icons] = [3, 1, 2, 1, 1, 1].map(|selected| dependencies(selected, height, cx));
     let low = dependencies(3, Table::row_height(cx), cx);
     let parameters = parameters(cx);
+    let entries = || {
+        let entry =
+            |(text, checked): (&'static str, bool)| OrderEntry { is_checkable: text != "Default Keymap", ..OrderEntry::new(text, checked) };
+        [("Code Style", false), ("Debugger", true), ("Default Keymap", false), ("Version Control", true)].map(entry)
+    };
+    let to_tick = [false, false, true, false].map(|header| {
+        let panel = cx.new(|cx| {
+            let mut panel = if header { OrderPanel::with_header(None, window, cx) } else { OrderPanel::new(cx) };
+            panel.add_all(entries(), cx);
+            panel
+        });
+        cx.subscribe(&panel, move |_, EntryChecked(row, checked), cx| {
+            say(format!("{} {}", if *checked { "Ticked" } else { "Cleared" }, entries()[*row].text), cx);
+        })
+        .detach();
+        panel
+    });
+    for panel in &to_tick[1..3] {
+        panel.read(cx).table().clone().update(cx, |table, cx| table.rows_changed_to(&[0, 1], cx));
+    }
     Content::new(move |_, _| {
         let table = |table: &Entity<EditableTable>| sized(400., 150., table);
+        let to_tick = |index: usize| sized(300., 140., &to_tick[index]);
         vec![
             section(
                 "Tables to edit",
@@ -554,6 +576,16 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
                 "A click or Enter opens a row, Enter again closes it and goes to the next. Escape gives the old texts back, and removes an \
                  empty row.",
             ),
+            section(
+                "Rows to tick",
+                vec![
+                    still("Without a header", to_tick(0)),
+                    focusable("Several selected", to_tick(1)).mouse_at(200., 130.),
+                    focusable("On a box", to_tick(3)).typed_keys(&["down", "down"]).mouse_at(200., 130.),
+                    focusable("With a header", to_tick(2)).mouse_at(200., 136.).typed_keys(&["space"]),
+                ],
+            )
+            .note("Space ticks all selected entries, or clears them. The third entry can't be changed, and nothing is while it is selected."),
         ]
     })
 }

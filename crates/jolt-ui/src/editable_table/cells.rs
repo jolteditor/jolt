@@ -216,6 +216,21 @@ impl OpenList {
     }
 }
 
+/// The top and bottom insets of the border a check box's cell has with the focus (`Table.focusCellHighlightBorder`), each system's.
+pub(super) const BOX_FOCUS_INSET: f32 = 2.;
+
+/// The border of a check box's cell with the focus (`JTable.BooleanRenderer`): the theme's. On macOS Java's look and feel puts a line of
+/// its own in its place once a window with a table gains or loses the focus: the system's color for cells, the light appearance's in
+/// dark themes too.
+pub(super) fn box_focus_frame(cx: &App) -> gpui::Div {
+    let (width, color) = if cfg!(target_os = "macos") {
+        (BOX_FOCUS_INSET, gpui::rgb(0xB3CDFF).into())
+    } else {
+        (1., crate::current_theme::table::focused_cell_border(cx.theme()))
+    };
+    div().absolute().inset_0().border(px(width)).border_color(color)
+}
+
 /// `DefaultTableCellRenderer`'s label.
 pub(super) fn text_cell(text: String, height: f32, color: Hsla) -> CellPainter {
     Rc::new(move |_, cx| {
