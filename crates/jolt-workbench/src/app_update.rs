@@ -287,7 +287,7 @@ impl AppUpdate {
         if !crate::save_all(cx) {
             return Err(anyhow!("Not everything could be saved"));
         }
-        let projects = crate::open_project_folders(cx).into_iter().map(OsString::from);
+        let projects = crate::projects_to_reopen(cx).into_iter().map(OsString::from);
         let arguments = std::iter::once(self.reopen.clone()).chain(projects).collect();
         if let Some(ready) = self.ready.take()
             && let Err(error) = self.updater.install(ready, arguments)

@@ -179,11 +179,13 @@ pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
 pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
-pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
+pub use open_projects::{OpenProject, OpenProjects, open_project_folders, projects_to_reopen};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state};
 pub(crate) use projects_window::close_projects;
-pub use projects_window::{ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open};
+pub use projects_window::{
+    LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open, restore_projects,
+};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -300,6 +302,9 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
         let shown = frame.update(cx, |_, window, cx| {
             let chosen = move |choice, cx: &mut App| {
                 if choice == Some(1) {
+                    if OpenProjects::is_waiting(&removed, cx) {
+                        close_projects(vec![removed.clone()], cx);
+                    }
                     forget_project(&removed, cx);
                 }
             };
@@ -385,6 +390,7 @@ pub fn open_project(
     let on_its_way = Opening::one(cx);
     let answered = move |opens: bool, cx: &mut App| {
         if !opens {
+            projects_window::stop_waiting(path, cx);
             drop(on_its_way);
             return show_window(showing == Showing::Active, cx);
         }

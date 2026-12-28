@@ -216,7 +216,7 @@ impl Workbench {
                 let Some(next) = projects.get((this + step) % projects.len().max(1)).cloned().filter(|_| projects.len() > 1) else {
                     return false;
                 };
-                cx.defer(move |cx| _ = crate::projects_window::activate(&next, cx));
+                crate::reopen_project(next, window.window_handle(), cx);
             }
             "NewScratchFile" => self.new_scratch_file(paths.into_iter().next(), in_editor, window, cx),
             crate::scratches::NEW_BUFFER => self.editors.update(cx, |editors, cx| editors.new_scratch_buffer(window, cx)),

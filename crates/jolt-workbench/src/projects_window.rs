@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window, WindowHandle, div,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Task, Window, WindowHandle, div,
 };
 use jolt_settings::trusted_projects::{self, TrustedState};
+use jolt_ui::application_activation::ApplicationActivation;
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::no_project::NoProject;
@@ -34,27 +35,57 @@ pub struct ProjectsWindow {
     clones: Vec<Clone>,
     /// What shows while there is no project in front.
     empty: Option<Entity<NoProject>>,
+    /// Reads the branches of the projects that are waiting.
+    branches: Task<()>,
 }
 
-/// The app's property with the folders of the open projects, the one in front first.
+/// The app's properties with the folders of the open projects, and of the one that was in front last.
 const OPEN: &str = "projects.open";
+const FRONT: &str = "projects.front";
 
-/// The folders of the projects that were open last, the one in front first. None if no Jolt has kept them yet.
-pub fn last_open() -> Option<Vec<PathBuf>> {
-    let folders = jolt_settings::AppProperties::get(OPEN)?;
-    Some(folders.as_array()?.iter().filter_map(|folder| Some(PathBuf::from(folder.as_str()?))).collect())
+/// The projects that were open last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastOpen {
+    /// Their folders, in the order of the list.
+    pub folders: Vec<PathBuf>,
+    /// The one of them that was in front.
+    pub front: Option<PathBuf>,
+}
+
+impl gpui::Global for LastOpen {}
+
+/// The projects that were open last. None if no Jolt has kept them yet.
+pub fn last_open() -> Option<LastOpen> {
+    let get = jolt_settings::AppProperties::get;
+    let folders: Vec<_> = get(OPEN)?.as_array()?.iter().filter_map(|folder| Some(PathBuf::from(folder.as_str()?))).collect();
+    let front = get(FRONT).and_then(|front| Some(PathBuf::from(front.as_str()?)));
+    let front = front.filter(|front| folders.contains(front)).or_else(|| folders.first().cloned());
+    Some(LastOpen { folders, front })
+}
+
+/// Has the window that opens next list the projects of `last`. Each loads once it is selected.
+pub fn restore_projects(last: LastOpen, cx: &mut App) {
+    cx.set_global(last);
+}
+
+/// The projects that the window which opens next lists, the one that was in front first.
+pub(crate) fn restored(cx: &App) -> Vec<PathBuf> {
+    let Some(last) = cx.try_global::<LastOpen>() else { return Vec::new() };
+    let behind = last.folders.iter().filter(|folder| Some(*folder) != last.front.as_ref());
+    last.front.iter().chain(behind).cloned().collect()
 }
 
 struct Project {
     root: PathBuf,
-    workbench: Entity<Workbench>,
+    /// None while it is waiting ([`crate::OpenProject::is_waiting`]).
+    workbench: Option<Entity<Workbench>>,
     /// What has the focus when the project comes to the front again.
     focused: Option<FocusHandle>,
 }
 
 impl Project {
-    fn id(&self) -> EntityId {
-        self.workbench.entity_id()
+    fn id(&self) -> Option<EntityId> {
+        Some(self.workbench.as_ref()?.entity_id())
     }
 }
 
@@ -79,7 +110,26 @@ impl ProjectsWindow {
             std::future::ready(())
         })
         .detach();
-        let mut this = Self { projects: Vec::new(), front: None, sidebar: cx.new(ProjectSidebar::new), clones: Vec::new(), empty: None };
+        // Before the projects change: a view hears only of what happens after it was made.
+        let sidebar = cx.new(ProjectSidebar::new);
+        let restored = std::mem::take(cx.default_global::<LastOpen>()).folders;
+        OpenProjects::wait(window.window_handle().window_id(), &restored, cx);
+        let mut this = Self {
+            projects: restored.into_iter().map(|root| Project { root, workbench: None, focused: None }).collect(),
+            front: None,
+            sidebar,
+            clones: Vec::new(),
+            empty: None,
+            branches: Task::ready(()),
+        };
+        this.read_branches(cx);
+        // Someone may have changed them in the meantime.
+        cx.observe_global::<ApplicationActivation>(|this, cx| {
+            if ApplicationActivation::is_active(cx) {
+                this.read_branches(cx);
+            }
+        })
+        .detach();
         match root {
             Some(root) => {
                 this.open(root, Showing::InFront, window, cx);
@@ -96,20 +146,41 @@ impl ProjectsWindow {
 
     /// The workbench of the project in front.
     pub(crate) fn front(&self) -> Option<Entity<Workbench>> {
-        Some(self.project(self.front?)?.workbench.clone())
+        self.project(self.front?)?.workbench.clone()
     }
 
     fn project(&self, id: EntityId) -> Option<&Project> {
-        self.projects.iter().find(|project| project.id() == id)
+        self.projects.iter().find(|project| project.id() == Some(id))
+    }
+
+    /// Reads the branches of the projects that are waiting, for the list.
+    fn read_branches(&mut self, cx: &mut Context<Self>) {
+        let waiting: Vec<_> =
+            self.projects.iter().filter(|project| project.workbench.is_none()).map(|project| project.root.clone()).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let read = cx.background_spawn(async move {
+            let branch = |root: &Path| jolt_git::Repository::locate(root)?.current_branch().map(SharedString::from);
+            waiting.into_iter().map(|root| (branch(&root), root)).map(|(branch, root)| (root, branch)).collect()
+        });
+        self.branches = cx.spawn(async move |_, cx| {
+            let branches = read.await;
+            cx.update(|cx| OpenProjects::have_branches(branches, cx));
+        });
     }
 
     /// Opens the project at `root` unless it is.
     pub(crate) fn open(&mut self, root: PathBuf, showing: Showing, window: &mut Window, cx: &mut Context<Self>) -> Entity<Workbench> {
-        let open = self.projects.iter().find(|project| project.root == root).map(|project| project.workbench.clone());
+        let listed = self.projects.iter().position(|project| project.root == root);
+        let open = listed.and_then(|index| self.projects[index].workbench.clone());
         let workbench = open.unwrap_or_else(|| {
             let before = window.focused(cx);
             let workbench = cx.new(|cx| Workbench::new(root.clone(), self.sidebar.clone(), window, cx));
-            self.projects.push(Project { root: root.clone(), workbench: workbench.clone(), focused: None });
+            match listed {
+                Some(index) => self.projects[index].workbench = Some(workbench.clone()),
+                None => self.projects.push(Project { root: root.clone(), workbench: Some(workbench.clone()), focused: None }),
+            }
             self.keep_focus(workbench.entity_id(), before, window, cx);
             workbench
         });
@@ -200,11 +271,11 @@ impl ProjectsWindow {
         if !shown {
             ended.detach();
         } else {
-            let before = clone.before.and_then(|before| self.project(before)).or(self.projects.first()).map(Project::id);
-            match before {
+            let before = clone.before.and_then(|before| self.project(before)).map(|project| project.root.clone());
+            match before.or_else(|| self.nearest(self.projects.len())) {
                 Some(before) => {
                     ended.detach();
-                    self.show(before, window, cx);
+                    self.open(before, Showing::InFront, window, cx);
                 }
                 None => self.show_none(ended, window, cx),
             }
@@ -221,11 +292,14 @@ impl ProjectsWindow {
 
     /// Keeps which projects are open for the next start.
     fn remember(&self) {
-        let (front, behind): (Vec<_>, Vec<_>) = self.projects.iter().partition(|project| Some(project.id()) == self.front);
-        let folders: Vec<_> = front.into_iter().chain(behind).map(|project| project.root.to_string_lossy()).collect();
-        let folders = serde_json::json!(folders);
-        if jolt_settings::AppProperties::get(OPEN).as_ref() != Some(&folders) {
-            jolt_settings::AppProperties::set(OPEN, folders);
+        let keep = |key: &str, value: serde_json::Value| {
+            if jolt_settings::AppProperties::get(key).as_ref() != Some(&value) {
+                jolt_settings::AppProperties::set(key, value);
+            }
+        };
+        keep(OPEN, self.projects.iter().map(|project| project.root.to_string_lossy()).collect());
+        if let Some(front) = self.front.and_then(|front| self.project(front)) {
+            keep(FRONT, front.root.to_string_lossy().into());
         }
     }
 
@@ -250,7 +324,7 @@ impl ProjectsWindow {
         if taken == before {
             return;
         }
-        if let Some(project) = self.projects.iter_mut().find(|project| project.id() == id) {
+        if let Some(project) = self.projects.iter_mut().find(|project| project.id() == Some(id)) {
             project.focused = taken;
         }
         match before {
@@ -271,10 +345,12 @@ impl ProjectsWindow {
         }
         self.front = Some(id);
         OpenProjects::show(id, cx);
-        let Some(project) = self.projects.iter_mut().find(|project| project.id() == id) else { return };
+        let Some(project) = self.projects.iter_mut().find(|project| project.id() == Some(id)) else { return };
         jolt_editor::FindHistory::project_shown(window.window_handle().window_id(), &project.root, cx);
         let focused = project.focused.take();
-        project.workbench.clone().update(cx, |workbench, cx| workbench.came_to_front(focused, window, cx));
+        if let Some(workbench) = project.workbench.clone() {
+            workbench.update(cx, |workbench, cx| workbench.came_to_front(focused, window, cx));
+        }
         self.remember();
         cx.notify();
     }
@@ -284,26 +360,41 @@ impl ProjectsWindow {
         let focused = window.focused(cx);
         let Some(front) = self.front.take() else { return };
         OpenProjects::hide(front, cx);
-        let Some(last) = self.projects.iter_mut().find(|project| project.id() == front) else { return };
+        let Some(last) = self.projects.iter_mut().find(|project| project.id() == Some(front)) else { return };
         last.focused = focused;
-        last.workbench.clone().update(cx, |workbench, cx| workbench.left_front(window, cx));
+        if let Some(workbench) = last.workbench.clone() {
+            workbench.update(cx, |workbench, cx| workbench.left_front(window, cx));
+        }
     }
 
-    /// Closes a project once its files are saved. The one after it comes to the front then, or else the one before it. After the
+    /// The project to show instead of the one at `index`: the one after it, or else the one before it. One that is waiting only if
+    /// there is no other, and if it can load without a question.
+    fn nearest(&self, index: usize) -> Option<PathBuf> {
+        let near = || self.projects.iter().skip(index + 1).chain(self.projects.iter().take(index).rev());
+        let can_load = |project: &&Project| project.root.is_dir() && trusted_projects::state(&project.root) != TrustedState::Unsure;
+        let found = near().find(|project| project.workbench.is_some()).or_else(|| near().find(can_load))?;
+        Some(found.root.clone())
+    }
+
+    /// Closes the project at `root` once its files are saved. Another one comes to the front then ([`Self::nearest`]). After the
     /// last one the window shows ways to open another. False when something stays unsaved.
-    pub(crate) fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.projects.iter().position(|project| project.id() == id) else { return true };
-        if !self.projects[index].workbench.clone().update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
-            return false;
-        }
-        if self.front == Some(id) {
-            let next = self.projects.get(index + 1).or_else(|| self.projects.get(index.checked_sub(1)?));
-            match next.map(Project::id) {
-                Some(next) => self.show(next, window, cx),
-                None => self.leave_front(window, cx),
+    pub(crate) fn close(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.projects.iter().position(|project| project.root == root) else { return true };
+        match self.projects[index].workbench.clone() {
+            Some(workbench) => {
+                if !workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
+                    return false;
+                }
+                if self.front == Some(workbench.entity_id()) {
+                    match self.nearest(index) {
+                        Some(next) => _ = self.open(next, Showing::InFront, window, cx),
+                        None => self.leave_front(window, cx),
+                    }
+                }
             }
+            None => OpenProjects::stopped_waiting(root, cx),
         }
-        self.projects.retain(|project| project.id() != id);
+        self.projects.retain(|project| project.root != root);
         match self.front.is_none() && self.empty.is_none() {
             true => self.show_none(Task::ready(()), window, cx),
             false => self.remember(),
@@ -314,7 +405,8 @@ impl ProjectsWindow {
 
     /// Saves the files of all projects before the window closes; false when something stays unsaved.
     fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.projects.iter().all(|project| project.workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)))
+        let mut loaded = self.projects.iter().filter_map(|project| project.workbench.as_ref());
+        loaded.all(|workbench| workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)))
     }
 }
 
@@ -412,15 +504,29 @@ pub(crate) fn window_of(root: &Path, cx: &App) -> Option<WindowHandle<ProjectsWi
 }
 
 /// `CloseProjectsActionBase`: closes the projects at `roots`, each once its files are saved.
-pub(crate) fn close_projects(roots: Vec<PathBuf>, cx: &mut App) {
+pub(crate) fn close_projects(mut roots: Vec<PathBuf>, cx: &mut App) {
     cx.defer(move |cx| {
+        // The one in front last, so that none comes to the front only to be closed.
+        roots.sort_by_key(|root| OpenProjects::at(root, cx).map(|project| project.in_front));
         for root in roots {
-            let Some(id) = OpenProjects::at(&root, cx).map(|project| project.workbench.entity_id()) else { continue };
-            let Some(window) = window_of(&root, cx) else { continue };
-            let closed = window.update(cx, |this, window, cx| this.close(id, window, cx));
+            let Some(window) = ProjectsWindow::find(cx) else { return };
+            let closed = window.update(cx, |this, window, cx| this.close(&root, window, cx));
             if let Err(error) = closed {
                 log::error!("cannot close the project at {}: {error}", root.display());
             }
         }
     });
+}
+
+/// The user doesn't want to open the project at `root`: it leaves the list if it was waiting there.
+pub(crate) fn stop_waiting(root: PathBuf, cx: &mut App) {
+    if let Some(last) = cx.try_global::<LastOpen>().filter(|last| last.folders.contains(&root)) {
+        let mut last = last.clone();
+        last.folders.retain(|folder| *folder != root);
+        last.front = last.front.filter(|front| *front != root);
+        cx.set_global(last);
+    }
+    if OpenProjects::is_waiting(&root, cx) {
+        close_projects(vec![root], cx);
+    }
 }

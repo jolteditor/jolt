@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use jolt_ui::PerformAction;
-use jolt_workbench::{OpenProjects, Showing, SidebarState};
+use jolt_workbench::{LastOpen, OpenProjects, Showing, SidebarState};
 
 use crate::random_input::{own_folder, run_alone, start};
 
@@ -13,10 +13,11 @@ fn go_on_in_one_window() {
     run_alone("several_projects::one_window");
 }
 
-/// The names of the open projects, the one in front in capitals.
+/// The names of the open projects, the one in front in capitals, and those that are waiting in brackets.
 fn open(cx: &TestAppContext) -> Vec<String> {
     let name = |project: &jolt_workbench::OpenProject| match project.in_front {
         true => project.name.to_uppercase(),
+        false if project.is_waiting => format!("({})", project.name),
         false => project.name.to_string(),
     };
     cx.read(|cx| cx.global::<OpenProjects>().0.iter().map(name).collect())
@@ -120,7 +121,7 @@ fn one_window(cx: &mut TestAppContext) {
     // Without any the window stays, with those used last, and the next start knows that all were closed.
     assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (1, Vec::new(), "035text\n".into()));
     assert!(list(cx)[0].ends_with(", 3 closed"));
-    assert_eq!(jolt_workbench::last_open(), Some(Vec::new()));
+    assert_eq!(jolt_workbench::last_open(), Some(LastOpen::default()));
     let last_used = |cx: &mut TestAppContext| -> Vec<String> {
         let rows = cx.read(jolt_workbench::describe_empty);
         rows.iter().map(|row| row.split('\t').next().unwrap_or_default().to_owned()).collect()
@@ -145,7 +146,8 @@ fn one_window(cx: &mut TestAppContext) {
     press("enter", cx);
     assert_eq!((cx.windows().len(), open(cx)), (1, vec![chosen.to_uppercase()]));
     assert!(last_used(cx).is_empty());
-    assert_eq!(jolt_workbench::last_open(), Some(vec![folder.path().join(&chosen)]));
+    let chosen = folder.path().join(&chosen);
+    assert_eq!(jolt_workbench::last_open(), Some(LastOpen { folders: vec![chosen.clone()], front: Some(chosen) }));
 }
 
 #[test]
@@ -232,4 +234,55 @@ fn cloning(cx: &mut TestAppContext) {
     assert_eq!(list(cx), ["  other", "  lamp", "* from\tFailed"]);
     click(gpui::MouseButton::Middle, cx);
     assert_eq!((open(cx), list(cx)), (vec!["other".into(), "LAMP".into()], ["  other", "* lamp"].map(String::from).into()));
+}
+
+#[test]
+fn go_on_after_a_restart() {
+    run_alone("several_projects::restart");
+}
+
+#[gpui::test]
+#[ignore = "go_on_after_a_restart runs it in a process of its own"]
+fn restart(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = folder.path();
+    let roots = ["a", "b", "c", "d"].map(|name| folder.join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        std::fs::write(root.join("text.txt"), "text\n").expect("a file");
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+    }
+    let last = LastOpen { folders: roots.to_vec(), front: Some(roots[1].clone()) };
+    cx.update(|cx| {
+        jolt_workbench::restore_projects(last.clone(), cx);
+        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    // The one in front is loaded, and the others keep their places until they are selected.
+    assert_eq!(open(cx), ["(a)", "B", "(c)", "(d)"]);
+    assert_eq!(jolt_workbench::last_open(), Some(last));
+    assert_eq!(cx.read(jolt_workbench::describe_sidebar)[1..], ["  a", "* b", "  c", "  d"]);
+    assert_eq!(cx.read(jolt_workbench::projects_to_reopen), [1, 0, 2, 3].map(|index| roots[index].clone()));
+    assert!(cx.update(jolt_workbench::save_all));
+    let click = |row: f32, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
+        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    click(2., cx);
+    assert_eq!(open(cx), ["(a)", "b", "C", "(d)"]);
+    // Closing one shows the nearest that is loaded, though one that is waiting is nearer.
+    perform("CloseProject", window, cx);
+    assert_eq!(open(cx), ["(a)", "B", "(d)"]);
+    perform("NextProjectWindow", window, cx);
+    assert_eq!(open(cx), ["(a)", "b", "D"]);
+    // A file from outside goes to the project it is in.
+    let file = roots[0].join("text.txt");
+    cx.update(|cx| jolt_workbench::open_external(vec![file.into()], jolt_workbench::Origin::CommandLine, false, cx)).expect("it is there");
+    cx.run_until_parked_with_frame();
+    assert_eq!(open(cx), ["A", "b", "d"]);
+    perform("CloseAllProjects", window, cx);
+    assert_eq!((open(cx), jolt_workbench::last_open()), (Vec::new(), Some(LastOpen::default())));
 }

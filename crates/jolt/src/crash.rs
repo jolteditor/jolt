@@ -176,7 +176,7 @@ fn tell(line: &str) {
 
 /// Keeps the open projects in mind, for opening them again after a crash.
 pub fn remember_projects(cx: &mut gpui::App) {
-    let projects = jolt_workbench::open_project_folders(cx);
+    let projects = jolt_workbench::projects_to_reopen(cx);
     if let Ok(mut known) = PROJECTS.lock() {
         *known = projects;
     }

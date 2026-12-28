@@ -72,6 +72,8 @@ and end what they were doing.
   `is_in_front` before it touches them outside of drawing.
 - `OpenProjects` has the open projects, their windows and which is in front. Use it to find a project (`update_project`,
   `front_workbench`), not the window's root view, which can't be read while the window is being updated.
+- A project that was open at the last start is waiting (`OpenProject::is_waiting`) until it is selected: it is in the list and has no
+  workbench. What goes through all projects has to leave it out, as `update_projects` does.
 - The list of the projects (`ProjectSidebar`) belongs to the root view, and the workbench in front draws it beside itself.
   IntelliJ has none: leave it out with the debug port's `sidebar none` before comparing pixels with the reference.
 - Without a project the window shows `NoProject`, which has the same toolbar rows, menu and list. Most actions of the main menu are

@@ -28,6 +28,26 @@ pub struct OpenProject {
     pub(crate) parts: Option<Parts>,
     /// Its windows beside the one it is in, while that one shows another project.
     hidden: Vec<AnyWindowHandle>,
+    /// Whether it was open at the last start and wasn't selected since: it has no workbench until then.
+    pub is_waiting: bool,
+    /// The branch of one that is waiting. The others' toolbars have it.
+    pub(crate) branch: Option<SharedString>,
+}
+
+impl OpenProject {
+    fn new(window: WindowId, root: PathBuf, workbench: Option<WeakEntity<Workbench>>) -> Self {
+        Self {
+            window,
+            name: root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into(),
+            root,
+            in_front: false,
+            is_waiting: workbench.is_none(),
+            workbench: workbench.unwrap_or_else(WeakEntity::new_invalid),
+            parts: None,
+            hidden: Vec::new(),
+            branch: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -39,18 +59,54 @@ pub(crate) struct Parts {
 impl OpenProjects {
     /// The project that `window` shows, or the first one open.
     pub fn find(window: Option<WindowId>, cx: &App) -> Option<OpenProject> {
-        let projects = &cx.try_global::<Self>()?.0;
-        projects.iter().find(|project| project.in_front && Some(project.window) == window).or(projects.first()).cloned()
+        let loaded = || cx.try_global::<Self>().into_iter().flat_map(|projects| &projects.0).filter(|project| !project.is_waiting);
+        loaded().find(|project| project.in_front && Some(project.window) == window).or_else(|| loaded().next()).cloned()
     }
 
-    /// The project at `root`.
+    /// The project at `root`, unless it is waiting.
     pub(crate) fn at<'a>(root: &Path, cx: &'a App) -> Option<&'a OpenProject> {
-        cx.try_global::<Self>()?.0.iter().find(|project| project.root == root)
+        cx.try_global::<Self>()?.0.iter().find(|project| project.root == root && !project.is_waiting)
     }
 
-    /// A project was opened in `window`, not in front yet.
-    pub(crate) fn opened(window: WindowId, name: SharedString, root: PathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(OpenProject { window, name, root, in_front: false, workbench, parts: None, hidden: Vec::new() });
+    /// A project was opened in `window`, not in front yet. One that was waiting keeps its place.
+    pub(crate) fn opened(window: WindowId, root: PathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
+        let projects = &mut cx.default_global::<Self>().0;
+        let waiting = projects.iter().position(|project| project.is_waiting && project.root == root);
+        let project = OpenProject::new(window, root, Some(workbench));
+        match waiting {
+            Some(index) => projects[index] = project,
+            None => projects.push(project),
+        }
+    }
+
+    /// The projects at `roots` wait in `window` until they are selected.
+    pub(crate) fn wait(window: WindowId, roots: &[PathBuf], cx: &mut App) {
+        cx.default_global::<Self>().0.extend(roots.iter().map(|root| OpenProject::new(window, root.clone(), None)));
+    }
+
+    /// The one at `root` waits no longer: it was closed.
+    pub(crate) fn stopped_waiting(root: &Path, cx: &mut App) {
+        cx.default_global::<Self>().0.retain(|project| !project.is_waiting || project.root != root);
+    }
+
+    pub(crate) fn is_waiting(root: &Path, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.is_waiting && project.root == root))
+    }
+
+    /// Takes the branches of projects that are waiting.
+    pub(crate) fn have_branches(branches: Vec<(PathBuf, Option<SharedString>)>, cx: &mut App) {
+        let known = cx.try_global::<Self>().map(|projects| projects.0.as_slice()).unwrap_or_default();
+        let is_new = |(root, branch): &(PathBuf, Option<SharedString>)| {
+            known.iter().any(|project| project.is_waiting && project.root == *root && project.branch != *branch)
+        };
+        let changed: Vec<_> = branches.into_iter().filter(is_new).collect();
+        if changed.is_empty() {
+            return;
+        }
+        let projects = &mut cx.default_global::<Self>().0;
+        for (root, branch) in changed {
+            projects.iter_mut().filter(|project| project.root == root).for_each(|project| project.branch = branch.clone());
+        }
     }
 
     pub(crate) fn has_parts(workbench: EntityId, parts: Parts, cx: &mut App) {
@@ -110,13 +166,20 @@ pub(crate) fn is_in_front(workbench: EntityId, cx: &App) -> bool {
     projects.is_some_and(|projects| projects.0.iter().any(|project| project.in_front && project.workbench.entity_id() == workbench))
 }
 
-/// The folders of the open projects, in the order they were opened in.
+/// The folders of the open projects, those that are waiting too, in the order they were opened in.
 pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
     let projects = cx.try_global::<OpenProjects>();
     projects.map(|projects| projects.0.iter().map(|project| project.root.clone()).collect()).unwrap_or_default()
 }
 
-/// The window of the open project at `root`.
+/// The same for the Jolt that opens them again: it shows the first one.
+pub fn projects_to_reopen(cx: &App) -> Vec<PathBuf> {
+    let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
+    let (front, behind): (Vec<_>, Vec<_>) = projects.iter().partition(|project| project.in_front);
+    front.into_iter().chain(behind).map(|project| project.root.clone()).collect()
+}
+
+/// The window of the open project at `root`, unless it is waiting.
 pub(crate) fn project_window(root: &Path, cx: &App) -> Option<AnyWindowHandle> {
     let project = OpenProjects::at(root, cx)?.window;
     cx.windows().into_iter().find(|window| window.window_id() == project)
@@ -144,13 +207,13 @@ pub(crate) fn update_project<R>(
     update(&project, cx, run)
 }
 
-/// Runs `run` for every open project, in front or not, and gives what it returned: nothing where a window is being updated.
+/// Runs `run` for every open project that isn't waiting, in front or not, and gives what it returned: nothing where a window is being updated.
 pub(crate) fn update_projects<R>(
     cx: &mut App,
     mut run: impl FnMut(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
 ) -> Vec<Option<R>> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
-    projects.iter().map(|project| update(project, cx, &mut run)).collect()
+    projects.iter().filter(|project| !project.is_waiting).map(|project| update(project, cx, &mut run)).collect()
 }
 
 fn update<R>(

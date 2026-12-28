@@ -115,22 +115,20 @@ pub fn start(command_line: CommandLine, mut urls: UnboundedReceiver<Vec<String>>
     while let Ok(urls) = urls.try_recv() {
         from_system.extend(paths(&urls));
     }
-    let default = || crate::start::project().map(|project| vec![project.into()]);
-    if reopens {
-        // The first of them was in front.
-        for (index, project) in named.into_iter().enumerate() {
-            let root = dunce::canonicalize(&project.path).unwrap_or(project.path);
-            let showing = match (index, focus) {
-                (0, true) => Showing::Active,
-                (0, false) => Showing::InFront,
-                _ => Showing::Behind,
-            };
-            jolt_workbench::open_project(root, showing, |_, _, _| {}, cx);
-        }
-    } else if !from_system.is_empty() {
+    let (reopened, mut named) = if reopens { (named, Vec::new()) } else { (Vec::new(), named) };
+    let last =
+        crate::start::last(reopened.into_iter().map(|ExternalPath { path, .. }| dunce::canonicalize(&path).unwrap_or(path)).collect());
+    // They are in the list whatever opens, and load once they are selected.
+    jolt_workbench::restore_projects(last.clone(), cx);
+    if !reopens && named.is_empty() {
+        named.extend(std::env::current_dir().ok().and_then(|folder| crate::start::chosen(&folder)).map(ExternalPath::from));
+    }
+    if !from_system.is_empty() {
         open(from_system, Origin::FileManager, focus, cx);
-    } else if let Some(paths) = Some(named).filter(|paths| !paths.is_empty()).or_else(default) {
-        open(paths, Origin::CommandLine, focus, cx);
+    } else if !named.is_empty() {
+        open(named, Origin::CommandLine, focus, cx);
+    } else if let Some(front) = last.front {
+        jolt_workbench::open_project(front, if focus { Showing::Active } else { Showing::InFront }, |_, _, _| {}, cx);
     } else {
         // Where IntelliJ shows its welcome screen.
         jolt_workbench::show_window(focus, cx);

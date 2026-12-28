@@ -1,14 +1,29 @@
-//! Which project opens when none is named.
+//! Which projects a start is about.
 
 use std::path::{Path, PathBuf};
 
-/// The folder Jolt was started in, if someone chose it, or else the project that was in front last
-/// (`GeneralSettings.isReopenLastProject`). None if there isn't any yet, or all were closed.
-pub fn project() -> Option<PathBuf> {
-    let folder = std::env::current_dir().ok().and_then(|folder| chosen(&folder));
-    let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
-    let last = || jolt_workbench::last_open().unwrap_or_else(recent);
-    folder.or_else(|| last().into_iter().find(|path| path.is_dir()))
+use jolt_workbench::LastOpen;
+
+/// The projects that were open last (`GeneralSettings.isReopenLastProject`), as far as their folders are there. `named` are those
+/// that the Jolt before this one had open, if it told, the one in front first.
+pub fn last(named: Vec<PathBuf>) -> LastOpen {
+    // One that didn't keep them yet has only the project used last.
+    let recent = || {
+        let recent = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path);
+        let folders: Vec<_> = recent.filter(|path| path.is_dir()).take(1).collect();
+        LastOpen { front: folders.first().cloned(), folders }
+    };
+    let last = restored(jolt_workbench::last_open(), named).unwrap_or_else(recent);
+    let folders: Vec<_> = last.folders.into_iter().filter(|folder| folder.is_dir()).collect();
+    LastOpen { front: last.front.filter(|front| folders.contains(front)).or_else(|| folders.first().cloned()), folders }
+}
+
+/// The projects of `kept`, in the order of their list, unless others are `named`.
+fn restored(kept: Option<LastOpen>, named: Vec<PathBuf>) -> Option<LastOpen> {
+    let Some(front) = named.first().cloned() else { return kept };
+    let folders =
+        kept.map(|kept| kept.folders).filter(|kept| kept.len() == named.len() && named.iter().all(|folder| kept.contains(folder)));
+    Some(LastOpen { folders: folders.unwrap_or(named), front: Some(front) })
 }
 
 /// The folder that Jolt was started in, if someone chose it.
@@ -27,6 +42,20 @@ fn is_chosen(folder: &Path, home: Option<&Path>, program: Option<&Path>) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_projects_keep_the_order_of_the_list() {
+        let last = |folders: &[&str], front: &str| {
+            Some(LastOpen { folders: folders.iter().map(PathBuf::from).collect(), front: (!front.is_empty()).then(|| front.into()) })
+        };
+        let named = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(restored(last(&["a", "b", "c"], "a"), named(&["b", "a", "c"])), last(&["a", "b", "c"], "b"));
+        // A Jolt that doesn't keep the list has closed one since.
+        assert_eq!(restored(last(&["a", "b", "c"], "a"), named(&["c", "a"])), last(&["c", "a"], "c"));
+        assert_eq!(restored(None, named(&["b", "a"])), last(&["b", "a"], "b"));
+        assert_eq!(restored(last(&["a", "b"], "b"), Vec::new()), last(&["a", "b"], "b"));
+        assert_eq!(restored(None, Vec::new()), None);
+    }
 
     #[test]
     fn only_a_chosen_folder_is_a_project() {

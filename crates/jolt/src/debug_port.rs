@@ -206,10 +206,11 @@ impl State {
                 return answer;
             }
             "projects" => {
-                // projects: the folders of the open ones, with a star before the one in front of its window.
+                // projects: the folders of the open ones, with a star before the one in front of its window; those waiting aren't loaded.
                 let projects = cx.try_global::<jolt_workbench::OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
                 let line = |project: &jolt_workbench::OpenProject| {
-                    format!("{} {}", if project.in_front { "*" } else { " " }, project.root.display())
+                    let waiting = if project.is_waiting { " (waiting)" } else { "" };
+                    format!("{} {}{waiting}", if project.in_front { "*" } else { " " }, project.root.display())
                 };
                 return projects.iter().map(line).collect::<Vec<_>>().join("\n");
             }

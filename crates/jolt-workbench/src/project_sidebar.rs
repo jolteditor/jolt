@@ -207,14 +207,18 @@ struct Row {
 
 impl Row {
     fn new(project: &OpenProject, cx: &App) -> Option<Self> {
-        let workbench = project.workbench.upgrade()?;
-        let toolbar = workbench.read(cx).toolbar();
-        let branch = toolbar.branch.as_ref().map(|branch| branch.text.clone());
+        let (branch, color) = if project.is_waiting {
+            (project.branch.clone(), crate::project_widget::color_of(&project.root))
+        } else {
+            let workbench = project.workbench.upgrade()?;
+            let toolbar = workbench.read(cx).toolbar();
+            (toolbar.branch.as_ref().map(|branch| branch.text.clone()), toolbar.color_index())
+        };
         Some(Self {
             root: project.root.clone(),
             name: project.name.clone(),
             branch: branch.filter(|branch| tells_apart(branch, &project.name)),
-            color: toolbar.color_index(),
+            color,
             in_front: project.in_front,
         })
     }
@@ -819,9 +823,7 @@ fn render_header(on_widget: &WidgetClick, cx: &App) -> Div {
 /// Brings the project at `root` to the front, once the window has ended what it is doing.
 fn show(root: &Path, cx: &mut App) {
     let root = root.to_owned();
-    cx.defer(move |cx| {
-        projects_window::activate(&root, cx);
-    });
+    projects_window::with_window(cx, |_, window, cx| crate::reopen_project(root, window.window_handle(), cx));
 }
 
 /// Where the popup of a button of the folded list goes.
@@ -839,6 +841,10 @@ pub(crate) fn popup_origin(bounds: Bounds<Pixels>, window: &Window, cx: &App) ->
 fn card(row: &Row) -> HelpTooltip {
     let root = row.root.clone();
     card_with(row.name.clone(), row.root.clone(), move |cx| {
+        let line = |branch: Option<SharedString>, more: SharedString| Some(branch.map(|text| CardLine { icon: Some(BRANCH), text, more }));
+        if let Some(waiting) = cx.global::<OpenProjects>().0.iter().find(|project| project.is_waiting && project.root == root) {
+            return line(waiting.branch.clone(), "Not loaded".into());
+        }
         let workbench = OpenProjects::at(&root, cx)?.workbench.upgrade()?;
         let workbench = workbench.read(cx);
         let changes = match workbench.changed_files(cx) {
@@ -846,8 +852,7 @@ fn card(row: &Row) -> HelpTooltip {
             1 => "1 changed file".to_owned(),
             count => format!("{count} changed files"),
         };
-        let branch = workbench.toolbar().branch.as_ref().map(|branch| branch.text.clone());
-        Some(branch.map(|branch| CardLine { icon: Some(BRANCH), text: branch, more: changes.into() }))
+        line(workbench.toolbar().branch.as_ref().map(|branch| branch.text.clone()), changes.into())
     })
 }
 
