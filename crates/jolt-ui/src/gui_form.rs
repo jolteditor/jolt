@@ -155,7 +155,7 @@ fn label_box(text: impl Into<SharedString>, height: i32, color: gpui::Hsla, cx: 
     match mnemonic {
         Some(index) => {
             let place_of_text = (0., baseline as f32);
-            crate::mnemonic::LetterLabel { label, text, index, place: place_of_text, color, is_enabled: true }.into_any_element()
+            crate::mnemonic::LetterLabel { label, text, index, place: Some(place_of_text), color, is_enabled: true }.into_any_element()
         }
         None => label.into_any_element(),
     }

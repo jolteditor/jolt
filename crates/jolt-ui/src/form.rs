@@ -310,7 +310,7 @@ pub fn label_at(text: impl Into<SharedString>, x: f32, baseline: i32, color: gpu
     let Some(index) = mnemonic else { return label.into_any_element() };
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
     let place = (0., baseline as f32 - f32::from(metrics.top_for_baseline(baseline)));
-    crate::mnemonic::LetterLabel { label, text, index, place, color, is_enabled: true }.into_any_element()
+    crate::mnemonic::LetterLabel { label, text, index, place: Some(place), color, is_enabled: true }.into_any_element()
 }
 
 /// Text placed on a baseline, in the UI font at `size`.

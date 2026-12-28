@@ -4309,9 +4309,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     checked: the menu and the list on screen; 1x and fractional scales.
 - **Shimmering labels** (`shimmer_label.rs` in `jolt-ui`), so far only in the gallery:
   - Works: a light that passes over the text once a second while what it says goes on, beginning anew each time that starts; an icon
-    before it; a text cut off; the usual look when it is over.
-  - Missing: the underlined letter of a shortcut on Windows and Linux.
-  - Checked against the reference in Islands Light and Dark: 14 pictures with the light at five places without differences but for the
+    before it; a text cut off; the usual look when it is over; on Windows and Linux the underlined letter whose key takes the focus to
+    the component after the label.
+  - Checked against the reference in Islands Light and Dark: 16 pictures with the light at five places without differences but for the
     edges of letters.
 - **The simplified look** (`UiSettings::simplified`, `DrawUtil.isSimplifiedUI`), so far only in the gallery ("Save power"):
   - Works: labels don't shimmer, balloons have no shadow, Got It tooltips have a border of another color where the theme says so, the

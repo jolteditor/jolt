@@ -4,6 +4,7 @@
 //! A label over whose text a light passes again and again while what it says goes on (`ShimmerLabel`), such as "Analyzing the
 //! project…". Meant for where a progress icon would be too much.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -13,6 +14,7 @@ use gpui::{
 
 use crate::color_util::mix;
 use crate::current_theme::window as window_theme;
+use crate::mnemonic::LetterLabel;
 use crate::text_metrics::{centered, clip_string, java_string_width};
 use crate::{ActiveTheme as _, FontMetrics, Icon, UiSettings};
 
@@ -32,6 +34,9 @@ const ICON: f32 = 16.;
 pub struct ShimmerLabel {
     id: SharedString,
     text: SharedString,
+    /// The mnemonic among the text's characters, and whether it is underlined on macOS too.
+    letter: Option<usize>,
+    letter_shows: bool,
     icon: Option<Icon>,
     color: Option<Hsla>,
     room: Option<f32>,
@@ -89,9 +94,17 @@ fn color_at(x: f32, (start, width): (f32, f32), base: Hsla, highlight: Hsla) -> 
 }
 
 impl ShimmerLabel {
-    /// A label that shimmers.
+    /// A label that shimmers. The key of the letter after a [`MNEMONIC`](crate::mnemonic::MNEMONIC) in its text takes the focus to the
+    /// component after it.
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), icon: None, color: None, room: None, shimmers: true, progress: None }
+        let (text, letter) = crate::mnemonic::split(text.into());
+        Self { id: id.into(), text, letter, letter_shows: false, icon: None, color: None, room: None, shimmers: true, progress: None }
+    }
+
+    /// Underlines its letter on macOS too, where labels don't.
+    pub fn with_letter_shown(mut self) -> Self {
+        self.letter_shows = true;
+        self
     }
 
     /// An icon before the text.
@@ -145,8 +158,10 @@ impl RenderOnce for ShimmerLabel {
         let left = if self.icon.is_some() { ICON + ICON_GAP } else { 0. };
         let text = match self.room {
             Some(room) => clip_string(&self.text, (room - left).max(0.), &font, font_size, window).into(),
-            None => self.text,
+            None => self.text.clone(),
         };
+        let letter = self.letter.filter(|_| self.letter_shows || crate::mnemonic::shows_label_letters(cx));
+        let line_under = letter.and_then(|index| crate::mnemonic::unset_underline(&text, index, &font, font_size, window));
         let width = f32::from(java_string_width(&text, &font, font_size, window));
         let height = (metrics.height as f32).max(if self.icon.is_some() { ICON } else { 0. });
         let baseline = metrics.label_baseline(0, height as i32) as f32;
@@ -156,18 +171,50 @@ impl RenderOnce for ShimmerLabel {
         let light = progress.map(|progress| light(left, width, progress));
         let highlight = mix(base, foreground, HIGHLIGHT);
         let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
-            paint_text(&line, bounds.origin + point(px(left), px(baseline)), color, window, |x| {
-                light.map_or(color, |light| color_at(x - f32::from(bounds.left()), light, base, highlight))
-            });
+            let origin = bounds.origin + point(px(left), px(baseline));
+            let color_at = |x| light.map_or(color, |light| color_at(x - f32::from(bounds.left()), light, base, highlight));
+            paint_text(&line, origin, color, window, &color_at);
+            if let Some((start, width)) = line_under {
+                let scale = window.scale_factor();
+                let [from, to] = [start, start + width].map(|x| (f32::from(origin.x + px(x)) * scale).round() as i32);
+                paint_pieces(from..to, color_at, window, |piece, color, window| {
+                    let [left, right] = [piece.start, piece.end].map(|pixel| px(pixel as f32 / scale));
+                    let piece = Bounds::new(point(left, origin.y + px(1.)), size(right - left, px(1.)));
+                    window.paint_quad(gpui::fill(piece, color));
+                });
+            }
         };
         let icon = self.icon.map(|icon| div().absolute().left_0().top(px(centered(height, ICON))).child(icon));
-        div()
+        let label = div()
             .relative()
             .flex_none()
             .w(px(left + width))
             .h(px(height))
             .children(icon)
-            .child(canvas(|_, _, _| {}, paint).absolute().left_0().top_0().size_full())
+            .child(canvas(|_, _, _| {}, paint).absolute().left_0().top_0().size_full());
+        match self.letter {
+            Some(index) => LetterLabel { label, text: self.text, index, place: None, color, is_enabled: true }.into_any_element(),
+            None => label.into_any_element(),
+        }
+    }
+}
+
+/// Paints what is in `pixels` across the window, those of the screen, in pieces of one color each, which `color_at` gives for the
+/// pixels' middles.
+fn paint_pieces(
+    pixels: Range<i32>,
+    color_at: impl Fn(f32) -> Hsla,
+    window: &mut Window,
+    mut paint: impl FnMut(Range<i32>, Hsla, &mut Window),
+) {
+    let scale = window.scale_factor();
+    let color = |pixel: i32| color_at((pixel as f32 + 0.5) / scale);
+    let mut start = pixels.start;
+    while start < pixels.end {
+        let own = color(start);
+        let next = (start + 1..pixels.end).find(|&pixel| color(pixel) != own).unwrap_or(pixels.end);
+        paint(start..next, own, window);
+        start = next;
     }
 }
 
@@ -188,23 +235,18 @@ fn paint_text(line: &ShapedLine, origin: gpui::Point<Pixels>, usual: Hsla, windo
                 let end = run.glyphs.get(index + 1).map_or(origin.x + line.width, |next| origin.x + next.position.x);
                 let from = ((f32::from(at.x) - reach) * scale).floor() as i32;
                 let to = ((f32::from(end.max(at.x)) + reach) * scale).ceil() as i32;
-                let color = |pixel: i32| color_at((pixel as f32 + 0.5) / scale);
-                let mut start = from;
-                while start < to {
-                    let own = color(start);
-                    let next = (start + 1..to).find(|&pixel| color(pixel) != own).unwrap_or(to);
-                    if start == from && next == to && own == usual {
+                paint_pieces(from..to, &color_at, window, |piece, own, window| {
+                    if piece == (from..to) && own == usual {
                         window.paint_glyph(at, run.font_id, glyph.id, line.font_size, own).ok();
-                        break;
+                        return;
                     }
-                    let across = |pixel: i32| px(pixel as f32 / scale);
+                    let (left, right) = (px(piece.start as f32 / scale), px(piece.end as f32 / scale));
                     let height = line.font_size * 3.;
-                    let slice = Bounds::new(point(across(start), at.y - height / 2.), size(across(next) - across(start), height));
+                    let slice = Bounds::new(point(left, at.y - height / 2.), size(right - left, height));
                     window.with_content_mask(Some(ContentMask { bounds: slice }), |window| {
                         window.paint_glyph(at, run.font_id, glyph.id, line.font_size, own).ok();
                     });
-                    start = next;
-                }
+                });
             }
         }
     });

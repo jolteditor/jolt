@@ -172,7 +172,7 @@ impl Cell {
         let element = match mnemonic {
             Some(index) => {
                 let (text, place) = (text_for_search.clone(), (0., metrics.ascent as f32));
-                crate::mnemonic::LetterLabel { label: element, text, index, place, color, is_enabled }.into_any_element()
+                crate::mnemonic::LetterLabel { label: element, text, index, place: Some(place), color, is_enabled }.into_any_element()
             }
             None => element.into_any_element(),
         };

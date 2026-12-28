@@ -150,7 +150,7 @@ pub fn underline(text: &str, index: usize, font: &gpui::Font, size: Pixels, wind
 
 /// The same with the font metrics of a graphics that isn't set up (`UISettings.setupAntialiasing`): not fractional, so it may be
 /// some pixels off the letter.
-fn unset_underline(text: &str, index: usize, font: &gpui::Font, size: Pixels, window: &Window) -> Option<(f32, f32)> {
+pub(crate) fn unset_underline(text: &str, index: usize, font: &gpui::Font, size: Pixels, window: &Window) -> Option<(f32, f32)> {
     underline_by(|text| crate::text_metrics::integer_string_width(text, font, size, window), text, index)
 }
 
@@ -261,13 +261,13 @@ pub fn install(
 }
 
 /// A label with a mnemonic, whose key takes the focus to the component after the label (`BasicLabelUI`, `JLabel.setLabelFor`).
-/// `label` has the text at `x` with its baseline at `baseline`.
+/// `label` has the text at `place`: where it starts, and its baseline. None if the label draws the line under the letter itself.
 #[derive(IntoElement)]
 pub(crate) struct LetterLabel {
     pub label: Div,
     pub text: SharedString,
     pub index: usize,
-    pub place: (f32, f32),
+    pub place: Option<(f32, f32)>,
     pub color: gpui::Hsla,
     /// Whether the component after it is enabled.
     pub is_enabled: bool,
@@ -282,7 +282,7 @@ impl RenderOnce for LetterLabel {
         let look = (&crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, self.color);
         // `paintDisabledText` leaves it out.
         let shows = self.is_enabled && shows_label_letters(cx);
-        let line = shows.then(|| label_line(&self.text, self.index, self.place, look, window)).flatten();
+        let line = self.place.filter(|_| shows).and_then(|place| label_line(&self.text, self.index, place, look, window));
         self.label.track_focus(&focus).children(line)
     }
 }
@@ -420,7 +420,7 @@ mod tests {
             div()
                 .on_modifiers_changed(|_, window, cx| keys_changed(window, cx))
                 .track_focus(&cx.focus_handle())
-                .child(LetterLabel { label: div(), text, index: index.expect("a letter"), place: (0., 13.), color, is_enabled: true })
+                .child(LetterLabel { label: div(), text, index: index.expect("a letter"), place: Some((0., 13.)), color, is_enabled: true })
                 .child(div().id("field").track_focus(&self.field))
                 .child(CheckBox::new("case", marked("&Case sensitive"), checked.get()).on_toggle(move |on, window, _| {
                     checked.set(on);
@@ -503,7 +503,7 @@ mod tests {
                 let label = |text: &str| {
                     let (text, index) = split(replace_mnemonic_ampersand(text).into());
                     let color = gpui::black();
-                    LetterLabel { label: div(), text, index: index.expect("a letter"), place: (0., 13.), color, is_enabled: true }
+                    LetterLabel { label: div(), text, index: index.expect("a letter"), place: Some((0., 13.)), color, is_enabled: true }
                 };
                 let field = |id: &'static str, focus: &FocusHandle| div().id(id).track_focus(focus);
                 div().child(label("&Name:")).child(field("name", &self.0)).child(label("&Path:")).child(field("path", &self.1))

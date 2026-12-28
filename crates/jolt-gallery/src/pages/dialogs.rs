@@ -13,6 +13,7 @@ use jolt_ui::form_layout::{self, Cell, Row};
 use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::input_popup::{self, InputMessage, InputPopup};
 use jolt_ui::loading_decorator::{LoadingDecorator, LoadingLayer, LoadingPlace};
+use jolt_ui::mnemonic::MNEMONIC;
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::progress_dialog::ProgressDialog;
 use jolt_ui::shimmer_label::ShimmerLabel;
@@ -261,6 +262,8 @@ pub fn progress(_: &mut Window, cx: &mut App) -> Content {
         .map(|(name, value)| (name, bar(value)));
     let spinning = cx.new(|_| SpinningIcon::default());
     let working = |id: &'static str| ShimmerLabel::new(id, "Analyzing the project\u{2026}");
+    // As on Windows and Linux.
+    let with_letter = |id: &'static str| ShimmerLabel::new(id, format!("A{MNEMONIC}nalyzing the project…")).with_letter_shown();
     let command = |id: &'static str| ShimmerLabel::new(id, "cargo build --release --locked").icon(icon("expui/fileTypes/shell.svg"));
     Content::new(move |_, _| {
         let bars = bars.iter().map(|(name, bar)| still(*name, div().w(px(progress_bar::PREFERRED_WIDTH)).child(bar.clone()))).collect();
@@ -275,6 +278,8 @@ pub fn progress(_: &mut Window, cx: &mut App) -> Content {
                     still("The light goes out", working("out").at(0.9)),
                     still("With an icon", command("icon").at(0.5)),
                     still("Cut off", div().w(px(160.)).child(command("cut").room(160.).at(0.6))),
+                    still("With a letter", with_letter("letter").at(0.5)),
+                    still("With a letter, done", with_letter("letter, done").shimmering(false)),
                     still("Done", working("done").shimmering(false)),
                     still("Under way", working("under way")),
                 ],
