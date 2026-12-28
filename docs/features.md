@@ -1237,9 +1237,10 @@ Settings are one.
 - **Checked** against the reference, light and dark, with the reference's texts: sizes, places, texts, colors, the hovered link, which
   component has the focus, and the table's rows at the start, in the middle and at the end.
 - **Checked** in Jolt on Ubuntu (Wayland): from the Help menu, as the first dialog, the table, its keys and what is copied.
+- **Checked** in Jolt on Windows 11 (ARM): from the Help menu, as the first dialog, the hovered link, the table, and Escape in both.
 - **Missing:** on Ubuntu the table is in Inter, not in the desktop's sans-serif font (Noto Sans). gpui's font library takes the first
   name of fontconfig's last list, installed or not; [its pull request 97](https://github.com/RazrFalcon/fontdb/pull/97) corrects that.
-- **Not checked:** on Windows, both dialogs.
+- **Not checked:** on Windows, what is copied.
 
 #### Crash reports
 
