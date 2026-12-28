@@ -635,7 +635,7 @@ impl ClipboardDiff {
             Segment::icon("expui/diff/unified.svg").help(HelpTooltip::new(text("unified.viewer"))).unported(),
         ];
         let chooser = SegmentedButton::new("diff-tool-chooser", segments, Some(0)).unfocusable();
-        let status = self.status_text(cx);
+        let status = DiffStatus::new(self.status_text(cx).map(SharedString::from)).busy(self.viewer.read(cx).busy());
         header_panel(toolbar, status, Some(chooser), Some(right_toolbar), self.is_in_tool_window, window, cx)
     }
 }
@@ -669,7 +669,7 @@ pub(crate) fn empty_header(goes_to_files: bool, window: &mut Window, cx: &mut gp
         toolbar = with_files_counter(toolbar.separator().button(file_button(false, false)), 0, 0, window, cx);
         toolbar = toolbar.button(file_button(true, false));
     }
-    header_panel(toolbar, None, None, None, true, window, cx)
+    header_panel(toolbar, DiffStatus::new(None), None, None, true, window, cx)
 }
 
 /// `DiffPreviousDifferenceAction` or `DiffNextDifferenceAction`.
@@ -734,7 +734,7 @@ fn with_files_counter(toolbar: ActionToolbar, position: usize, files: usize, win
 /// A comparison's header (`DiffHeaderToolbarUtil.createHeaderPanel`): the toolbar, and what is at its right end.
 fn header_panel(
     toolbar: ActionToolbar,
-    status: Option<String>,
+    status: DiffStatus,
     chooser: Option<jolt_ui::segmented_button::SegmentedButton>,
     right_toolbar: Option<ActionToolbar>,
     is_in_tool_window: bool,
@@ -750,7 +750,6 @@ fn header_panel(
     let right_width = right_toolbar.as_ref().map_or(0., |toolbar| toolbar.preferred_width(theme));
     let chooser_padding = SegmentedButton::VISUAL_PADDING;
 
-    let status = DiffStatus::new(status.map(SharedString::from));
     let status_height = status.size(window, cx).height;
 
     // The row's cells as (visual height, top padding): the toolbars' insets and the chooser's

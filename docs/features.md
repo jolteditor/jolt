@@ -874,11 +874,10 @@ In `jolt-ui`. Jolt shows only the last one yet, in the header of a comparison.
 - **Works:** a label with a wavy line and a tooltip for what is wrong with it (`error_label`); a line that says how something went, with
   a turning icon until then (`status_panel`); colored text with a turning icon at its end (`text_with_progress`); a blue label that is
   underlined under the mouse (`LinkLabel::blue`); what a comparison found, with an icon and a color where it has them, after a turning
-  icon while it is at work (`diff_status`).
-- **Missing:** the turning icon in Jolt's comparisons, which don't tell yet that they are slow (`onSlowRediff`).
+  icon while it is at work (`diff_status`). In a comparison it turns after 300 ms, or at once in a window without the focus.
 - **Differs:** a long status is cut off, where IntelliJ breaks it into lines that its place may have no room for.
 - **Checked:** against the reference, each in Islands Light and Dark: with and without an icon, in the middle, in progress, failed, done;
-  a comparison's status in four states.
+  a comparison's status in four states. A comparison of two large files in Jolt, which shows the icon until it is done.
 
 #### Popups for the name of a new item
 

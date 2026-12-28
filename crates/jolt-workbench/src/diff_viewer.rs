@@ -14,6 +14,7 @@
 // - platform/diff-impl/src/com/intellij/diff/tools/util/PrevNextDifferenceIterableBase.java
 // - platform/diff-impl/src/com/intellij/diff/actions/ProxyUndoRedoAction.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffPanelBase.java
+// - platform/diff-impl/src/com/intellij/diff/tools/util/base/DiffViewerBase.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/InitialScrollPositionSupport.java
 // - platform/diff-impl/src/com/intellij/diff/tools/util/base/TextDiffViewerUtil.java
 // - platform/diff-impl/src/com/intellij/diff/actions/impl/SetEditorSettingsActionGroup.kt
@@ -22,6 +23,7 @@
 // - platform/diff-impl/src/com/intellij/diff/util/TextDiffTypeFactory.java
 // - platform/diff-impl/src/com/intellij/diff/util/DiffUtil.java (createTitle, getLineDiffType)
 // - platform/diff-impl/src/com/intellij/diff/impl/ui/FilePathDiffTitleCustomizer.kt
+// - platform/ide-core-impl/src/com/intellij/openapi/progress/util/BackgroundTaskUtil.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/SimpleLocalChangeListDiffViewer.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/diff/lst/LocalTrackerDiffUtil.kt (handleValidData)
 
@@ -33,10 +35,11 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, Pixels, Point, SharedString, Subscription, Task, WeakEntity, Window,
-    canvas, div, point, prelude::*, px,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, Focusable as _, Hsla, Pixels, Point, SharedString, Subscription, Task,
+    WeakEntity, Window, canvas, div, point, prelude::*, px,
 };
 use jolt_diff::{ComparisonPolicy, InnerFragmentsPolicy, Utf16Text};
 use jolt_editor::markup::{
@@ -49,6 +52,7 @@ use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
+use jolt_ui::spinning_icon::BusyIcon;
 use jolt_ui::wrapped_text::{Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, Theme};
 
@@ -533,6 +537,9 @@ pub struct SimpleDiffViewer {
     /// Whether the changes are those of the sides' texts.
     ready: bool,
     rediff: Option<Task<()>>,
+    /// Turns while a comparison takes long (`StatusPanel.setBusy`).
+    busy: BusyIcon,
+    window: AnyWindowHandle,
     /// The texts that the changes are of.
     compared: Option<[ropey::Rope; 2]>,
     /// What the lines beside each other were put there for, if they are.
@@ -568,6 +575,21 @@ pub struct OpenLine {
 }
 
 impl gpui::EventEmitter<OpenLine> for SimpleDiffViewer {}
+
+/// `ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS`.
+const SLOW: Duration = Duration::from_millis(300);
+
+/// `BackgroundTaskUtil.executeAndTryWait`: what the task finds, and calls `slow` if that takes longer than `wait`.
+async fn try_wait<T: 'static>(task: Task<T>, wait: Duration, slow: impl FnOnce(&mut gpui::AsyncApp), cx: &mut gpui::AsyncApp) -> T {
+    let enough = cx.background_executor().timer(wait);
+    match futures::future::select(task, enough).await {
+        futures::future::Either::Left((found, _)) => found,
+        futures::future::Either::Right((_, task)) => {
+            slow(cx);
+            task.await
+        }
+    }
+}
 
 impl SimpleDiffViewer {
     /// Shows both texts in the language of the file at `path`.
@@ -710,6 +732,8 @@ impl SimpleDiffViewer {
             equal: false,
             ready: false,
             rediff: None,
+            busy: BusyIcon::default(),
+            window: window.window_handle(),
             compared: None,
             aligned: None,
             initial_scroll: true,
@@ -730,6 +754,11 @@ impl SimpleDiffViewer {
         }
         this.schedule_rediff(cx);
         this
+    }
+
+    /// What turns beside the header's text while a comparison takes long.
+    pub fn busy(&self) -> &BusyIcon {
+        &self.busy
     }
 
     /// Whether the file has one side only.
@@ -838,9 +867,21 @@ impl SimpleDiffViewer {
             let changes = compare(&texts[0], &texts[1], policies)?;
             Some(Compared { changes, toggleable: Vec::new(), equal: texts[0] == texts[1] })
         });
+        // `rediff`: with the focus in its window, or at first, it only tells once that takes long.
+        let patient = self.compared.is_none() || cx.active_window() == Some(self.window);
+        let wait = if patient { SLOW } else { Duration::ZERO };
         self.rediff = Some(cx.spawn(async move |this, cx| {
-            let found = task.await;
+            let slow = |cx: &mut gpui::AsyncApp| {
+                this.update(cx, |this, cx| {
+                    if this.busy.set(true, cx) {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            };
+            let found = try_wait(task, wait, slow, cx).await;
             this.update(cx, |this, cx| {
+                this.busy.set(false, cx);
                 this.too_big = found.is_none();
                 this.notification = match &found {
                     None => Some(DiffNotification::TooBig),
@@ -2155,6 +2196,26 @@ impl Render for SimpleDiffViewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn tells_only_of_what_takes_long(cx: &mut gpui::TestAppContext) {
+        for (takes, told) in [(0, false), (299, false), (301, true)] {
+            let executor = cx.executor();
+            let task = cx.background_spawn(async move {
+                executor.timer(Duration::from_millis(takes)).await;
+                takes
+            });
+            let was_told = Rc::new(std::cell::Cell::new(false));
+            let tell = was_told.clone();
+            let found = cx.spawn(async move |mut cx| try_wait(task, SLOW, |_| tell.set(true), &mut cx).await);
+            cx.run_until_parked();
+            for _ in 0..2 {
+                cx.advance_clock(Duration::from_millis(300));
+                cx.run_until_parked();
+            }
+            assert_eq!((found.await, was_told.get()), (takes, told));
+        }
+    }
 
     #[test]
     fn leaves_out_what_the_policies_say() {
