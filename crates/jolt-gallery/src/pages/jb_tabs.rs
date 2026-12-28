@@ -10,9 +10,11 @@ use jolt_ui::ActionButton;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::badge::Badge;
 use jolt_ui::drag_image::{DIALOG_OPACITY, DragLook, DragWindow};
+use jolt_ui::form::label_at;
 use jolt_ui::jb_tabs::{
     DragOutStage, JbTabs, JbTabsEvent, JbTabsOptions, SideComponent, SidePlacement, TabAction, TabInfo, TabsPosition, TabsTitle,
 };
+use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use crate::gallery::{Content, say};
@@ -104,10 +106,14 @@ fn detachable(tab: TabInfo, index: usize, tabs: &WeakEntity<JbTabs>, cx: &App) -
 
 /// A colored box beside the tabs.
 fn component(text: &'static str, width: f32) -> SideComponent {
-    SideComponent::new(size(width, 20.), move |room, _, cx| {
-        let color = if cx.theme().is_dark() { 0x304050 } else { 0xD0E0F0 };
-        let place = div().w(px(room.width)).h(px(room.height)).bg(gpui::rgb(color));
-        place.flex().items_center().justify_center().child(text).into_any_element()
+    SideComponent::new(size(width, 20.), move |room, window, cx| {
+        let theme = cx.theme();
+        let color = if theme.is_dark() { 0x304050 } else { 0xD0E0F0 };
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let width = java_string_width(text, &jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window);
+        let (x, baseline) = (centered(room.width, f32::from(width)), metrics.label_baseline(0, room.height as i32));
+        let label = label_at(text, x, baseline, theme.color_or("Label.foreground", 0xD1D3D9), cx);
+        div().relative().w(px(room.width)).h(px(room.height)).bg(gpui::rgb(color)).child(label).into_any_element()
     })
 }
 
