@@ -1151,6 +1151,7 @@ impl Workbench {
         // The window's title is another project's.
         self.frame_title = None;
         jolt_ui::got_it_tooltip::GotItTooltips::show_in_window(&self.got_it_tooltips, window, cx);
+        project_sidebar::show_hint(window, cx);
         match focused {
             Some(focused) => window.focus(&focused, cx),
             None => self.activate_editor(window, cx),
@@ -1166,6 +1167,8 @@ impl Workbench {
 
     /// The window shows another project from now on.
     pub(crate) fn left_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It shows again in the next project.
+        self.got_it_tooltips.update(cx, |tooltips, cx| tooltips.hide(project_sidebar::HINT, window, cx));
         self.context_menu.close(cx);
         if let Some(popup) = self.toolbar_popup.take() {
             popup.close(cx);

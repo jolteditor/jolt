@@ -1064,8 +1064,8 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Works:** the tooltip itself, in `jolt-ui` (`got_it_tooltip.rs`) and the gallery; see the list of components the gallery shows.
   A middle or ⇧-click in it puts it off: it shows again another time, and the next one waits. The balloons with a label (messages at
   fields and in the editor) close so too, and when the window's size changes.
-- **Works:** frames and dialogs show them, each until the user has seen it (`got.it.tooltip.ID` in the saved properties). The one place so
-  far is [speed search](#speed-search) after ⌘F.
+- **Works:** frames and dialogs show them, each until the user has seen it (`got.it.tooltip.ID` in the saved properties). The places so
+  far are [speed search](#speed-search) after ⌘F and [the list of projects](#the-list-of-projects).
 - **Differs:** Escape, Enter and Space close the speed search's when they are pressed, IntelliJ's when they are let go. Each window has its
   own row of waiting ones.
 - **Missing:** the places that show one for what Jolt doesn't have yet: comparisons as editor tabs, silent shelving, cleaning up
@@ -1565,7 +1565,8 @@ IntelliJ has a window for each project. In Jolt they share one, which shows one 
 Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterpart in IntelliJ.
 
 - **Works:**
-  - Open, folded to icons, or hidden, kept for all windows. A button in the main toolbar goes between the first two and brings a
+  - Open, folded to icons, or hidden, kept for all windows. It is folded at first, and a [Got It tooltip](#got-it-tooltips) at the
+    button says once that the button shows the names. A button in the main toolbar goes between the first two and brings a
     hidden list back; a right click on it or on the list has all three.
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
     right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that

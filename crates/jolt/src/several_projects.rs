@@ -53,7 +53,13 @@ fn one_window(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert_eq!((cx.windows().len(), open(cx)), (1, vec!["a".into(), "B".into(), "c".into()]));
 
-    // The list of them beside the one in front.
+    // The list of them beside the one in front has icons only at first, and a hint says how the names show. Whoever has shown
+    // them has seen it.
+    let hint_seen = || jolt_settings::AppProperties::get("got.it.tooltip.projects.sidebar.names").is_some();
+    assert_eq!((cx.read(jolt_workbench::sidebar_state), hint_seen()), (Some(SidebarState::Folded), false));
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
+    cx.run_until_parked_with_frame();
+    assert!(hint_seen());
     let window = cx.windows()[0];
     let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
     assert!(list(cx)[0].ends_with(", 0 closed"));
@@ -188,7 +194,10 @@ fn cloning(cx: &mut TestAppContext) {
     for (root, trusted) in [(&other, true), (&folder.join("to/lamp"), true)] {
         cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, trusted, cx));
     }
-    cx.update(|cx| jolt_workbench::open_project(other.clone(), Showing::InFront, |_, _, _| {}, cx));
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(other.clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
     let shown = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_empty).first().cloned().unwrap_or_default();
@@ -269,6 +278,7 @@ fn restart(cx: &mut TestAppContext) {
     }
     let last = LastOpen { folders: roots.to_vec(), front: Some(roots[1].clone()) };
     cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
         jolt_workbench::restore_projects(last.clone(), cx);
         jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
     });

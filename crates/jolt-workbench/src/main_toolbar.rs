@@ -636,6 +636,7 @@ impl ListButtons {
             .help(HelpTooltip::new(project_sidebar::toggle_text(cx)));
         let (toggle, press) = clickable(cell(main_toolbar::icon_insets(theme), toggle), ToolbarWidget::Sidebar, on_click);
         let mut presses = vec![(ToolbarWidget::Sidebar, press)];
+        let toggle = project_sidebar::pointed_at(toggle, cx);
         let place = div().absolute().top_0().bottom_0().left(px(left)).flex().items_center().child(toggle);
         let Some(width) = header else { return Self { place: Some(place), presses } };
         // The others are at the list's right end.

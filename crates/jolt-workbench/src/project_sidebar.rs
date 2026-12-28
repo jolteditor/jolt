@@ -3,20 +3,24 @@
 //! It is open, with a line for each project in an island, folded to their icons, or hidden. One button of the main toolbar goes
 //! between them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, canvas, div, px,
 };
 use jolt_settings::AppProperties;
+use jolt_ui::balloon::Position;
 use jolt_ui::current_theme::{
     islands, main_toolbar as toolbar_theme, popup, tool_window, tool_window::stripe, tree, window as window_theme,
 };
 use jolt_ui::fonts::small_font_size;
+use jolt_ui::got_it_tooltip::{self, GotItTooltip};
 use jolt_ui::help_tooltip::{Alignment, HelpTooltip, PopupPanel};
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
@@ -85,6 +89,8 @@ struct Settings {
     /// How wide the open list is, if the window has room for it.
     width: f32,
     window_width: f32,
+    /// Where the button that opens and folds it is in the window.
+    toggle: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The debug port leaves the list and its button out of the window, for comparing the rest with IntelliJ.
     is_left_out: bool,
 }
@@ -95,8 +101,8 @@ fn load(cx: &mut App) {
     if !cx.has_global::<Settings>() {
         let stored = AppProperties::get(PROPERTY).and_then(|state| SidebarState::named(state.as_str()?));
         let width = AppProperties::get(WIDTH_PROPERTY).and_then(|width| width.as_f64()).map_or(WIDTH, |width| width as f32);
-        let state = stored.unwrap_or(SidebarState::Open);
-        cx.set_global(Settings { state, width, window_width: f32::INFINITY, is_left_out: false });
+        let state = stored.unwrap_or(SidebarState::Folded);
+        cx.set_global(Settings { state, width, window_width: f32::INFINITY, toggle: Rc::default(), is_left_out: false });
     }
 }
 
@@ -126,6 +132,35 @@ pub fn set_state(state: Option<SidebarState>, cx: &mut App) {
 pub(crate) fn toggle(cx: &mut App) {
     let next = if state(cx) == Some(SidebarState::Open) { SidebarState::Folded } else { SidebarState::Open };
     set_state(Some(next), cx);
+}
+
+/// The button for [`toggle`], which [`show_hint`] points at.
+pub(crate) fn pointed_at(button: impl IntoElement, cx: &App) -> Div {
+    let place = cx.try_global::<Settings>().map(|settings| settings.toggle.clone());
+    let place =
+        place.map(|place| canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+    div().relative().child(button).children(place)
+}
+
+pub(crate) const HINT: &str = "projects.sidebar.names";
+
+/// Says once what the folded list is and how it opens, unless the user has found that out.
+pub(crate) fn show_hint(window: &Window, cx: &mut App) {
+    if AppProperties::get(PROPERTY).is_some() {
+        return;
+    }
+    // Without the main toolbar the icons are under the button, which the hint would cover.
+    let has_toolbar = |cx: &App| crate::workbench::frame_option("ViewToolBar", cx) == Some(true);
+    let hint = GotItTooltip::new(HINT, "Your open projects are at the left as icons. This button shows their names.")
+        .header("Projects")
+        .position(if has_toolbar(cx) { Position::Below } else { Position::AtRight });
+    let target = move |_: &Window, cx: &App| {
+        let button = cx.try_global::<Settings>()?.toggle.get()?;
+        let place =
+            if has_toolbar(cx) { gpui::point(button.center().x, button.bottom()) } else { gpui::point(button.right(), button.center().y) };
+        (state(cx) == Some(SidebarState::Folded)).then_some(place)
+    };
+    got_it_tooltip::show_once(hint, Rc::new(target), window, cx);
 }
 
 /// Whether the list shows the projects' icons only.
@@ -857,6 +892,7 @@ impl ProjectSidebar {
         let settings = ActionTexts::message("messages.ActionsBundle", "group.SettingsEntryPoint.text", &[], cx).unwrap_or_default();
         let toggle =
             (!frame.has_header).then(|| button("projects-toggle", general::LAYOUT, toggle_text(cx).into(), ToolbarWidget::Sidebar));
+        let toggle = toggle.map(|toggle| pointed_at(toggle, cx));
         div()
             .size_full()
             .relative()
