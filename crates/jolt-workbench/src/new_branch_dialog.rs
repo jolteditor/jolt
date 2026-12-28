@@ -35,6 +35,8 @@ pub(crate) enum Mode {
     /// `RENAME`, with `showUnsetUpstreamOption` when the branch has an upstream.
     Rename { has_upstream: bool },
 }
+/// `branchNameField.minimumSize`.
+const LEAST_FIELD_WIDTH: f32 = 240.;
 /// `HEAD`, which no branch may be named.
 const HEAD: &str = "HEAD";
 
@@ -198,8 +200,9 @@ impl NewBranchDialog {
         let field_cell = Cell::new(field, field_width, field_height, Padding::all(padding), Some(baseline));
         let this = cx.weak_entity();
         if let Mode::Rename { has_upstream } = self.mode {
-            // `row("")` holds only the unset upstream option, where the branch has an upstream.
-            let options = if has_upstream {
+            let mut rows = vec![Row::labeled(NAME_LABEL, vec![field_cell])];
+            // `row("")` holds only the unset upstream option, where the branch has an upstream. Without it, it has no height.
+            if has_upstream {
                 let unset =
                     CheckBox::new("new-branch-unset-upstream", UNSET_UPSTREAM, self.unset_upstream).on_toggle(move |checked, _, cx| {
                         this.update(cx, |this, cx| {
@@ -208,11 +211,9 @@ impl NewBranchDialog {
                         })
                         .ok();
                     });
-                vec![Cell::checkbox(unset, CheckBox::width(UNSET_UPSTREAM, window, cx))]
-            } else {
-                Vec::new()
-            };
-            return vec![Row::labeled(NAME_LABEL, vec![field_cell]), Row::labeled("", options)];
+                rows.push(Row::labeled("", vec![Cell::checkbox(unset, CheckBox::width(UNSET_UPSTREAM, window, cx))]));
+            }
+            return rows;
         }
         let checkout = CheckBox::new("new-branch-checkout", CHECKOUT, self.checkout).on_toggle({
             let this = this.clone();
@@ -247,29 +248,41 @@ impl NewBranchDialog {
         ]
     }
 
-    /// The field's width: filling its row to the panel's edge, as wide as the other rows make the
+    /// The field's least width: its own, or filling its row to the panel's edge, as wide as the other rows make the
     /// panel, its focus room on both sides.
-    fn field_width(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
+    fn least_field_width(&self, window: &Window, cx: &mut Context<Self>) -> f32 {
         let (_, visual_width, _) = layout(self.rows(0., window, cx), None, window, cx);
         let padding = jolt_editor::text_field::VISUAL_PADDING;
-        visual_width - Self::label_width(window, cx) - SMALL_GAP + 2. * padding
+        (visual_width - Self::label_width(window, cx) - SMALL_GAP + 2. * padding).max(LEAST_FIELD_WIDTH)
     }
 
-    /// The panel's preferred size, the field's focus room past its right edge included.
-    pub fn preferred_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
-        let field_width = self.field_width(window, cx);
+    fn size_with(&self, field_width: f32, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
         let (_, width, height) = layout_dialog(self.rows(field_width, window, cx), window, cx);
         size(width, height)
+    }
+
+    /// The panel's preferred size, the field's focus room past its right edge included. A long name makes it wider.
+    pub fn preferred_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
+        let field_width = self.least_field_width(window, cx).max(self.field.read(cx).preferred_width(cx));
+        self.size_with(field_width, window, cx)
+    }
+
+    pub fn minimum_size(&self, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
+        self.size_with(self.least_field_width(window, cx), window, cx)
     }
 }
 
 impl Render for NewBranchDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let validation = self.validation(cx);
         let outline = validation.as_ref().map(|validation| if validation.warning { Outline::Warning } else { Outline::Error });
         self.field.update(cx, |field, cx| field.set_outline(outline, cx));
-        let field_width = self.field_width(window, cx);
-        let (form, _, _) = layout_dialog(self.rows(field_width, window, cx), window, cx);
-        div().size_full().child(form)
+        jolt_ui::size_aware(cx.processor(|this, area: Size<gpui::Pixels>, window, cx| {
+            // The field takes what the window has more than the form needs.
+            let least = this.minimum_size(window, cx);
+            let width = this.least_field_width(window, cx) + (f32::from(area.width) - least.width).max(0.);
+            let (form, _, _) = layout_dialog(this.rows(width, window, cx), window, cx);
+            div().size_full().child(form)
+        }))
     }
 }

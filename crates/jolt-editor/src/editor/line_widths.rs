@@ -128,6 +128,13 @@ impl Editor {
         x + shown.column.saturating_sub(document.line_len(shown.line)) as f32 * metrics.space_width
     }
 
+    /// The width a field of one line asks for its text (`EditorSizeManager.getPreferredSize`), in whole pixels: with a column
+    /// after it (`setAdditionalColumnsCount(1)`).
+    pub(crate) fn one_line_width(&self, cx: &App) -> f32 {
+        let end = Position { line: 0, column: self.document.line_len(0) };
+        (self.x_of_shown(end, cx).trunc() + self.metrics(cx).space_width).trunc()
+    }
+
     /// How wide the text is, without the columns to scroll past it.
     pub(super) fn text_width(&self, cx: &App) -> Pixels {
         px(self.with_line_widths(|widths, shown| widths.text_width(shown), cx))

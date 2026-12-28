@@ -7,7 +7,7 @@
 //! The Date filter's Select… dialog ("Select Period"): an After and a Before check box, each with
 //! a date picker it enables.
 
-use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px, size};
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Size, Styled, Window, div, px, size};
 use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::date_picker::DatePicker;
@@ -73,27 +73,40 @@ impl DateFilterContent {
     }
 
     /// The columns (`FormLayout`: "fill:d, 4dlu, fill:max(d;4px):grow, 4dlu, fill:d, 6dlu,
-    /// fill:max(d;4px):grow", the pickers' columns a group of equal widths).
-    fn columns(&self, window: &Window, cx: &App) -> [f32; 7] {
+    /// fill:max(d;4px):grow", the pickers' columns a group of equal widths) with pickers `pickers` wide.
+    fn columns(pickers: (f32, f32), window: &Window, cx: &App) -> [f32; 7] {
+        [
+            CheckBox::width(AFTER, window, cx),
+            dlu(4., window, cx),
+            pickers.0,
+            dlu(4., window, cx),
+            CheckBox::width(BEFORE, window, cx),
+            dlu(6., window, cx),
+            pickers.1,
+        ]
+    }
+
+    /// The width both pickers ask for.
+    fn preferred_pickers(&self, window: &Window, cx: &App) -> f32 {
         let picker = |date: i64| {
             let (field, button) = DatePicker::preferred_width(date, window, cx);
             field + button
         };
-        let pickers = picker(self.initial.0).max(picker(self.initial.1));
-        [
-            CheckBox::width(AFTER, window, cx),
-            dlu(4., window, cx),
-            pickers,
-            dlu(4., window, cx),
-            CheckBox::width(BEFORE, window, cx),
-            dlu(6., window, cx),
-            pickers,
-        ]
+        picker(self.initial.0).max(picker(self.initial.1))
+    }
+
+    fn size_with(pickers: f32, window: &Window, cx: &App) -> Size<f32> {
+        size(Self::columns((pickers, pickers), window, cx).iter().sum(), jolt_ui::form::field_height(cx))
+    }
+
+    /// The panel's least size: the pickers' (`FormLayout.compressedSizes`).
+    pub(crate) fn minimum_size(window: &Window, cx: &App) -> Size<f32> {
+        Self::size_with(DatePicker::minimum_width(window, cx), window, cx)
     }
 
     /// The panel's preferred size: the columns, and the row as tall as a picker's field.
-    pub(crate) fn preferred_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
-        size(self.columns(window, cx).iter().sum(), jolt_ui::form::field_height(cx))
+    pub(crate) fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
+        Self::size_with(self.preferred_pickers(window, cx), window, cx)
     }
 
     /// `updatePair`: a box enables its picker, and checking it focuses the picker's field.
@@ -116,12 +129,25 @@ impl DateFilterContent {
 }
 
 impl Render for DateFilterContent {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        jolt_ui::size_aware(cx.processor(|this, area: Size<gpui::Pixels>, window, cx| this.row(area, window, cx)))
+    }
+}
+
+impl DateFilterContent {
+    /// The row, as wide as `area` and in the middle of its height ("center:d:grow").
+    fn row(&mut self, area: Size<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (after_picker, before_picker) = self.pickers(window, cx);
-        let columns = self.columns(window, cx);
+        // Both columns grow alike, the first by the odd pixel (`FormLayout.distributedSizes`).
+        let both = f32::from(area.width) - Self::size_with(0., window, cx).width;
+        let first = (both / 2.).ceil();
+        let columns = Self::columns((first, both - first), window, cx);
+        after_picker.update(cx, |picker, _| picker.lay_out(columns[2]));
+        before_picker.update(cx, |picker, _| picker.lay_out(columns[6]));
         let lefts: Vec<f32> = columns.iter().scan(0., |x, width| Some(std::mem::replace(x, *x + width))).collect();
         let height = jolt_ui::form::field_height(cx);
-        // "center:d:grow": the check boxes centered in the row.
+        let top = ((f32::from(area.height) - height) / 2.).floor().max(0.);
+        // The check boxes are centered in the row.
         let box_top = ((height - checkbox::HEIGHT) / 2.).floor();
         let view = cx.entity().downgrade();
         let check = |id: &'static str, label: &'static str, checked: bool, after: bool, left: f32| {
@@ -133,13 +159,15 @@ impl Render for DateFilterContent {
             ))
         };
         div()
-            .relative()
+            .absolute()
+            .top(px(top))
             .w(px(columns.iter().sum()))
             .h(px(height))
             .child(check("date-filter-after", AFTER, self.use_after, true, lefts[0]))
             .child(div().absolute().left(px(lefts[2])).top_0().child(after_picker))
             .child(check("date-filter-before", BEFORE, self.use_before, false, lefts[4]))
             .child(div().absolute().left(px(lefts[6])).top_0().child(before_picker))
+            .into_any_element()
     }
 }
 
@@ -154,9 +182,11 @@ pub(crate) fn show(
 ) {
     let content = cx.new(|_| DateFilterContent::new(after, before));
     let content_size = content.read(cx).preferred_size(window, cx);
+    let least = DateFilterContent::minimum_size(window, cx);
     let read = content.clone();
     let options = jolt_ui::dialog::DialogOptions {
         buttons: vec![jolt_ui::dialog::DialogButton::default("OK")],
+        content_min_size: Some(least),
         // `DialogBuilder` with only `addOkAction`.
         ..jolt_ui::dialog::DialogOptions::new("Select Period", content, content_size)
     };

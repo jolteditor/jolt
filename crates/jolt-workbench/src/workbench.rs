@@ -1716,7 +1716,7 @@ impl Workbench {
         let refs = repository.refs().unwrap_or_default();
         let mode = crate::new_branch_dialog::Mode::Rename { has_upstream };
         let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&branch, &refs, mode, window, cx));
-        let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
+        let (content_size, least) = content.update(cx, |dialog, cx| (dialog.preferred_size(window, cx), dialog.minimum_size(window, cx)));
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
@@ -1730,6 +1730,7 @@ impl Workbench {
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(cx))
             })),
+            content_min_size: Some(least),
             ..jolt_ui::dialog::DialogOptions::new(format!("Rename Branch {branch}"), content, content_size)
         };
         let workbench = cx.weak_entity();
@@ -1767,7 +1768,7 @@ impl Workbench {
         let refs = repository.refs().unwrap_or_default();
         let mode = crate::new_branch_dialog::Mode::Create;
         let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&initial, &refs, mode, window, cx));
-        let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
+        let (content_size, least) = content.update(cx, |dialog, cx| (dialog.preferred_size(window, cx), dialog.minimum_size(window, cx)));
         let focus = content.read(cx).focus(cx);
         let (valid, apply, result) = (content.downgrade(), content.clone(), content.clone());
         let options = jolt_ui::dialog::DialogOptions {
@@ -1782,6 +1783,7 @@ impl Workbench {
             before_close: Some(std::rc::Rc::new(move |closed, _, cx| {
                 closed != jolt_ui::dialog::DialogResult::Button(1) || apply.update(cx, |dialog, cx| dialog.apply(cx))
             })),
+            content_min_size: Some(least),
             ..jolt_ui::dialog::DialogOptions::new(title, content, content_size)
         };
         let workbench = cx.weak_entity();
@@ -3117,7 +3119,7 @@ impl Workbench {
         let project = (self.toolbar.project_name.clone(), self.root.clone());
         let on_settings = move |page, cx: &mut App| jolt_settings::open_at(Some(project.clone()), page, cx);
         let content = cx.new(|cx| crate::rename_dialog::RenameDialog::new(&path, scope, on_settings, window, cx));
-        let content_size = content.read(cx).preferred_size(window, cx);
+        let (content_size, least) = (content.read(cx).preferred_size(window, cx), content.read(cx).minimum_size(window, cx));
         let focus = content.read(cx).name_focus(cx);
         let (check, valid, result) = (content.downgrade(), content.downgrade(), content.clone());
         let workbench = cx.weak_entity();
@@ -3149,6 +3151,7 @@ impl Workbench {
                 })
                 .unwrap_or(true)
             })),
+            content_min_size: Some(least),
             ..jolt_ui::dialog::DialogOptions::new("Rename", content, content_size)
         };
         jolt_ui::dialog::DialogWrapper::open(options, window, |_, _| {}, cx);

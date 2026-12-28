@@ -407,11 +407,15 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The buttons are in each system's order (`ButtonOrder`): Cancel, Apply, OK on macOS; OK, Cancel, Apply on Windows and Linux.
   - Enter presses the default button, but on Windows and Linux the button with the focus. In a spinner with an edited number, the
     first Enter only takes the number, and on Windows and Linux the first Escape takes it back. In a date field too.
-- **Checked** against the reference: least sizes of ten Git dialogs; each option of Merge, Pull and Rebase added and removed; the
-  remembered places of five; enlarged and least sizes; on Windows, the order of the settings dialog's buttons.
-- **Not checked:** the least sizes of Checkout, New and Rename Branch, Delete, Rename and the date filter; the remembered places
-  of Unstash, Edit Template Variables and settings pages opened alone; a second display; on Windows, the other
-  dialogs' buttons, whose order follows the source.
+  - Copy, Move, Rename, New Branch, Rename Branch, Checkout and the date filter: the fields take what the window has more. A long
+    branch name opens Rename Branch and New Branch wider.
+- **Checked** against the reference: least sizes of ten Git dialogs, and of Copy, Rename, Delete, New Branch, Rename Branch (with names
+  of three lengths, with and without an upstream), Checkout and the date filter, those seven and Move also as opened and enlarged; each
+  option of Merge, Pull and Rebase added and removed; the remembered places of five; on Windows, the order of the settings dialog's
+  buttons.
+- **Differs:** Move's least height is 2 points more, as its path field doesn't get lower.
+- **Not checked:** the remembered places of Unstash, Edit Template Variables and settings pages opened alone; a second display; on
+  Windows, the other dialogs' buttons, whose order follows the source.
 
 #### Editable tables
 
@@ -723,8 +727,9 @@ implementations have them.
   - Double click selects a word by the JDK's word iterator, which takes runs of ideographs, hiragana and katakana apart; triple
     click selects the line.
   - Caret blink, scrolling to the caret, composed text underlined, pointer hidden while typing.
-  - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. A read-only
-    field's caret is fainter and doesn't blink. The empty text of a form's field hides while the field has the focus.
+  - Fields with a border scroll in whole pixels and keep the width of their left margin in view after the caret. Only a moved caret
+    or a new text scrolls them: a field that gets narrower shows its text from the same place. (In the reference it is scrolled by
+    a pixel then, if the text fitted before.) A read-only field's caret is fainter and doesn't blink. The empty text of a form's field hides while the field has the focus.
   - Owners that handle keys (popup lists, Search Everywhere, speed search, find bar) claim them
     first.
   - On Linux a middle click pastes what was selected last in any program (`Toolkit.getSystemSelection`), and what is selected in a

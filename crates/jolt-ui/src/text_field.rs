@@ -294,14 +294,18 @@ pub fn describe_focused(window: &Window, cx: &App) -> Option<String> {
     focused.or_else(|| crate::selectable_text::describe_focused(window, cx))
 }
 
-/// How far a `JTextField` scrolls its text, all in whole pixels, to show its caret: `FieldView.adjustAllocation` keeps the
-/// scrolling within the text's rounded width, over one pixel less than the field's room, and
-/// `JTextField.scrollRectToVisible` then brings the caret's rectangle into view, which `MarginAwareCaret` makes longer by
-/// the field's left margin.
+/// How far a `JTextField` stays scrolled, in whole pixels, as it or its text changes: `FieldView.adjustAllocation` keeps the
+/// scrolling within the text's rounded width, over one pixel less than the field's room.
+fn kept_scroll(scroll: Pixels, text_width: Pixels, room: Pixels) -> Pixels {
+    let furthest = (text_width.round() - room.floor() + px(1.)).max(px(0.));
+    scroll.round().clamp(px(0.), furthest)
+}
+
+/// How far it scrolls to show its caret, which moved: `JTextField.scrollRectToVisible` brings the caret's rectangle into
+/// view, which `MarginAwareCaret` makes longer by the field's left margin.
 fn scroll_to_caret(scroll: Pixels, caret: Pixels, text_width: Pixels, room: Pixels, margin: Pixels) -> Pixels {
     let extent = room.floor() - px(1.);
-    let furthest = (text_width.round() - extent).max(px(0.));
-    let scroll = scroll.round().min(furthest);
+    let scroll = kept_scroll(scroll, text_width, room);
     let start = caret.floor();
     // The rectangle is a pixel wide, rounded out.
     let end = (caret + px(1.)).ceil() + margin;
@@ -312,7 +316,7 @@ fn scroll_to_caret(scroll: Pixels, caret: Pixels, text_width: Pixels, room: Pixe
     } else {
         scroll
     };
-    scroll.clamp(px(0.), furthest)
+    kept_scroll(scroll, text_width, room)
 }
 
 /// The text as last painted.
@@ -366,6 +370,8 @@ pub struct TextField {
     scrolls: [bool; 2],
     /// The caret moved: the next paint scrolls to it.
     reveal: bool,
+    /// Where the caret was as a field of one line was painted last. Only a move of it scrolls the field.
+    painted_caret: Option<usize>,
     /// Where moves up and down keep to (`Caret.setMagicCaretPosition`).
     magic_x: Option<Pixels>,
     /// The text's bounds and shaped lines at the last paint, for hit testing.
@@ -453,6 +459,7 @@ impl TextField {
             bars: None,
             scrolls: [false, false],
             reveal: false,
+            painted_caret: None,
             magic_x: None,
             style: None,
             enabled: true,
@@ -1522,6 +1529,7 @@ impl Render for TextField {
         let (insets, wrap) = (self.insets, self.wrap);
         let ranges = self.bars.as_ref().map(|bars| [bars[0].read(cx).range(), bars[1].read(cx).range()]);
         let (multiline, scroll_y, reveal) = (self.multiline, self.scroll_y, std::mem::take(&mut self.reveal));
+        let caret_moved = reveal || self.painted_caret != Some(self.caret);
         // The press that opened a cell's editor lands on its text as it is before any scrolling.
         let awaits_press = self.pressed.is_some();
         let align = self.align;
@@ -1704,9 +1712,11 @@ impl Render for TextField {
                                 LineWrap::None => (widest.round() + insets.left + insets.right).max(widest + px(1.)),
                                 LineWrap::Words | LineWrap::Anywhere => bounds.size.width,
                             };
-                            let mut scroll_x = scroll_x.min((text_width - bounds.size.width).max(px(0.)));
-                            if awaits_press || multiline && !reveal {
-                                scroll_x = scroll_x.max(px(0.));
+                            let mut scroll_x = match multiline {
+                                true => scroll_x.min((text_width - bounds.size.width).max(px(0.))).max(px(0.)),
+                                false => kept_scroll(scroll_x, widest, bounds.size.width),
+                            };
+                            if awaits_press || multiline && !reveal || !multiline && !caret_moved {
                             } else if multiline {
                                 // `JViewport.scrollRectToVisible`, the caret's rectangle rounded out.
                                 let caret = insets.left + caret_x;
@@ -1799,6 +1809,7 @@ impl Render for TextField {
                                 (this.painted, this.area) = (text_bounds, bounds);
                                 this.scroll_x = scroll_x;
                                 this.scroll_y = scroll_y;
+                                this.painted_caret = (!awaits_press).then_some(this.caret);
                                 if std::mem::replace(&mut this.scrolls, scrolls) != scrolls && this.multiline {
                                     cx.notify();
                                 }
@@ -2599,5 +2610,55 @@ mod tests {
         assert_eq!([scrolled(39., 6, 12), scrolled(39., 5, 12), scrolled(35., 0, 12)], [39., 35., 0.]);
         // Less text than before.
         assert_eq!(scrolled(39., 6, 6), 0.);
+    }
+
+    /// Whether a field scrolls as its width changes: it keeps the text's place, but leaves no gap after its end.
+    #[gpui::test]
+    fn only_a_moved_caret_scrolls_a_field(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        struct Field(Entity<TextField>, f32);
+        impl Render for Field {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(self.1)).h(px(30.)).child(self.0.clone())
+            }
+        }
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
+            let field = cx.new(|cx| {
+                let mut field = TextField::new(cx);
+                field.set_text("some text that is much longer than the field it is in, however wide", cx);
+                field
+            });
+            Field(field, 200.)
+        });
+        let cx = &mut cx;
+        let field = view.read_with(cx, |view, _| view.0.clone());
+        let mut at = |width: f32, change: &dyn Fn(&mut TextField, &mut Context<TextField>)| {
+            field.update(cx, |field, cx| change(field, cx));
+            view.update(cx, |view, cx| {
+                view.1 = width;
+                cx.notify();
+            });
+            cx.run_until_parked_with_frame();
+            field.read_with(cx, |field, _| {
+                let widest = field.layout.as_ref().expect("a text").rows[0].width;
+                (f32::from(field.scroll_x), f32::from(kept_scroll(px(9999.), widest, field.area.size.width)))
+            })
+        };
+        let opened = at(200., &|_, _| {});
+        assert!(opened.0 > 0. && opened.0 == opened.1, "a new field shows its caret, at the end: {opened:?}");
+        let wider = at(300., &|_, _| {});
+        assert!(wider.0 < opened.0 && wider.0 == wider.1, "no gap after the text: {wider:?}");
+        assert_eq!(at(200., &|_, _| {}).0, wider.0, "narrower, it stays where it is");
+        assert_eq!(at(200., &|field, cx| field.select_range(0, 0, cx)).0, 0.);
+        assert_eq!(at(120., &|_, _| {}).0, 0.);
+        let end = at(120., &|field, cx| field.move_to_end(cx));
+        assert!(end.0 > 0. && end.0 == end.1, "{end:?}");
+        // A text that is set scrolls to its end, though the caret is where it was.
+        at(300., &|_, _| {});
+        let set = at(120., &|field, cx| {
+            let text = field.text().to_string();
+            field.set_text(&text, cx);
+        });
+        assert_eq!(set.0, set.1);
     }
 }

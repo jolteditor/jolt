@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Render, SharedString, Size,
-    Styled, Window, div, px, size,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Pixels, Render,
+    SharedString, Size, Styled, Window, div, px, size,
 };
 use jolt_editor::box_editor::{box_with_editor, editor_of, offer_items};
 use jolt_ui::button::Button;
@@ -25,6 +25,9 @@ use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
 use crate::find_files::SCOPE_COMBO_WIDTH as SCOPE_WIDTH;
+
+/// `ScopeChooserCombo.getMinimumSize`, its button included.
+const SCOPE_LEAST_WIDTH: f32 = 200.;
 
 /// The rows' bottom insets: 4 under the label, the empty prefix row and the check boxes, 8 under
 /// the name and the scope.
@@ -132,14 +135,23 @@ impl RenameDialog {
         FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx)
     }
 
+    /// The north panel's least width: that of a check box or the scope's row, as the label may be cut off.
+    fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
+        let boxes = CheckBox::width(SEARCH_FOR_REFERENCES, window, cx).max(CheckBox::width(SEARCH_IN_COMMENTS, window, cx));
+        boxes.max(SCOPE_LEAST_WIDTH)
+    }
+
+    pub fn minimum_size(&self, window: &Window, cx: &App) -> Size<f32> {
+        size(self.minimum_width(window, cx), self.preferred_size(window, cx).height)
+    }
+
     /// The north panel's preferred size: its widest row, and its rows with their insets.
     pub fn preferred_size(&self, window: &Window, cx: &App) -> Size<f32> {
         let theme = cx.theme();
         let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
         let label = f32::from(java_string_width(&self.label, &font, theme.ui_font_size, window));
-        let boxes = CheckBox::width(SEARCH_FOR_REFERENCES, window, cx).max(CheckBox::width(SEARCH_IN_COMMENTS, window, cx));
         let scope = SCOPE_WIDTH + jolt_ui::button::height(cx);
-        let width = label.max(boxes).max(scope);
+        let width = label.max(self.minimum_width(window, cx)).max(scope);
         let height = Self::label_metrics(cx).height as f32
             + SMALL_GAP
             + SMALL_GAP
@@ -154,9 +166,17 @@ impl RenameDialog {
 }
 
 impl Render for RenameDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.preferred_size(window, cx).width;
-        self.name.update(cx, |combo, _| combo.set_width(width));
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        jolt_ui::size_aware(cx.processor(|this, area: Size<Pixels>, window, cx| this.rows(f32::from(area.width).floor(), window, cx)))
+    }
+}
+
+impl RenameDialog {
+    /// The rows, `width` wide (`GridBagConstraints.HORIZONTAL`).
+    fn rows(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let scope_width = width - jolt_ui::button::height(cx);
+        self.name.update(cx, |combo, _| combo.lay_out(width));
+        self.scope.update(cx, |combo, _| combo.lay_out(scope_width));
         let theme = cx.theme();
         let metrics = Self::label_metrics(cx);
         let label_height = metrics.height as f32;
@@ -209,9 +229,10 @@ impl Render for RenameDialog {
             .child(
                 div()
                     .absolute()
-                    .left(px(SCOPE_WIDTH))
+                    .left(px(scope_width))
                     .top(px(scope_combo_top))
                     .child(Button::browse("scope-browse").enabled(false).unported()),
             )
+            .into_any_element()
     }
 }

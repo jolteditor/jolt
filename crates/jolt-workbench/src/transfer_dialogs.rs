@@ -195,7 +195,8 @@ impl CopyDialog {
 
     fn size_with(&self, field: f32, window: &Window, cx: &mut Context<Self>) -> Size<f32> {
         let fields = Self::fields_x(window, cx) - jolt_ui::button::INSETS + field;
-        let width = fields.max(label_width(&self.information, FontWeight::BOLD, window, cx));
+        // The grid ends at the fields' line, inside their insets, and the panel past them (`VisualPaddings`).
+        let width = fields.max(label_width(&self.information, FontWeight::BOLD, window, cx) + jolt_ui::button::INSETS);
         let (_, _, height) = self.lay_out(width, window, cx);
         size(width, height)
     }

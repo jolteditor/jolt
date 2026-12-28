@@ -75,6 +75,11 @@ impl EditorTextField {
         self.editor.read(cx).text()
     }
 
+    /// The width the field asks for: its text's inside the insets.
+    pub fn preferred_width(&self, cx: &App) -> f32 {
+        self.editor.read(cx).one_line_width(cx) + 2. * INSET_X
+    }
+
     /// The field's height: a line of the font inside the insets.
     pub fn height(cx: &App) -> f32 {
         let theme = cx.theme();

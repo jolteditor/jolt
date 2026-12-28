@@ -40,6 +40,8 @@ pub struct DatePicker {
     /// The calendar's window while it shows, and the picker's bounds in its window.
     popup: Option<Rc<Cell<Option<WindowHandle<CalendarPopup>>>>>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The width it is given, if not the one it asks for.
+    width: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,7 +105,7 @@ impl DatePicker {
         let focus = field.read(cx).focus_handle(cx);
         // `JFormattedTextField.COMMIT_OR_REVERT` on losing the focus.
         let blur = cx.on_blur(&focus, window, |this, _, cx| this.commit_or_revert(cx));
-        Self { date: Some(date), field, enabled: true, popup: None, bounds: Rc::default(), _subscriptions: vec![blur] }
+        Self { date: Some(date), field, enabled: true, popup: None, bounds: Rc::default(), width: None, _subscriptions: vec![blur] }
     }
 
     pub fn date(&self) -> Option<i64> {
@@ -268,6 +270,17 @@ impl DatePicker {
         });
     }
 
+    /// The width the picker is given, which its field takes but for the button (`BorderLayout`).
+    pub fn lay_out(&mut self, width: f32) {
+        self.width = Some(width);
+    }
+
+    /// The least width: the field's (`TextField.minimumSize`), and the button.
+    pub fn minimum_width(window: &Window, cx: &App) -> f32 {
+        let field = crate::ActiveTheme::theme(cx).size("TextField.minimumSize", crate::Size::new(49, 24)).width;
+        f32::from(field) + Button::width("", window, cx)
+    }
+
     /// The field's width for `date`: its text's with the field's insets and the caret
     /// (`JTextField` with no columns), and the button's (`DarculaButtonUI`'s least width).
     pub fn preferred_width(date: i64, window: &Window, cx: &App) -> (f32, f32) {
@@ -311,6 +324,7 @@ fn picker_images(scale: f32, cx: &App) -> Option<(Arc<RenderImage>, Arc<RenderIm
 impl Render for DatePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (field_width, button_width) = Self::preferred_width(self.date.unwrap_or_default(), window, cx);
+        let field_width = self.width.map_or(field_width, |width| width - button_width);
         let scale = window.scale_factor();
         let images = window
             .use_keyed_state(gpui::ElementId::Name(format!("date-picker-images-{scale}").into()), cx, |_, cx| picker_images(scale, cx))

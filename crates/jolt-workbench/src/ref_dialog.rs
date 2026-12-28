@@ -63,9 +63,13 @@ impl RefDialog {
 }
 
 impl Render for RefDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.field_width(window, cx);
-        let (form, _, _) = layout_dialog(self.rows(width, window, cx), window, cx);
-        div().size_full().child(form)
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        jolt_ui::size_aware(cx.processor(|this, area: Size<gpui::Pixels>, window, cx| {
+            // The field takes what the window has more than the label needs.
+            let extra = f32::from(area.width) - this.preferred_size(window, cx).width;
+            let width = this.field_width(window, cx) + extra.max(0.);
+            let (form, _, _) = layout_dialog(this.rows(width, window, cx), window, cx);
+            div().size_full().child(form)
+        }))
     }
 }
