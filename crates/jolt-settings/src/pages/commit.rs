@@ -178,6 +178,9 @@ impl CommitPage {
                 cx,
             );
             table.set_roots(MessageInspection::ALL.map(TreeNode::leaf).into(), cx);
+            // `InspectionsConfigTreeTable`'s transfer handler. No group is above an inspection here.
+            let names = MessageInspection::ALL.map(|inspection| inspection_text(inspection, cx).to_string());
+            table.set_copied_text(move |path, _| path.last().map_or_else(String::new, |&id| names[id as usize].clone()), cx);
             // `TreeUtil.ensureSelection`.
             table.select(MessageInspection::ALL.first(), cx);
             table

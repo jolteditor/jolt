@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    KeyBinding, MouseButton, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
@@ -25,6 +25,7 @@ use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::help_topics::HelpTopics;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::search_history::SearchHistory;
 use jolt_ui::splitter::Splitter;
@@ -39,6 +40,8 @@ use crate::registry::{self, SettingsNode, help_topic};
 use crate::spotlight::Spotlight;
 
 pub const TITLE: &str = "Settings";
+/// `SearchableOptionsRegistrar.SETTINGS_GROUP_SEPARATOR`.
+pub(crate) const SETTINGS_GROUP_SEPARATOR: &str = " | ";
 /// `SettingsNonModalDialog`'s initial size: the whole window, the title bar included.
 pub const WIDTH: Pixels = px(900.);
 pub const HEIGHT: Pixels = px(700.);
@@ -163,6 +166,8 @@ pub struct SettingsDialog {
     page_scroll: ScrollHandle,
     page_scrollbar: Entity<Scrollbar>,
     page_horizontal_scrollbar: Entity<Scrollbar>,
+    /// The menu of a page in the tree or in the banner's path.
+    menu: ContextMenu,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -177,7 +182,7 @@ impl SettingsDialog {
         window.focus(&self.tree_view.focus_handle(cx), cx);
     }
 
-    pub fn new(place: Option<DialogPlace>, cx: &mut Context<Self>) -> Self {
+    pub fn new(place: Option<DialogPlace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = registry::build_tree(&registry::bundles());
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
@@ -228,11 +233,18 @@ impl SettingsDialog {
             tree_min_width: 0.,
             proportion: AppProperties::get(PROPORTION_KEY).and_then(|value| value.as_f64()).map_or(PROPORTION, |value| value as f32),
             pages: HashMap::new(),
+            menu: ContextMenu::default(),
             _subscriptions: subscriptions,
         };
         // The tree's renderer reads the dialog; its selection selects pages.
         let dialog_handle = cx.weak_entity();
+        let paths = dialog_handle.clone();
         tree_view.update(cx, |tree, cx| {
+            // The tree's `TransferHandler.createTransferable`.
+            tree.set_copied_text(move |path, cx| {
+                let page = path.last().zip(paths.upgrade());
+                page.map_or_else(String::new, |(id, dialog)| dialog.read(cx).settings_path(id))
+            });
             tree.set_renderer(
                 // The wide style shows no hint: the row's draw takes the element.
                 move |row, state, window, cx| jolt_ui::tree::paint_once(render_row(&dialog_handle, row, state, window, cx)),
@@ -243,6 +255,14 @@ impl SettingsDialog {
             TreeEvent::SelectionChanged(Some(id)) => this.select(id, cx),
             TreeEvent::ExpansionChanged(_) => cx.notify(),
             _ => {}
+        })
+        .detach();
+        cx.subscribe_in(&tree_view, window, |this, tree, event: &TreeEvent<&'static str>, window, cx| {
+            // `setComponentPopupMenuTo`: under the row.
+            if let TreeEvent::ContextMenu { id: Some(id), position } = event {
+                let bottom = tree.read(cx).renderer_bounds(id, 0.).map_or(position.y, |row| row.bottom());
+                this.show_path_menu(id, point(position.x, bottom), window, cx);
+            }
         })
         .detach();
         dialog.sync_tree(cx);
@@ -391,6 +411,24 @@ impl SettingsDialog {
 
     pub(crate) fn node(&self, id: &str) -> Option<&SettingsNode> {
         self.tree.iter().find_map(|node| node.find(id))
+    }
+
+    /// `CopySettingsPathAction.createTransferable`: how texts say where a page is.
+    fn settings_path(&self, id: &str) -> String {
+        // `CommonBundle.settingsActionPath`.
+        let start = if cfg!(target_os = "macos") { &["Settings"][..] } else { &["File", "Settings"] };
+        let names = self.path(id).into_iter().map(|node| node.name.as_ref());
+        start.iter().copied().chain(names).collect::<Vec<_>>().join(SETTINGS_GROUP_SEPARATOR)
+    }
+
+    /// `CopySettingsPathAction.createSwingActions`, but for the one that copies a link for the browser.
+    fn show_path_menu(&mut self, id: &'static str, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = ActionTexts::message("messages.ActionsBundle", "action.CopySettingsPath.text.template", &["Settings"], cx);
+        let item = MenuItem::new("CopySettingsPath", text.unwrap_or_else(|| "Copy Settings Path".into()));
+        let copy = move |this: &mut Self, _: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+            jolt_ui::clipboard::write(this.settings_path(id), cx);
+        };
+        ContextMenu::show(self, |this| &mut this.menu, vec![MenuEntry::Item(item)], position, copy, window, cx);
     }
 
     /// The nodes from the top level down to `id`, for the banner's breadcrumbs.
@@ -586,6 +624,12 @@ impl SettingsDialog {
             "EditorEnter" => self.focus_tree(window, cx),
             "EditorUp" => self.move_selection(false, cx),
             "EditorDown" => self.move_selection(true, cx),
+            // The tree's `TransferHandler.importData`.
+            "$Paste" if self.tree_view.read(cx).is_focused(window) => {
+                if let Some(text) = jolt_ui::clipboard::read(cx) {
+                    self.search.update(cx, |search, cx| search.set_text(&text, cx));
+                }
+            }
             _ => cx.propagate(),
         }
     }
@@ -624,13 +668,12 @@ fn find_by_path(tree: &[SettingsNode], filter: &str) -> Option<&'static str> {
 /// The page a settings path names, and the rest of the path after it, which the spotlight looks
 /// for (`ConfigurableHit.spotlightFilter`).
 fn path_hit(tree: &[SettingsNode], filter: &str) -> Option<(&'static str, String)> {
-    const SEPARATOR: &str = " | ";
-    if !filter.contains(SEPARATOR) {
+    if !filter.contains(SETTINGS_GROUP_SEPARATOR) {
         return None;
     }
-    let mut parts: Vec<&str> = filter.split(SEPARATOR).map(str::trim).collect();
+    let mut parts: Vec<&str> = filter.split(SETTINGS_GROUP_SEPARATOR).map(str::trim).collect();
     for prefix in ["Jolt", "File | Settings", "Preferences", "Settings"] {
-        let prefix: Vec<&str> = prefix.split(SEPARATOR).map(str::trim).collect();
+        let prefix: Vec<&str> = prefix.split(SETTINGS_GROUP_SEPARATOR).map(str::trim).collect();
         if parts.len() >= prefix.len() && parts.iter().zip(&prefix).all(|(part, word)| part.eq_ignore_ascii_case(word)) {
             parts.drain(..prefix.len());
         }
@@ -881,6 +924,7 @@ impl Render for SettingsDialog {
             .font(font)
             .text_size(ui_size)
             .child(title_bar)
+            .children(self.menu.render(window))
             .child(
                 div().flex_1().min_h_0().child(
                     Splitter::new(
@@ -1067,7 +1111,10 @@ impl SettingsDialog {
         let path = self.path(self.selected);
         let project_level = path.last().is_some_and(|node| node.project_level);
         let crumbs = path.into_iter().map(|node| Crumb::new(node.name.clone())).collect();
-        let crumbs = Breadcrumbs::new("page-path", crumbs).bold();
+        let (this, page) = (cx.weak_entity(), self.selected);
+        let crumbs = Breadcrumbs::new("page-path", crumbs)
+            .bold()
+            .on_context_menu(move |_, at, window, cx| this.update(cx, |this, cx| this.show_path_menu(page, at, window, cx)).is_ok());
         const CRUMBS_LEFT: f32 = 6.;
         let mut x = CRUMBS_LEFT + crumbs.width(window, cx);
         banner = banner.child(div().absolute().left(px(CRUMBS_LEFT)).top(px(5.)).child(crumbs));
@@ -1198,5 +1245,35 @@ impl SettingsDialog {
             .child(div().pt(px(3.)).child(HelpTopics::button_with("help", help_topic(self.selected), help, cx)))
             .child(div().flex_1())
             .child(div().flex().gap(px(6.)).children(buttons))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_pages_path_is_copied_and_finds_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            jolt_ui::clipboard::keep_private(Some(String::new()), cx);
+        });
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, window, cx));
+        let cx = &mut cx;
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.select("preferences.keymap", cx);
+            dialog.focus_tree(window, cx);
+        });
+        let start = if cfg!(target_os = "macos") { "Settings" } else { "File | Settings" };
+        let copied = |cx: &gpui::VisualTestContext| cx.read(|cx| jolt_ui::clipboard::read(cx)).unwrap_or_default();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        assert_eq!(copied(cx), format!("{start} | Keymap"));
+        let path = dialog.read_with(cx, |dialog, _| dialog.settings_path("preferences.lookFeel"));
+        assert_eq!(path, format!("{start} | Appearance & Behavior | Appearance"));
+
+        cx.update(|_, cx| jolt_ui::clipboard::write(path, cx));
+        cx.dispatch_action(PerformAction { id: "$Paste".into() });
+        dialog.read_with(cx, |dialog, _| assert_eq!(dialog.selected, "preferences.lookFeel"));
     }
 }

@@ -244,7 +244,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
         jolt_ui::owned_window::decorate_window_header(window, cx);
-        let dialog = cx.new(|cx| SettingsDialog::new(place, cx));
+        let dialog = cx.new(|cx| SettingsDialog::new(place, window, cx));
         let closing = dialog.downgrade();
         jolt_ui::window_header::on_close(window, cx, move |window, cx| closing.update(cx, |dialog, cx| dialog.close(window, cx)).is_err());
         modal.hold_for(&dialog, cx);

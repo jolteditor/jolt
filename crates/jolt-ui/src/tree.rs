@@ -445,6 +445,7 @@ pub struct Tree<T: TreeId> {
     /// `SmartExpander`: the only child of an expanded node expands too, and a collapsed node's
     /// expanded children collapse.
     search_text: Option<Rc<dyn Fn(&T, &App) -> String>>,
+    copied_text: Option<Rc<dyn Fn(&[T], &App) -> String>>,
     /// See [`Tree::set_best_match`].
     best_match: Option<Rc<dyn Fn(&[T]) -> usize>>,
     /// See [`Tree::set_search_expands`].
@@ -650,6 +651,7 @@ impl<T: TreeId> Tree<T> {
             hover_painting: false,
             always_focused: false,
             search_text: None,
+            copied_text: None,
             best_match: None,
             search_expands: false,
             all_nodes: Vec::new(),
@@ -1000,6 +1002,12 @@ impl<T: TreeId> Tree<T> {
 
     pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static) {
         self.set_dynamic_search_text(move |id, _| text(id));
+    }
+
+    /// What is copied of a selected row, where it isn't the text that the speed search looks at (`convertValueToText`): told the
+    /// row's ancestors from the top, then itself. Nothing is copied where the text is empty.
+    pub fn set_copied_text(&mut self, text: impl Fn(&[T], &App) -> String + 'static) {
+        self.copied_text = Some(Rc::new(text));
     }
 
     /// The same for texts that are read from the app's state.
@@ -2582,10 +2590,28 @@ impl<T: TreeId> Tree<T> {
 }
 
 /// `BasicTreeUI`'s transfer handler.
+/// `Tree.getPathForRow`: the nodes from the top one down to a row's.
+pub(crate) fn row_path<T: Clone>(rows: &[TreeRow<T>], index: usize) -> Vec<T> {
+    let mut depth = usize::MAX;
+    let mut path = Vec::new();
+    for row in rows[..=index].iter().rev() {
+        if row.depth < depth {
+            depth = row.depth;
+            path.push(row.id.clone());
+        }
+    }
+    path.reverse();
+    path
+}
+
 impl<T: TreeId> CopiesRows for Tree<T> {
     fn copied_rows(&self, cx: &App) -> Vec<String> {
-        let Some(text) = &self.search_text else { return Vec::new() };
-        self.rows.iter().filter(|row| self.is_selected(&row.id)).map(|row| text(&row.id, cx)).collect()
+        let selected = self.rows.iter().enumerate().filter(|(_, row)| self.is_selected(&row.id));
+        match (&self.copied_text, &self.search_text) {
+            (Some(text), _) => selected.map(|(index, _)| text(&row_path(&self.rows, index), cx)).filter(|text| !text.is_empty()).collect(),
+            (None, Some(text)) => selected.map(|(_, row)| text(&row.id, cx)).collect(),
+            (None, None) => Vec::new(),
+        }
     }
 }
 
@@ -2913,6 +2939,30 @@ mod tests {
         });
         cx.simulate_keystrokes(copy);
         assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("the docs"));
+    }
+
+    #[gpui::test]
+    fn a_tree_can_copy_paths(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+            let editor = TreeNode::branch("editor", vec![TreeNode::leaf("caret"), TreeNode::leaf("folding")]);
+            tree.set_roots(vec![TreeNode::branch("src", vec![editor, TreeNode::leaf("main")]), TreeNode::leaf("docs")], cx);
+            tree.expand_all_of(["src", "editor"], cx);
+            tree.set_multiple_selection(true);
+            // What is searched is another text, and one without a text to copy is left out.
+            tree.set_search_text(|id| format!("the {id}"));
+            tree.set_copied_text(|path, _| if path.ends_with(&["caret"]) { String::new() } else { path.join(" | ") });
+            window.focus(&tree.focus_handle(cx), cx);
+            tree
+        });
+        let cx = &mut cx;
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a cmd-c" } else { "ctrl-a ctrl-c" });
+        let copied = "src\nsrc | editor\nsrc | editor | folding\nsrc | main\ndocs";
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some(copied));
     }
 
     fn layout(inset_left: f32) -> TreeLayout {

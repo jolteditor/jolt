@@ -19,7 +19,7 @@ use gpui::{
 
 use crate::speed_search::SpeedSearchHost as _;
 use crate::table::{CellState, Table, TableColumn, TableEvent, TableLook};
-use crate::tree::{self, CellPainter, TreeId, TreeLayout, TreeNode, TreeRow};
+use crate::tree::{self, CellPainter, TreeId, TreeLayout, TreeNode, TreeRow, row_path};
 
 /// The column that is the tree.
 pub const TREE_COLUMN: usize = 0;
@@ -131,6 +131,17 @@ impl<T: TreeId> TreeTable<T> {
                 let Some(row) = nodes.borrow().rows.get(index).cloned() else { return 0. };
                 let left = if column == TREE_COLUMN { layout(cx).renderer_x(row.depth) } else { 0. };
                 left + width(&row, column, window, cx)
+            });
+        });
+    }
+
+    /// What is copied of a selected row, told its ancestors from the top, then itself.
+    pub fn set_copied_text(&mut self, text: impl Fn(&[T], &App) -> String + 'static, cx: &mut Context<Self>) {
+        let nodes = self.nodes.clone();
+        self.table.update(cx, |table, _| {
+            table.set_copied_text(move |index, cx| {
+                let nodes = nodes.borrow();
+                (index < nodes.rows.len()).then(|| text(&row_path(&nodes.rows, index), cx))
             });
         });
     }
@@ -310,6 +321,17 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         (table, cx)
+    }
+
+    #[gpui::test]
+    fn the_selected_row_is_copied(cx: &mut TestAppContext) {
+        let (table, mut cx) = shown(cx);
+        table.update(&mut cx, |table, cx| {
+            table.set_copied_text(|path, _| path.join(" | "), cx);
+            table.select(Some(&"folding.rs"), cx);
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" });
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("src | editor | folding.rs"));
     }
 
     /// The rows that show, expanded ones with a dash and selected ones in brackets, as the reference's were written down.

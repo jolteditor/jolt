@@ -561,10 +561,9 @@ chooses its viewer with one.
   - The keymap's shortcuts for the caret (`ListActions`), as ⌃N and ⌃P on macOS, and ⌥↑ and ⌥↓ to the first and last row.
   - Tab goes to a list and on to what follows it.
   - ⌘C (Ctrl+C, also Ctrl+Insert) copies the texts of the selected rows, a line each. Trees, tables (tabs between the cells) and
-    combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that.
+    combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that. The settings' pages, the
+    Keymap page's actions and the commit inspections copy their paths, the branches popup a branch's whole name.
   - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
-- **Missing:**
-  - Copying from trees whose rows have no text to search.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML.
@@ -4075,7 +4074,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Works:** 36 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
   Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   [Commit](#commit), Default Exclusions, Actions on Save, Diff & Merge); the rest are empty.
+- **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
+  the path above the page. Pasted into the tree it goes to the filter, which finds the page.
 - **Missing:**
+  - Copy Settings Link in that menu, as Jolt has no links of its own; the path of an option on a page, by a shortcut given to Copy Settings
+    Path.
   - Search leaves out Keymap.
   - Appearance: smooth scrolling is saved but not applied; antialiasing not saved; Background
     Image does nothing.

@@ -290,6 +290,18 @@ impl KeymapPage {
                 shortcuts_cell(data, &model.filter, &inherited, false, false, height, cx).preferred_width(window, cx)
             });
             // `EditShortcutAction`, registered on the tree with Enter while an id is selected.
+            // `ActionsTree.getPath`.
+            let copied = model.clone();
+            tree.set_copied_text(move |path, _| {
+                let model = copied.borrow();
+                let rows: Vec<_> = path.iter().filter_map(|id| model.rows.get(id)).collect();
+                match rows.last() {
+                    Some(row) if !row.separator => {
+                        rows.iter().map(|row| row.text.as_ref()).collect::<Vec<_>>().join(crate::dialog::SETTINGS_GROUP_SEPARATOR)
+                    }
+                    _ => String::new(),
+                }
+            });
             tree.set_enter_rows(move |id| enter.borrow().rows.get(id).is_some_and(|row| row.id.is_some()));
             tree
         });

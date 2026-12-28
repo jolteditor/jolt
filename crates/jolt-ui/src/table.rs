@@ -266,6 +266,8 @@ pub struct Table {
     search_text: Option<SearchText>,
     /// See [`Self::set_cell_text`].
     cell_text: Option<Rc<CellText>>,
+    /// See [`Self::set_copied_text`].
+    copied_text: Option<Rc<dyn Fn(usize, &App) -> Option<String>>>,
     /// Whether a row is one cell, the first column's, across all the columns.
     spanning: Option<Rc<dyn Fn(usize) -> bool>>,
     /// Where the mouse last was over a row: GPUI repeats its place when the rows change under it.
@@ -427,6 +429,7 @@ impl Table {
             square_hints: None,
             search_text: None,
             cell_text: None,
+            copied_text: None,
             spanning: None,
             mouse: None,
             speed_search: SpeedSearch::new(Comparator::DEFAULT),
@@ -495,6 +498,11 @@ impl Table {
     /// Without it a row's text to search is copied.
     pub fn set_cell_text(&mut self, text: impl Fn(usize, usize, &App) -> String + 'static) {
         self.cell_text = Some(Rc::new(text));
+    }
+
+    /// What Copy takes of a row instead, for a table with a transfer handler of its own.
+    pub fn set_copied_text(&mut self, text: impl Fn(usize, &App) -> Option<String> + 'static) {
+        self.copied_text = Some(Rc::new(text));
     }
 
     /// Typing finds the rows by a text of each.
@@ -1815,15 +1823,13 @@ fn resize_columns(columns: &[(i64, std::ops::RangeInclusive<i64>)], target: i64)
 
 impl CopiesRows for Table {
     fn copied_rows(&self, cx: &App) -> Vec<String> {
-        let row_text = |place: usize| match &self.cell_text {
-            Some(text) => {
-                let row = self.row_at_place(place);
-                Some(self.order.iter().map(|&column| text(row, column, cx)).collect::<Vec<_>>().join("\t"))
+        let row_text = |place: usize| {
+            let row = self.row_at_place(place);
+            match (&self.copied_text, &self.cell_text, &self.search_text) {
+                (Some(text), ..) | (None, None, Some(SearchText::Rows(text))) => text(row, cx),
+                (None, Some(text), _) => Some(self.order.iter().map(|&column| text(row, column, cx)).collect::<Vec<_>>().join("\t")),
+                (None, None, _) => None,
             }
-            None => match &self.search_text {
-                Some(SearchText::Rows(text)) => text(self.row_at_place(place), cx),
-                _ => None,
-            },
         };
         self.selection.rows().filter(|&place| place < self.row_count).filter_map(row_text).collect()
     }

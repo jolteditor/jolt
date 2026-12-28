@@ -790,6 +790,13 @@ impl BranchesPopup {
             tree.set_shrinking_rows(move |row, window, cx| {
                 RowContent::new(&row.id, &measured.borrow().model, false, cx).map_or(0., |content| content.width(window, cx))
             });
+            // `BranchesTree.convertValueToText`: a branch's whole name, and what the row says of the rest.
+            let texts = shared.clone();
+            tree.set_copied_text(move |path, cx| match path.last() {
+                Some(Node::Ref(RefType::Recent | RefType::Local | RefType::Remote, name)) => name.clone(),
+                Some(node) => RowContent::new(node, &texts.borrow().model, false, cx).map_or_else(String::new, |row| row.text),
+                None => String::new(),
+            });
             let controls = shared.clone();
             tree.set_custom_controls(move |node| match node {
                 Node::Action(id) => controls.borrow().model.action(id).and_then(|action| action.icon.clone()),
