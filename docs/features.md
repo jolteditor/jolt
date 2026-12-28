@@ -4349,9 +4349,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Works: the button, or its shortcuts (Shift+Enter), opens an area over the field with a line for each part of the text, parts being
     between spaces or semicolons; the collapse button over the scroll bar, the same keys, Escape, Control Enter (passed on to the
     dialog) and a press elsewhere close it, and the field gets the text and the caret; made as wide as a wide field, and cut or opened
-    upwards near the screen's bottom.
-  - Missing: a title and a footer in the popup, which nothing in Jolt asks for.
-  - Checked against the reference in Islands Light and Dark: 26 pictures of the field and its popup, which differ only where a caret
+    upwards near the screen's bottom. The popup can have a title and a footer (`title`, `footer`), which nothing in Jolt asks for yet.
+  - Checked against the reference in Islands Light and Dark: 32 pictures of the field and its popup, which differ only where a caret
     blinks and a scroll bar fades; how 21 texts are taken apart and put together. Not checked: the popup's shadow on screen.
 - **Text areas** (`text_area.rs`, `text_rows.rs` in `jolt-ui`), so far only in the crash dialog:
   - Works: a form's and one in the editor's font; long lines cut or wrapped, at words or anywhere; tabs with their stops; error, warning,

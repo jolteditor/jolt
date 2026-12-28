@@ -180,21 +180,23 @@ fn password_field(name: &'static str, field: &Entity<TextField>, outline: Option
     focusable(name, BorderedField::new(field.clone(), WIDTH).editable(name != "Read only").outline(outline))
 }
 
-fn expandable_texts(cx: &mut App) -> [Entity<TextField>; 7] {
+fn expandable_texts(cx: &mut App) -> [Entity<TextField>; 10] {
     const OPTIONS: &str = "-Xmx2048m -Dfile.encoding=UTF-8 -ea";
     const LETTERS: &str = "alpha;beta;gamma;delta";
     let further = " and a text that goes on so far that it needs another row of the area to show all of it";
     let long: String = (0..40).map(|at| format!("-Dproperty{at}=value{};", if at == 2 { further } else { "" })).collect();
-    let fields = [OPTIONS, LETTERS, OPTIONS, OPTIONS, OPTIONS, LETTERS, &long].map(|text| text_field(text, cx));
+    let fields = [OPTIONS, LETTERS, OPTIONS, OPTIONS, OPTIONS, LETTERS, &long, OPTIONS, OPTIONS, OPTIONS].map(|text| text_field(text, cx));
     fields[2].update(cx, |field, cx| field.set_enabled(false, cx));
     // The area has its caret where the field has it.
-    for (index, caret) in [(4, 5), (5, 5), (6, 0)] {
+    for (index, caret) in [(4, 5), (5, 5), (6, 0), (7, 5), (8, 5), (9, 5)] {
         fields[index].update(cx, |field, cx| field.select_range(caret, caret, cx));
     }
     fields
 }
 
-fn expandable_fields(fields: &[Entity<TextField>; 7], cx: &App) -> Vec<Specimen> {
+fn expandable_fields(fields: &[Entity<TextField>; 10], cx: &App) -> Vec<Specimen> {
+    const FOOTER: &str = "Each line is an option of its own. Options that have spaces in them need quotes, and what follows a # is \
+                          left out when the program starts, in this field and in the file";
     let field = |index: usize, parts: Parts| ExpandableField::new(fields[index].clone(), if index == 5 { 700. } else { WIDTH }, parts);
     let font = jolt_ui::fonts::ui_font(&cx.theme().ui_font_family);
     let end = |specimen: Specimen| specimen.mouse_at(WIDTH - 20., 17.);
@@ -206,6 +208,9 @@ fn expandable_fields(fields: &[Entity<TextField>; 7], cx: &App) -> Vec<Specimen>
         end(opens("Expanded", field(4, Parts::Spaces))),
         opens("Wide", field(5, Parts::Semicolons)).mouse_at(680., 17.),
         end(opens("Expanded, long", field(6, Parts::Semicolons))),
+        end(opens("With a title", field(7, Parts::Spaces).title("VM Options"))),
+        end(opens("With a title and a footer", field(8, Parts::Spaces).title("VM Options").footer("One option in each line"))),
+        end(opens("With a long footer", field(9, Parts::Spaces).footer(FOOTER))),
     ]
 }
 

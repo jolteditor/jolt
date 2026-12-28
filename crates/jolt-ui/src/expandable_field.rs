@@ -23,10 +23,12 @@ use crate::browse_field::Browse;
 use crate::field_extensions::{self, Extension};
 use crate::form::{BorderedField, FIELD_INSETS, field_height, field_margins};
 use crate::help_tooltip::HelpTooltip;
+use crate::list_popup;
 use crate::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
 use crate::popup_window::{self, PopupCornerType};
 use crate::text_area::{self, TextArea};
 use crate::text_field::{LineWrap, TextField};
+use crate::title_panel::TitlePanel;
 use crate::{ActiveTheme as _, FontMetrics, icon};
 
 const EXPAND: &str = "ExpandExpandableComponent";
@@ -129,16 +131,30 @@ pub struct ExpandableField {
     parts: Parts,
     font: Option<Font>,
     inserts: Option<Browse>,
+    title: Option<SharedString>,
+    footer: Option<SharedString>,
 }
 
 impl ExpandableField {
     pub fn new(field: Entity<TextField>, width: f32, parts: Parts) -> Self {
-        Self { field, width, parts, font: None, inserts: None }
+        Self { field, width, parts, font: None, inserts: None, title: None, footer: None }
     }
 
     /// In place of the editor's (`setMonospaced(false)`).
     pub fn font(mut self, font: Font) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    /// Above the area (`setTitle`).
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Below the area (`ExpandableSupport.setComment`).
+    pub fn footer(mut self, footer: impl Into<SharedString>) -> Self {
+        self.footer = Some(footer.into());
         self
     }
 
@@ -163,7 +179,8 @@ impl RenderOnce for ExpandableField {
             expansion.update(cx, |expansion, cx| expansion.collapse(cx));
         }
         let font = self.font.unwrap_or_else(|| cx.theme().editor_font());
-        let source = Source { field: self.field.clone(), width: self.width, parts: self.parts, font: font.clone() };
+        let (title, footer) = (self.title, self.footer);
+        let source = Source { field: self.field.clone(), width: self.width, parts: self.parts, font: font.clone(), title, footer };
         let expand = {
             let expansion = expansion.clone();
             move |window: &mut Window, cx: &mut App| Expansion::expand(&expansion, &source, window, cx)
@@ -206,6 +223,8 @@ struct Source {
     width: f32,
     parts: Parts,
     font: Font,
+    title: Option<SharedString>,
+    footer: Option<SharedString>,
 }
 
 /// Whether a field is expanded, and where it is in its window.
@@ -278,6 +297,19 @@ impl Expansion {
             }
         }
 
+        // `AbstractPopup`: the popup is as wide as its widest part, and the title goes above the place for the area
+        // (`fixLocateByContent`).
+        let area_height = height;
+        if let Some(title) = &source.title {
+            width = width.max(TitlePanel::new(title.clone(), true).preferred_width(window, cx));
+            height += TitlePanel::height(cx);
+            origin.y -= px(TitlePanel::height(cx));
+        }
+        if let Some(footer) = &source.footer {
+            width = list_popup::ad_width(footer, width, window, cx);
+            height += list_popup::ad_height(footer, width, window, cx);
+        }
+
         let area = area(source, cx);
         let border = popup_window::default_content_border(cx);
         let room = 2. * popup_window::border_inset(border);
@@ -288,6 +320,9 @@ impl Expansion {
             field: source.field.clone(),
             parts: source.parts,
             insets,
+            area_height,
+            title: source.title.clone(),
+            footer: source.footer.clone(),
             expansion: this.downgrade(),
             owner: window.window_handle(),
         });
@@ -354,6 +389,9 @@ struct Expanded {
     parts: Parts,
     /// `setViewportBorder`.
     insets: Edges<Pixels>,
+    area_height: f32,
+    title: Option<SharedString>,
+    footer: Option<SharedString>,
     expansion: WeakEntity<Expansion>,
     owner: AnyWindowHandle,
 }
@@ -414,7 +452,12 @@ impl Render for Expanded {
         );
         let border = popup_window::default_content_border(cx);
         let background = cx.theme().color_or("Panel.background", 0x191A1C);
-        div().size_full().bg(background).capture_key_down(cx.listener(Self::key)).child(popup_window::bordered(border, pane))
+        let width = f32::from(window.viewport_size().width) - 2. * popup_window::border_inset(border);
+        let active = popup_window::is_active(window, cx);
+        let title = self.title.clone().map(|title| TitlePanel::new(title, true).active(active).render(width, window, cx));
+        let footer = self.footer.clone().map(|footer| list_popup::render_ad(footer, width, window, cx));
+        let content = div().size_full().children(title).child(div().h(px(self.area_height)).child(pane)).children(footer);
+        div().size_full().bg(background).capture_key_down(cx.listener(Self::key)).child(popup_window::bordered(border, content))
     }
 }
 
@@ -474,6 +517,44 @@ mod tests {
     fn opened(cx: &mut VisualTestContext) -> WindowHandle<Expanded> {
         cx.run_until_parked_with_frame();
         cx.windows().iter().find_map(|window| window.downcast::<Expanded>()).expect("the popup")
+    }
+
+    #[gpui::test]
+    fn the_area_is_over_the_field_with_a_title_too(cx: &mut TestAppContext) {
+        struct Titled(Entity<TextField>, bool);
+        impl Render for Titled {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let field = ExpandableField::new(self.0.clone(), 200., Parts::Spaces);
+                div().pt(px(100.)).child(if self.1 { field.title("Options").footer("One in each line") } else { field })
+            }
+        }
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let (form, mut cx) = cx.add_window_view(|_, cx| Titled(cx.new(TextField::new), false));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let mut place = |titled: bool| {
+            form.update(cx, |form, cx| {
+                form.1 = titled;
+                cx.notify();
+            });
+            cx.run_until_parked_with_frame();
+            cx.simulate_click(point(px(180.), px(117.)), Modifiers::default());
+            let mut popup = VisualTestContext::from_window(opened(cx).into(), cx);
+            let bounds = popup.update(|window, _| window.bounds());
+            popup.simulate_keystrokes("escape");
+            cx.run_until_parked_with_frame();
+            bounds
+        };
+        let (plain, titled) = (place(false), place(true));
+        let (title, footer) = cx.update(|window, cx| {
+            let footer = list_popup::ad_height(&"One in each line".into(), f32::from(titled.size.width), window, cx);
+            (px(TitlePanel::height(cx)), px(footer))
+        });
+        assert_eq!(titled.origin, point(plain.origin.x, plain.origin.y - title));
+        assert_eq!(titled.size, size(plain.size.width, plain.size.height + title + footer));
     }
 
     #[gpui::test]
