@@ -165,7 +165,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Excluded for the project's own folder (it goes in the module's file).
   - Highlighting a `.analysisignore`, and the defaults for one made empty.
   - The color of Non-Project Files in the Commit tree and lists such as Recent Files.
-  - Selecting and copying the banner's text.
   - Edits to an open `.analysisignore` count only once it is saved.
   - The rest of Mark Directory As: Sources, Test Sources, Resources and Generated Sources Root.
 - **Checked** (against the reference build):
@@ -825,8 +824,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   far is [speed search](#speed-search) after ⌘F.
 - **Differs:** Escape, Enter and Space close the speed search's when they are pressed, IntelliJ's when they are let go. Each window has its
   own row of waiting ones.
-- **Missing:** the other places that show one: the comparison opened as a tab, the inspections widget, silent shelving and cleaning up
-  branches. Popup windows (Recent Files, Recent Locations) don't show any.
+- **Missing:** the places that show one for what Jolt doesn't have yet: comparisons as editor tabs, silent shelving, cleaning up
+  branches. Popup windows (Recent Files, Recent Locations) don't show any. Left out: the inspections widget's, which asks to take part
+  in a survey.
 
 #### Expanded item hints
 
@@ -2405,7 +2405,8 @@ What the language servers tell about a declaration, in a row of its own above it
   - The other 98 of Java's 173 encodings: most of IBM's code pages, variants of Big5, EUC and Shift JIS, ISO-2022 for Chinese and
     Korean, a few of the old Mac's, CESU-8.
   - Transparent native-to-ascii conversion of properties files.
-  - The banner's gear menu, and the options beside the fixes in the context actions.
+  - The banner's gear menu, and the options beside the fixes in the context actions: they are an inspection's, and Jolt has no
+    settings for inspections.
   - The problem of a wrong encoding in the Problems tool window.
   - Copied files don't take `.editorconfig`'s encoding.
   - The settings page looks at files as they are on the disk, not at unsaved texts.
@@ -4160,13 +4161,13 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     browser; another icon or none; links and buttons under the text; links that don't fit in a menu, "More", as are all but two of more
     than three; buttons at the top right to close it, to configure it and with a list of options, with tooltips and their looks under the
     mouse and once clicked.
-  - Missing: selecting and copying the text; the look that promotes a product.
+  - Missing: the look that promotes a product.
   - Checked against the reference in Islands Light and Dark: 44 pictures without differences; where the menu and the list open. Not
     checked: the menu and the list on screen; 1x and fractional scales.
 - **Shimmering labels** (`shimmer_label.rs` in `jolt-ui`), so far only in the gallery:
   - Works: a light that passes over the text once a second while what it says goes on, beginning anew each time that starts; an icon
     before it; a text cut off; the usual look when it is over.
-  - Missing: standing still in Power Save Mode and in remote sessions; the underlined letter of a shortcut on Windows and Linux.
+  - Missing: standing still in Power Save Mode, which Jolt doesn't have, and in remote sessions; the underlined letter of a shortcut on Windows and Linux.
   - Checked against the reference in Islands Light and Dark: 14 pictures with the light at five places without differences but for the
     edges of letters.
 - **Sliding panels** (`sliding_panel.rs` in `jolt-ui`), so far only in the gallery:
@@ -4275,7 +4276,6 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
     the window becomes active.
 - **Missing:**
   - Conflicts with macOS's shortcuts: the notification when one is pressed, and muting them.
-    Selecting and copying the panel's text.
   - Names actions get in code (Add rule), and actions registered in code (Run, ⌃R).
   - Mouse shortcuts, abbreviations and double-press modifiers: not shown, added or searched.
   - The Tool Windows, External Tools, External Build Systems and Debugger Actions groups; macros and

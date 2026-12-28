@@ -27,7 +27,7 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_them
 
 use super::{LETTERS, kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{Specimen, control, lettered, opens, opens_at_end, rested, section, still};
+use crate::specimen::{Specimen, control, draggable, lettered, opens, opens_at_end, rested, section, still};
 
 const COMMIT: &[&str] = &["Commit and Push…", "Create Patch…"];
 const MERGE: &[&str] = &["Merge without Fast-Forward", "Squash and Merge"];
@@ -410,12 +410,20 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
             ),
             section(
                 "Label with links",
-                vec![still(
-                    "Two lines",
-                    LinkedLabel::new("linked", icon)
-                        .line(vec![text("The project uses "), LabelPart::link("rust-analyzer", pressed("rust-analyzer")), text(" 1.92.")])
-                        .line(vec![text("It has not been indexed yet.")]),
-                )],
+                vec![
+                    draggable(
+                        "Two lines",
+                        LinkedLabel::new("linked", icon)
+                            .line(vec![
+                                text("The project uses "),
+                                LabelPart::link("rust-analyzer", pressed("rust-analyzer")),
+                                text(" 1.92."),
+                            ])
+                            .line(vec![text("It has not been indexed yet.")]),
+                    )
+                    .mouse_at(160., 8.)
+                    .then_mouse_at(80., 24.),
+                ],
             ),
         ]
     })

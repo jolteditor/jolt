@@ -5,11 +5,13 @@
 
 //! A label with an icon at its top and lines of text with links in them (a `JBLabel` with HTML).
 
-use gpui::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+use std::rc::Rc;
 
-use crate::link_label::LinkLabel;
-use crate::text_metrics::java_string_width;
-use crate::{ActiveTheme as _, FontMetrics, icon};
+use gpui::{App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+
+use crate::selectable_text::{Selectable, SelectableKind};
+use crate::wrapped_text::{Run, WrappedText, natural_width};
+use crate::{ActiveTheme as _, icon};
 
 /// The icon's size, and `JLabel.getIconTextGap`.
 const ICON_SIZE: f32 = 16.;
@@ -42,20 +44,35 @@ impl LinkedLabel {
 
     /// The width it needs to show its lines whole.
     pub fn width(&self, window: &Window, cx: &App) -> f32 {
+        ICON_SIZE + ICON_GAP + Self::text_width(&self.runs(cx), window, cx)
+    }
+
+    /// With the pixel that a text pane has for its caret.
+    fn text_width(runs: &[Run], window: &Window, cx: &App) -> f32 {
+        natural_width(runs, cx.theme().ui_font_size, window, cx) + 1.
+    }
+
+    /// Its text, a run for each part and for each line's end.
+    fn runs(&self, cx: &App) -> Vec<Run> {
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let width = |part: &LabelPart| f32::from(java_string_width(part.text(), &font, theme.ui_font_size, window));
-        ICON_SIZE + ICON_GAP + self.lines.iter().map(|parts| parts.iter().map(width).sum()).fold(0., f32::max)
+        let text = theme.color_or("Label.foreground", 0xD1D3D9);
+        let link = theme.color_or("Link.activeForeground", 0x548AF7);
+        let mut runs = Vec::new();
+        for parts in &self.lines {
+            if !runs.is_empty() {
+                runs.push(Run::new("\n", font.clone(), text));
+            }
+            runs.extend(parts.iter().map(|part| match part {
+                LabelPart::Text(shown) => Run::new(shown.clone(), font.clone(), text),
+                LabelPart::Link(shown, _) => Run::new(shown.clone(), font.clone(), link),
+            }));
+        }
+        runs
     }
 }
 
 impl LabelPart {
-    fn text(&self) -> &str {
-        match self {
-            Self::Text(text) | Self::Link(text, _) => text,
-        }
-    }
-
     pub fn link(text: impl Into<SharedString>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         Self::Link(text.into(), Box::new(on_click))
     }
@@ -82,55 +99,41 @@ impl LabelPart {
 
 impl RenderOnce for LinkedLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let size = theme.ui_font_size;
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let foreground = theme.color_or("Label.foreground", 0xD1D3D9);
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
-        let height = metrics.height as f32;
-        let mut links = 0;
-        let lines: Vec<_> = self
-            .lines
-            .into_iter()
-            .map(|parts| {
-                let parts = parts.into_iter().map(|part| match part {
-                    LabelPart::Text(text) => div()
-                        .flex_none()
-                        .relative()
-                        .w(java_string_width(&text, &font, size, window))
-                        .h(px(height))
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(metrics.top_for_baseline(metrics.label_baseline(0, metrics.height)))
-                                .line_height(metrics.line_height())
-                                .whitespace_nowrap()
-                                .font(font.clone())
-                                .text_size(size)
-                                .text_color(foreground)
-                                .child(text),
-                        )
-                        .into_any_element(),
-                    LabelPart::Link(text, on_click) => {
-                        links += 1;
-                        LinkLabel::new(SharedString::from(format!("{}-{links}", self.id)), text)
-                            .font_size(size)
-                            .html()
-                            .on_click(on_click)
-                            .into_any_element()
+        let size = cx.theme().ui_font_size;
+        let runs = self.runs(cx);
+        let width = Self::text_width(&runs, window, cx);
+        // A link for each run, told by its place.
+        let mut links = Vec::new();
+        let mut handlers = Vec::new();
+        for (line, parts) in self.lines.into_iter().enumerate() {
+            if line > 0 {
+                links.push(None);
+            }
+            for part in parts {
+                links.push(match part {
+                    LabelPart::Text(_) => None,
+                    LabelPart::Link(_, on_click) => {
+                        handlers.push(on_click);
+                        Some(SharedString::from((handlers.len() - 1).to_string()))
                     }
                 });
-                div().flex_none().flex().h(px(height)).children(parts)
-            })
-            .collect();
+            }
+        }
+        let open = move |link: &SharedString, window: &mut Window, cx: &mut App| {
+            if let Some(handler) = link.parse::<usize>().ok().and_then(|index| handlers.get(index)) {
+                handler(&ClickEvent::default(), window, cx);
+            }
+        };
+        let text = WrappedText::new(runs, width, size)
+            .links(links, Rc::new(open))
+            .selectable(Selectable::new(SharedString::from(format!("{}-text", self.id)), SelectableKind::Label));
         div()
             .flex_none()
             .flex()
             .gap(px(ICON_GAP))
             .child(div().flex_none().size(px(ICON_SIZE)).child(icon(self.icon)))
             // The text's view clips what a line drawn at its left edge covers outside it.
-            .child(div().flex_none().overflow_hidden().flex().flex_col().children(lines))
+            .child(div().flex_none().overflow_hidden().child(text))
     }
 }
 
@@ -152,5 +155,36 @@ mod tests {
             LabelPart::message("{0} and {1} clash.", vec![vec![link("A"), LabelPart::Text(", ".into()), link("B")], vec![link("2 more")]]);
         assert_eq!(text(parts), ["<A>", ", ", "<B>", " and ", "<2 more>", " clash."]);
         assert_eq!(text(LabelPart::message("None {x}", Vec::new())), ["None {x}"]);
+    }
+
+    struct Shown {
+        followed: Vec<&'static str>,
+    }
+
+    impl gpui::Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let link = |name: &'static str| LabelPart::link(name, cx.listener(move |this, _, _, _| this.followed.push(name)));
+            let first = vec![LabelPart::Text("Both ".into()), link("Generate"), LabelPart::Text(" and ".into()), link("Extract")];
+            LinkedLabel::new("label", "expui/status/warning.svg").line(first).line(vec![link("Settings")])
+        }
+    }
+
+    #[gpui::test]
+    fn follows_links_and_copies_text(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+        });
+        let (shown, mut cx) = cx.add_window_view(|_, _| Shown { followed: Vec::new() });
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        for (x, y) in [(60., 8.), (30., 8.), (165., 8.), (40., 25.)] {
+            cx.simulate_click(gpui::point(px(x), px(y)), Default::default());
+            cx.run_until_parked_with_frame();
+        }
+        assert_eq!(shown.read_with(cx, |shown, _| shown.followed.clone()), ["Generate", "Extract", "Settings"]);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a cmd-c" } else { "ctrl-a ctrl-c" });
+        assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some("Both Generate and Extract\nSettings"));
     }
 }
