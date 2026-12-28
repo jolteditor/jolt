@@ -12,6 +12,7 @@
 //! as long as Jolt runs.
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::{Either, select};
@@ -23,6 +24,7 @@ use jolt_ui::popup_menu::ActionTexts;
 use super::*;
 use crate::annotate::AnnotateRevision;
 use crate::change_diff::{ChangeRequest, Revision, short_hash};
+use crate::repository_browser::BrowsedCommit;
 
 /// `ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS`.
 const PROGRESS_DELAY: Duration = Duration::from_millis(300);
@@ -34,15 +36,20 @@ pub(crate) struct RevisionFile {
     path: PathBuf,
     opened: Opened,
     encoding: Option<&'static str>,
+    /// What it was found in, in the Repositories tool window.
+    browsed: Option<Arc<BrowsedCommit>>,
 }
 
 /// How the opened revisions are told apart.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) enum RevisionTab {
     /// Each one opened gets a tab (`VcsVirtualFile`, each equal to itself only).
     New,
     /// The one there is for the commit and path (`ContentRevisionVirtualFile.create`).
     Shared,
+    /// The one there is for the path in that tab of the Repositories tool window, whose files are the same ones as long as it
+    /// is open.
+    Browsed(Arc<BrowsedCommit>),
 }
 
 impl RevisionFile {
@@ -50,7 +57,7 @@ impl RevisionFile {
         let bytes = repository.file_content(&hash, &path).map_err(|error| error.0)?;
         // `CharsetToolkit.guessEncoding`.
         let encoding = (!bytes.is_empty() && bytes.is_ascii()).then_some("US-ASCII");
-        Ok(Self { opened: opened(&bytes, &path), hash, path, encoding })
+        Ok(Self { opened: opened(&bytes, &path), hash, path, encoding, browsed: None })
     }
 
     pub fn path(&self) -> &Path {
@@ -59,6 +66,10 @@ impl RevisionFile {
 
     pub fn hash(&self) -> &str {
         &self.hash
+    }
+
+    pub fn browsed(&self) -> Option<&Arc<BrowsedCommit>> {
+        self.browsed.as_ref()
     }
 
     /// The text, unless the file has none.
@@ -132,13 +143,19 @@ impl RevisionFiles {
     }
 
     /// The path among the tabs for a file: there is nothing at it on the disk, and it ends in the file's name.
-    fn add(&mut self, file: RevisionFile, tab: RevisionTab) -> PathBuf {
+    fn add(&mut self, mut file: RevisionFile, tab: RevisionTab) -> PathBuf {
         let number = match tab {
             RevisionTab::New => {
                 self.opened += 1;
-                self.opened
+                self.opened.to_string()
             }
-            RevisionTab::Shared => 0,
+            RevisionTab::Shared => "0".to_owned(),
+            RevisionTab::Browsed(commit) => {
+                // Its files keep it, so no other one gets its address.
+                let number = format!("{:p}", Arc::as_ptr(&commit));
+                file.browsed = Some(commit);
+                number
+            }
         };
         let path = file.path.components().filter(|part| matches!(part, std::path::Component::Normal(_)));
         let folder = Path::new(std::path::MAIN_SEPARATOR_STR).join(format!("revision:{number}:{}", file.hash));
@@ -206,21 +223,46 @@ impl EditorArea {
 
     /// `OpenRepositoryVersionAction`: the files as their changes left them, each in a tab.
     pub(crate) fn open_repository_versions(&mut self, changes: Vec<ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
-        let files = cx.background_spawn(async move {
+        let files = move || {
             let read = |change: ChangeRequest| {
                 let (Revision::Commit(hash), path) = change.after? else { return None };
                 let repository = Repository::discover(&change.root)?;
-                Some(RevisionFile::read(&repository, hash, path.clone()).map_err(|error| (path, error)))
+                let file = RevisionFile::read(&repository, hash, path.clone()).map_err(|error| (path, error));
+                // `ContentRevisionVirtualFile` takes every text for UTF-8.
+                Some(file.map(|file| RevisionFile { encoding: None, ..file }))
             };
-            changes.into_iter().filter_map(read).collect::<Vec<_>>()
-        });
+            changes.into_iter().filter_map(read).collect()
+        };
+        self.open_read(files, RevisionTab::Shared, window, cx);
+    }
+
+    /// Opens files of a commit that the Repositories tool window shows, by their paths from the repository's root
+    /// (`RepositoryBrowserPanel`'s OK action).
+    pub(crate) fn open_browsed(&mut self, commit: Arc<BrowsedCommit>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = RevisionTab::Browsed(commit.clone());
+        let files = move || {
+            let read = |path: PathBuf| {
+                let path = commit.root().join(path);
+                RevisionFile::read(commit.repository(), commit.hash().to_owned(), path.clone()).map_err(|error| (path, error))
+            };
+            paths.into_iter().map(read).collect()
+        };
+        self.open_read(files, tab, window, cx);
+    }
+
+    /// Opens what `files` reads in the background: files, or the path of one that can't be read and why.
+    fn open_read(
+        &mut self,
+        files: impl FnOnce() -> Vec<Result<RevisionFile, (PathBuf, String)>> + Send + 'static,
+        tab: RevisionTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = cx.background_spawn(async move { files() });
         cx.spawn_in(window, async move |area, cx| {
             for file in files.await {
                 area.update_in(cx, |area, window, cx| match file {
-                    Ok(file) => {
-                        // `ContentRevisionVirtualFile` takes every text for UTF-8.
-                        area.open_revision(RevisionFile { encoding: None, ..file }, RevisionTab::Shared, None, window, cx);
-                    }
+                    Ok(file) => _ = area.open_revision(file, tab.clone(), None, window, cx),
                     Err((path, error)) => cannot_load(&path, &error, window, cx),
                 })
                 .ok();
@@ -304,7 +346,7 @@ mod tests {
 
     fn file(hash: &str) -> RevisionFile {
         let path = Path::new("/work/src/lib.rs");
-        RevisionFile { opened: opened(b"a\n", path), hash: hash.into(), path: path.into(), encoding: None }
+        RevisionFile { opened: opened(b"a\n", path), hash: hash.into(), path: path.into(), encoding: None, browsed: None }
     }
 
     #[test]

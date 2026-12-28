@@ -454,6 +454,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Version control
 
+### A comparison from the Repositories window has its path twice
+
+- **IntelliJ:** Compare with Local there names the file's path on both sides, though it is the same file. The paths are compared as a
+  remote and a local one, which never equal each other (`RemoteFilePath.equals`), so the title takes the file for a moved one.
+- **Jolt:** the same (`ChangeRequest::is_of_browsed_file` in `crates/jolt-workbench/src/change_diff.rs`).
+- **Fork:** name the path once.
+
 ### The line about a compared branch vanishes
 
 - **IntelliJ:** "Show Diff with Working Tree" of a branch opens with a line that tells which side is which, and with the link

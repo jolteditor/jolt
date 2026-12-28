@@ -40,8 +40,10 @@ use crate::status_bar::{font, text_at_baseline};
 
 mod items;
 
+pub(crate) use items::{BrowsedItem, Item, RevisionItem, file};
 use items::{Expanded, Members};
-pub(crate) use items::{Item, RevisionItem, file};
+#[cfg(test)]
+pub(crate) use items::{children, trail};
 
 const ICON: i32 = 16;
 /// `NavBarItemComponent.iconTextGap`.
@@ -281,7 +283,7 @@ impl NavBar {
     fn item_icon(&self, index: usize) -> Option<(&'static str, i32)> {
         match &self.items[index] {
             item if item.is_content_root(&self.root) => Some((nodes::MODULE_8X8, 8)),
-            Item::Folder(_) if index + 1 != self.items.len() => None,
+            item if item.is_folder() && index + 1 != self.items.len() => None,
             item => Some((item.icon(), ICON)),
         }
     }

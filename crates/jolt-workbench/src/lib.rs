@@ -121,6 +121,7 @@ mod refactor_this;
 mod refactoring;
 mod remotes_dialog;
 mod rename_dialog;
+mod repository_browser;
 mod repository_colors;
 mod reset_dialog;
 mod reset_to_commit_dialog;

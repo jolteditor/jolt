@@ -260,9 +260,9 @@ impl ProjectView {
         self.tree.read(cx).selected().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::as_path)
     }
 
-    /// Every selected file and folder, in the tree's order (`getSelectedPaths`).
+    /// Every selected file and folder, in the order they were selected (`getSelectedPaths`).
     pub fn selection(&self, cx: &App) -> Vec<PathBuf> {
-        self.tree.read(cx).selection().into_iter().filter(|p| !p.as_os_str().is_empty()).cloned().collect()
+        self.tree.read(cx).selection_order().into_iter().filter(|p| !p.as_os_str().is_empty()).collect()
     }
 
     pub fn pane(&self) -> Pane {

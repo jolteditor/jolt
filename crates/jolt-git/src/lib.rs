@@ -88,6 +88,22 @@ pub struct Repository {
     git_dir: PathBuf,
 }
 
+/// Something in a folder of a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderEntry {
+    /// From the repository's root.
+    pub path: PathBuf,
+    pub kind: FolderEntryKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderEntryKind {
+    Folder,
+    File,
+    /// Another repository's commit.
+    Submodule,
+}
+
 /// The comment character of the interactive rebases that the IDE runs (`GitUtil.COMMENT_CHAR`).
 const REBASE_COMMENT_CHAR: char = '\u{1}';
 
@@ -1996,6 +2012,29 @@ impl Repository {
         Ok(modes)
     }
 
+    /// What a folder holds at `revision` (`GitIndexUtil.listTree`), its path being empty for the repository's root.
+    pub fn list_folder(&self, revision: &str, folder: &Path) -> Result<Vec<FolderEntry>> {
+        let mut command = self.git();
+        command.args(["ls-tree", "-z", "--full-tree", revision]);
+        let folder = self.relative(folder);
+        if !folder.is_empty() {
+            // It takes paths as they are.
+            command.arg("--").arg(format!("{folder}/"));
+        }
+        let output = self.run(&mut command)?;
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let entry = |line: &str| {
+            let (attributes, path) = line.split_once('\t')?;
+            let kind = match attributes.split(' ').nth(1)? {
+                "tree" => FolderEntryKind::Folder,
+                "commit" => FolderEntryKind::Submodule,
+                _ => FolderEntryKind::File,
+            };
+            Some(FolderEntry { path: path.into(), kind })
+        };
+        Ok(listed.split('\0').filter_map(entry).collect())
+    }
+
     /// The commit a revision names (`git rev-parse --verify`), if it names one.
     pub fn resolve(&self, revision: &str) -> Option<String> {
         let output = self.run(self.git().args(["rev-parse", "--verify", "-q", &format!("{revision}^{{commit}}")])).ok()?;
@@ -2446,6 +2485,38 @@ mod tests {
         let mode = |path: &str| modes.get(&at(path)).map(String::as_str);
         assert_eq!((mode("plain"), mode("in/run"), mode("none")), (Some("100644"), Some("100755"), None));
         assert_eq!(mode("in/[a]*").is_some(), cfg!(unix));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_what_a_commit_has_in_a_folder() {
+        let dir = std::env::temp_dir().join(format!("jolt-git-folders-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in/deep")).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for file in ["a b.txt", "in/ä.txt", "in/deep/c.txt"] {
+            std::fs::write(dir.join(file), "text").unwrap();
+        }
+        git(&["add", "-A"]);
+        // A submodule: only its commit counts.
+        git(&["update-index", "--add", "--cacheinfo", "160000,0123456789012345678901234567890123456789,module"]);
+        let commit = ["-c", "user.name=A", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-q", "-m"];
+        git(&[&commit[..], &["one"]].concat());
+        std::fs::remove_file(dir.join("a b.txt")).unwrap();
+        let repository = Repository::discover(&dir).unwrap();
+        let list = |folder: &str| {
+            let entries = repository.list_folder("HEAD", Path::new(folder)).unwrap();
+            entries.into_iter().map(|entry| (entry.path.to_string_lossy().into_owned(), entry.kind)).collect::<Vec<_>>()
+        };
+        use FolderEntryKind::*;
+        let owned = |entries: &[(&str, FolderEntryKind)]| entries.iter().map(|(path, kind)| (path.to_string(), *kind)).collect::<Vec<_>>();
+        assert_eq!(list(""), owned(&[("a b.txt", File), ("in", Folder), ("module", Submodule)]));
+        assert_eq!(list("in"), owned(&[("in/deep", Folder), ("in/ä.txt", File)]));
+        assert_eq!(list("none"), []);
+        assert!(repository.list_folder("no-such-commit", Path::new("")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

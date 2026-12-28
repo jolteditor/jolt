@@ -51,6 +51,9 @@ pub(crate) struct ChangeRequest {
     pub tag: usize,
     /// Whether it compares a commit's file with the one on the disk, which isn't a change in the change list.
     pub is_with_local: bool,
+    /// Whether it compares a file of the Repositories tool window (`VcsVirtualFileContentRevision`), whose path is a
+    /// `RemoteFilePath`: it is never equal to the local file's, so that both titles show theirs.
+    pub is_of_browsed_file: bool,
 }
 
 /// The files counter's place and count for `chain[index]`: its position in the run of requests
@@ -147,7 +150,7 @@ impl ChangeRequest {
         let after = self
             .after
             .as_ref()
-            .filter(|(_, path)| self.before.as_ref().is_none_or(|(_, before)| before != path))
+            .filter(|(_, path)| self.is_of_browsed_file || self.before.as_ref().is_none_or(|(_, before)| before != path))
             .map(|(_, path)| display(path));
         [before, after]
     }
@@ -159,32 +162,12 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|head| (Revision::Commit(head.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Local, root.join(&change.path)));
-        Self {
-            root: root.to_path_buf(),
-            before,
-            after,
-            staging: false,
-            titles: None,
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
-        }
+        Self { root: root.to_path_buf(), before, after, ..Self::default() }
     }
 
     /// An unversioned file (`UnversionedDiffRequestProducer`): nothing before it.
     pub(crate) fn unversioned(root: &Path, path: &Path) -> Self {
-        Self {
-            root: root.to_path_buf(),
-            before: None,
-            after: Some((Revision::Local, root.join(path))),
-            staging: false,
-            titles: None,
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
-        }
+        Self { root: root.to_path_buf(), before: None, after: Some((Revision::Local, root.join(path))), ..Self::default() }
     }
 
     /// The staging area's staged (`compareHeadWithStaged`) or unstaged (`compareStagedWithLocal`) change of a file, with its
@@ -197,17 +180,7 @@ impl ChangeRequest {
         } else {
             (side(ContentVersion::Staged, Revision::Staged), side(ContentVersion::Local, Revision::Local))
         };
-        Self {
-            root: root.to_path_buf(),
-            before,
-            after,
-            staging: true,
-            titles: None,
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
-        }
+        Self { root: root.to_path_buf(), before, after, staging: true, ..Self::default() }
     }
 
     /// A file against the last commit that changed it (`DiffActionExecutor.CompareToCurrentExecutor`,
@@ -222,12 +195,8 @@ impl ChangeRequest {
             root: root.to_path_buf(),
             before: Some((Revision::Commit(revision.clone()), root.join(committed))),
             after: Some((Revision::Local, root.join(path))),
-            staging: false,
             titles: Some([revision, local]),
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
+            ..Self::default()
         })
     }
 
@@ -237,17 +206,7 @@ impl ChangeRequest {
             .filter(|_| change.status != jolt_git::FileStatus::Added)
             .map(|parent| (Revision::Commit(parent.to_owned()), root.join(change.old_path.as_ref().unwrap_or(&change.path))));
         let after = (change.status != jolt_git::FileStatus::Deleted).then(|| (Revision::Commit(hash.to_owned()), root.join(&change.path)));
-        Self {
-            root: root.to_path_buf(),
-            before,
-            after,
-            staging: false,
-            titles: None,
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
-        }
+        Self { root: root.to_path_buf(), before, after, ..Self::default() }
     }
 
     /// A change between two commits' files (`Change` with two `GitContentRevision`s), as the log's
@@ -263,17 +222,7 @@ impl ChangeRequest {
 
     fn between(root: &Path, sides: [Option<&crate::log_changes::Side>; 2]) -> Self {
         let [before, after] = sides.map(|side| side.map(|side| (Revision::Commit(side.hash.clone()), root.join(&side.path))));
-        Self {
-            root: root.to_path_buf(),
-            before,
-            after,
-            staging: false,
-            titles: None,
-            included: None,
-            group: 0,
-            tag: 0,
-            is_with_local: false,
-        }
+        Self { root: root.to_path_buf(), before, after, ..Self::default() }
     }
 
     /// The change's file after it, or `before` it, against the one on the disk (`ShowDiffWithLocalAction.getChangeWithLocal`).
@@ -283,6 +232,19 @@ impl ChangeRequest {
         let local = local.map(|(_, path)| (Revision::Local, path.clone()));
         let is_empty = revision.is_none() && local.is_none();
         (!is_empty).then_some(Self { before: revision, after: local, is_with_local: true, ..self })
+    }
+
+    /// The file at `path` as a commit has it against the one on the disk, if there is one
+    /// (`RepositoryBrowserPanel.createChangeVsLocal`).
+    pub(crate) fn file_with_local(root: &Path, hash: &str, path: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            before: Some((Revision::Commit(hash.to_owned()), path.to_owned())),
+            after: path.is_file().then(|| (Revision::Local, path.to_owned())),
+            is_with_local: true,
+            is_of_browsed_file: true,
+            ..Self::default()
+        }
     }
 
     /// A commit's file, which `version` has after it, against `local` on the disk (`GitLogDiffHandler.showDiffWithLocal`).

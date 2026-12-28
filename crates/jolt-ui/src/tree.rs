@@ -482,6 +482,8 @@ pub struct Tree<T: TreeId> {
     /// a Shift click extends from.
     multiple: bool,
     also_selected: Vec<T>,
+    /// How many of those were selected before the lead: all, but for a range from below or everything selected at once.
+    before_lead: usize,
     anchor: Option<T>,
     hovered: Option<T>,
     /// `setEnabled`: a disabled tree takes no mouse and no keys, and looks the same.
@@ -709,6 +711,7 @@ impl<T: TreeId> Tree<T> {
             selected: None,
             multiple: false,
             also_selected: Vec::new(),
+            before_lead: 0,
             anchor: None,
             hovered: None,
             enabled: true,
@@ -1367,10 +1370,7 @@ impl<T: TreeId> Tree<T> {
             self.expanded.retain(|id| !moved.contains(id));
             // The others stay selected; the lead alone is selected again when none are left.
             if self.selected.iter().chain(&self.also_selected).any(|id| !moved.contains(id)) {
-                self.also_selected.retain(|id| !moved.contains(id));
-                if self.selected.take_if(|id| moved.contains(id)).is_some() {
-                    self.selected = self.also_selected.pop();
-                }
+                self.retain_selected(|id| !moved.contains(id));
             } else {
                 self.also_selected.clear();
             }
@@ -1380,12 +1380,11 @@ impl<T: TreeId> Tree<T> {
         }
         self.rebuild_rows();
         // `removeDescendantSelectedPaths`: what has gone isn't selected any more, and the last one left leads if the lead has.
-        let roots = &self.roots;
-        let mut gone: Vec<T> = self.also_selected.extract_if(.., |id| !contains(roots, id)).collect();
-        self.anchor.take_if(|id| !contains(roots, id));
-        if let Some(lead) = self.selected.take_if(|id| !contains(roots, id)) {
-            gone.push(lead);
-            self.selected = self.also_selected.pop();
+        let roots = std::mem::take(&mut self.roots);
+        self.anchor.take_if(|id| !contains(&roots, id));
+        let gone = self.retain_selected(|id| contains(&roots, id));
+        self.roots = roots;
+        if !gone.is_empty() {
             if self.selected.is_none() && self.restores_selection {
                 // The nearest node above that is left, of the one that goes last (`AsyncTreeModel` updates a node's children
                 // before theirs), or the first one.
@@ -1452,10 +1451,8 @@ impl<T: TreeId> Tree<T> {
                 }
             } else {
                 under = expanded_under(node, &self.expanded);
-                let selected = self.also_selected.len() + usize::from(self.selected.is_some());
-                self.also_selected.retain(|selected| !contains(&node.children, selected));
-                self.selected.take_if(|selected| contains(&node.children, selected));
-                takes_selection = self.also_selected.len() + usize::from(self.selected.is_some()) < selected;
+                let inside: HashSet<T> = self.selection_order().into_iter().filter(|id| contains(&node.children, id)).collect();
+                takes_selection = !self.retain_selected(|id| !inside.contains(id)).is_empty();
             }
         }
         for id in under {
@@ -1465,10 +1462,8 @@ impl<T: TreeId> Tree<T> {
         self.rebuild_rows();
         cx.emit(TreeEvent::ExpansionChanged(id.clone()));
         if takes_selection {
-            self.also_selected.extend(self.selected.take());
-            self.also_selected.retain(|selected| *selected != id);
             self.anchor = Some(id.clone());
-            self.selected = Some(id);
+            self.add_selected(id);
             self.selection_changed(cx);
         }
         cx.notify();
@@ -1508,18 +1503,45 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
-    /// The selected nodes in the order they were selected, the lead last (`getSelectionPaths`).
+    /// The selected nodes in the order they were selected, a range's from the top down (`getSelectionPaths`).
     pub fn selection_order(&self) -> Vec<T> {
-        self.also_selected.iter().chain(&self.selected).cloned().collect()
+        let (before, after) = self.also_selected.split_at(self.before_lead.min(self.also_selected.len()));
+        before.iter().chain(&self.selected).chain(after).cloned().collect()
+    }
+
+    /// Selects `order` instead of what is selected, with `lead`, which is among it if there is one.
+    fn set_selection_order(&mut self, mut order: Vec<T>, lead: Option<T>) {
+        self.before_lead = order.iter().position(|id| Some(id) == lead.as_ref()).unwrap_or(order.len());
+        order.retain(|id| Some(id) != lead.as_ref());
+        self.also_selected = order;
+        self.selected = lead;
+    }
+
+    /// Selects a node beside the others (`addSelectionPath`), as the lead.
+    fn add_selected(&mut self, id: T) {
+        let mut order = self.selection_order();
+        order.retain(|selected| *selected != id);
+        order.push(id.clone());
+        self.set_selection_order(order, Some(id));
+    }
+
+    /// Takes the selected nodes out that `keeps` says no to, and gives them. The last one left leads if the lead has gone.
+    fn retain_selected(&mut self, keeps: impl Fn(&T) -> bool) -> Vec<T> {
+        let (kept, gone): (Vec<T>, Vec<T>) = self.selection_order().into_iter().partition(keeps);
+        if !gone.is_empty() {
+            let lead = self.selected.take().filter(|lead| kept.contains(lead)).or_else(|| kept.last().cloned());
+            self.set_selection_order(kept, lead);
+        }
+        gone
     }
 
     /// Replaces the structure, the expansion and the selection at once, the last one selected the lead (`TreeState.applyTo`).
-    pub fn set_state(&mut self, roots: Vec<TreeNode<T>>, expanded: HashSet<T>, mut selected: Vec<T>, cx: &mut Context<Self>) {
+    pub fn set_state(&mut self, roots: Vec<TreeNode<T>>, expanded: HashSet<T>, selected: Vec<T>, cx: &mut Context<Self>) {
         let changed = self.selection_order() != selected;
         self.roots = roots;
         self.expanded = expanded;
-        self.selected = selected.pop();
-        self.also_selected = selected;
+        let lead = self.selected.take().filter(|_| !changed).or_else(|| selected.last().cloned());
+        self.set_selection_order(selected, lead);
         let roots = &self.roots;
         if self.anchor.take_if(|id| changed || !contains(roots, id)).is_some() || self.anchor.is_none() {
             self.anchor = self.selected.clone();
@@ -1698,7 +1720,7 @@ impl<T: TreeId> Tree<T> {
         self.multiple = multiple;
     }
 
-    /// The selected rows in their order (`getSelectionPaths`), the lead among them.
+    /// The selected rows from the top down, the lead among them.
     pub fn selection(&self) -> Vec<&T> {
         if self.also_selected.is_empty() {
             return self.selected.iter().filter(|id| self.rows.iter().any(|row| row.id == **id)).collect();
@@ -1885,8 +1907,8 @@ impl<T: TreeId> Tree<T> {
             }
         }
         self.rebuild_rows();
-        self.selected = found.pop();
-        self.also_selected = found;
+        let lead = found.last().cloned();
+        self.set_selection_order(found, lead);
         self.anchor = self.selected.clone();
         self.deselected_lead = None;
         self.selection_changed(cx);
@@ -1978,16 +2000,14 @@ impl<T: TreeId> Tree<T> {
         let Some(anchor) = anchor else { return self.set_selected(Some(lead), false, cx) };
         let is_anchor_selected = self.is_selected(&self.rows[anchor].id);
         let range = &self.rows[anchor.min(index)..=anchor.max(index)];
-        let mut others: Vec<T> = Vec::new();
-        if adds {
-            others.extend(self.also_selected.drain(..).chain(self.selected.take()).filter(|id| !range.iter().any(|row| row.id == *id)));
-        }
+        let mut order = if adds { self.selection_order() } else { Vec::new() };
+        order.retain(|id| !range.iter().any(|row| row.id == *id));
         if !adds || is_anchor_selected {
-            others.extend(range.iter().map(|row| row.id.clone()));
+            order.extend(range.iter().map(|row| row.id.clone()));
+        } else {
+            order.push(lead.clone());
         }
-        others.retain(|id| *id != lead);
-        self.also_selected = others;
-        self.selected = Some(lead);
+        self.set_selection_order(order, Some(lead));
         self.deselected_lead = None;
         self.selection_changed(cx);
         cx.notify();
@@ -2204,9 +2224,8 @@ impl<T: TreeId> Tree<T> {
             } else {
                 let current = self.find_element(&text, cx).unwrap_or(matching[0]);
                 let ids: Vec<T> = matching.iter().map(|&index| self.search_id(index).clone()).collect();
-                let lead = ids[ids.len() - 1].clone();
-                self.also_selected = ids.into_iter().filter(|id| *id != lead).collect();
-                self.selected = Some(lead);
+                let lead = ids.last().cloned();
+                self.set_selection_order(ids, lead);
                 self.anchor = Some(self.search_id(current).clone());
                 if self.search_expands {
                     // `setSelectionPaths` of a tree that expands what it selects (`expandsSelectedPaths`).
@@ -2231,8 +2250,7 @@ impl<T: TreeId> Tree<T> {
         let shown = |id: &Option<T>, rows: &[TreeRow<T>]| id.as_ref().filter(|id| rows.iter().any(|row| &row.id == *id)).cloned();
         let lead = shown(&self.selected, &self.rows).unwrap_or_else(|| self.rows[self.rows.len() - 1].id.clone());
         let anchor = shown(&self.anchor, &self.rows).unwrap_or_else(|| self.rows[0].id.clone());
-        self.also_selected = self.rows.iter().map(|row| row.id.clone()).filter(|id| *id != lead).collect();
-        self.selected = Some(lead);
+        self.set_selection_order(self.rows.iter().map(|row| row.id.clone()).collect(), Some(lead));
         self.anchor = Some(anchor);
         self.deselected_lead = None;
         self.selection_changed(cx);
@@ -2321,12 +2339,10 @@ impl<T: TreeId> Tree<T> {
         if !self.popup && toggle && !extend && (self.multiple || self.is_selected(&row.id)) {
             let lead = row.id.clone();
             let deselects = self.is_selected(&lead);
-            if !deselects {
-                self.also_selected.extend(self.selected.replace(lead.clone()));
-            } else if self.selected.as_ref() == Some(&lead) {
-                self.selected = self.also_selected.pop();
+            if deselects {
+                self.retain_selected(|id| *id != lead);
             } else {
-                self.also_selected.retain(|id| *id != lead);
+                self.add_selected(lead.clone());
             }
             self.deselected_lead = deselects.then(|| lead.clone());
             self.anchor = Some(lead);
@@ -3311,14 +3327,12 @@ mod tests {
         (tree, cx)
     }
 
-    /// Where the reference's Settings tree scrolls by Up and Down: two more rows stay in view, and the group's name at the top
-    /// takes its room.
     /// `Tree.setHorizontalAutoScrollingEnabled`, also for a row selected before the tree shows.
     #[gpui::test]
     fn a_tree_stays_sideways_at_a_deep_row(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         for (sideways, moved) in [(true, true), (false, false)] {
-            let (tree, mut cx) = cx.add_window_view(|_, cx| {
+            let (tree, cx) = cx.add_window_view(|_, cx| {
                 let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx).scrolls_sideways(sideways);
                 tree.set_cell_width(|_, _, _| 5000.);
                 let inner = TreeNode::branch("b", vec![TreeNode::branch("c", vec![TreeNode::leaf("d")])]);
@@ -3335,6 +3349,8 @@ mod tests {
         }
     }
 
+    /// Where the reference's Settings tree scrolls by Up and Down: two more rows stay in view, and the group's name at the top
+    /// takes its room.
     #[gpui::test]
     fn moving_keeps_rows_around_below_a_header(cx: &mut gpui::TestAppContext) {
         const ROW: f32 = 25.;
@@ -3571,6 +3587,36 @@ mod tests {
             cx.simulate_mouse_down(row_at(&tree, 4, cx), MouseButton::Middle, none);
             assert!(tree.read_with(cx, |tree, _| tree.selection() == [&4]));
         }
+    }
+
+    /// `DefaultTreeSelectionModel`: single rows follow each other as they were clicked, a range goes from the top down.
+    #[gpui::test]
+    fn the_selection_keeps_its_order(cx: &mut gpui::TestAppContext) {
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        let toggle = cx.update(|_, cx| gpui::Modifiers::secondary_key(cx));
+        let (none, shift) = (gpui::Modifiers::none(), gpui::Modifiers::shift());
+        let steps: &[(usize, gpui::Modifiers, &[usize], usize)] = &[
+            (5, none, &[5], 5),
+            (2, toggle, &[5, 2], 2),
+            (7, toggle, &[5, 2, 7], 7),
+            (2, toggle, &[5, 7], 7),
+            (6, none, &[6], 6),
+            (4, shift, &[4, 5, 6], 4),
+            (8, toggle, &[4, 5, 6, 8], 8),
+            (8, toggle, &[4, 5, 6], 6),
+        ];
+        for (row, modifiers, order, lead) in steps {
+            cx.simulate_click(row_at(&tree, *row, cx), *modifiers);
+            let state = tree.read_with(cx, |tree, _| (tree.selection_order(), tree.selected().copied()));
+            assert_eq!(state, (order.to_vec(), Some(*lead)), "after {row}");
+        }
+        // What has gone leaves the others as they are, and Select All goes from the top down.
+        tree.update(cx, |tree, cx| tree.select_many(vec![7, 1, 3], cx));
+        tree.update(cx, |tree, cx| tree.set_roots((0..7).map(TreeNode::leaf).collect(), cx));
+        assert_eq!(tree.read_with(cx, |tree, _| (tree.selection_order(), tree.selected().copied())), (vec![1, 3], Some(3)));
+        cx.update(|window, cx| tree.update(cx, |tree, cx| tree.select_all(&SelectAll, window, cx)));
+        assert_eq!(tree.read_with(cx, |tree, _| (tree.selection_order(), tree.selected().copied())), ((0..7).collect(), Some(3)));
     }
 
     #[gpui::test]

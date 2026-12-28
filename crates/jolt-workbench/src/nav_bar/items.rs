@@ -12,11 +12,14 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::SharedString;
+use jolt_git::{FolderEntry, FolderEntryKind};
 use jolt_lsp::FileSymbol;
 
 use crate::analysis_ignore::Exclusions;
+use crate::repository_browser::BrowsedCommit;
 use crate::structure::{Key, Nodes};
 
 /// What a file declares, each symbol with what names it after an edit too.
@@ -64,6 +67,52 @@ pub(crate) enum Item {
     Revision(Rc<RevisionItem>),
     /// The folder it is in (`VcsVirtualFolder`), which has nothing else in it and is in no other.
     RevisionFolder(Rc<RevisionItem>),
+    /// A file or folder of a commit in the Repositories tool window (`VcsVirtualFile`, `GitDirectoryVirtualFile`).
+    Browsed(BrowsedItem),
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowsedItem {
+    pub commit: Arc<BrowsedCommit>,
+    pub entry: FolderEntry,
+    /// Where nothing is on the disk, so that nothing takes it for a file there.
+    path: PathBuf,
+}
+
+impl BrowsedItem {
+    pub fn new(commit: Arc<BrowsedCommit>, entry: FolderEntry) -> Self {
+        let place = Path::new(std::path::MAIN_SEPARATOR_STR).join(format!("browsed:{}", commit.hash()));
+        Self { path: place.join(&entry.path), commit, entry }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.entry.kind == FolderEntryKind::Folder
+    }
+
+    /// The folders it is in from the repository's root down, and itself.
+    fn trail(self) -> Vec<Item> {
+        let folder = |path: &Path| Self::new(self.commit.clone(), FolderEntry { path: path.to_owned(), kind: FolderEntryKind::Folder });
+        let mut trail: Vec<_> = self.entry.path.ancestors().skip(1).map(folder).map(Item::Browsed).collect();
+        trail.reverse();
+        trail.push(Item::Browsed(self));
+        trail
+    }
+
+    fn children(&self) -> Vec<Item> {
+        let entries = if self.is_folder() { self.commit.folder(&self.entry.path) } else { return Vec::new() };
+        let entries = entries.inspect_err(|error| log::error!("cannot list {}: {error}", self.entry.path.display()));
+        let item = |entry: &FolderEntry| Item::Browsed(Self::new(self.commit.clone(), entry.clone()));
+        entries.iter().flat_map(|entries| entries.iter()).map(item).collect()
+    }
+
+    fn text(&self) -> String {
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match self.entry.path.as_os_str().is_empty() {
+            true => name(self.commit.root()),
+            false if self.is_folder() => name(&self.entry.path),
+            false => format!("{} ({})", name(&self.entry.path), crate::change_diff::short_hash(self.commit.hash())),
+        }
+    }
 }
 
 pub(crate) struct RevisionItem {
@@ -84,6 +133,7 @@ impl PartialEq for Item {
                 a == b && in_a.keys[*at_a] == in_b.keys[*at_b]
             }
             (Self::Revision(a), Self::Revision(b)) | (Self::RevisionFolder(a), Self::RevisionFolder(b)) => a.path == b.path,
+            (Self::Browsed(a), Self::Browsed(b)) => Arc::ptr_eq(&a.commit, &b.commit) && a.entry == b.entry,
             _ => false,
         }
     }
@@ -95,6 +145,7 @@ impl Item {
             Self::Folder(path) | Self::File { path, .. } | Self::Symbol { path, .. } => path,
             Self::Revision(revision) => &revision.path,
             Self::RevisionFolder(revision) => revision.path.parent().unwrap_or(&revision.path),
+            Self::Browsed(browsed) => &browsed.path,
         }
     }
 
@@ -109,6 +160,7 @@ impl Item {
         match self {
             Self::Revision(revision) => return revision.name.clone(),
             Self::RevisionFolder(revision) => return revision.folder.clone(),
+            Self::Browsed(browsed) => return browsed.text().into(),
             _ => {}
         }
         match self.symbol() {
@@ -128,26 +180,37 @@ impl Item {
             Self::Folder(_) | Self::RevisionFolder(_) => jolt_ui::icons::nodes::FOLDER,
             Self::File { icon, .. } => icon,
             Self::Revision(revision) => revision.icon,
+            Self::Browsed(browsed) if browsed.is_folder() => jolt_ui::icons::nodes::FOLDER,
+            Self::Browsed(browsed) => crate::file_type::file_icon_for(&browsed.entry.path),
             Self::Symbol { members, id, .. } => crate::search_everywhere::symbol_icon(members.nodes.all[*id].symbol.kind),
         }
     }
 
     /// `PsiDirectory.isModuleContentRoot`: the project's folder, or one that is in no other.
     pub fn is_content_root(&self, root: &Path) -> bool {
-        matches!(self, Self::RevisionFolder(_)) || matches!(self, Self::Folder(path) if path == root || path.parent().is_none())
+        match self {
+            Self::RevisionFolder(_) => true,
+            Self::Folder(path) => path == root || path.parent().is_none(),
+            Self::Browsed(browsed) => browsed.entry.path.as_os_str().is_empty(),
+            _ => false,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Self::Folder(_) | Self::RevisionFolder(_)) || matches!(self, Self::Browsed(browsed) if browsed.is_folder())
     }
 
     /// `NavBarItem.navigateOnClick`: choosing it goes to it rather than on to what is in it.
     fn navigates_on_click(&self) -> bool {
-        !matches!(self, Self::Folder(_) | Self::RevisionFolder(_))
+        !self.is_folder()
     }
 
     /// `NavBarItem.weight`, for the order of the items: folders, what files declare, then files.
     fn weight(&self) -> u32 {
         match self {
-            Self::Folder(_) | Self::RevisionFolder(_) => 4,
+            _ if self.is_folder() => 4,
             Self::Symbol { .. } => 3,
-            Self::File { .. } | Self::Revision(_) => 2,
+            _ => 2,
         }
     }
 }
@@ -164,8 +227,10 @@ pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, us
     if matches!(target, Item::File { local: false, .. }) {
         return vec![target];
     }
-    if let Item::Revision(revision) = &target {
-        return vec![Item::RevisionFolder(revision.clone()), target];
+    match target {
+        Item::Revision(ref revision) => return vec![Item::RevisionFolder(revision.clone()), target],
+        Item::Browsed(browsed) => return browsed.trail(),
+        _ => {}
     }
     let scratches = crate::project_view::scratch_dir();
     let root = [Some(root), scratches.as_deref()].into_iter().flatten().find(|root| path.starts_with(root));
@@ -195,6 +260,7 @@ pub(crate) fn children(item: &Item, exclusions: &Exclusions, members: Option<&Rc
         Item::Symbol { path, members, id } => members.items(path, &members.nodes.all[*id].children),
         Item::Revision(_) => Vec::new(),
         Item::RevisionFolder(revision) => vec![Item::Revision(revision.clone())],
+        Item::Browsed(browsed) => browsed.children(),
     };
     children.sort_by(|a, b| b.weight().cmp(&a.weight()).then_with(|| jolt_ui::strings::natural_compare(&a.text(), &b.text())));
     children

@@ -520,18 +520,16 @@ impl ChangesTree {
         rest.iter().try_fold(self.nodes.get(*first)?, |node, &index| node.children.get(index))
     }
 
-    /// The selected nodes, in the tree's order (`exactlySelected`).
+    /// The selected nodes, in the order they were selected (`exactlySelected`).
     pub fn selected_nodes(&self, cx: &App) -> Vec<&Node> {
-        self.tree.read(cx).selection().into_iter().filter_map(|id| self.find(id)).collect()
+        self.tree.read(cx).selection_order().iter().filter_map(|id| self.find(id)).collect()
     }
 
-    /// The files under the selected nodes, each once, in the tree's order (`selected(tree).userObjects()`).
+    /// The files under the selected nodes, each once, in the order these were selected (`selected(tree).userObjects()`).
     pub fn selected_files(&self, cx: &App) -> Vec<&FileEntry> {
-        let selection = self.tree.read(cx).selection();
         // Files under different nodes differ, but for a node selected together with one above it.
         let mut seen = HashSet::new();
-        let nodes = selection.into_iter().filter_map(|id| self.find(id));
-        nodes.flat_map(Node::all_files).filter(|file| seen.insert((file.kind, &file.path))).collect()
+        self.selected_nodes(cx).into_iter().flat_map(Node::all_files).filter(|file| seen.insert((file.kind, &file.path))).collect()
     }
 
     /// The selected files that are there now (`VIRTUAL_FILE_ARRAY` of `VcsTreeModelData.uiDataSnapshot`).
@@ -646,8 +644,8 @@ impl ChangesTree {
     /// What Copy takes: the selected rows' texts (`ChangesBrowserNodeCopyProvider.performCopy`).
     fn copied_text(&self, cx: &App) -> Option<String> {
         let texts = self.texts.borrow();
-        let selection = self.tree.read(cx).selection();
-        let lines: Vec<&str> = selection.into_iter().filter_map(|id| texts.get(id).map(String::as_str)).collect();
+        let selection = self.tree.read(cx).selection_order();
+        let lines: Vec<&str> = selection.iter().filter_map(|id| texts.get(id).map(String::as_str)).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 

@@ -202,6 +202,7 @@ impl Workbench {
                 layout::FIND => !self.usage_views.read(cx).contents().tabs.is_empty(),
                 layout::HIERARCHY => !self.hierarchy_views.read(cx).contents().tabs.is_empty(),
                 layout::CHANGES => !self.changes_window.read(cx).contents().tabs.is_empty(),
+                layout::REPOSITORIES => !self.repository_browsers.read(cx).contents().tabs.is_empty(),
                 _ => true,
             }
     }

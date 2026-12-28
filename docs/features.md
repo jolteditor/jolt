@@ -1292,8 +1292,10 @@ Settings are one.
 #### Tool windows
 
 - **Works:**
-  - Project, Commit, Git, Find, Problems, Structure, Hierarchy, Bookmarks and Changes have content; the others are empty and marked.
-  - Changes ([Comparing commits](#comparing-commits)) is only there, in the bar and the menu, while it has a tab.
+  - Project, Commit, Git, Find, Problems, Structure, Hierarchy, Bookmarks, Changes and Repositories have content; the others are empty
+    and marked.
+  - Changes ([Comparing commits](#comparing-commits)) and Repositories ([Repository at a revision](#repository-at-a-revision)) are only
+    there, in the bar and the menu, while they have a tab.
   - Gear, header, tab and stripe menus list IntelliJ's entries: Dock Pinned, Float, Move to and Hide
     work.
   - Floating windows (`FloatingDecorator`) with the full header (in the title bar row on macOS), its menus and the rows',
@@ -1354,8 +1356,8 @@ Settings are one.
 
 - **Works:**
   - The path from the project to what has the focus: the editor's file and the symbols around the caret (from the language
-    server), or what is selected in the Project, Structure or Commit view, or among the files of the log and the Changes window; a
-    folder too.
+    server), or what is selected in the Project, Structure or Commit view, or among the files of the log, the Changes and the
+    Repositories window; a folder too. Of several it is the one selected first.
   - In the status bar, at the top, or hidden: View | Appearance | Navigation Bar, or a right click on the status bar. Show
     Members leaves the symbols out.
   - A click on a step lists what is beside the next one. Choosing a folder goes on inside it, through folders that hold just
@@ -4906,7 +4908,6 @@ Apache 2.0.
 - **Differs:**
   - Undo Commit is disabled for a branch's first commit, where IntelliJ fails, and brings the message back only when it worked.
 - **Missing:**
-  - Disabled: Show Repository at Revision.
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
   - Go to Ref and graph options do nothing.
@@ -5149,6 +5150,19 @@ Apache 2.0.
 - **Checked** in Jolt only: Copy Revision Number, Edit Source.
 - **Not checked:** a merge's files on screen, tooltips, a very low window.
 - **Missing:** dragging files out of the list; Extract Selected Changes to Separate Commit… and Drop Selected Changes.
+
+#### Repository at a revision
+
+- **Works** (`repository_browser.rs`): Show Repository at Revision in the log lists a commit's folders and files in the Repositories tool
+  window, with a tab for each commit. A folder is read when it is opened, and one that is alone in its folder opens as well.
+  - Enter, a double click or Jump to Source opens the selected files as the commit has them ([Files at a revision](#files-at-a-revision)),
+    in one tab each while the commit's tab is there. Compare with Local compares them with the files on the disk.
+  - The navigation bar shows the selected file or folder, and lists the commit's files; choosing one there opens it.
+- **Checked** against the reference, light: folders open and closed, one and two tabs, several files selected in different orders,
+  the menus of a file and a folder, the comparison, an opened file, the bar's lists, speed search, a narrow window, closing the tabs.
+  The window in dark too.
+- **Differs:** a file that is gone from the disk is compared with nothing. IntelliJ says "Cannot get content from this revision".
+- **Not checked:** submodules on screen, names too long for the window, a folder that git can't read.
 
 #### Branches
 

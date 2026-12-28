@@ -126,9 +126,13 @@ pub const BOOKMARKS: &str = "Bookmarks";
 /// `ChangesBrowserToolWindow.TOOLWINDOW_ID`.
 pub const CHANGES: &str = "VcsChanges";
 
+/// `RepositoryBrowser.TOOLWINDOW_ID`.
+pub const REPOSITORIES: &str = "Repositories";
+
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    matches!(id, PROJECT | "Commit" | CHANGES | "Version Control" | FIND | HIERARCHY | PROBLEMS | STRUCTURE | BOOKMARKS)
+    let with_content = [PROJECT, "Commit", CHANGES, REPOSITORIES, "Version Control", FIND, HIERARCHY, PROBLEMS, STRUCTURE, BOOKMARKS];
+    with_content.contains(&id)
 }
 
 /// Whether it isn't available without a tab (`ContentManagerWatcher`).
@@ -136,9 +140,10 @@ pub fn needs_tab(id: &str) -> bool {
     id == FIND || is_registered_with_tab(id)
 }
 
-/// Whether it isn't known before its first tab, which registers it (`HierarchyBrowserManager`, `ChangesBrowserToolWindow`).
+/// Whether it isn't known before its first tab, which registers it (`HierarchyBrowserManager`, `ChangesBrowserToolWindow`,
+/// `RepositoryBrowser`).
 pub fn is_registered_with_tab(id: &str) -> bool {
-    matches!(id, HIERARCHY | CHANGES)
+    matches!(id, HIERARCHY | CHANGES | REPOSITORIES)
 }
 
 /// `ToolWindowContentUi.HIDE_ID_LABEL`: the header has only the tabs.
@@ -155,6 +160,8 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Commit", "Commit", toolwindows::COMMIT, Left).quarter().empty_text("No changes").top_toolbar(),
         // `ChangesBrowserToolWindow` registers it, with VcsBundle `ChangesBrowserToolWindow.toolwindow.name`.
         ToolWindowInfo::new(CHANGES, "Changes", "expui/toolwindows/changes@20x20.svg", Left).off_stripe(),
+        // `RepositoryBrowser` registers it, with VcsBundle `RepositoryBrowser.toolwindow.name`.
+        ToolWindowInfo::new(REPOSITORIES, "Repositories", "expui/toolwindows/repositories@20x20.svg", Left).off_stripe(),
         ToolWindowInfo::new(STRUCTURE, "Structure", toolwindows::STRUCTURE, Left).quarter().split(),
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).quarter().empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),

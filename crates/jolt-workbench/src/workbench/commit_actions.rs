@@ -35,6 +35,7 @@ use crate::editor_area::DiffSource;
 use crate::log_refs::LogRefs;
 use crate::main_menu::message;
 use crate::push_dialog::PushSource;
+use crate::repository_browser::BROWSE_REPOSITORY;
 use crate::reset_to_commit_dialog::ResetToCommitDialog;
 use crate::smart_operation::Operation;
 
@@ -208,6 +209,7 @@ impl Workbench {
                 // `CompareRevisionsFromLogAction`: two commits.
                 COMPARE_REVISIONS if count != 2 => return false,
                 COMPARE_REVISIONS | COMPARE_WITH_LOCAL => item.set_enabled(true),
+                BROWSE_REPOSITORY => item.set_enabled(single),
                 // `GitSquashLogAction`: hidden for one commit once the commits can be edited.
                 "Git.Squash.Commits" => {
                     let can_edit = can_edit(Editing::Squash);
@@ -295,6 +297,12 @@ impl Workbench {
             "Vcs.CopyRevisionNumberAction" => {
                 let hashes: Vec<&str> = commits.iter().rev().map(|commit| commit.hash.as_str()).collect();
                 return jolt_ui::clipboard::write(hashes.join(" "), cx);
+            }
+            BROWSE_REPOSITORY => {
+                if let [commit] = &commits[..] {
+                    self.browse_repository(commit.hash.clone(), cx);
+                }
+                return;
             }
             "Vcs.CherryPick" => return self.apply_commits(commits, true, window, cx),
             "Git.Revert.In.Log" => return self.apply_commits(commits, false, window, cx),

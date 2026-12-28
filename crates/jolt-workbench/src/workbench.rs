@@ -65,6 +65,7 @@ use crate::change_patches::WantedVersion;
 use crate::changes_window::ChangesWindow;
 use crate::contents::ContentManager as _;
 use crate::hierarchy_view::HierarchyViews;
+use crate::repository_browser::RepositoryBrowsers;
 use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
@@ -102,6 +103,7 @@ mod patches;
 mod problems;
 mod process_balloons;
 mod quick_switch;
+mod repository_browser;
 mod scratches;
 mod select_in;
 mod stripe_drag;
@@ -224,6 +226,7 @@ pub struct Workbench {
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
     pub(crate) changes_window: Entity<ChangesWindow>,
+    pub(crate) repository_browsers: Entity<RepositoryBrowsers>,
     /// Recent Files or the Switcher, while it shows.
     switcher: Option<Entity<crate::switcher::Switcher>>,
     recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
@@ -449,6 +452,9 @@ impl Workbench {
         let changes_window = cx.new(|cx| ChangesWindow::new(&root, cx));
         cx.observe(&changes_window, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&changes_window, window, Self::changes_window_event).detach();
+        let repository_browsers = cx.new(|cx| RepositoryBrowsers::new(cx));
+        cx.observe(&repository_browsers, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&repository_browsers, window, Self::repository_browsers_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
@@ -815,6 +821,7 @@ impl Workbench {
             usage_views,
             hierarchy_views,
             changes_window,
+            repository_browsers,
             switcher: None,
             recent_locations: None,
             line_bookmarks: None,
@@ -3567,6 +3574,8 @@ impl Workbench {
             self.hierarchy_views.read(cx).focus_handle(cx)
         } else if id == layout::CHANGES {
             self.changes_window.read(cx).focus_handle(cx)
+        } else if id == layout::REPOSITORIES {
+            self.repository_browsers.read(cx).focus_handle(cx)
         } else if id == layout::PROBLEMS {
             Some(self.problems_view.focus_handle(cx))
         } else if id == layout::STRUCTURE {
@@ -3959,6 +3968,9 @@ impl Workbench {
                             cx,
                         ))
                     })
+                    .when(id == layout::REPOSITORIES, |header| {
+                        header.child(self.content_tabs(layout::REPOSITORIES, &self.repository_browsers, active, cx))
+                    })
                     .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx)))
                     // `WestPanel`, as far as the title and the tabs leave it empty.
                     .child(
@@ -4120,6 +4132,8 @@ impl Workbench {
             self.hierarchy_views.clone().into_any_element()
         } else if id == layout::CHANGES {
             self.changes_window.clone().into_any_element()
+        } else if id == layout::REPOSITORIES {
+            self.repository_browsers.clone().into_any_element()
         } else if id == layout::PROBLEMS {
             self.problems_view.clone().into_any_element()
         } else if id == layout::STRUCTURE {

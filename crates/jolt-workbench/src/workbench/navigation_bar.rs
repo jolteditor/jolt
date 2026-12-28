@@ -10,7 +10,8 @@
 use std::rc::Rc;
 
 use super::*;
-use crate::nav_bar::{Item, ItemMenu, NavBar, NavBarEvent, Place, RevisionItem, Target, file};
+use crate::nav_bar::{BrowsedItem, Item, ItemMenu, NavBar, NavBarEvent, Place, RevisionItem, Target, file};
+use jolt_git::{FolderEntry, FolderEntryKind};
 use jolt_settings::{AppearanceOptions, NavBarLocation};
 
 fn options(cx: &App) -> AppearanceOptions {
@@ -128,7 +129,7 @@ impl Workbench {
         let focused = self.tool_windows.iter().find(|tool| tool.visible && self.is_active(&tool.id, window, cx));
         match focused.map(|tool| tool.id) {
             Some(layout::PROJECT) => {
-                let path = self.project_view.read(cx).selected(cx)?.to_owned();
+                let path = self.project_view.read(cx).selection(cx).into_iter().next()?;
                 Some(Target { item: of_path(path), caret: None })
             }
             Some("Commit") => {
@@ -147,9 +148,22 @@ impl Workbench {
                 let path = self.files_of_vcs_tab(window, cx).into_iter().next()?;
                 Some(Target { item: of_path(path), caret: None })
             }
+            Some(layout::REPOSITORIES) => {
+                let browsers = self.repository_browsers.read(cx);
+                let browser = browsers.contents().selected()?.view.read(cx);
+                let item = BrowsedItem::new(browser.commit().clone(), browser.selected(cx)?);
+                Some(Target { item: Item::Browsed(item), caret: None })
+            }
             Some(_) => None,
             None => {
                 let editors = self.editors.read(cx);
+                if let Some((_, revision)) = editors.active_revision()
+                    && let Some(commit) = revision.browsed()
+                {
+                    let path = revision.path().strip_prefix(commit.root()).unwrap_or(revision.path()).to_owned();
+                    let item = BrowsedItem::new(commit.clone(), FolderEntry { path, kind: FolderEntryKind::File });
+                    return Some(Target { item: Item::Browsed(item), caret: None });
+                }
                 if let Some((path, revision)) = editors.active_revision() {
                     let folder = revision.path().parent().and_then(Path::file_name).unwrap_or_default();
                     let item = RevisionItem {
@@ -201,6 +215,11 @@ impl Workbench {
     fn go_to_nav_bar_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         match (item, item.symbol()) {
             (Item::Folder(path), _) => self.select_in_project(path, window, cx),
+            (Item::Browsed(browsed), _) if browsed.is_folder() => {}
+            (Item::Browsed(browsed), _) => {
+                let (commit, path) = (browsed.commit.clone(), browsed.entry.path.clone());
+                self.editors.update(cx, |editors, cx| editors.open_browsed(commit, vec![path], window, cx));
+            }
             (item, Some(symbol)) => {
                 let (path, start) = (item.path().to_owned(), symbol.start);
                 self.editors.update(cx, |editors, cx| editors.navigate_to(path, start, true, window, cx))
