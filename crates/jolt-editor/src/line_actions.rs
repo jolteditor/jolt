@@ -211,10 +211,12 @@ pub(crate) fn permute(doc: &Document, caret: Position, selection: Selection, id:
         text.push_str(row);
     }
     let after = selection.map_or(CaretState::at(target), |_| {
+        // Not further by the lines that Unique Lines removed.
+        let past = first + rows.len();
         let end = if last + 1 < doc.line_count() {
-            Position { line: last + 1, column: 0 }
+            Position { line: past, column: 0 }
         } else {
-            Position { line: last, column: rows[last - first].1.chars().count() }
+            Position { line: past - 1, column: rows.last().map_or(0, |(_, row)| row.chars().count()) }
         };
         (Position { line: first, column: 0 }, end).into()
     });

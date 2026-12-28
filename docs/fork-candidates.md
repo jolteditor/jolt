@@ -1565,11 +1565,25 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `crates/jolt-editor/src/extend_selection.rs`.
 - **Fork:** always the whole name.
 
+### Hungry Backspace does nothing with the caret at the text's start
+
+- **IntelliJ:** `HungryBackspaceAction` returns if the caret is at the start, also where text after it is selected.
+- **Jolt:** `text_action` in `crates/jolt-editor/src/editor/text_actions.rs`.
+- **Fork:** delete what is selected.
+
+### Shrink Selection at the end of the file selects nothing
+
+- **IntelliJ:** `UnSelectWordHandler.doAction` looks for the element at the caret, which the end of the file hasn't, while Extend
+  Selection takes the one before it.
+- **Jolt:** `shrunk` in `crates/jolt-editor/src/extend_selection.rs`.
+- **Fork:** go back through what Extend Selection selected.
+
 ### Convert Indents counts from where the selection starts
 
 - **IntelliJ:** `ConvertIndentsUtil.processIndents` measures the first line's indentation from the selection's start
-  but replaces all of it, so the line moves left. The hint leaves out how many lines changed.
-- **Jolt:** `convert_indents` in `crates/jolt-editor/src/text_actions.rs`.
+  but replaces all of it, so the line moves left. The hint leaves out how many lines changed. Where the selection starts at a
+  space further on in the line, the text before it is deleted.
+- **Jolt:** `convert_indents` in `crates/jolt-editor/src/text_actions.rs`, but it leaves that text alone.
 - **Fork:** measure from the line's start, and say the number.
 
 ### A template saved from a selection keeps its lines' indentation

@@ -44,7 +44,8 @@ fn contains(outer: &Range<usize>, inner: &Range<usize>) -> bool {
 /// What to select in place of `selection`, for a caret that was at `caret` before the first selection.
 pub(crate) fn extended(doc: &Document, caret: usize, selection: Range<usize>, settings: &SmartKeysSettings) -> Range<usize> {
     let mut best = 0..doc.len_chars();
-    for ranges in ranges(doc, caret, &selection, settings) {
+    let offset = Text { doc, settings }.adjusted(caret, &selection);
+    for ranges in ranges(doc, offset, &selection, settings) {
         let before = best.clone();
         for range in ranges {
             if contains(&range, &selection) && range != selection && contains(&best, &range) {
@@ -63,7 +64,15 @@ pub(crate) fn extended(doc: &Document, caret: usize, selection: Range<usize>, se
 pub(crate) fn shrunk(doc: &Document, caret: usize, selection: Range<usize>, settings: &SmartKeysSettings) -> Option<Range<usize>> {
     let mut best: Option<Range<usize>> = None;
     let empty = caret..caret;
-    for range in ranges(doc, caret, &empty, settings).into_iter().flatten() {
+    // `UnSelectWordHandler.doAction` steps back only to a word, and finds nothing at the text's end.
+    if caret >= doc.len_chars() {
+        return None;
+    }
+    let text = Text { doc, settings };
+    let after_word = caret > 0 && !text.is_word(caret) && text.is_word(caret - 1);
+    let caret = caret - usize::from(after_word);
+    let after_text = doc.syntax().is_some() && caret > 0 && text.is_space(caret) && !text.is_space(caret - 1);
+    for range in ranges(doc, caret - usize::from(after_text), &empty, settings).into_iter().flatten() {
         let has_caret = range.start <= caret && caret <= range.end;
         if contains(&selection, &range) && range != selection && has_caret && best.as_ref().is_none_or(|best| contains(&range, best)) {
             best = Some(range);
@@ -72,14 +81,13 @@ pub(crate) fn shrunk(doc: &Document, caret: usize, selection: Range<usize>, sett
     best.filter(|range| !range.is_empty())
 }
 
-fn ranges(doc: &Document, caret: usize, selection: &Range<usize>, settings: &SmartKeysSettings) -> Vec<Ranges> {
+fn ranges(doc: &Document, offset: usize, selection: &Range<usize>, settings: &SmartKeysSettings) -> Vec<Ranges> {
     let text = Text { doc, settings };
     if doc.len_chars() == 0 {
         return Vec::new();
     }
-    let mut offset = text.adjusted(caret, selection);
     let Some(syntax) = doc.syntax() else { return vec![text.plain(offset)] };
-    offset = offset.min(doc.len_chars() - 1);
+    let mut offset = offset.min(doc.len_chars() - 1);
     let mut found = Vec::new();
     let at = |offset: usize, outermost| syntax.elements(doc.rope(), doc.char_to_byte(offset), outermost);
     // White space in a string or a comment is a part of it.

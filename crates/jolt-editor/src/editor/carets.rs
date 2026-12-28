@@ -69,8 +69,9 @@ impl Editor {
         let retry = std::mem::take(&mut self.wrap_occurrence);
         if self.selection().is_none() {
             self.whole_occurrence = true;
+            // `getSelectionRange`: only a word.
             let (a, b) = self.word_at(self.caret);
-            if a == b {
+            if !self.document.char_at(a.line, a.column).is_some_and(|c| a != b && char_class(c) == CharClass::Identifier) {
                 return;
             }
             self.move_to(CaretState::selecting((a, b), self.caret), cx);

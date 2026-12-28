@@ -60,7 +60,8 @@ pub(crate) fn join(doc: &Document, first: usize, last: usize, margin: usize) -> 
                 end = Some(text.end);
             }
             (None, Some(text)) => {
-                let start = doc.char_index(line, 0);
+                // `adjustLineIndent` gives a language's lines their indentation back.
+                let start = if doc.syntax().is_some() { doc.char_index(line, 0) } else { text.start };
                 joiner.edits.push((blank_start..start, String::new()));
                 joiner.caret = Some((text.start, 0));
                 end = Some(text.end);

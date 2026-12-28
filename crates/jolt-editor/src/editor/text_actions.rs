@@ -112,6 +112,8 @@ impl Editor {
                     |span: Range<usize>| if span.is_empty() { text_actions::to_line_edge(&self.document, span.start, back) } else { span };
                 self.delete_at_carets(spans.into_iter().map(edge).collect(), cx);
             }
+            // `HungryBackspaceAction` looks at the caret first, also where text after it is selected.
+            "EditorHungryBackSpace" if caret == 0 && self.secondary.is_empty() => {}
             "EditorHungryBackSpace" => {
                 let blank = |offset: usize| self.document.rope().get_char(offset).is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
                 let all: Vec<_> = self.ranges().into_iter().map(|(a, b)| self.char_index(a)..self.char_index(b)).collect();
@@ -238,7 +240,7 @@ impl Editor {
         {
             // Two equal characters: only the caret moves.
             self.secondary = others.iter().map(|caret| (self.position_of(*caret), self.position_of(*caret))).collect();
-            self.move_caret(self.position_of(*last), cx);
+            self.set_caret(self.position_of(*last), false, cx);
         }
     }
 
@@ -260,12 +262,27 @@ impl Editor {
             };
             let shift: isize =
                 edits.iter().map(|(range, text): &(Range<usize>, String)| text.chars().count() as isize - range.len() as isize).sum();
-            let own = |offset: usize| {
-                let inside = join.edits.iter().find(|(range, _)| range.start < offset && offset < range.end);
-                crate::comments::follow(&join.edits, inside.map_or(offset, |(range, _)| range.start), false)
+            // An end of the selection in what a joint replaces: the line break goes first, then the blanks behind it but a space;
+            // without any, the space comes before the selection's start and after its end.
+            let own = |offset: usize, is_start: bool| {
+                let around = join.edits.iter().find(|(range, _)| !range.is_empty() && range.start <= offset && offset <= range.end);
+                let Some((range, text)) = around else { return crate::comments::follow(&join.edits, offset, false) };
+                let start = crate::comments::follow(&join.edits, range.start, false);
+                let blanks =
+                    |to: usize| self.document.text(range.start, to).chars().filter(|c| !matches!(c, '\r' | '\n')).collect::<String>();
+                let (before, all) = (blanks(offset).chars().count(), blanks(range.end));
+                match text.as_str() {
+                    " " if all.is_empty() => start + usize::from(is_start),
+                    " " if all.starts_with(' ') => start + before.min(1),
+                    _ if offset == range.end => crate::comments::follow(&join.edits, offset, false),
+                    _ => start,
+                }
             };
-            let ends =
-                if a == b { [join.caret.unwrap_or_else(|| own(selection.start)); 2] } else { [own(selection.start), own(selection.end)] };
+            let ends = if a == b {
+                [join.caret.unwrap_or_else(|| own(selection.start, true)); 2]
+            } else {
+                [own(selection.start, true), own(selection.end, false)]
+            };
             carets.push(ends.map(|at| at.saturating_add_signed(shift)));
             edits.extend(join.edits);
         }
@@ -444,25 +461,30 @@ impl Editor {
         let Some((range, text)) = crate::line_actions::merged(&self.document, &edits) else {
             return self.information_hint("All lines already have requested indentation", cx);
         };
-        // A selection's end in the indentation goes to the line's start, a caret stays where it can.
+        // A selection's end in what changes of the indentation goes to the start of that, a caret stays where it can.
         let moved = |at: Position, selected: bool| {
             let Some((range, new)) = edits.iter().find(|(range, _)| range.start == self.document.char_index(at.line, 0)) else { return at };
-            let (old, new) = (range.len(), new.chars().count());
+            let old: Vec<char> = self.document.text(range.start, range.end).chars().collect();
+            let new: Vec<char> = new.chars().collect();
+            // `DocumentImpl.replaceString`: without what both start or end with.
+            let same = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
+            let rest = old[same..].iter().rev().zip(new[same..].iter().rev()).take_while(|(old, new)| old == new).count();
+            let (old_end, new_end) = (old.len() - rest, new.len() - rest);
             Position {
-                column: if at.column >= old {
-                    at.column - old + new
+                column: if at.column <= same {
+                    at.column
+                } else if at.column >= old_end {
+                    at.column - old_end + new_end
                 } else if selected {
-                    0
+                    same
                 } else {
-                    at.column.min(new)
+                    at.column.min(new_end)
                 },
                 ..at
             }
         };
         let follow = |own: CaretState| match own.span() {
-            Some((start, end)) => {
-                CaretState::selecting((moved(start, true), moved(end, true)), moved(own.caret, own.caret == own.end)).staying_as(own)
-            }
+            Some((start, end)) => CaretState::selecting((moved(start, true), moved(end, true)), moved(own.caret, false)).staying_as(own),
             None => CaretState::at(moved(own.caret, false)),
         };
         let carets = self.carets().into_iter().map(follow).collect();
@@ -592,5 +614,81 @@ mod tests {
         assert_eq!(joined(kill(3..5, true, "ab"), kill(1..3, true, "xy")), "xyab");
         assert_eq!(joined(kill(3..5, false, "ab"), kill(5..6, false, "c")), "abc");
         assert_eq!(joined(kill(3..5, true, "ab"), kill(9..10, true, "c")), "c");
+    }
+
+    /// The reference's text and carets (`CARET:START-END`) after an action, with the caret at the second offset and what is
+    /// between them selected.
+    #[gpui::test]
+    fn leave_what_the_reference_does(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("")), window, cx));
+        let mut after = |id: &str, text: &str, from, to| {
+            let perform = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                editor.set_text(text, 0, cx);
+                editor.select_range(from, to, cx);
+                let carets = editor.perform_all(&[id.to_owned()], window, cx);
+                let carets: Vec<_> = carets.iter().map(|[_, at, start, end]| format!("{at}:{start}-{end}")).collect();
+                (editor.text(), carets.join(" "))
+            };
+            window.update(cx, perform).unwrap()
+        };
+        for (id, text, from, to, changed, carets) in [
+            ("SelectNextOccurrence", "one two. Three!\n\n\nFour", 3, 3, "one two. Three!\n\n\nFour", "3:0-3"),
+            (
+                "SelectNextOccurrence",
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                21,
+                21,
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                "21:21-21",
+            ),
+            (
+                "SelectAllOccurrences",
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                21,
+                21,
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                "21:21-21",
+            ),
+            ("EditorNextWord", "é😀 日本\u{301}\n\t😀", 2, 3, "é😀 日本\u{301}\n\t😀", "6:6-6"),
+            ("EditorDeleteToWordStart", "é😀 日本\u{301}\n\t😀", 6, 6, "é😀 \n\t😀", "3:3-3"),
+            ("EditorToggleCase", "é😀 日本\u{301}\n\t😀", 4, 4, "é😀 日本\u{301}\n\t😀", "4:3-6"),
+            ("EditorHungryBackSpace", "one two. Three!\n\n\nFour", 19, 0, "one two. Three!\n\n\nFour", "0:0-19"),
+            ("EditorCodeBlockStart", "one two. Three!\n\n\nFour", 17, 18, "one two. Three!\n\n\nFour", "18:17-18"),
+            (
+                "EditorTranspose",
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                2,
+                2,
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                "3:3-3",
+            ),
+            ("EditorJoinLines", "\n\n\n\n    line 1\nl 2\n", 3, 3, "\n\n\nline 1\nl 2\n", "3:3-3"),
+            ("EditorJoinLines", "\n\n\n\n    line 1\nl 2\n", 9, 0, "line 1\nl 2\n", "1:0-1"),
+            (
+                "EditorJoinLines",
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                24,
+                0,
+                "fooBar foo_bar (x [y]) foo\n\n        BAR\n\tq\n",
+                "23:0-23",
+            ),
+            ("EditorJoinLines", "one two. Three!\n\n\nFour", 15, 22, "one two. Three! Four", "20:16-20"),
+            (
+                "ConvertIndentsToTabs",
+                "fooBar foo_bar (x [y])\n    foo\n\n        BAR\n\tq\n",
+                27,
+                34,
+                "fooBar foo_bar (x [y])\n    foo\n\n\t\tBAR\n\tq\n",
+                "34:27-32",
+            ),
+            ("EditorUnSelectWord", "one two. Three!\n\n\nFour", 8, 15, "one two. Three!\n\n\nFour", "15:15-15"),
+            ("EditorUnSelectWord", "b\na\nb\nb\nc\na", 5, 11, "b\na\nb\nb\nc\na", "11:11-11"),
+        ] {
+            assert_eq!(after(id, text, from, to), (changed.into(), carets.into()), "{id} in {text:?} at {from}-{to}");
+        }
+        // In IntelliJ the first throws an exception, and the second selects two lines more.
+        assert_eq!(after("EditorUniqueLines", "a\nb\na\nb", 0, 7), ("a\nb".into(), "3:0-3".into()));
+        assert_eq!(after("EditorUniqueLines", "a\na\na\nb\nc\nd", 0, 5), ("a\nb\nc\nd".into(), "2:0-2".into()));
     }
 }

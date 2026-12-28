@@ -1768,6 +1768,9 @@ Settings are one.
   the find bar only in Jolt. The names in the Edit menu after 59 changes and 33 completed statements: the same.
 - **Checked:** overwrite mode and sticky selection against the reference: 950 random runs of actions and keys in plain text and Java; the caret's looks in 7 places, light and dark
   and with the block caret on; 16 clicks and drags with sticky selection; a letter typed with the suggestions open.
+- **Checked:** 63 editing and moving actions from every place in 9 plain texts, with nothing and with three ranges selected
+  (31,752 cases), against the reference: the same text, carets and selection but for what is listed here. About 205 actions in
+  18 texts in 11 languages: none fails or hangs, and Undo gives the text back.
 - **Not checked:** these with several carets; dragging over wrapped or folded lines; the outline against the reference; text
   dragged to and from other programs with a real mouse on any system (tests and the debug port's `textdrag` on macOS only).
 - **Differs:**
@@ -2295,6 +2298,7 @@ Settings are one.
     the gutter; the speed of scrolling past the edge; a rectangle's look.
 - **Missing:**
   - Sort, Reverse and Unique Lines leave only one caret.
+  - Clone Caret Below with a selection over several lines, which grows by a line.
   - Carets in folded text.
   - The middle button pasting the X11 selection on Linux.
 - **Differs, not explained:** a selection that ends at a fraction of .6 of a device pixel ends one pixel further left in

@@ -101,7 +101,8 @@ impl Editor {
         self.desired_x = None;
         match target {
             Some(target) => self.set_caret(target, extend, cx),
-            None if !extend => self.set_caret(caret, false, cx),
+            // Only the way to the start ends before what is selected goes.
+            None if !extend && end => self.set_caret(caret, false, cx),
             None => {}
         }
     }

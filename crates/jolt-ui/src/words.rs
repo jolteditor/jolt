@@ -19,14 +19,24 @@ pub enum CharClass {
 }
 
 pub fn char_class(ch: char) -> CharClass {
-    // `Character.isJavaIdentifierPart`.
-    if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+    if is_identifier_part(ch) {
         CharClass::Identifier
     } else if ch.is_whitespace() {
         CharClass::Space
     } else {
         CharClass::Other
     }
+}
+
+/// `Character.isJavaIdentifierPart`: accents and vowel signs of their own too. Not what joins emoji, in the middle of which
+/// IntelliJ's word moves stop.
+fn is_identifier_part(ch: char) -> bool {
+    use unicode_properties::{GeneralCategory as Category, UnicodeGeneralCategory as _};
+    if ch.is_ascii() {
+        return ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$');
+    }
+    let is_mark = matches!(ch.general_category(), Category::NonspacingMark | Category::SpacingMark | Category::ConnectorPunctuation);
+    ch.is_alphanumeric() || is_mark && !matches!(ch, '\u{fe00}'..='\u{fe0f}') || ch == '\u{200c}'
 }
 
 /// Where word moves stop: at the starts of words, their ends or both (`CaretStop`).
