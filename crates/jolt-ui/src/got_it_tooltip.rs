@@ -18,12 +18,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, Font, Hsla, InteractiveElement as _, IntoElement, Keystroke, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, px,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, EntityId, FocusHandle, Font, Hsla, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window,
+    WindowId, canvas, div, px,
 };
 
 use crate::balloon::{self, BalloonStyle, PointerPlace, Position};
-use crate::button::Button;
+use crate::button::{Button, GotItButton};
 use crate::html::{self, HtmlStyle};
 use crate::java2d::{self, Paint, Stroke, StrokeControl};
 use crate::link_label::{ACTION_FOCUS_INSET, LinkLabel, WholeLink};
@@ -200,6 +201,7 @@ pub struct GotItTooltip {
     beside: Option<Beside>,
     link: Option<Link>,
     button: Option<SharedString>,
+    button_look: GotItButton,
     contrast: bool,
     show_button: bool,
     on_button: Option<Action>,
@@ -223,6 +225,7 @@ impl GotItTooltip {
             beside: None,
             link: None,
             button: None,
+            button_look: GotItButton::Usual,
             contrast: false,
             show_button: true,
             on_button: None,
@@ -296,11 +299,17 @@ impl GotItTooltip {
 
     /// Makes the button stand out.
     pub fn contrast_button(mut self) -> Self {
-        self.contrast = true;
+        self.button_look = GotItButton::ContrastButton;
         self
     }
 
     /// Does more at the button than close the tooltip.
+    /// The colors for a background that stands out more (`withContrastColors`), those the tooltips of lessons have.
+    pub fn contrast_colors(mut self) -> Self {
+        self.contrast = true;
+        self
+    }
+
     pub fn on_button(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_button = Some(Rc::new(run));
         self
@@ -353,6 +362,8 @@ struct Colors {
     foreground: Hsla,
     background: Hsla,
     border: Hsla,
+    /// The border outside of the simplified look.
+    usual_border: Hsla,
     header: Hsla,
     step: Hsla,
     link: Hsla,
@@ -360,6 +371,7 @@ struct Colors {
     hovered_link_line: Hsla,
     secondary: Hsla,
     shortcut: (Hsla, Hsla, Hsla),
+    shortcut_background: Hsla,
     code: (Hsla, Hsla, Hsla),
     picture_border: Hsla,
     icon: IconLook,
@@ -374,6 +386,15 @@ enum IconLook {
 }
 
 impl IconLook {
+    fn on(background: Hsla, fill: Option<Hsla>, stroke: Option<Hsla>) -> Self {
+        let there = |color: Option<Hsla>| color.filter(|color| color.a > 0.);
+        match (there(fill), there(stroke)) {
+            (Some(fill), Some(stroke)) => Self::Colors { fill, stroke },
+            _ if crate::color_util::is_dark(background) => Self::Dark,
+            _ => Self::Usual,
+        }
+    }
+
     fn of(self, path: SharedString) -> Icon {
         let icon = crate::icon(path);
         match self {
@@ -385,26 +406,59 @@ impl IconLook {
 }
 
 impl Colors {
-    fn new(cx: &App) -> Self {
+    fn new(contrast: bool, cx: &App) -> Self {
+        let usual = Self::usual(cx);
+        if contrast { usual.contrasting(cx) } else { usual }
+    }
+
+    /// These with `useContrastColors`.
+    fn contrasting(self, cx: &App) -> Self {
+        let theme = cx.theme();
+        let color = |key: &str| theme.color_opt(&format!("Tooltip.Learning.{key}"));
+        let own = |key: &str, usual: Hsla| color(key).unwrap_or(usual);
+        let got_it = |key: &str, usual: Hsla| theme.color_opt(&format!("GotItTooltip.{key}")).unwrap_or(usual);
+        let (foreground, background) = (own("foreground", self.foreground), own("background", self.background));
+        let link = own("linkForeground", theme.color_or("Link.activeForeground", 0x548AF7));
+        let shortcut_background = own("spanBackground", self.shortcut_background);
+        Self {
+            foreground,
+            background,
+            border: own("borderColor", self.usual_border),
+            usual_border: self.usual_border,
+            header: opaque(own("Header.foreground", self.header)),
+            step: own("stepNumberForeground", self.step),
+            link,
+            link_line: own("linkUnderlineDefaultColor", gpui::transparent_black()),
+            hovered_link_line: own("linkUnderlineHoveredColor", link),
+            secondary: own("secondaryActionForeground", self.secondary),
+            shortcut: (opaque(own("spanForeground", self.shortcut.0)), opaque(shortcut_background), shortcut_background),
+            shortcut_background,
+            code: (
+                opaque(own("codeForeground", got_it("codeForeground", foreground))),
+                opaque(background),
+                own("codeBorderColor", got_it("codeBorderColor", shortcut_background)),
+            ),
+            picture_border: got_it("imageBorderColor", background),
+            icon: IconLook::on(background, color("iconFillColor"), color("iconBorderColor")),
+        }
+    }
+
+    fn usual(cx: &App) -> Self {
         let (theme, simplified) = (cx.theme(), crate::UiSettings::get(cx).simplified);
-        let own = |key: &str, usual: Hsla| theme.color_opt(&format!("GotItTooltip.{key}")).unwrap_or(usual);
+        let color = |key: &str| theme.color_opt(&format!("GotItTooltip.{key}"));
+        let own = |key: &str, usual: Hsla| color(key).unwrap_or(usual);
         let dark = theme.is_dark();
         let foreground = own("foreground", theme.color_or("ToolTip.foreground", if dark { 0xBFBFBF } else { 0x000000 }));
         let background = own("background", theme.color_or("ToolTip.background", if dark { 0x3C3F41 } else { 0xF2F2F2 }));
         let link = own("linkForeground", theme.color_or("Link.activeForeground", 0x548AF7));
         let shortcut_background =
             own("shortcutBackground", theme.color_or("Lesson.shortcutBackground", if dark { 0x333638 } else { 0xE6EEF7 }));
-        let icon_color = |key: &str| theme.color_opt(&format!("GotItTooltip.{key}")).filter(|color| color.a > 0.);
         let border = own("borderColor", theme.color_or("ToolTip.borderColor", if dark { 0x636569 } else { 0xADADAD }));
-        let icon = match (icon_color("iconFillColor"), icon_color("iconBorderColor")) {
-            (Some(fill), Some(stroke)) => IconLook::Colors { fill, stroke },
-            _ if crate::color_util::is_dark(background) => IconLook::Dark,
-            _ => IconLook::Usual,
-        };
         Self {
             foreground,
             background,
             border: if simplified { own("borderSimplifiedColor", border) } else { border },
+            usual_border: border,
             header: opaque(own("Header.foreground", foreground)),
             step: own("stepForeground", foreground),
             link,
@@ -416,13 +470,14 @@ impl Colors {
                 opaque(shortcut_background),
                 own("shortcutBorderColor", shortcut_background),
             ),
+            shortcut_background,
             code: (
                 opaque(own("codeForeground", foreground)),
                 opaque(own("codeBackground", background)),
                 own("codeBorderColor", shortcut_background),
             ),
             picture_border: own("imageBorderColor", background),
-            icon,
+            icon: IconLook::on(background, color("iconFillColor"), color("iconBorderColor")),
         }
     }
 }
@@ -761,7 +816,7 @@ impl GotItTooltip {
             let mut row_width = button_width;
             let press = self.press_button(close.clone());
             let button = Button::new("got-it", label)
-                .got_it(self.contrast, cx)
+                .got_it(if self.contrast { GotItButton::Contrast } else { self.button_look }, cx)
                 .focusable(self.focus)
                 .focus_handle(handles.button.clone())
                 .on_click(move |_, window, cx| press(window, cx));
@@ -845,6 +900,52 @@ pub fn show_once(tooltip: GotItTooltip, target: GotItTarget, window: &Window, cx
     tooltips.update(cx, |tooltips, cx| tooltips.show(tooltip, target, cx));
 }
 
+/// The tooltips of all windows: one shows at a time (`currentlyShown`, `nextToShow`).
+#[derive(Default)]
+struct Queue {
+    /// The window's tooltips that show one, or are about to show the next.
+    showing: Option<EntityId>,
+    waiting: VecDeque<Waiting>,
+}
+
+impl gpui::Global for Queue {}
+
+struct Waiting {
+    tooltip: GotItTooltip,
+    target: GotItTarget,
+    tooltips: WeakEntity<GotItTooltips>,
+    window: AnyWindowHandle,
+}
+
+impl Queue {
+    /// Shows the next one whose target is there, in its window, now that none shows.
+    fn go_on(cx: &mut App) {
+        cx.default_global::<Self>().showing = None;
+        while let Some(Waiting { tooltip, target, tooltips, window }) = cx.global_mut::<Self>().waiting.pop_front() {
+            let shows = window.update(cx, |_, window, cx| {
+                target(window, cx).is_some() && tooltips.update(cx, |tooltips, cx| tooltips.present(tooltip, target, cx)).is_ok()
+            });
+            if shows.unwrap_or(false) {
+                break;
+            }
+        }
+    }
+}
+
+/// Where the shown tooltip points to, and in which window.
+#[derive(Default)]
+struct PointsAt(Option<(WindowId, Point<Pixels>)>);
+
+impl gpui::Global for PointsAt {}
+
+/// Whether a tooltip shows that points at what is at `bounds` in the window: that one's own tooltip doesn't show then
+/// (`HelpTooltip.setMasterPopupOpenCondition`).
+pub(crate) fn points_at(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> bool {
+    let shown = cx.try_global::<PointsAt>().and_then(|at| at.0);
+    // The point may be on the right or bottom edge, or just outside: a pixel more, as `recalculateLocation` has it.
+    shown.is_some_and(|(shown_in, at)| shown_in == window.window_handle().window_id() && bounds.dilate(px(1.)).contains(&at))
+}
+
 struct Shown {
     tooltip: GotItTooltip,
     target: GotItTarget,
@@ -859,7 +960,7 @@ struct Shown {
 /// The Got It tooltips of a window, to be laid over all else in it.
 pub struct GotItTooltips {
     shown: Option<Shown>,
-    waiting: VecDeque<(GotItTooltip, GotItTarget)>,
+    window: AnyWindowHandle,
     _keys: Subscription,
 }
 
@@ -880,17 +981,28 @@ impl GotItTooltips {
                 own.update(cx, |_, window, cx| run(window, cx)).ok();
             }
         });
-        Self { shown: None, waiting: VecDeque::new(), _keys: keys }
+        cx.on_release(|this, cx| {
+            if this.shown.is_some() {
+                cx.default_global::<PointsAt>().0 = None;
+                cx.defer(Queue::go_on);
+            }
+        })
+        .detach();
+        Self { shown: None, window: own, _keys: keys }
     }
 
-    /// Shows a tooltip once `target` is there, after the ones shown before it. One whose id is among them doesn't show again.
+    /// Shows a tooltip once `target` is there, after the ones shown before it in any window. One whose id is among this window's
+    /// doesn't show again.
     pub fn show(&mut self, tooltip: GotItTooltip, target: GotItTarget, cx: &mut Context<Self>) {
-        let known = self.is_showing(&tooltip.id) || self.waiting.iter().any(|(waiting, _)| waiting.id == tooltip.id);
-        if known {
+        let (own, tooltips, window) = (cx.entity_id(), cx.weak_entity(), self.window);
+        let is_showing = self.is_showing(&tooltip.id);
+        let queue = cx.default_global::<Queue>();
+        let waits = |waiting: &Waiting| waiting.tooltips.entity_id() == own && waiting.tooltip.id == tooltip.id;
+        if is_showing || queue.waiting.iter().any(waits) {
             return;
         }
-        if self.shown.is_some() {
-            self.waiting.push_back((tooltip, target));
+        if queue.showing.is_some() {
+            queue.waiting.push_back(Waiting { tooltip, target, tooltips, window });
         } else {
             self.present(tooltip, target, cx);
         }
@@ -902,13 +1014,15 @@ impl GotItTooltips {
 
     /// Takes a tooltip away without the user having seen it (`Disposer.dispose`).
     pub fn hide(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.waiting.retain(|(waiting, _)| waiting.id != id);
+        let own = cx.entity_id();
+        cx.default_global::<Queue>().waiting.retain(|waiting| waiting.tooltips.entity_id() != own || waiting.tooltip.id != id);
         if self.is_showing(id) {
             self.take(window, cx);
         }
     }
 
     fn present(&mut self, tooltip: GotItTooltip, target: GotItTarget, cx: &mut Context<Self>) {
+        cx.default_global::<Queue>().showing = Some(cx.entity_id());
         let handles = Handles { button: cx.focus_handle(), secondary: cx.focus_handle() };
         self.shown = Some(Shown { tooltip, target, handles, visible: false, before: None, _timeout: None });
         cx.notify();
@@ -932,18 +1046,17 @@ impl GotItTooltips {
     /// Takes the shown one away, and shows the next whose target is there.
     fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Shown> {
         let shown = self.take_alone(window, cx)?;
-        while let Some((tooltip, target)) = self.waiting.pop_front() {
-            if target(window, cx).is_some() {
-                self.present(tooltip, target, cx);
-                break;
-            }
-        }
+        // Until then none that is shown now comes before those that wait.
+        cx.default_global::<Queue>().showing = Some(cx.entity_id());
+        cx.defer(Queue::go_on);
         Some(shown)
     }
 
     /// Takes the shown one away. The next waits for another to be shown (`pendingRefresh`).
     fn take_alone(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Shown> {
         let shown = self.shown.take()?;
+        cx.default_global::<Queue>().showing = None;
+        cx.default_global::<PointsAt>().0 = None;
         let focused = [&shown.handles.button, &shown.handles.secondary].iter().any(|handle| handle.is_focused(window));
         if let Some(before) = shown.before.as_ref().filter(|_| focused) {
             window.focus(before, cx);
@@ -1017,9 +1130,10 @@ impl Render for GotItTooltips {
             cx.defer_in(window, Self::became_visible);
         }
         let (tooltip, handles) = (shown.tooltip.clone(), shown.handles.clone());
-        let colors = Colors::new(cx);
+        let colors = Colors::new(tooltip.contrast, cx);
         let style = tooltip.style(&colors, cx.theme());
         let (content, size) = tooltip.content(&colors, &handles, Self::closing(cx), window, cx);
+        cx.default_global::<PointsAt>().0 = Some((window.window_handle().window_id(), target));
         let target = target.map(f32::from);
         let placement = balloon::place(&style, size, (target.x, target.y), tooltip.position, balloon::Pane::of(window, cx));
         let this = cx.weak_entity();
@@ -1041,7 +1155,7 @@ impl Render for GotItTooltips {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{Entity, FontWeight, TestAppContext, VisualTestContext, point, size};
+    use gpui::{AppContext as _, Entity, FontWeight, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
 
@@ -1086,6 +1200,70 @@ mod tests {
         cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), None);
         assert_eq!(*log.borrow(), ["first"], "one that was hidden wasn't seen");
+    }
+
+    #[gpui::test]
+    fn windows_wait_for_each_other(cx: &mut TestAppContext) {
+        let windows = [open(cx).0, open(cx).0, open(cx).0];
+        let shown = |cx: &mut TestAppContext| -> Vec<Option<SharedString>> {
+            let id = |tooltips: &Entity<GotItTooltips>| tooltips.read_with(cx, |it, _| it.shown.as_ref().map(|s| s.tooltip.id.clone()));
+            windows.iter().map(id).collect()
+        };
+        for (tooltips, id) in windows.iter().zip(["first", "closed", "last"]) {
+            tooltips.update(cx, |tooltips, cx| tooltips.show(GotItTooltip::new(id, "Some text"), at(400., 300.), cx));
+        }
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), [Some("first".into()), None, None]);
+        let handle = |index: usize, cx: &mut TestAppContext| windows[index].read_with(cx, |tooltips, _| tooltips.window);
+        handle(1, cx).update(cx, |_, window, _| window.remove_window()).expect("the second window");
+        let first = windows[0].clone();
+        handle(0, cx).update(cx, |_, window, cx| first.update(cx, |it, cx| it.close(window, cx))).expect("the first window");
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), [None, None, Some("last".into())], "the one of the closed window is left out");
+    }
+
+    #[gpui::test]
+    fn the_next_shows_when_a_window_closes(cx: &mut TestAppContext) {
+        let ((first, first_window), (second, _)) = (open(cx), open(cx));
+        first.update(cx, |tooltips, cx| tooltips.show(GotItTooltip::new("first", "One"), at(400., 300.), cx));
+        second.update(cx, |tooltips, cx| tooltips.show(GotItTooltip::new("second", "Two"), at(400., 300.), cx));
+        cx.run_until_parked_with_frame();
+        assert!(!second.read_with(cx, |tooltips, _| tooltips.is_showing("second")));
+        drop((first, first_window));
+        cx.windows()[0].update(cx, |_, window, _| window.remove_window()).expect("the first window");
+        cx.run_until_parked_with_frame();
+        assert!(second.read_with(cx, |tooltips, _| tooltips.is_showing("second")));
+    }
+
+    /// `HelpTooltip.setMasterPopupOpenCondition`.
+    #[gpui::test]
+    fn what_it_points_at_shows_no_tooltip_of_its_own(cx: &mut TestAppContext) {
+        struct Host(Entity<GotItTooltips>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let button = |id: &'static str, left: f32| {
+                    let button = div().id(id).absolute().left(px(left)).top_0().size(px(40.));
+                    crate::help_tooltip::HelpTooltip::new(id).wrap(button, id)
+                };
+                div().relative().size_full().child(button("pointed at", 0.)).child(button("another", 100.)).child(self.0.clone())
+            }
+        }
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (host, mut cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| GotItTooltips::new(window, cx))));
+        let tooltips = host.read_with(&cx, |host, _| host.0.clone());
+        tooltips.update(&mut cx, |tooltips, cx| tooltips.show(GotItTooltip::new("tip", "Some text"), at(20., 40.), cx));
+        cx.run_until_parked_with_frame();
+        let hover = |x: f32, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(point(px(x), px(20.)), None, gpui::Modifiers::default());
+            cx.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.windows().len() - 1
+        };
+        assert_eq!((hover(20., &mut cx), hover(120., &mut cx)), (0, 1));
+        tooltips.update_in(&mut cx, |tooltips, window, cx| tooltips.close(window, cx));
+        cx.run_until_parked_with_frame();
+        hover(300., &mut cx);
+        assert_eq!(hover(20., &mut cx), 1);
     }
 
     /// `BalloonImpl.myHideOnCloseClick` hides it without having been seen, and the next waits (`pendingRefresh`).
@@ -1224,7 +1402,7 @@ mod tests {
         cx.update(|window, cx| {
             let keys = |id: &str| (id == "GotoAction").then(|| vec!["Ctrl".into(), "A".into()]);
             cx.set_global(ActionTextKeys(Rc::new(keys)));
-            let colors = Colors::new(cx);
+            let colors = Colors::new(false, cx);
             let text = GotItText::new("Press ").shortcut("GotoAction").text(" or <b>use</b> <code>a &lt; b</code>, ");
             let text = text.link("see", |_, _| {}).text(" ").browser_link("more", "https://example.com");
             let parts = Description::parts(&text, &colors, cx);

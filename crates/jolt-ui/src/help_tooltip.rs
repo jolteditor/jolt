@@ -573,6 +573,10 @@ impl State {
         let state = cx.weak_entity();
         cx.defer(move |cx| {
             let opened = cx.update_window(owner_window, |_, window, cx| {
+                // `masterPopupOpenCondition`: not while a Got It tooltip points at its owner.
+                if tooltip.title_at.is_none() && crate::got_it_tooltip::points_at(owner, window, cx) {
+                    return None;
+                }
                 let panel = match &tooltip.panel {
                     Some(panel) => Some(panel(window, cx)?),
                     None => None,

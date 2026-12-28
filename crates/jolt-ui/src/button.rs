@@ -33,6 +33,17 @@ pub fn height(cx: &App) -> f32 {
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// The colors of a Got It tooltip's button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GotItButton {
+    #[default]
+    Usual,
+    /// Filled in one color, on the usual background (`gotItButton.contrast.only.button`).
+    ContrastButton,
+    /// That of a tooltip on a contrasting background (`gotItButton.contrast`).
+    Contrast,
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     /// Shown with the unported mark (`unported`): it doesn't work yet.
@@ -109,17 +120,20 @@ impl Button {
         self
     }
 
-    /// A Got It tooltip's button (`gotItButton`): without room around its body, and looking the same with the focus. Its colors are
-    /// the theme's for it, or `contrast`'s, filled in one color.
-    pub fn got_it(mut self, contrast: bool, cx: &App) -> Self {
+    /// A Got It tooltip's button (`gotItButton`): without room around its body, and looking the same with the focus.
+    pub fn got_it(mut self, look: GotItButton, cx: &App) -> Self {
         let theme = cx.theme();
         let color = |key, usual, default| theme.color_opt(key).unwrap_or_else(|| theme.color_or(usual, default));
         let text = color("GotItTooltip.Button.foreground", "Button.foreground", 0x000000);
         self.got_it = true;
-        if contrast {
-            // `JBUI.CurrentTheme.GotItTooltip.buttonBackgroundContrastOnlyButton` and `buttonForegroundContrast`.
+        if look != GotItButton::Usual {
+            // `JBUI.CurrentTheme.GotItTooltip.buttonBackgroundContrast`, `buttonBackgroundContrastOnlyButton` and
+            // `buttonForegroundContrast`.
             let usual = if theme.is_dark() { 0x0250B0 } else { 0x0D5CBD };
-            let fill = color("GotItTooltip.Button.contrastBackground", "Tooltip.Learning.spanBackground", usual);
+            let fill = match look {
+                GotItButton::Contrast => theme.color_or("Tooltip.Learning.spanBackground", usual),
+                _ => color("GotItTooltip.Button.contrastBackground", "Tooltip.Learning.spanBackground", usual),
+            };
             return self.colors(fill, fill, theme.color_or("Tooltip.Learning.spanForeground", 0xF5F5F5));
         }
         let fill = color("GotItTooltip.Button.startBackground", "Button.startBackground", 0xFFFFFF);

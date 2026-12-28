@@ -63,6 +63,9 @@ pub fn got_it(window: &mut Window, cx: &mut App) -> Content {
         let below =
             |name: &'static str, look: &dyn Fn(GotItTooltip) -> GotItTooltip, text: GotItText| tooltip(name, Position::Below, look, text);
         let titled = |tooltip: GotItTooltip| tooltip.header("Move tool windows");
+        let contrast = |name: &'static str, look: &dyn Fn(GotItTooltip) -> GotItTooltip, text: GotItText| {
+            below(name, &|it| look(it).contrast_colors(), text)
+        };
         let skip = |tooltip: GotItTooltip| tooltip.secondary_button("Skip all", |_, cx| say("Pressed Skip all", cx));
         let plain = |name: &'static str, text: GotItText| below(name, &|tooltip| tooltip, text);
         let in_text = |text: &'static str| move |_: &mut Window, cx: &mut App| say(format!("Pressed {text}"), cx);
@@ -105,7 +108,7 @@ pub fn got_it(window: &mut Window, cx: &mut App) -> Content {
                             .code("cargo build")
                             .text(" does with it."),
                     ),
-                    plain("Shortcut", find.text(" to close the list.")),
+                    plain("Shortcut", find.clone().text(" to close the list.")),
                     plain(
                         "Link in the text",
                         GotItText::new("Files that are ").link("ignored", in_text("ignored")).text(" don't show here."),
@@ -126,6 +129,23 @@ pub fn got_it(window: &mut Window, cx: &mut App) -> Content {
                         DRAG.into(),
                     ),
                     below("Picture and step", &|it| titled(it).step(1).picture((248., 120.), picture), DRAG.into()),
+                ],
+            ),
+            section(
+                "On a contrasting background",
+                vec![
+                    contrast(
+                        "Contrast link",
+                        &|it| titled(it).link("Open settings", |_, cx| say("Pressed Open settings", cx)),
+                        DRAG.into(),
+                    )
+                    .then_mouse_at(60., 118.),
+                    contrast("Contrast step", &|it| skip(titled(it)).step(1).button_label("Next"), DRAG.into()),
+                    contrast("Contrast icon", &|it| titled(it).icon(INFORMATION), DRAG.into()),
+                    contrast("Contrast picture", &|it| titled(it).picture((248., 120.), picture), DRAG.into()),
+                    contrast("Contrast code", &|it| it, GotItText::new("Add ").code("--release").text(" to build without checks.")),
+                    contrast("Contrast shortcut", &|it| it, find.clone().text(" to close the list.")),
+                    contrast("Contrast browser link", &|it| it, GotItText::new("Read ").browser_link("about commits", URL).text(" first.")),
                 ],
             ),
             section(

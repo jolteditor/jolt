@@ -4270,11 +4270,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Works: a text with code, shortcuts (an action's, or how to find it without one), links, icons and bold; a header; an icon or a step's
     number beside them; a picture above; a link, also to the browser, below; the button, a second action, another label, a button that
     stands out; one that goes by itself after a time; all four sides, and another where there is no room; it follows what it points at and
-    goes with it; one at a time, the others wait; Escape in any window, Enter, Space and Tab where it takes the focus.
-  - Missing: how often each was shown and how often it may (`got.it.tooltip` in the settings), which is left to who shows one; the colors
-    for a contrasting background (`withContrastColors`); hiding other tooltips while it shows; one queue for all windows; its fading in
-    and out, which IntelliJ has off for it as well.
-  - Checked against the reference in Islands Light and Dark: 58 pictures without differences but for the edges of letters and of a
+    goes with it; one at a time in all windows, the others wait; Escape in any window, Enter, Space and Tab where it takes the focus;
+    the colors for a contrasting background; what it points at shows no tooltip of its own meanwhile.
+  - Differs: the next one shows also when the window of the one before it was closed; IntelliJ's then waits until another is shown.
+  - Missing: how often each was shown and how often it may (`got.it.tooltip` in the settings), which is left to who shows one; its
+    fading in and out, which IntelliJ has off for it as well.
+  - Checked against the reference in Islands Light and Dark: 74 pictures without differences but for the edges of letters and of a
     picture's corners; the names of the keys in texts. Not checked: 1x and fractional scales.
 - **The gear of a banner over an editor** (`EditorNotificationPanel::gear`), with a menu so far only in the gallery:
   - Works: the gear beside the links and the cross, and its menu, which ends where the gear does.
