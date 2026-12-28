@@ -1,16 +1,19 @@
 //! Trees.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
-use jolt_ui::tree::{self, CellState, Tree, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::tree::{self, CellState, Dragging, Tree, TreeDrop, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::tree_table::TreeTable;
-use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
+use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
 use crate::gallery::Content;
-use crate::specimen::{focusable, section};
+use crate::specimen::{draggable, focusable, section};
 
 type Path = &'static str;
 
@@ -61,6 +64,76 @@ fn file_tree(change: impl FnOnce(&mut Tree<Path>, &mut Context<Tree<Path>>), cx:
     })
 }
 
+/// The nodes of the tree table, and of the trees with rows to drag.
+fn modules() -> Vec<TreeNode<Path>> {
+    let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
+    let source = branch("src", vec![branch("editor", vec![leaf("caret.rs"), leaf("folding.rs")]), leaf("main.rs")]);
+    vec![source, branch("docs", vec![leaf("features.md")]), leaf("Cargo.toml")]
+}
+
+/// The nodes beside one, and its place among them.
+fn siblings<'a>(nodes: &'a mut Vec<TreeNode<Path>>, id: Path) -> Option<(&'a mut Vec<TreeNode<Path>>, usize)> {
+    match nodes.iter().position(|node| node.id == id) {
+        Some(index) => Some((nodes, index)),
+        None => nodes.iter_mut().find_map(|node| siblings(&mut node.children, id)),
+    }
+}
+
+fn find<'a>(nodes: &'a [TreeNode<Path>], id: Path) -> Option<&'a TreeNode<Path>> {
+    nodes.iter().find_map(|node| if node.id == id { Some(node) } else { find(&node.children, id) })
+}
+
+/// A tree whose rows are dragged into folders, and above and below others.
+fn dragged_tree(cx: &mut App) -> Entity<Tree<Path>> {
+    let nodes = Rc::new(RefCell::new(modules()));
+    let shown = nodes.clone();
+    let drops = RowDrops::new(
+        |_: &Path, other: &Path, _: &App| !other.contains('.'),
+        // Not into itself.
+        move |&row: &Path, &other: &Path, _, _: &App| find(&shown.borrow(), row).is_some_and(|node| find(&node.children, other).is_none()),
+    );
+    let tree = cx.new(|cx| {
+        let layout = TreeLayout::from_theme(cx);
+        let cell = move |row: &TreeRow<Path>, state: &CellState, cx: &App| {
+            let theme = cx.theme();
+            let selected = state.selected.then(|| current_theme::tree::forced_selection_foreground(theme)).flatten();
+            let color = selected.unwrap_or_else(|| current_theme::tree::foreground(theme));
+            ColoredCell::new(state.row_height).append(Fragment::new(row.id, color))
+        };
+        let mut tree = Tree::new(layout, move |row, state, _, cx| tree::paint_element(cell(row, &state, cx)), cx);
+        tree.set_cell_width(move |row, window, cx| {
+            cell(row, &CellState::measuring(row, layout.row_height), cx).preferred_width(window, cx)
+        });
+        tree.set_dragging(Dragging::rows(drops));
+        tree.set_roots(modules(), cx);
+        tree.set_expanded("src", true, cx);
+        tree.set_expanded("editor", true, cx);
+        tree.select(Some("main.rs"), cx);
+        tree
+    });
+    cx.subscribe(&tree, move |tree, drop: &TreeDrop<Path>, cx| {
+        let nodes = &mut *nodes.borrow_mut();
+        let Some(moved) = siblings(nodes, drop.sources[0]).map(|(beside, index)| beside.remove(index)) else { return };
+        let id = moved.id;
+        if let Some((beside, index)) = siblings(nodes, drop.target) {
+            match drop.place {
+                DropPlace::On => beside[index].children.push(moved),
+                DropPlace::Above => beside.insert(index, moved),
+                DropPlace::Below => beside.insert(index + 1, moved),
+            }
+        }
+        tree.update(cx, |tree, cx| {
+            tree.set_roots(nodes.clone(), cx);
+            if drop.place == DropPlace::On {
+                tree.set_expanded(drop.target, true, cx);
+            }
+            tree.select(Some(id), cx);
+        });
+    })
+    .detach();
+    tree
+}
+
 pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let regular = file_tree(|_, _| {}, cx);
     let several = file_tree(|tree, cx| tree.select_many(vec!["jolt/src", "jolt/Cargo.toml", "jolt/README.md"], cx), cx);
@@ -72,8 +145,11 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
         },
         cx,
     );
-    Content::new(move |_, _| {
+    let dragged = [0; 2].map(|_| dragged_tree(cx));
+    Content::new(move |window, cx| {
         let sized = |tree: &Entity<Tree<Path>>| div().w(px(260.)).h(px(190.)).child(tree.clone());
+        let bordered = |tree: &Entity<Tree<Path>>| div().w(px(240.)).h(px(190.)).child(pane_border(tree.clone(), window, cx));
+        let (into, between) = (bordered(&dragged[0]), bordered(&dragged[1]));
         vec![
             section(
                 "Trees",
@@ -85,6 +161,14 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("Type to search. A row cut off at the edge shows whole while the mouse is over it."),
+            section(
+                "Rows to drag",
+                vec![
+                    draggable("Into another", into).mouse_at(61., 106.).then_mouse_at(61., 37.),
+                    draggable("Between others", between).mouse_at(61., 106.).then_mouse_at(61., 77.),
+                ],
+            )
+            .note("A row dragged onto a folder goes into it, and onto another file above or below that."),
         ]
     })
 }
@@ -165,9 +249,7 @@ pub fn tree_table(_: &mut Window, cx: &mut App) -> Content {
             );
             table.set_tree_column(details.iter().position(|&detail| detail == 0).unwrap_or_default(), cx);
             table.set_search_text_expanding(|name| name.to_string(), cx);
-            let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
-            let source = branch("src", vec![branch("editor", vec![leaf("caret.rs"), leaf("folding.rs")]), leaf("main.rs")]);
-            table.set_roots(vec![source, branch("docs", vec![leaf("features.md")]), leaf("Cargo.toml")], cx);
+            table.set_roots(modules(), cx);
             table.set_expanded(&"src", true, cx);
             table.set_expanded(&"editor", true, cx);
             table.select(Some(&"folding.rs"), cx);

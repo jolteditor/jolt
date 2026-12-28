@@ -178,9 +178,11 @@ pub use action_button::{
 pub struct PerformAction {
     pub id: gpui::SharedString,
 }
+pub use drop_target::DropPlace;
 pub use icon::{Icon, IconRow, drawing, icon, icon_of_size, icon_row, png_image, scratch_icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
+pub use row_dragging::RowDrops;
 pub use text_metrics::FontMetrics;
 pub use theme::{ActiveTheme, ColorSchemes, SchemesOfThemes, Theme, edges, editor_font, hsla, styled_editor_font};
 pub use ui_settings::UiSettings;

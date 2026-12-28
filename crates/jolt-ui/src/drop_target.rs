@@ -2,10 +2,15 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/DnDManagerImpl.java
 // - platform/platform-api/src/com/intellij/ide/dnd/SmoothAutoScroller.java
+// - platform/platform-impl/dnd/src/com/intellij/ide/dnd/Highlighters.java (RectangleHighlighter, FilledRectangleHighlighter)
 
-//! What the trees, tables and lists that rows are dropped on share: scrolling near the edges, the pointer, and Escape.
+//! What the trees, tables and lists that rows are dropped on share: scrolling near the edges, the marks at a row, the pointer, and
+//! Escape.
 
-use gpui::{App, Bounds, CursorStyle, Pixels, Point, ScrollHandle, Subscription, Window, point, px};
+use gpui::{
+    AnyElement, App, Bounds, CursorStyle, IntoElement as _, ParentElement as _, Pixels, Point, ScrollHandle, Styled as _, Subscription,
+    Window, div, point, px,
+};
 
 use crate::{ActiveTheme as _, UiSettings};
 
@@ -73,6 +78,41 @@ pub(crate) fn ends_with_escape(cx: &mut App) -> Subscription {
             cx.stop_propagation();
         }
     })
+}
+
+/// The height of a line between rows.
+pub(crate) const LINE: f32 = 2.;
+
+/// Where something is dropped at a row (`RowsDnDSupport.RefinedDropSupport.Position`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropPlace {
+    On,
+    Above,
+    Below,
+}
+
+impl DropPlace {
+    /// The place beside a row, from the half of it that the pointer is on.
+    pub(crate) fn beside(above_middle: bool) -> Self {
+        if above_middle { Self::Above } else { Self::Below }
+    }
+}
+
+/// `FilledRectangleHighlighter`, over everything in the frame. Its place is in the rows' view.
+pub(crate) fn line(left: Pixels, top: f32, width: Pixels, cx: &App) -> AnyElement {
+    marker(left, top, div().w(width).h(px(LINE)).bg(border_color(cx)))
+}
+
+/// `RectangleHighlighter`, over everything in the frame.
+pub(crate) fn outline(top: f32, width: Pixels, height: f32, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    // `JBUI.CurrentTheme.DragAndDrop.ROW_BACKGROUND`; the colors were meant to be see-through, but are taken without their alpha.
+    let fill = theme.color_or("DragAndDrop.rowBackground", if theme.is_dark() { 0x65CA33 } else { 0x75BF26 });
+    marker(px(0.), top, div().w(width).h(px(height)).bg(fill).border_1().border_color(border_color(cx)))
+}
+
+fn marker(left: Pixels, top: f32, shape: gpui::Div) -> AnyElement {
+    div().absolute().left(left).top(px(top)).child(gpui::deferred(shape)).into_any_element()
 }
 
 /// `JBUI.CurrentTheme.DragAndDrop.BORDER_COLOR`.

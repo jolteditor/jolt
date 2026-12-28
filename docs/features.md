@@ -600,11 +600,12 @@ chooses its viewer with one.
     combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that. The settings' pages, the
     Keymap page's actions and the commit inspections copy their paths, the branches popup a branch's whole name.
   - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
-  - A row dragged onto another one changes places with it (`JbList::set_row_dragging`, `RowsDnDSupport`), as in tables. No list in Jolt
-    has rows to put in order yet.
+  - A row dragged onto another one changes places with it (`JbList::set_row_dragging`, `RowsDnDSupport`), as in tables. Or it goes into
+    others, above or below them, as their owner allows (`RowDrops`, `RefinedDropSupport`), as in tables and trees. No list in Jolt has
+    rows to put in order yet, and nothing drops rows into others.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests; the line of a dragged row in both Islands themes, its place at each
-  row, and that such a press selects no others.
+  row, and that such a press selects no others; rows dropped into and between others in a list, a table and a tree, in both themes.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
 

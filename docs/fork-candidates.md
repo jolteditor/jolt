@@ -1704,6 +1704,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same (`row_dragging::dragged_over`).
 - **Fork** could hide the line over the row itself.
 
+### The line between rows is a pixel low
+
+- **IntelliJ:** for rows that are dropped above and below others, `RowsDnDSupport` moves the line of 2 pixels by `cellBounds.y -= -1`, which
+  is down, where one pixel up would put it over the edge between the rows.
+- **Jolt** does the same (`row_dragging::LINE_SHIFT`). The Bookmarks tree has its line over the edge, as in IntelliJ.
+- **Fork** could put it over the edge everywhere.
+
 ### Dragged rows change places instead of moving between others
 
 - **IntelliJ:** a row dropped on another one is exchanged with it (`EditableModel.exchangeRows`), so dragging the first of five rows

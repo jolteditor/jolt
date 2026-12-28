@@ -31,10 +31,11 @@ use gpui::{
 use crate::colored_text::ColoredCell;
 use crate::copied_rows::CopiesRows;
 use crate::current_theme::table;
+use crate::drop_target::DropPlace;
 use crate::list_selection::{self, ListSelection, TableKey};
 use crate::mouse_drag::{self, MouseDrag};
 use crate::name_matcher::MinusculeMatcher;
-use crate::row_dragging::{self, RowDragging, RowOwner};
+use crate::row_dragging::{self, RowDragging, RowDrops, RowOwner};
 use crate::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::table_header::{self, Change, ColumnSpec, HeaderDrag};
@@ -184,6 +185,12 @@ pub enum TableEvent {
     /// A row was dropped on another, and the owner of the rows exchanges them ([`Table::set_row_dragging`]). The other place is
     /// selected then.
     RowsExchanged(usize, usize),
+    /// A row was dropped at another, and the owner of the rows moves and selects it ([`Table::set_row_drops`]).
+    RowDropped {
+        row: usize,
+        other: usize,
+        place: DropPlace,
+    },
     /// The menu of [`Table::set_popup_menu`] was asked for, at a window position.
     ContextMenu(gpui::Point<gpui::Pixels>),
     /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
@@ -831,6 +838,11 @@ impl Table {
     /// Lets a row be dragged onto another one that it `may_exchange` places with, which [`TableEvent::RowsExchanged`] then asks for.
     pub fn set_row_dragging(&mut self, may_exchange: impl Fn(usize, usize, &App) -> bool + 'static) {
         self.row_dragging.set(may_exchange);
+    }
+
+    /// Lets a row be dragged into, above or below others, which [`TableEvent::RowDropped`] then tells.
+    pub fn set_row_drops(&mut self, drops: RowDrops<usize>) {
+        self.row_dragging.set_drops(drops);
     }
 
     pub fn row_count(&self) -> usize {
@@ -1998,9 +2010,17 @@ impl RowOwner for Table {
         (self.look.list_inset + row as f32 * height - self.viewport(cx).offset, height)
     }
 
+    fn row_id(&self, place: usize) -> usize {
+        self.row_at_place(place)
+    }
+
     fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>) {
         cx.emit(TableEvent::RowsExchanged(self.row_at_place(row), self.row_at_place(other)));
         self.select_place(Some(other), cx);
+    }
+
+    fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
+        cx.emit(TableEvent::RowDropped { row, other, place });
     }
 }
 
@@ -2154,7 +2174,7 @@ impl Table {
                     ))
                     .children(footer)
                     .children(status)
-                    .children(row_dragging::drop_line(self, cx))
+                    .children(row_dragging::drop_mark(self, cx))
                     .child(scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)),
             )
     }
@@ -2487,18 +2507,18 @@ mod tests {
                 }
             })
         });
-        let line = |cx: &VisualTestContext| table.read_with(cx, |table, _| (table.row_dragging.line(), table.selected()));
+        let line = |cx: &VisualTestContext| table.read_with(cx, |table, _| (table.row_dragging.mark(), table.selected()));
         press_row(1., cx);
         drag_to_row(1.3, cx);
         drag_to_row(3., cx);
-        assert_eq!(line(cx), (Some((3, true)), Some(1)));
+        assert_eq!(line(cx), (Some((3, DropPlace::Below)), Some(1)));
         // Its own row leaves the line where it is, a row that can't take it and the room below take it away.
         drag_to_row(1., cx);
-        assert_eq!(line(cx).0, Some((3, true)));
+        assert_eq!(line(cx).0, Some((3, DropPlace::Below)));
         drag_to_row(4., cx);
         assert_eq!(line(cx).0, None);
         drag_to_row(0., cx);
-        assert_eq!(line(cx).0, Some((0, false)));
+        assert_eq!(line(cx).0, Some((0, DropPlace::Above)));
         drag_to_row(5.5, cx);
         assert_eq!(line(cx), (None, Some(1)));
         drop_at_row(5.5, cx);

@@ -9,12 +9,12 @@ use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
-use jolt_ui::jb_list::{self, ItemsExchanged, JbList};
+use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
 use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
 use jolt_ui::tree;
-use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
+use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
 use crate::gallery::{Content, say};
 use crate::specimen::{draggable, focusable, section, still};
@@ -163,6 +163,7 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
     let (check_boxes, second_texts, disabled_boxes) = (boxes(false, cx), boxes(true, cx), boxes(false, cx));
     disabled_boxes.update(cx, |list, cx| list.set_enabled(false, cx));
     let badges = rows(6, 1, true, badge_row, cx);
+    let dropped = [0; 2].map(|_| dropped_branches(cx));
     let cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
     let colored = [1, 2].map(|selected| rows(3, selected, true, colored_row, cx));
     let narrow_cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
@@ -181,8 +182,15 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                     focusable("With badges", sized(240., 154., &badges)),
                 ],
             ),
-            section("Rows to drag", vec![draggable("Regular", sized(240., 150., &dragged)).mouse_at(30., 34.).then_mouse_at(30., 80.)])
-                .note("Drag a row onto another one and the two change places."),
+            section(
+                "Rows to drag",
+                vec![
+                    draggable("Regular", sized(240., 150., &dragged)).mouse_at(30., 34.).then_mouse_at(30., 80.),
+                    draggable("Into another", sized(240., 150., &dropped[0])).mouse_at(30., 34.).then_mouse_at(30., 61.),
+                    draggable("Between others", sized(240., 150., &dropped[1])).mouse_at(30., 34.).then_mouse_at(30., 91.),
+                ],
+            )
+            .note("In the first list a row dragged onto another one changes places with it. In the others it goes above or below, or into the third."),
             section(
                 "Rows of cells",
                 vec![
@@ -282,6 +290,79 @@ fn dragged_branches(cx: &mut App) -> Entity<JbList> {
     list
 }
 
+/// Puts what is at `row` above or below what is at `other`, and says where it is then.
+fn move_beside(order: &mut Vec<usize>, row: usize, other: usize, place: DropPlace) -> usize {
+    let moved = order.remove(row);
+    let to = other - usize::from(row < other) + usize::from(place == DropPlace::Below);
+    order.insert(to, moved);
+    to
+}
+
+/// Rows that go into the one that `is_into`, above and below others, but not beside the first one or where they are.
+fn drops_into(is_into: impl Fn(usize) -> bool + 'static) -> RowDrops<usize> {
+    RowDrops::new(
+        move |_, &other, _| is_into(other),
+        |&row, &other, place, _| match place {
+            DropPlace::On => other > 0,
+            DropPlace::Above => other > 0 && row + 1 != other,
+            DropPlace::Below => other > 0 && row != other + 1,
+        },
+    )
+}
+
+/// Branches that are dragged into the third one, and above and below others.
+fn dropped_branches(cx: &mut App) -> Entity<JbList> {
+    let order = Rc::new(RefCell::new(vec![0, 1, 2, 4]));
+    let (shown, text, into) = (order.clone(), order.clone(), order.clone());
+    let list = cx.new(|cx| {
+        let height = f32::from(current_theme::list::row_height(cx.theme()));
+        let list = JbList::new(4, height, move |row, _, cx| jb_list::paint_text(BRANCHES[shown.borrow()[row.item]], row, cx), cx);
+        let mut list = list.with_text(move |item| BRANCHES[text.borrow()[item]].to_owned()).with_panel_rows().with_first_selected(cx);
+        list.set_row_drops(drops_into(move |other| into.borrow()[other] == 2));
+        list.select(Some(1), cx);
+        list
+    });
+    cx.subscribe(&list, move |list, &ItemDropped { item, other, place }, cx| {
+        let name = |item: usize| BRANCHES[order.borrow()[item]];
+        if place == DropPlace::On {
+            say(format!("Dropped {} into {}", name(item), name(other)), cx);
+        } else {
+            let to = move_beside(&mut order.borrow_mut(), item, other, place);
+            list.update(cx, |list, cx| list.select(Some(to), cx));
+        }
+    })
+    .detach();
+    list
+}
+
+/// Commits that are dragged into the fourth one, and above and below others.
+fn dropped_commits(cx: &mut App) -> Entity<Table> {
+    let order = Rc::new(RefCell::new(vec![0, 1, 2, 3, 4]));
+    let (shown, measured, into) = (order.clone(), order.clone(), order.clone());
+    let table = commits(
+        5,
+        |table, cx| {
+            table.set_renderer(move |row, column, state, window, cx| commit_cell(shown.borrow()[row], column, state, window, cx));
+            table.set_cell_width(move |row, column, window, cx| commit_width(measured.borrow()[row], column, window, cx));
+            table.set_row_drops(drops_into(move |other| into.borrow()[other] == 3));
+            table.select(Some(1), cx);
+        },
+        cx,
+    );
+    cx.subscribe(&table, move |table, event: &TableEvent, cx| {
+        let TableEvent::RowDropped { row, other, place } = *event else { return };
+        let name = |row: usize| COMMITS[order.borrow()[row]][0];
+        if place == DropPlace::On {
+            say(format!("Dropped \"{}\" into \"{}\"", name(row), name(other)), cx);
+        } else {
+            let to = move_beside(&mut order.borrow_mut(), row, other, place);
+            table.update(cx, |table, cx| table.select(Some(to), cx));
+        }
+    })
+    .detach();
+    table
+}
+
 /// The commits in an order that dragging changes.
 fn dragged_commits(cx: &mut App) -> Entity<Table> {
     let order = Rc::new(RefCell::new([0, 1, 2, 3, 4]));
@@ -327,6 +408,7 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
         table.set_columns(columns.to_vec(), cx);
     });
     let dragged = dragged_commits(cx);
+    let dropped = [0; 2].map(|_| dropped_commits(cx));
     Content::new(move |_, _| {
         vec![
             section(
@@ -354,8 +436,15 @@ pub fn table(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("A click on a name sorts the rows by its column, and another one turns them around. The first table can't be sorted by date."),
-            section("Rows to drag", vec![draggable("Regular", sized(400., 170., &dragged)).mouse_at(30., 60.).then_mouse_at(30., 110.)])
-                .note("Drag a row onto another one and the two change places."),
+            section(
+                "Rows to drag",
+                vec![
+                    draggable("Regular", sized(400., 170., &dragged)).mouse_at(30., 60.).then_mouse_at(30., 110.),
+                    draggable("Into another", sized(400., 170., &dropped[0])).mouse_at(30., 60.).then_mouse_at(30., 114.),
+                    draggable("Between others", sized(400., 170., &dropped[1])).mouse_at(30., 60.).then_mouse_at(30., 98.),
+                ],
+            )
+            .note("In the first table a row dragged onto another one changes places with it. In the others it goes above or below, or into the fourth."),
         ]
     })
 }

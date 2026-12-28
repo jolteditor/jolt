@@ -8,7 +8,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use gpui::App;
-use jolt_ui::tree::{AtRow, DraggedOver, Dragging, DropPlace, FilesDrop, TreeDrop};
+use jolt_ui::DropPlace;
+use jolt_ui::tree::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop};
 
 use super::model::{Bookmark, GroupId, Occurrence};
 use super::tree::{NodeId, Rows};

@@ -27,7 +27,7 @@
 
 mod dragging;
 
-pub use dragging::{AtRow, DraggedOver, Dragging, DropPlace, FilesDrop, TreeDrop, takes_rows};
+pub use dragging::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop, takes_rows};
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -516,7 +516,7 @@ pub struct Tree<T: TreeId> {
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
     /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
     dragging: Option<Rc<Dragging<T>>>,
-    drag_over: dragging::DragOver,
+    drag_over: dragging::DragOver<T>,
     /// The row pressed among several that are selected, which it alone will be once released without a drag
     /// (`DnDAwareTree.processMouseEvent`).
     pressed_among: Option<T>,
@@ -2741,6 +2741,45 @@ mod tests {
                 assert!(!tree.is_expanded(&"editor"));
             });
         }
+    }
+
+    #[gpui::test]
+    fn a_dragged_row_goes_into_and_beside_others(cx: &mut gpui::TestAppContext) {
+        use crate::{DropPlace, RowDrops};
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        // Into the third row, and not beside the first.
+        tree.update(cx, |tree, _| tree.set_dragging(Dragging::rows(RowDrops::new(|_, &other, _| other == 2, |_, &other, _, _| other > 0))));
+        let dropped = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = dropped.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, drop: &TreeDrop<usize>, _| seen.borrow_mut().push((drop.sources.clone(), drop.target, drop.place)))
+        });
+        cx.run_until_parked_with_frame();
+        let (origin, layout) = tree.read_with(cx, |tree, _| (tree.viewport().origin, tree.layout()));
+        let at = |row: f32| origin + gpui::point(px(60.), px(layout.inset_top + row * layout.row_height));
+        let drag = |row: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_move(at(row), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked_with_frame();
+            tree.read_with(cx, |tree, cx| (tree.drag_over.target(), tree.drop_outline(cx).is_some()))
+        };
+        let drop_at = |row: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_up(at(row), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked_with_frame();
+        };
+        cx.simulate_mouse_down(at(4.5), gpui::MouseButton::Left, gpui::Modifiers::none());
+        drag(4.2, cx);
+        assert_eq!(drag(2.9, cx), (Some((2, DropPlace::On)), true));
+        assert_eq!(drag(0.5, cx), (None, false));
+        assert_eq!(drag(3.1, cx), (Some((3, DropPlace::Above)), true));
+        assert_eq!(drag(4.1, cx), (Some((4, DropPlace::Above)), false), "a row has no mark over itself");
+        drop_at(4.1, cx);
+        assert_eq!(dropped.borrow().len(), 0, "and doesn't go there");
+        cx.simulate_mouse_down(at(4.5), gpui::MouseButton::Left, gpui::Modifiers::none());
+        drag(4.2, cx);
+        drag(5.9, cx);
+        drop_at(5.9, cx);
+        assert_eq!(*dropped.borrow(), [(vec![4], 5, DropPlace::Below)]);
     }
 
     /// The islands' hover is translucent, and the hint has nothing behind it.

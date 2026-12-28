@@ -129,6 +129,7 @@ impl RemotesDialog {
             | TableEvent::ColumnsChanged
             | TableEvent::Sorted(_)
             | TableEvent::RowsExchanged(..)
+            | TableEvent::RowDropped { .. }
             | TableEvent::ContextMenu(_) => {}
         })
         .detach();

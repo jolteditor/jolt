@@ -26,10 +26,11 @@ use std::rc::Rc;
 use crate::ActiveTheme as _;
 use crate::colored_text::{ColoredCell, Fragment, TEXT_BORDER};
 use crate::copied_rows::CopiesRows;
+use crate::drop_target::DropPlace;
 use crate::list_filter::ListFilter;
 use crate::list_selection::{self, KeyMove, ListSelection, RowShape, TABLE_KEY_CONTEXT, TableKey, Viewport};
 use crate::mouse_drag::MouseDrag;
-use crate::row_dragging::{self, RowDragging, RowOwner};
+use crate::row_dragging::{self, RowDragging, RowDrops, RowOwner};
 use crate::scrollbar::{self, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::type_ahead::TypeAhead;
@@ -100,6 +101,13 @@ pub struct RowDoubleClicked(pub usize);
 /// An item was dropped on another, and the owner of the items exchanges them ([`JbList::set_row_dragging`]). The other place is selected
 /// by then.
 pub struct ItemsExchanged(pub usize, pub usize);
+
+/// An item was dropped at another, and the owner of the items moves and selects it ([`JbList::set_row_drops`]).
+pub struct ItemDropped {
+    pub item: usize,
+    pub other: usize,
+    pub place: DropPlace,
+}
 
 /// What a renderer draws (`getListCellRendererComponent`).
 pub struct ListRow {
@@ -207,6 +215,7 @@ struct Search {
 impl EventEmitter<ListSelectionChanged> for JbList {}
 impl EventEmitter<RowDoubleClicked> for JbList {}
 impl EventEmitter<ItemsExchanged> for JbList {}
+impl EventEmitter<ItemDropped> for JbList {}
 
 impl Focusable for JbList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -344,6 +353,11 @@ impl JbList {
     /// Where two can't, it says so (`EditableModel.canExchangeRows`).
     pub fn set_row_dragging(&mut self, may_exchange: impl Fn(usize, usize, &App) -> bool + 'static) {
         self.row_dragging.set(may_exchange);
+    }
+
+    /// Lets the user drag an item into, above or below others, which [`ItemDropped`] then tells the owner.
+    pub fn set_row_drops(&mut self, drops: RowDrops<usize>) {
+        self.row_dragging.set_drops(drops);
     }
 
     /// Whether something is typed (`isPopupActive`).
@@ -1080,14 +1094,17 @@ impl RowOwner for JbList {
         (viewport.inset + row as f32 * height - viewport.offset, height)
     }
 
-    fn row_sides(&self, cx: &App) -> (gpui::Pixels, gpui::Pixels) {
-        let insets = crate::current_theme::list::insets(cx.theme());
-        (insets.left, insets.right)
+    fn row_id(&self, row: usize) -> usize {
+        self.item(row)
     }
 
     fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>) {
         cx.emit(ItemsExchanged(self.item(row), self.item(other)));
         self.select(Some(other), cx);
+    }
+
+    fn drop_row(&mut self, item: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
+        cx.emit(ItemDropped { item, other, place });
     }
 }
 
@@ -1184,7 +1201,7 @@ impl Render for JbList {
             })
             .size_full();
         let popup = if self.search.is_some() { self.render_search_popup(self.scroll.bounds().origin, window, cx) } else { None };
-        let pane = match row_dragging::drop_line(self, cx) {
+        let pane = match row_dragging::drop_mark(self, cx) {
             Some(line) => div().relative().size_full().child(pane).child(line).into_any_element(),
             None => pane,
         };
@@ -1438,21 +1455,58 @@ mod tests {
         let drag = |row: f32, cx: &mut VisualTestContext| {
             cx.simulate_mouse_move(at(row, cx), gpui::MouseButton::Left, gpui::Modifiers::none());
             cx.run_until_parked_with_frame();
-            list.read_with(cx, |list, _| (list.row_dragging.line(), list.selection.rows().collect::<Vec<_>>()))
+            list.read_with(cx, |list, _| (list.row_dragging.mark(), list.selection.rows().collect::<Vec<_>>()))
         };
         let count = list.read_with(cx, |list, _| list.row_count());
         assert!(count > 3);
         cx.simulate_mouse_down(at(0., cx), gpui::MouseButton::Left, gpui::Modifiers::none());
         drag(0.3, cx);
-        assert_eq!(drag(2., cx), (Some((2, true)), vec![0]), "a press that goes on selects no others");
+        assert_eq!(drag(2., cx), (Some((2, DropPlace::Below)), vec![0]), "a press that goes on selects no others");
         assert_eq!(drag(1., cx).0, None);
         // The room below the rows belongs to the last one.
-        assert_eq!(drag(count as f32 + 0.2, cx).0, Some((count - 1, true)));
-        assert_eq!(drag(2., cx).0, Some((2, true)));
+        assert_eq!(drag(count as f32 + 0.2, cx).0, Some((count - 1, DropPlace::Below)));
+        assert_eq!(drag(2., cx).0, Some((2, DropPlace::Below)));
         cx.simulate_mouse_up(at(2., cx), gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked_with_frame();
         assert_eq!(*exchanged.borrow(), [(0, 2)]);
         assert_eq!(list.read_with(cx, |list, _| list.selection.rows().collect::<Vec<_>>()), [2]);
+    }
+
+    #[gpui::test]
+    fn a_dragged_row_goes_into_and_beside_others(cx: &mut TestAppContext) {
+        let (list, mut cx) = shown(|list| list, cx);
+        let cx = &mut cx;
+        // Into the third item, and not beside the first.
+        let drops = RowDrops::new(|_, &other, _| other == 2, |_, &other, _, _| other > 0);
+        list.update(cx, |list, _| list.set_row_drops(drops));
+        let dropped = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = dropped.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&list, move |_, event: &ItemDropped, _| seen.borrow_mut().push((event.item, event.other, event.place)))
+        });
+        cx.run_until_parked_with_frame();
+        let at = |row: f32, cx: &VisualTestContext| {
+            list.read_with(cx, |list, cx| {
+                let (view, height) = (list.scroll.bounds(), list.row_height(cx));
+                gpui::point(view.left() + px(20.), view.top() + px(list.row_extent(0, cx).0 + row * height))
+            })
+        };
+        let drag = |row: f32, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(at(row, cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked_with_frame();
+            list.read_with(cx, |list, _| (list.row_dragging.mark(), list.row_dragging.is_accepted()))
+        };
+        cx.simulate_mouse_down(at(1.5, cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+        drag(1.2, cx);
+        assert_eq!(drag(2.1, cx), (Some((2, DropPlace::On)), true));
+        assert_eq!(drag(3.1, cx), (Some((3, DropPlace::Above)), true));
+        assert_eq!(drag(1.1, cx), (None, true), "a row has no mark over itself");
+        assert_eq!(drag(0.9, cx), (None, false));
+        assert_eq!(drag(3.9, cx), (Some((3, DropPlace::Below)), true));
+        cx.simulate_mouse_up(at(3.9, cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(*dropped.borrow(), [(1, 3, DropPlace::Below)]);
+        assert_eq!(list.read_with(cx, |list, _| list.selection.rows().collect::<Vec<_>>()), [1], "the owner selects the moved item");
     }
 
     #[gpui::test]

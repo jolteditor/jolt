@@ -2,26 +2,61 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/RowsDnDSupport.java
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/DnDManagerImpl.java
-// - platform/platform-impl/dnd/src/com/intellij/ide/dnd/Highlighters.java (FilledRectangleHighlighter)
 
 //! Dragging a row of a table or a list onto another one, whose places they then exchange (`RowsDnDSupport.install`, which a
-//! toolbar with Up and Down buttons brings along). A line shows at the other row; nothing follows the pointer.
+//! toolbar with Up and Down buttons brings along), or into, above or below others ([`RowDrops`]). A line shows at the other row, or
+//! an outline around it; nothing follows the pointer. For the rows of a tree see [`crate::tree::Dragging::rows`].
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement as _, IntoElement, Pixels, Point,
+    Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Subscription, Window, div, px,
 };
 
-use crate::{UiSettings, drop_target};
-
-/// The highlighter's height.
-const LINE: f32 = 2.;
+use crate::UiSettings;
+use crate::drop_target::{self, DropPlace, LINE};
 
 /// Whether two rows can change places (`EditableModel.canExchangeRows`).
 pub(crate) type MayExchange = dyn Fn(usize, usize, &App) -> bool;
+
+/// Where rows may be dropped at others (`RowsDnDSupport.RefinedDropSupport`), for rows that are known by a `K`.
+pub struct RowDrops<K> {
+    into: Rc<IsInto<K>>,
+    may_drop: Rc<MayDrop<K>>,
+}
+
+type IsInto<K> = dyn Fn(&K, &K, &App) -> bool;
+type MayDrop<K> = dyn Fn(&K, &K, DropPlace, &App) -> bool;
+
+impl<K> Clone for RowDrops<K> {
+    fn clone(&self) -> Self {
+        Self { into: self.into.clone(), may_drop: self.may_drop.clone() }
+    }
+}
+
+impl<K> RowDrops<K> {
+    /// A row goes into another one if that is one to drop it `into` (`isDropInto`), and else above or below it. The other may be the row
+    /// itself.
+    pub fn new(into: impl Fn(&K, &K, &App) -> bool + 'static, may_drop: impl Fn(&K, &K, DropPlace, &App) -> bool + 'static) -> Self {
+        Self { into: Rc::new(into), may_drop: Rc::new(may_drop) }
+    }
+
+    /// Where a row would be dropped at another one, if it can.
+    pub(crate) fn place(&self, row: &K, other: &K, above_middle: bool, cx: &App) -> Option<DropPlace> {
+        let place = if (self.into)(row, other, cx) { DropPlace::On } else { DropPlace::beside(above_middle) };
+        (self.may_drop)(row, other, place, cx).then_some(place)
+    }
+}
+
+/// How far below its place a line between rows is, which was meant to be one above it.
+pub(crate) const LINE_SHIFT: f32 = 1.;
+
+/// What a row can do at others.
+enum Rules {
+    Exchange(Rc<MayExchange>),
+    Drop(RowDrops<usize>),
+}
 
 /// `RowDragInfo`.
 struct DraggedRow {
@@ -43,9 +78,9 @@ impl Render for NoImage {
 /// How the rows of a table or a list are dragged, and what a drag has come to.
 #[derive(Default)]
 pub(crate) struct RowDragging {
-    may_exchange: Option<Rc<MayExchange>>,
-    /// The row that has the line, and whether it is below the row.
-    line: Option<(usize, bool)>,
+    rules: Option<Rules>,
+    /// The row with the line or the outline.
+    mark: Option<(usize, DropPlace)>,
     accepted: bool,
     pointer: Point<Pixels>,
     scrolling: Option<gpui::Task<()>>,
@@ -53,17 +88,26 @@ pub(crate) struct RowDragging {
 
 impl RowDragging {
     pub(crate) fn set(&mut self, may_exchange: impl Fn(usize, usize, &App) -> bool + 'static) {
-        self.may_exchange = Some(Rc::new(may_exchange));
+        self.rules = Some(Rules::Exchange(Rc::new(may_exchange)));
+    }
+
+    pub(crate) fn set_drops(&mut self, drops: RowDrops<usize>) {
+        self.rules = Some(Rules::Drop(drops));
     }
 
     /// Whether rows can be dragged at all (`setDragEnabled`), with whatever key. A press on them then selects no others as it goes on.
     pub(crate) fn is_on(&self) -> bool {
-        self.may_exchange.is_some()
+        self.rules.is_some()
     }
 
     #[cfg(test)]
-    pub(crate) fn line(&self) -> Option<(usize, bool)> {
-        self.line
+    pub(crate) fn is_accepted(&self) -> bool {
+        self.accepted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark(&self) -> Option<(usize, DropPlace)> {
+        self.mark
     }
 }
 
@@ -79,12 +123,14 @@ pub(crate) trait RowOwner: 'static + Sized {
     fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize>;
     /// A row's top in the view and its height (`getCellBounds`).
     fn row_extent(&self, row: usize, cx: &App) -> (f32, f32);
-    /// The room left and right of the rows in the view.
-    fn row_sides(&self, _: &App) -> (Pixels, Pixels) {
-        Default::default()
+    /// How the owner of the rows knows the one at a place.
+    fn row_id(&self, row: usize) -> usize {
+        row
     }
     /// `exchangeRows` and `setSelectedRow`.
     fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>);
+    /// `RefinedDropSupport.drop`, for rows as their owner knows them.
+    fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>);
 }
 
 /// Whether a press on a row that goes on drags it.
@@ -101,7 +147,7 @@ pub(crate) fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Di
     element.on_drag(DraggedRow { owner: cx.entity_id(), row }, move |_, _, _, cx| {
         this.update(cx, |this, _| {
             let dragging = this.row_dragging_mut();
-            (dragging.line, dragging.accepted) = (None, false);
+            (dragging.mark, dragging.accepted) = (None, false);
         })
         .ok();
         cx.new(|cx| NoImage { _keys: drop_target::ends_with_escape(cx) })
@@ -122,9 +168,13 @@ pub(crate) fn droppable<T: RowOwner>(owner: &T, element: Stateful<Div>, cx: &mut
             }
         }))
         .on_drop(cx.listener(move |this, drag: &DraggedRow, window, cx| {
-            let other = this.row_under(window.mouse_position(), cx).filter(|_| drag.owner == id);
-            if let Some(other) = other.filter(|&other| other != drag.row && may_exchange(this, drag.row, other, cx)) {
-                this.exchange_rows(drag.row, other, cx);
+            let position = window.mouse_position();
+            let other = this.row_under(position, cx).filter(|&other| drag.owner == id && other != drag.row);
+            if let Some((other, place)) = other.and_then(|other| Some((other, place_at(this, drag.row, other, position, cx)?))) {
+                match this.row_dragging().rules {
+                    Some(Rules::Drop(_)) => this.drop_row(this.row_id(drag.row), this.row_id(other), place, cx),
+                    _ => this.exchange_rows(drag.row, other, cx),
+                }
             }
             cx.notify();
         }))
@@ -136,24 +186,38 @@ pub(crate) fn droppable<T: RowOwner>(owner: &T, element: Stateful<Div>, cx: &mut
         }))
 }
 
-fn may_exchange<T: RowOwner>(owner: &T, row: usize, other: usize, cx: &App) -> bool {
-    owner.takes_rows() && owner.row_dragging().may_exchange.as_ref().is_some_and(|may| may(row, other, cx))
+/// Where a row would go at another one, if it may: above or below, in whose place, or into it.
+fn place_at<T: RowOwner>(owner: &T, row: usize, other: usize, position: Point<Pixels>, cx: &App) -> Option<DropPlace> {
+    let rules = owner.row_dragging().rules.as_ref().filter(|_| owner.takes_rows())?;
+    let (id, other_id) = (owner.row_id(row), owner.row_id(other));
+    match rules {
+        Rules::Exchange(may) => may(id, other_id, cx).then(|| DropPlace::beside(other < row)),
+        Rules::Drop(drops) => {
+            let (top, height) = owner.row_extent(other, cx);
+            let above_middle = f32::from(position.y - owner.rows_view().0.top()) < top + (height / 2.).floor();
+            drops.place(&id, &other_id, above_middle, cx)
+        }
+    }
 }
 
 /// `DnDTargetChecker.update`.
 fn dragged_over<T: RowOwner>(this: &mut T, row: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<T>) {
     let inside = this.rows_view().0.contains(&position);
-    let (accepted, line) = match this.row_under(position, cx).filter(|_| inside && this.takes_rows()) {
+    let drops = matches!(this.row_dragging().rules, Some(Rules::Drop(_)));
+    let (accepted, mark) = match this.row_under(position, cx).filter(|_| inside && this.takes_rows()) {
         // The row itself has no line of its own, and leaves the last one.
-        Some(over) if over == row => (true, this.row_dragging().line),
-        Some(over) if may_exchange(this, row, over, cx) => (true, Some((over, row < over))),
-        _ => (false, None),
+        Some(over) if over == row && !drops => (true, this.row_dragging().mark),
+        Some(over) => {
+            let place = place_at(this, row, over, position, cx);
+            (place.is_some(), place.filter(|_| over != row).map(|place| (over, place)))
+        }
+        None => (false, None),
     };
     let dragging = this.row_dragging_mut();
     dragging.accepted = accepted;
     dragging.pointer = position;
-    if dragging.line != line {
-        dragging.line = line;
+    if dragging.mark != mark {
+        dragging.mark = mark;
         cx.notify();
     }
     if inside && dragging.scrolling.is_none() {
@@ -182,12 +246,17 @@ fn scroll<T: RowOwner>(this: &mut T, window: &mut Window, cx: &mut Context<T>) -
     true
 }
 
-/// The line at the row under the pointer, in the rows' view and over everything in the frame.
-pub(crate) fn drop_line<T: RowOwner>(owner: &T, cx: &App) -> Option<AnyElement> {
-    let (row, below) = owner.row_dragging().line.filter(|_| cx.has_active_drag())?;
+/// The line at the row under the pointer or the outline around it, in the rows' view and over everything in the frame.
+pub(crate) fn drop_mark<T: RowOwner>(owner: &T, cx: &App) -> Option<AnyElement> {
+    let (row, place) = owner.row_dragging().mark.filter(|_| cx.has_active_drag())?;
     let (top, height) = owner.row_extent(row, cx);
-    let top = if below { top + height - LINE } else { top };
-    let (left, right) = owner.row_sides(cx);
-    let line = div().w(owner.rows_view().0.size.width - left - right).h(px(LINE)).bg(drop_target::border_color(cx));
-    Some(div().absolute().left(left).top(px(top)).child(gpui::deferred(line)).into_any_element())
+    let width = owner.rows_view().0.size.width;
+    let line = |top| drop_target::line(px(0.), top, width, cx);
+    Some(match (place, &owner.row_dragging().rules) {
+        (DropPlace::On, _) => drop_target::outline(top, width, height, cx),
+        (DropPlace::Above, Some(Rules::Drop(_))) => line(top + LINE_SHIFT),
+        (DropPlace::Below, Some(Rules::Drop(_))) => line(top + height + LINE_SHIFT),
+        (DropPlace::Above, _) => line(top),
+        (DropPlace::Below, _) => line(top + height - LINE),
+    })
 }

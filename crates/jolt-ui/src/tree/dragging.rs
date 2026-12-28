@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/DnDManagerImpl.java
-// - platform/platform-impl/dnd/src/com/intellij/ide/dnd/Highlighters.java (RectangleHighlighter, FilledRectangleHighlighter)
+// - platform/platform-api/src/com/intellij/ui/RowsDnDSupport.java
 // - platform/platform-impl/dnd/src/com/intellij/ide/dnd/aware/DnDAwareTree.java (the row's image)
 
 //! Dragging a tree's rows onto other rows, and files from other programs onto them: the image under the pointer, a window of its
@@ -22,15 +22,8 @@ use super::{CellPainter, CellState, Tree, TreeId, TreeRow};
 use crate::ActiveTheme as _;
 use crate::UiSettings;
 use crate::drag_image::{DragLook, DragWindow};
-use crate::drop_target;
-
-/// Where something is dropped at a row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DropPlace {
-    On,
-    Above,
-    Below,
-}
+use crate::drop_target::{self, DropPlace};
+use crate::row_dragging::{LINE_SHIFT, RowDrops};
 
 /// Rows dropped on another one, copied if `copy`.
 #[derive(Clone, Debug)]
@@ -79,6 +72,8 @@ enum Image<T> {
     PressedRow,
     /// Lines for the dragged rows.
     Rows(Rc<DrawRows<T>>),
+    /// Nothing (`DnDManagerImpl.EMPTY_IMAGE`).
+    None,
 }
 
 type Accepts<T> = dyn Fn(&[T], &T, &App) -> bool;
@@ -97,6 +92,8 @@ pub struct Dragging<T> {
     accepts: Rc<Accepts<T>>,
     /// Finds where rows and files can be dropped, on rows and between them.
     place_at: Option<Rc<PlaceAt<T>>>,
+    /// Finds where the pressed row can be dropped, into others and between them.
+    drops: Option<RowDrops<T>>,
     /// The row to drop on has an outline (`DropTargetHighlightingType.RECTANGLE`).
     outlines: bool,
     /// Only the rows' cells are dragged and dropped on, not the room beside them (`getPathForLocation`).
@@ -115,6 +112,7 @@ impl<T> Dragging<T> {
             starts: Rc::new(starts),
             accepts: Rc::new(accepts),
             place_at: None,
+            drops: None,
             outlines: false,
             cells_only: false,
             files: None,
@@ -127,6 +125,12 @@ impl<T> Dragging<T> {
         place: impl Fn(DraggedOver<T>, &T, AtRow, &App) -> Option<DropPlace> + 'static,
     ) -> Self {
         Self { place_at: Some(Rc::new(place)), ..Self::new(starts, |_, _, _| false) }
+    }
+
+    /// Rows that are dropped into others, above or below them, as in lists and tables (`RowsDnDSupport.install`). Nothing follows the
+    /// pointer.
+    pub fn rows(drops: RowDrops<T>) -> Self {
+        Self { image: Image::None, drops: Some(drops), outlines: true, ..Self::new(|_, _| true, |_, _, _| false) }
     }
 
     pub fn with_image(mut self, rows: impl Fn(Vec<TreeRow<T>>, &mut Window, &mut App) -> Vec<(CellPainter, Size<f32>)> + 'static) -> Self {
@@ -183,15 +187,29 @@ pub fn takes_rows<T: TreeId>(element: Stateful<Div>, dropped: impl Fn(&[T], &mut
 }
 
 /// What a tree has over it during a drag.
-#[derive(Default)]
-pub(super) struct DragOver {
+pub(super) struct DragOver<T> {
     /// The row it would drop at.
     target: Option<(usize, DropPlace)>,
+    /// The row of the tree's own that is dragged.
+    pressed: Option<T>,
     /// Whether this or something else takes what is dragged.
     accepted: bool,
     /// Where the pointer is while the tree may scroll.
     pointer: Cell<Point<Pixels>>,
     scrolling: Option<gpui::Task<()>>,
+}
+
+#[cfg(test)]
+impl<T> DragOver<T> {
+    pub(super) fn target(&self) -> Option<(usize, DropPlace)> {
+        self.target
+    }
+}
+
+impl<T> Default for DragOver<T> {
+    fn default() -> Self {
+        Self { target: None, pressed: None, accepted: false, pointer: Cell::default(), scrolling: None }
+    }
 }
 
 /// The dragged rows' lines.
@@ -285,6 +303,11 @@ impl<T: TreeId> Tree<T> {
     /// Where what is dragged would drop.
     fn target_at(&self, position: Point<Pixels>, dragged: DraggedOver<T>, window: &Window, cx: &App) -> Option<(usize, DropPlace)> {
         let dragging = self.dragging.as_ref()?;
+        if let Some(drops) = &dragging.drops {
+            let pressed = self.drag_over.pressed.as_ref().filter(|_| self.enabled)?;
+            let (index, at) = self.nearest_row(position)?;
+            return Some((index, drops.place(pressed, &self.rows[index].id, at.above_middle, cx)?));
+        }
         if let Some(place_at) = &dragging.place_at {
             let (index, at) = self.nearest_row(position)?;
             return Some((index, place_at(dragged, &self.rows[index].id, at, cx)?));
@@ -351,6 +374,7 @@ impl<T: TreeId> Tree<T> {
         let layout = tree.layout();
         let (renderer, cell_width) = (tree.renderer.clone(), tree.cell_width.clone());
         let (mut opacity, mut background) = (1., None);
+        let has_image = dragging.as_ref().is_some_and(|dragging| !matches!(dragging.image, Image::None));
         _ = drag.rows.set(rows.iter().map(|row| row.id.clone()).collect());
         let lines = match (dragging.as_ref().map(|dragging| &dragging.image), pressed) {
             (Some(Image::Rows(draw)), _) => draw(rows, window, cx),
@@ -373,7 +397,7 @@ impl<T: TreeId> Tree<T> {
         cx.new(|cx| {
             let look = DragLook { opacity, shadow: false, radius: None };
             let bounds = Bounds::new(window.mouse_position(), size);
-            let popup = DragWindow::open_at(lines.clone(), bounds, look, window, cx);
+            let popup = has_image.then(|| DragWindow::open_at(lines.clone(), bounds, look, window, cx)).flatten();
             drag.image.replace(popup.clone());
             let keys = drop_target::ends_with_escape(cx);
             RowsImage { lines, popup, size, opacity, offset, _keys: keys }
@@ -426,6 +450,7 @@ impl<T: TreeId> Tree<T> {
         let rows_over = cx.listener(|this, event: &DragMoveEvent<DragRows<T>>, window, cx| {
             let drag = event.drag(cx);
             let (sources, accepted) = (drag.rows().to_vec(), drag.accepted.clone());
+            this.drag_over.pressed = Some(drag.pressed.clone());
             this.dragged_over(event.event.position, DraggedOver::Rows(&sources), window, cx);
             if this.drag_over.target.is_some() {
                 accepted.set(true);
@@ -442,7 +467,9 @@ impl<T: TreeId> Tree<T> {
         });
         let rows_dropped = cx.listener(|this, drag: &DragRows<T>, window, cx| {
             let sources = drag.rows().to_vec();
+            this.drag_over.pressed = Some(drag.pressed.clone());
             let target = this.target_at(window.mouse_position(), DraggedOver::Rows(&sources), window, cx);
+            let target = target.filter(|&(index, _)| !this.is_over_itself(index));
             this.drag_over = DragOver::default();
             if let Some((target, place)) = target.map(|(index, place)| (this.rows[index].id.clone(), place)) {
                 cx.emit(TreeDrop { sources, target, place, copy: UiSettings::copies_dragged(window, cx) });
@@ -493,15 +520,16 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
+    /// Whether the row is dragged over itself, where one that is dropped into others and between them doesn't go.
+    fn is_over_itself(&self, index: usize) -> bool {
+        self.dragging.as_ref().is_some_and(|dragging| dragging.drops.is_some())
+            && self.rows.get(index).is_some_and(|row| Some(&row.id) == self.drag_over.pressed.as_ref())
+    }
+
     /// The outline of the row to drop on, or the line beside it, over everything in the frame.
     pub(super) fn drop_outline(&self, cx: &App) -> Option<AnyElement> {
-        let (index, place) = self.drag_over.target.filter(|_| cx.has_active_drag())?;
-        self.dragging.as_ref().filter(|dragging| dragging.outlines || dragging.place_at.is_some())?;
-        let theme = cx.theme();
-        let dark = theme.is_dark();
-        // `JBUI.CurrentTheme.DragAndDrop`; the row's own colors were meant to be see-through, but are taken without their alpha.
-        let border = drop_target::border_color(cx);
-        let fill = theme.color_or("DragAndDrop.rowBackground", if dark { 0x65CA33 } else { 0x75BF26 });
+        let (index, place) = self.drag_over.target.filter(|&(index, _)| cx.has_active_drag() && !self.is_over_itself(index))?;
+        let dragging = self.dragging.as_ref().filter(|dragging| dragging.outlines || dragging.place_at.is_some())?;
         let height = self.layout.row_height;
         let offset = self.scroll_handle.0.borrow().base_handle.offset();
         let top = f32::from(offset.y) + self.layout.inset_top + index as f32 * height;
@@ -510,12 +538,13 @@ impl<T: TreeId> Tree<T> {
             DropPlace::On => 0.,
             _ => (f32::from(offset.x) + self.layout().renderer_x(self.rows[index].depth)).max(0.),
         };
-        let shape = div().w(self.viewport().size.width - px(left));
-        let (top, shape) = match place {
-            DropPlace::On => (top, shape.h(px(height)).bg(fill).border_1().border_color(border)),
-            DropPlace::Above => (top - 1., shape.h(px(2.)).bg(border)),
-            DropPlace::Below => (top + height - 1., shape.h(px(2.)).bg(border)),
-        };
-        Some(div().absolute().left(px(left)).top(px(top)).child(gpui::deferred(shape)).into_any_element())
+        let width = self.viewport().size.width;
+        let shift = if dragging.drops.is_some() { LINE_SHIFT } else { -LINE_SHIFT };
+        let line = |top| drop_target::line(px(left), top + shift, width - px(left), cx);
+        Some(match place {
+            DropPlace::On => drop_target::outline(top, width, height, cx),
+            DropPlace::Above => line(top),
+            DropPlace::Below => line(top + height),
+        })
     }
 }
