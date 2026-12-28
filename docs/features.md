@@ -1160,7 +1160,8 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   lines at three widths in both Islands themes (the same pixels), and where lines break at six widths, in a unit test.
 - **Checked** by reading both sides: the keys the Structure, Find and Hierarchy trees have of their own. In the Find tree Enter opens
   a file's row, which a double click folds.
-- **Not checked:** the turning icon beside the reference's.
+- **Checked:** the turning icon in the corner against the reference in both Islands themes, with and without the focus: the same pixels
+  and tooltip, and the same place in a tree that is scrolled.
 
 #### Tree tables
 

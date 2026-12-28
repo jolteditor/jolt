@@ -254,6 +254,8 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
         cx,
     );
     let dragged = [0; 2].map(|_| dragged_tree(cx));
+    let busy = dragged_tree(cx);
+    busy.update(cx, |tree, cx| tree.set_busy(true, cx));
     let edited = ["notes.txt", "main.rs", "editor"].map(|selected| edited_tree(selected, cx));
     let in_rows = with_combo_box(edited_tree("main.rs", cx), cx);
     let in_messages = with_combo_box(messages(false, 2, cx), cx);
@@ -271,6 +273,7 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Several selected", sized(&several)),
                     focusable("Disabled", sized(&disabled)),
                     focusable("Empty", sized(&empty)),
+                    focusable("Working out its nodes", bordered(&busy)),
                 ],
             )
             .note("Type to search. A row cut off at the edge shows whole while the mouse is over it."),
