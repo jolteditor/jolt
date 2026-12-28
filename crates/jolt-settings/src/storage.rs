@@ -83,9 +83,30 @@ fn folder_name() -> &'static str {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Where threads save that a test with a folder of its own started.
+#[cfg(any(test, feature = "test-support"))]
+static OTHER_THREADS_FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Has `folder` take the configuration directory's place on this thread, for a test that saves settings. Never the user's own again
+/// in this process, on any thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn use_test_folder(folder: PathBuf) {
+    OTHER_THREADS_FOLDER.get_or_init(|| std::env::temp_dir().join(format!("jolt-test-settings-{}", std::process::id())));
+    TEST_FOLDER.set(Some(folder));
+}
+
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(folder) = TEST_FOLDER.with_borrow(Clone::clone).or_else(|| OTHER_THREADS_FOLDER.get().cloned()) {
+        return Some(folder);
+    }
     if cfg!(target_os = "macos") {
         Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support").join(folder_name()))
     } else if cfg!(target_os = "windows") {

@@ -130,6 +130,8 @@ pub mod popup_window;
 pub mod press;
 pub mod progress_bar;
 pub mod progress_dialog;
+#[cfg(feature = "test-support")]
+pub mod random_input;
 pub mod rating;
 pub mod regex_help;
 pub mod rich_label;

@@ -12,6 +12,8 @@ mod instance;
 mod log_file;
 mod menus;
 mod opening;
+#[cfg(test)]
+mod random_input;
 mod start;
 mod system;
 mod terminal;

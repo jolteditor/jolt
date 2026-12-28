@@ -1,0 +1,131 @@
+//! Any mouse and keyboard input in the window of a small project: nothing panics. `ITERATIONS=500 cargo test -p jolt random_input` tries
+//! more, `SEED` one of them again.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::Command;
+use std::rc::Rc;
+
+use gpui::{Action, App, TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, px, size};
+use jolt_actions::MenuEntry;
+use jolt_ui::PerformAction;
+use jolt_ui::pipette::PipetteScreen;
+use jolt_ui::random_input::{NoScreen, RandomInput};
+use rand::rngs::StdRng;
+use rand::seq::IndexedRandom;
+
+/// The folder that the process of [`any_input`] has to itself.
+const OWN_FOLDER: &str = "JOLT_RANDOM_INPUT_FOLDER";
+
+/// In a process of its own, with an empty home folder and no programs but the system's: nothing of the user's is changed, and no
+/// language server starts.
+#[test]
+fn does_not_panic() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = dunce::canonicalize(folder.path()).map(|path| (path, folder)).expect("it is there");
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command.args(["--ignored", "--exact", "random_input::any_input", "--nocapture"]).env(OWN_FOLDER, &folder.0).env("SHLVL", "1");
+    for home in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        command.env(home, &folder.0);
+    }
+    if cfg!(unix) {
+        command.env("PATH", "/usr/bin:/bin");
+    }
+    let output = command.output().expect("it runs");
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && text.contains("1 passed"), "{text}");
+}
+
+/// Two branches, a few commits, a stash, and changes that are staged, unstaged and new.
+fn make_project(root: &Path) {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").current_dir(root).args(args).output().expect("git runs");
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|()| std::fs::write(path, text)).expect("it is written");
+    };
+    std::fs::create_dir_all(root).expect("a folder");
+    git(&["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+        git(&["config", key, value]);
+    }
+    write("notes.txt", "one\ntwo\nthree\n\nfour\n");
+    write("docs/read me.md", "# Title\n\nSome *text* with a [link](notes.txt).\n\n- a\n- b\n");
+    write("docs/deep/er/data.json", "{\n  \"a\": [1, 2, {\"b\": null}],\n  \"long\": \"é 日本 😀\"\n}\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "First"]);
+    git(&["checkout", "-q", "-b", "feature/a-branch-with-a-name"]);
+    write("notes.txt", "one\n2\nthree\n\nfour\nfive\n");
+    git(&["commit", "-q", "-am", "Change the notes\n\nWith a body."]);
+    git(&["checkout", "-q", "main"]);
+    write("docs/more.txt", "more\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Add more"]);
+    write("notes.txt", "one\nstashed\n");
+    git(&["stash", "-q"]);
+    write("notes.txt", "one\ntwo\n3\n\nfour\n");
+    write("docs/more.txt", "more\nand more\n");
+    git(&["add", "docs/more.txt"]);
+    write("new file.txt", "new\n");
+}
+
+/// Those with a shortcut or in the main menu, each once.
+fn actions(cx: &App) -> Vec<(String, Box<dyn Action>)> {
+    fn add(entries: Vec<MenuEntry>, into: &mut BTreeSet<String>) {
+        for entry in entries {
+            match entry {
+                MenuEntry::Action { id, .. } => {
+                    into.insert(id);
+                }
+                MenuEntry::Submenu { children, .. } => add(children, into),
+                MenuEntry::Separator(_) => {}
+            }
+        }
+    }
+    let system = &cx.global::<jolt_settings::Keymaps>().active;
+    // In an order that is the same for the same seed.
+    let mut ids: BTreeSet<_> = system.keymap.action_ids().map(str::to_owned).collect();
+    add(system.registry.menu(jolt_actions::MAIN_MENU), &mut ids);
+    // It would ask on the internet.
+    ids.remove("CheckForUpdate");
+    ids.into_iter().map(|id| (id.clone(), Box::new(PerformAction { id: id.into() }) as Box<dyn Action>)).collect()
+}
+
+#[gpui::test(iterations = 5)]
+#[ignore = "does_not_panic runs it in a process of its own"]
+fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
+    let Some(folder) = std::env::var_os(OWN_FOLDER) else { return };
+    // Git and the watchers of files have threads of their own.
+    cx.executor().allow_parking();
+    let folder = tempfile::tempdir_in(folder).expect("a folder");
+    let root = folder.path().join("project");
+    make_project(&root);
+    jolt_settings::use_test_folder(folder.path().join("settings"));
+    jolt_workbench::use_test_trash(folder.path().with_file_name("trash"));
+    cx.update(|cx| {
+        jolt_ui::init(["Islands Dark", "Islands Light"].choose(&mut random).expect("a theme"), cx).expect("the theme");
+        jolt_ui::clipboard::keep_private(Some("pasted\n  text".into()), cx);
+        cx.set_global(PipetteScreen(Rc::new(NoScreen)));
+        jolt_workbench::init(cx);
+        jolt_settings::init(cx);
+        crate::menus::init(cx);
+        jolt_settings::trusted_projects::set_trusted(&root, true, cx);
+        jolt_workbench::open_project(root, false, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = *cx.windows().first().expect("the project's window");
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1400.), px(900.)));
+    cx.run_until_parked_with_frame();
+    let input = RandomInput {
+        what: "main window".into(),
+        steps: 60,
+        left: px(0.),
+        places: |_| Vec::new(),
+        widths: 340. ..1900.,
+        heights: &[200., 700., 1100.],
+        actions: cx.update(|cx| actions(cx)),
+    };
+    input.run(window, cx, &mut random);
+}

@@ -1038,7 +1038,9 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   Find in Files field, line status popup, diff toolbar, find bar, the Rollback, Push and Stash
   dialogs, and the question marks in Settings | Appearance. The reset dialog's tooltips, one with a list in it, and that of
   the scope, light and dark: size and pixels.
-- **Not checked** against the reference: when the paths, filters and commits to push show theirs; the tooltips of Stash, Unstash and Tag.
+- **Checked** by reading both sides: which parts of the Stash, Unstash and Tag dialogs have one, and their texts. The Stash dialog's
+  message has none: IntelliJ gives its panel one, but the editor covers it.
+- **Not checked** against the reference: when the paths, filters and commits to push show theirs.
   - A component's tooltip stays away while a Got It tip points at it (`setMasterPopupOpenCondition`); by a test only, as no tip in
     Jolt points at something with a tooltip yet.
 - **Missing:**
@@ -1121,6 +1123,7 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Checked** too, in Islands Dark: a long branch in the log's branches and in the Branches popup, with a tracked branch and without,
   and a long commit in the Push dialog, selected and not. Size, place, colors and corners are the same, only letters' edges differ.
   The first two in Islands Light as well.
+  By size and layout only: a long action of the Keymap page with its shortcuts, and a long bookmark in the Bookmarks popup.
 - **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view. The settings'
   tree and the log's Select Paths to Filter by, which turn it off.
 - **Selected cell:** the hint shows for it only when one row and one column are selected. Shift, or the menu shortcut key, and a
@@ -1199,7 +1202,7 @@ Settings are one.
 - **Missing:**
   - IME candidate window placement (checked only against gpui's request).
   - Searching collapsed rows (no ported tree uses it in IntelliJ).
-  - Unchecked: the staging area's and rollback dialog's trees.
+  - Against the reference on screen: the staging area's and rollback dialog's trees. What they search in is the same by reading both sides.
 - **None, as in IntelliJ:** the Unstash list, Git Remotes and file nesting tables, and the log
   table (`vcs.log.speedsearch` is off by default).
 
@@ -4664,13 +4667,14 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 - **Checked:** pixels with the reference, dark: the plain, expanded and filtered tree, the Edit
   Shortcuts popup and menu, the Find Shortcut popup, the tooltip, the keymap row (chosen, naming,
   a name in use, a copy), its list and menus, the conflicts panel (a link hovered), its button on
-  and off, the dialog with a conflict and the question. Light: the filtered tree, the panel.
+  and off, the dialog with a conflict and the question; a row that is cut off, selected and with the hint for its rest. Light:
+  the filtered tree, the panel.
 - **Differs:**
   - IntelliJ's own name is left out of the keymaps' names and descriptions ("IntelliJ IDEA Classic" is
     "Classic", listed by that name).
   - Keymaps are kept in Jolt's options file, not as an XML file each.
   - The panel counts one conflict less: ⌃C is the Terminal plugin's.
-- **Not checked:** hints of cut-off rows, the popups' and the keymap row's light looks and the
+- **Not checked:** the popups' and the keymap row's light looks and the
   descriptions' tooltips against the reference; the
   scroll position right after filtering; Linux and Windows.
 

@@ -53,12 +53,20 @@ fn leaves_a_sound_editor(cx: &mut TestAppContext, mut random: StdRng) {
     });
     let (name, text) = TEXTS.choose(&mut random).expect("a text");
     let text = text.repeat(*[1, 1, 12].choose(&mut random).expect("a number"));
-    let mut steps = Steps(vec![format!("{name} {text:?}")]);
+    let kind = *["", "", "", "", "", "", "", "", "a viewer", "one line"].choose(&mut random).expect("a kind");
+    let text = if kind == "one line" { text.replace('\n', " ") } else { text };
+    let mut steps = Steps(vec![format!("{name} {kind} {text:?}")]);
     let (editor, mut own) = cx.add_window_view(|window, cx| {
         let mut document = Document::from_text(&text);
         document.set_language(std::path::Path::new(name));
         document.parse(None);
-        Editor::new(Arc::new(document), window, cx)
+        let mut editor = Editor::new(Arc::new(document), window, cx);
+        match kind {
+            "a viewer" => editor.set_viewer(true, cx),
+            "one line" => editor.set_one_line(cx),
+            _ => {}
+        }
+        editor
     });
     let cx: &mut VisualTestContext = &mut own;
     cx.simulate_resize(size(px(500.), px(300.)));
@@ -124,6 +132,7 @@ fn leaves_a_sound_editor(cx: &mut TestAppContext, mut random: StdRng) {
             let length = editor.document.len_chars();
             let carets = editor.perform_all(&[], window, cx);
             assert!(carets.iter().flatten().all(|at| *at <= length), "{carets:?} in {length} characters");
+            assert!(kind != "a viewer" || editor.text() == text, "a viewer's text has changed");
         });
     }
     let undone = editor.update_in(cx, |editor, window, cx| {

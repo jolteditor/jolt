@@ -3435,7 +3435,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "percent-encoding",
+ "rand 0.9.5",
  "serde_json",
+ "tempfile",
  "uds_windows",
  "windows-sys 0.61.2",
  "winresource",
@@ -3595,10 +3597,12 @@ dependencies = [
  "jolt-ui",
  "log",
  "objc2-core-foundation",
+ "rand 0.9.5",
  "roxmltree",
  "rust-embed",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3663,6 +3667,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "pulldown-cmark",
+ "rand 0.9.5",
  "raw-window-handle",
  "regex",
  "smallvec",

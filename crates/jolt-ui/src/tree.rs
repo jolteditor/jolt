@@ -833,12 +833,12 @@ impl<T: TreeId> Tree<T> {
         Some(crate::help_tooltip::HelpTooltip::by_place(move |_, cx| text(tree.upgrade()?.read(cx).pointed.as_ref()?, cx)))
     }
 
-    /// Shrinks long renderers to the view, for a tree in a scroll pane without a horizontal bar;
     /// Has only the mouse show the rest of cut-off rows, not the selection (`ExpandableItemsHandler.IGNORE_ITEM_SELECTION`).
     pub fn hints_ignore_selection(&mut self) {
         self.expandable.ignore_selection();
     }
 
+    /// Shrinks long renderers to the view, for a tree in a scroll pane without a horizontal bar;
     /// `width` gives a row's renderer width, for its hint.
     pub fn set_shrinking_rows(&mut self, width: impl Fn(&TreeRow<T>, &Window, &App) -> f32 + 'static) {
         self.set_cell_width(width);

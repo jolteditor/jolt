@@ -57,7 +57,7 @@ pub fn detached_bounds(
     let mut display = source.display(cx).or_else(|| cx.primary_display());
 
     #[cfg(target_os = "macos")]
-    let decoration = {
+    let decoration = 'decoration: {
         use objc2_app_kit::{NSWindow, NSWindowStyleMask};
         use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
         // The system's points in the units of the zoomed UI, as those of the displays are.
@@ -66,7 +66,9 @@ pub fn detached_bounds(
         // top-left. Leave room for the native, non-transparent title bar.
         let style =
             NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::Miniaturizable;
-        let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, objc2::MainThreadMarker::new().unwrap());
+        // A test isn't on the main thread, and has no screens to look for.
+        let Some(main) = objc2::MainThreadMarker::new() else { break 'decoration px(0.) };
+        let frame = NSWindow::frameRectForContentRect_styleMask(Default::default(), style, main);
         let decoration = units(frame.size.height);
         // AppKit's origin is at the lower left of the primary display.
         // CGDisplayBounds uses its upper left. Both already use points,
@@ -86,7 +88,7 @@ pub fn detached_bounds(
                         gpui::size(units(rect.size.width), units(rect.size.height)),
                     )
                 };
-                let screens = objc2_app_kit::NSScreen::screens(objc2::MainThreadMarker::new().unwrap());
+                let screens = objc2_app_kit::NSScreen::screens(main);
                 if let Some(screen) = screens.iter().find(|s| bounds(s.frame()).contains(&global)) {
                     return (None, fit_drop(global, preferred, bounds(screen.visibleFrame()), decoration));
                 }

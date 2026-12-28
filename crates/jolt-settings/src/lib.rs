@@ -23,6 +23,8 @@ mod pages;
 mod patterns_panel;
 pub use keymap::{Keymaps, Overrides};
 pub use keymap_schemes::KeymapSchemes;
+#[cfg(test)]
+mod random_input;
 pub mod recent_projects;
 pub mod recents;
 pub mod registry;
@@ -58,6 +60,8 @@ pub use pages::{
     UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
     shows_breadcrumbs_for, shows_intention_preview,
 };
+#[cfg(feature = "test-support")]
+pub use storage::use_test_folder;
 pub use storage::{
     AppProperties, DoNotAsk, PreviewTabs, ProjectProperties, SearchEverywherePreview, TreePresentation, caches_dir, config_dir, logs_dir,
     save, saved_theme, search_history, set_editor_settings, set_tab_options, use_canary_folders,

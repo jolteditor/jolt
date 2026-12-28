@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# `use_test_folder`, for the tests of the crates that save settings.
+test-support = []
+
 [dependencies]
 chrono.workspace = true
 gpui.workspace = true
@@ -27,3 +31,6 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+jolt-ui = { workspace = true, features = ["test-support"] }
+rand.workspace = true
+tempfile = "3"

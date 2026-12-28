@@ -29,6 +29,13 @@ log.workspace = true
 percent-encoding = "2"
 serde_json.workspace = true
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+jolt-settings = { workspace = true, features = ["test-support"] }
+jolt-ui = { workspace = true, features = ["test-support"] }
+rand.workspace = true
+tempfile = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
