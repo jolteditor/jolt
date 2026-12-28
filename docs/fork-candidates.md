@@ -2714,6 +2714,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`ComboBox::set_swing_popup`, `ListStyle::empty_height`).
 - **Fork:** follow the pointer, and don't open an empty list.
 
+### A list over a table's cell starts at its first value
+
+- **IntelliJ:** the list that a cell of the code style's tables opens has a tick at the cell's value, but the selection at the first one,
+  so Enter changes the value (`JBComboBoxTableCellEditorComponent`). The cell is empty while the list is open.
+- **Jolt:** the same (`CellList::over_cell` in `crates/jolt-ui/src/editable_table/cells.rs`).
+- **Fork:** select the cell's value, and keep showing it.
+
 ### Combo boxes scroll to their choice in two ways
 
 - **IntelliJ:** the first time a plain list opens, the chosen row is at its top; later the list stays where it was, scrolled just as far as

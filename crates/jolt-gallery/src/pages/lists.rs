@@ -11,7 +11,7 @@ use jolt_ui::badge::Badge;
 use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
-use jolt_ui::editable_table::{CellKind, CellList, CellValue, EditableModel, EditableTable, Wrong};
+use jolt_ui::editable_table::{CellKind, CellList, CellLook, CellValue, EditableModel, EditableTable, Wrong};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::form::{self, BorderedField};
 use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
@@ -523,6 +523,7 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
     let [names, error, warning, changed, lists, icons] = [3, 1, 2, 1, 1, 1].map(|selected| dependencies(selected, height, cx));
     let low = dependencies(3, Table::row_height(cx), cx);
     let parameters = parameters(cx);
+    let over = [false, true, false].map(|is_wide| methods(is_wide, cx));
     let entries = || {
         let entry =
             |(text, checked): (&'static str, bool)| OrderEntry { is_checkable: text != "Default Keymap", ..OrderEntry::new(text, checked) };
@@ -568,6 +569,15 @@ pub fn editable_table(window: &mut Window, cx: &mut App) -> Content {
                 "A name that is missing or has a blank gets an icon. What is wrong with it shows while the mouse is over the cell, and as it \
                  is edited until it changes. The other columns open a list.",
             ),
+            section(
+                "A list over the cell",
+                vec![
+                    focusable("Cells", sized(300., 120., &over[2])).mouse_at(50., 110.).typed_keys(&["f2"]),
+                    opens("Regular", sized(300., 120., &over[0])).mouse_at(150., 56.),
+                    opens("As wide as the cell", sized(300., 120., &over[1])).mouse_at(150., 56.),
+                ],
+            )
+            .note("A click opens the list, which has the focus and a tick at the cell's value. The cell is empty meanwhile."),
             section(
                 "Rows that open into editors",
                 vec![focusable("Rows", sized(400., 260., &parameters)).mouse_at(200., 11.).typed_keys(&["enter"])],
@@ -714,6 +724,49 @@ impl EditableModel for Dependencies {
             _ => text.contains(' ').then(|| ("Names with blanks are hard to type".into(), true)),
         }
     }
+}
+
+/// Methods with who may call them.
+struct Methods {
+    rows: Vec<[String; 2]>,
+    is_wide: bool,
+}
+
+impl EditableModel for Methods {
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn kind(&self, column: usize) -> CellKind {
+        if column == 0 {
+            return CellKind::Text;
+        }
+        let list = CellList::over_cell(["public", "protected", "package-private", "private"].map(CellValue::new), CellLook::Label);
+        CellKind::List(Rc::new(if self.is_wide { list.as_wide_as_cell() } else { list }))
+    }
+
+    fn text(&self, row: usize, column: usize) -> String {
+        self.rows[row][column].clone()
+    }
+
+    fn set_text(&mut self, row: usize, column: usize, text: String) {
+        self.rows[row][column] = text;
+    }
+}
+
+/// A table of them, the second one selected.
+fn methods(is_wide: bool, cx: &mut App) -> Entity<EditableTable> {
+    let rows = [["open", "public"], ["close", "private"], ["the_name_of_a_long_one", "package-private"]];
+    let model = Rc::new(RefCell::new(Methods { rows: rows.map(|row| row.map(str::to_owned)).to_vec(), is_wide }));
+    let columns = vec![TableColumn::new("Name", 100.), TableColumn::new("Visibility", 200.)];
+    cx.new(|cx| {
+        let table = EditableTable::new(columns, model, Table::row_height(cx), cx);
+        table.table().update(cx, |table, cx| {
+            table.select(Some(1), cx);
+            table.set_selected_column(Some(1));
+        });
+        table
+    })
 }
 
 /// A table of them with one selected.

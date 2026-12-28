@@ -34,7 +34,7 @@ use crate::validation_popup::ValidationTooltip;
 use crate::{ActiveTheme as _, FontMetrics, checkbox};
 use cells::{CELL_INSET_Y, OpenList, VALIDATION_ROOM};
 
-pub use cells::{CellList, CellValue};
+pub use cells::{CellList, CellLook, CellValue, ListPlace};
 
 /// A text field's margin and border at its sides in a cell (`DarculaTextFieldUI.getDefaultMargins`, `DarculaTextBorder`).
 const EDITOR_INSET: f32 = 3. + EDITOR_BORDER_ROOM;
@@ -252,9 +252,19 @@ impl EditableTable {
                     }
                 }
                 let kind = model.kind(column);
-                if let CellKind::List(list) = &kind {
-                    let is_edited = |editing: &Editing| (editing.row, editing.column) == (row, column);
-                    let has_focus = state.has_focus || edited.borrow().as_ref().is_some_and(is_edited);
+                let is_edited = edited.borrow().as_ref().is_some_and(|editing| (editing.row, editing.column) == (row, column));
+                if let CellKind::List(list) = &kind
+                    && list.place != ListPlace::Below
+                    && is_edited
+                {
+                    // The editor is a label without a text or a background, over the table's.
+                    let background = crate::current_theme::table::background(cx.theme());
+                    return Rc::new(move |_, _| div().size_full().bg(background).into_any_element());
+                }
+                if let CellKind::List(list) = &kind
+                    && list.look != CellLook::Text
+                {
+                    let has_focus = state.has_focus || is_edited;
                     // `TableCellState.collectState`: a selection's color goes by the focus, unlike in the other cells.
                     let is_focused = of_table.get().is_some_and(|focus| crate::popup_window::has_focus(focus, window));
                     let background = state.selected.then(|| crate::current_theme::table::selection_background(cx.theme(), is_focused));
@@ -308,7 +318,9 @@ impl EditableTable {
                     return 0.;
                 }
                 let text = model.text(row, column);
-                if let CellKind::List(list) = model.kind(column) {
+                if let CellKind::List(list) = model.kind(column)
+                    && list.look != CellLook::Text
+                {
                     return list.preferred_width(&text, window, cx);
                 }
                 let room = if model.validate(row, column, &text).is_some() { VALIDATION_ROOM } else { 0. };
@@ -691,6 +703,10 @@ impl EditableTable {
                         return;
                     }
                     let is_toggle = |this: &Self, cx: &App| {
+                        // One over the cell isn't toggled: the press opens it again.
+                        if this.open_list(|list| Some(list.place)) != Some(ListPlace::Below) {
+                            return false;
+                        }
                         let editing = this.editing.borrow();
                         let modifiers = event.modifiers;
                         let is_plain = event.button == MouseButton::Left

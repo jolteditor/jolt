@@ -2,8 +2,9 @@
 
 use gpui::{App, AppContext as _, Bounds, Entity, Focusable as _, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
-use jolt_ui::combo_box::{ComboBox, ItemEnd};
+use jolt_ui::combo_box::{ComboBox, ItemEnd, ItemKind};
 use jolt_ui::combo_box_button::ComboBoxButton;
+use jolt_ui::combo_box_label::ComboBoxLabel;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
 use jolt_ui::slider::Slider;
@@ -164,6 +165,15 @@ pub fn multi_select(_: &mut Window, cx: &mut App) -> Content {
 }
 
 pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
+    let vendors = [0, 1, 3, 0].map(|selected| {
+        let items =
+            [("Any", ItemKind::Fixed), ("<Custom...>", ItemKind::New), ("Amazon", ItemKind::Fixed), ("My vendor", ItemKind::Editable)];
+        cx.new(|cx| {
+            let mut combo = ComboBox::with_editable_items(items.map(|(text, kind)| (text.into(), kind)).to_vec(), selected, cx);
+            combo.set_width(160.);
+            combo
+        })
+    });
     let names = || ["Rust", "TypeScript", "Python", "Go"].map(SharedString::from).to_vec();
     let mut combo = |change: &dyn Fn(&mut ComboBox, &mut gpui::Context<ComboBox>)| -> Entity<ComboBox> {
         cx.new(|cx| {
@@ -217,6 +227,7 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
     };
     Content::new(move |_, _| {
         let warning = || Some(icon("expui/status/warning.svg"));
+        let label = |text: &'static str, is_enabled: bool| div().w(px(140.)).h(px(24.)).child(ComboBoxLabel::new(text).enabled(is_enabled));
         vec![
             section(
                 "Combo boxes",
@@ -255,6 +266,25 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                     opens("In groups", grouped[1].clone()),
                 ],
             ),
+            section(
+                "Items to edit",
+                vec![
+                    control("Another item", vendors[0].clone()),
+                    control("A new one", vendors[1].clone()),
+                    control("Its own text", vendors[2].clone()),
+                    opens("List", vendors[3].clone()),
+                ],
+            )
+            .note("The second item asks for a text, and the last one can be changed. The box is editable while one of them is chosen."),
+            section(
+                "Labels with an arrow",
+                vec![
+                    still("Regular", label("public", true)),
+                    still("Disabled", label("public", false)),
+                    still("Cut off", label("A name that is too long for it", true)),
+                ],
+            )
+            .note("What a table's cell shows that opens a list."),
             section(
                 "Combo box buttons",
                 vec![

@@ -425,6 +425,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
   - Cells with a list of values, which opens below the cell by one or two clicks or F2, with icons and lines between its values. A
     press closes it, on its own cell without doing anything else.
+  - Cells whose list opens over them by one click (`CellList::over_cell`, `JBComboBoxTableCellEditorComponent`), which nothing uses yet: the
+    list has the focus and a tick at the cell's value, and can be made at least as wide as the cell. The cell is empty meanwhile.
   - Cells whose text has an error or a warning: its icon at the right, its message above the cell under the mouse; while it is edited
     also a red or yellow frame, until the text changes.
   - Cells with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
@@ -442,7 +444,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     edges, Escape ends the drag, and the setting that asks for ⌥ holds for it too (`row_dragging.rs`).
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
   before and after it is corrected; Git Remotes. The same pixels.
-- **Checked** too, in both Islands themes: the entries to tick, several selected, with a header, after Space, and a check box with the
+- **Checked** too, in both Islands themes: the list over a cell, its two widths, and the cell with and without it; the entries to tick, several selected, with a header, after Space, and a check box with the
   focus: the same pixels. **Not checked:** the border of such a check box on Windows and Linux, which is the theme's there.
 - **Checked** too, in both Islands themes: cells with messages and with lists, selected, focused and edited, the lists themselves and
   where the messages are. The same pixels.
@@ -758,14 +760,19 @@ implementations have them.
   - [Completion while typing](#editors-in-combo-boxes) in the branch fields of Merge, Pull and Rebase.
   - Speed search in the closed box (`set_speed_search`): the text shows over it, arrows, Home and End go to the other matches, Space
     doesn't open the list. Only the gallery has one: IntelliJ's are Git's repository fields for several repositories.
+  - Items that can be edited (`ComboBox::with_editable_items`, `ComboBoxWithEditableItem`), only in the gallery: choosing one makes the box
+    editable, with the item's text or an empty one for a value of one's own; another item makes it a plain box again.
+  - A text with a combo box's arrow and nothing around it (`combo_box_label.rs`, `JBComboBoxLabel`), for cells that open a list.
 - **Checked** against the reference, place, size and pixels of the lists:
   - Dark and light: Appearance, Editor General, Code Folding, Font, Live Templates, Postfix Completion, Reset Head.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
   - Compact: Font, Live Templates, Postfix Completion, Reset Head, Rebase.
   - The closed box's speed search: 24 keys, and its look in dark and light.
+  - Dark and light: items to edit, each kind chosen, and their list; the label with an arrow, enabled, disabled and cut off.
   - Dark and light: the closed box with text at the items' ends, with and without the focus, and too narrow for both.
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
-- **Not checked:** Tag's, Unstash's and Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
+- **Not checked:** where the focus is in IntelliJ after an item to edit is chosen (in Jolt it goes to the text); Tag's, Unstash's and
+  Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
 
 #### Editors in combo boxes

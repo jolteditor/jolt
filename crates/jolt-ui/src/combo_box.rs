@@ -5,6 +5,7 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaJBPopupComboPopup.java
 // - platform/platform-impl/src/com/intellij/ui/dsl/listCellRenderer/impl/LcrRowImpl.kt (the popup's rows)
 // - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithWidePopup.java (what is measured)
+// - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxWithEditableItem.kt
 // - platform/platform-api/src/com/intellij/ui/list/LeftRightRenderer.kt
 // - platform/platform-impl/src/com/intellij/ui/ComboboxSpeedSearch.java
 // - plugins/git4idea/backend/src/merge/dialog/FlatComboBoxUI.kt (the flat style)
@@ -392,8 +393,21 @@ pub enum ComboBoxEvent {
     Changed(usize),
 }
 
+/// What choosing an item does in a box where some can be edited (`ComboBoxWithEditableItem`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    /// It is the value, as in other boxes.
+    Fixed,
+    /// Its text goes to the editor, where it can be changed (`EditableItem`).
+    Editable,
+    /// It asks for a text of its own (`SelectEditableItem`), which doesn't become one of the items.
+    New,
+}
+
 pub struct ComboBox {
     items: Vec<SharedString>,
+    /// See [`Self::with_editable_items`].
+    kinds: Vec<ItemKind>,
     /// Grey text after an item (`SimpleColoredComponent` fragments), such as "Recommended".
     secondary: Vec<Option<SharedString>>,
     /// The families the list draws the items in, by index.
@@ -518,6 +532,7 @@ impl ComboBox {
     pub fn new(items: Vec<SharedString>, selected: usize, cx: &mut Context<Self>) -> Self {
         Self {
             items,
+            kinds: Vec::new(),
             secondary: Vec::new(),
             families: Vec::new(),
             item_font: None,
@@ -894,28 +909,34 @@ impl ComboBox {
         if let Some(index) =
             to.target(current, self.items.len(), self.maximum_rows.unwrap_or(SWING_POPUP_ROWS)).filter(|index| current != Some(*index))
         {
-            self.select_shown(index, cx);
+            self.select_shown(index, window, cx);
         }
     }
 
     /// Chooses an item, which the open list shows too.
-    fn select_shown(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn select_shown(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_selected(index, cx);
+        self.select_with_focus(index, window, cx);
+    }
+
+    fn show_selected(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(list) = &self.list {
             list.popup.update(cx, |popup, cx| {
                 popup.select_initially(&index.to_string(), cx);
                 cx.notify();
             });
         }
-        self.select_item(index, cx);
     }
 
     /// Chooses an item by its first letters (`JComboBox.selectWithKeyChar`), whether the key is such a letter.
-    fn type_letter(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+    fn type_letter(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // An editor has the focus, which the box alone would answer.
-        let Some(letter) = TypeAhead::letter(keystroke).filter(|_| self.editor.is_none() && self.component.is_none()) else { return false };
+        let Some(letter) = TypeAhead::letter(keystroke).filter(|_| self.shown_editor().is_none() && self.component.is_none()) else {
+            return false;
+        };
         let text = |index: usize| self.items.get(index).map(ToString::to_string);
         if let Some(index) = self.typed.find(letter, self.items.len(), Some(self.selected), text).filter(|index| *index != self.selected) {
-            self.select_shown(index, cx);
+            self.select_shown(index, window, cx);
         }
         true
     }
@@ -998,6 +1019,26 @@ impl ComboBox {
             field
         });
         Self::with_editor(items, text, ValueEditor::TextField(editor), cx)
+    }
+
+    /// A combo box where some items can be edited (`ComboBoxWithEditableItem`): it is editable while such a one is chosen.
+    pub fn with_editable_items(items: Vec<(SharedString, ItemKind)>, selected: usize, cx: &mut Context<Self>) -> Self {
+        let (items, kinds): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        let mut combo = Self { kinds, ..Self::editable(items, "", cx) };
+        combo.select_kind(selected, cx);
+        combo
+    }
+
+    /// `ComboBoxWithEditableItem.setSelectedItem`.
+    fn select_kind(&mut self, index: usize, cx: &mut Context<Self>) {
+        let kind = self.kinds.get(index).copied().unwrap_or(ItemKind::Fixed);
+        let text = self.items.get(index).filter(|_| kind != ItemKind::New).cloned().unwrap_or_default();
+        self.chosen = (kind != ItemKind::New).then_some(index);
+        (self.selected, self.committed, self.is_editable) = (index, text.clone(), kind != ItemKind::Fixed);
+        if let Some(editor) = &self.editor {
+            editor.set_text(&text, cx);
+        }
+        cx.notify();
     }
 
     /// Makes it the editor of a table's cell of this size (`ComboBoxCellEditor`): without a border, its list a popup.
@@ -1451,11 +1492,29 @@ impl ComboBox {
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.focus_handle(cx);
         window.focus(&focus, cx);
+        self.select_with_focus(index, window, cx);
+    }
+
+    /// Chooses an item. What has the focus of the two keeps it, though choosing may show the editor in the box's place.
+    fn select_with_focus(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus_handle(cx);
         self.select_item(index, cx);
+        let shown = self.focus_handle(cx);
+        if shown != focus && focus.is_focused(window) {
+            window.focus(&shown, cx);
+        }
     }
 
     /// `setSelectedIndex`.
     fn select_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.kinds.is_empty() {
+            let is_another = index != self.selected || self.is_editable;
+            self.select_kind(index, cx);
+            if is_another {
+                cx.emit(ComboBoxEvent::Changed(index));
+            }
+            return;
+        }
         self.chosen = Some(index);
         if let (Some(editor), Some(item)) = (self.editor.clone(), self.items.get(index)) {
             let item = item.clone();
@@ -1809,7 +1868,7 @@ impl Render for ComboBox {
                     this.pressed = this.list.is_some();
                 }
             });
-            if let Some(editor) = self.editor.clone() {
+            if let Some(editor) = self.shown_editor().cloned() {
                 // The editor takes the presses on its text; the box around it opens the popup too (`BasicComboPopup.Handler`).
                 combo = combo.on_action(cx.listener(Self::perform));
                 // `ComboBox.MyEditor`: Enter selects what is typed, and then presses the dialog's default button.
@@ -1864,7 +1923,7 @@ impl Render for ComboBox {
                 let taken = match this.popup {
                     PopupKind::List if this.list.is_some() => this.list_key(&event.keystroke, window, cx),
                     // The speed search goes on from the item that the letter chose.
-                    _ if this.enabled => this.type_letter(&event.keystroke, cx) && !this.can_search(),
+                    _ if this.enabled => this.type_letter(&event.keystroke, window, cx) && !this.can_search(),
                     _ => false,
                 };
                 if taken {
@@ -1914,7 +1973,8 @@ impl SpeedSearchHost for ComboBox {
 
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
         if index != self.selected {
-            self.select_shown(index, cx);
+            self.show_selected(index, cx);
+            self.select_item(index, cx);
         }
     }
 }
@@ -2006,6 +2066,44 @@ mod tests {
         assert_eq!(Move::PageDown.target(None, 5, SWING_POPUP_ROWS), Some(4));
         assert_eq!(Move::PageDown.target(None, 5, 3), Some(2));
         assert_eq!(Move::Last.target(Some(1), 0, SWING_POPUP_ROWS), None);
+    }
+
+    /// Items that can be edited: the box is editable while one of them is chosen, and what is chosen has the focus.
+    #[gpui::test]
+    fn some_items_can_be_edited(cx: &mut gpui::TestAppContext) {
+        let combo = cx.new(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            crate::text_field::bind_keys(cx);
+            let items = [("Any", ItemKind::Fixed), ("Another...", ItemKind::New), ("Own", ItemKind::Editable), ("Same", ItemKind::Fixed)];
+            ComboBox::with_editable_items(items.map(|(text, kind)| (text.into(), kind)).to_vec(), 0, cx)
+        });
+        let shown = combo.clone();
+        let (_host, mut cx) = crate::button::tests::shown(move |_, _| div().w(px(200.)).child(shown.clone()).into_any_element(), cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            let focus = combo.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let mut after = |index: Option<usize>, keys: &str| {
+            cx.update(|window, cx| combo.update(cx, |combo, cx| index.into_iter().for_each(|index| combo.choose(index, window, cx))));
+            cx.run_until_parked_with_frame();
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked_with_frame();
+            cx.update(|window, cx| {
+                assert!(combo.focus_handle(cx).is_focused(window));
+                let combo = combo.read(cx);
+                (combo.selected_text(cx).to_string(), combo.is_editable, combo.chosen)
+            })
+        };
+        let value = |text: &str, is_editable: bool, chosen: Option<usize>| (text.to_owned(), is_editable, chosen);
+        assert_eq!(after(None, ""), value("Any", false, Some(0)));
+        // The letters choose a fixed item, and go to the text of another.
+        assert_eq!(after(None, "s"), value("Same", false, Some(3)));
+        assert_eq!(after(Some(1), "x y"), value("xy", true, None));
+        assert_eq!(after(Some(1), ""), value("", true, None));
+        assert_eq!(after(Some(2), "end s"), value("Owns", true, Some(2)));
+        assert_eq!(after(Some(0), ""), value("Any", false, Some(0)));
     }
 
     /// The keys as the reference took them: the item then selected, the text typed and whether the list is open.

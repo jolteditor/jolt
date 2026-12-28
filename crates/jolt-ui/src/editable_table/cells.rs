@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxTableRenderer.java
 // - platform/platform-api/src/com/intellij/openapi/ui/cellvalidators/ValidatingTableCellRendererWrapper.java
+// - platform/platform-api/src/com/intellij/ui/components/editors/JBComboBoxTableCellEditorComponent.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java (getMinimumHeight)
 
 //! How an [`EditableTable`](super::EditableTable) draws its cells: texts, those with an icon for what is wrong with them, and those with
@@ -12,8 +13,9 @@ use std::rc::Rc;
 use gpui::{App, AppContext as _, Bounds, Context, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _};
 use gpui::{Subscription, Window, div, point, px};
 
+use crate::combo_box_label::ComboBoxLabel;
 use crate::form::text_at;
-use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
+use crate::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::table::{CELL_INSET, framed_cell};
 use crate::text_metrics::{centered, clip_string, java_string_width};
 use crate::tree::CellPainter;
@@ -21,6 +23,8 @@ use crate::{ActiveTheme as _, FontMetrics};
 
 /// `Table.cellNoFocusBorder`'s top and bottom, whose sides are [`CELL_INSET`].
 pub(super) const CELL_INSET_Y: f32 = 2.;
+/// `AllIcons.Actions.Checked`.
+const CHECKED: &str = "expui/actions/checked.svg";
 /// The size of `AllIcons.General.ArrowDown`, `BalloonError` and `BalloonWarning`, and of a value's icon.
 const ICON: f32 = 16.;
 /// `JLabel.getIconTextGap`.
@@ -57,7 +61,32 @@ impl CellValue {
     }
 }
 
-/// The values of a column whose cells show one with an arrow, and open a list of them (`ComboBoxTableRenderer`).
+/// How a cell that opens a list shows its value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CellLook {
+    /// With its icon and an arrow (`ComboBoxTableRenderer`).
+    #[default]
+    Arrow,
+    /// A [`ComboBoxLabel`].
+    Label,
+    /// As the texts of other columns.
+    Text,
+}
+
+/// Where the list of a cell opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListPlace {
+    /// Below the cell, without the focus (`ComboBoxTableRenderer`).
+    #[default]
+    Below,
+    /// Over the cell, which is empty meanwhile (`JBComboBoxTableCellEditorComponent`). It has the focus, and a tick at the cell's value.
+    Over {
+        /// At least as wide as the cell (`setWide`).
+        is_wide: bool,
+    },
+}
+
+/// The values of a column whose cells open a list of them (`ComboBoxTableRenderer`, `JBComboBoxTableCellEditorComponent`).
 #[derive(Clone, Debug)]
 pub struct CellList {
     pub values: Vec<CellValue>,
@@ -65,11 +94,24 @@ pub struct CellList {
     pub click_count: usize,
     /// `getPreferredSizeMaxValues`: how many of the values the cell would like to have the room for.
     pub measured_values: usize,
+    pub look: CellLook,
+    pub place: ListPlace,
 }
 
 impl CellList {
     pub fn new(values: impl IntoIterator<Item = CellValue>) -> Self {
-        Self { values: values.into_iter().collect(), click_count: 2, measured_values: usize::MAX }
+        let (look, place) = Default::default();
+        Self { values: values.into_iter().collect(), click_count: 2, measured_values: usize::MAX, look, place }
+    }
+
+    /// A list that one click opens over the cell (`JBComboBoxTableCellEditorComponent`).
+    pub fn over_cell(values: impl IntoIterator<Item = CellValue>, look: CellLook) -> Self {
+        Self { click_count: 1, look, place: ListPlace::Over { is_wide: false }, ..Self::new(values) }
+    }
+
+    /// `setWide`: the list over the cell is at least as wide as it.
+    pub fn as_wide_as_cell(self) -> Self {
+        Self { place: ListPlace::Over { is_wide: true }, ..self }
     }
 
     pub fn with_click_count(self, click_count: usize) -> Self {
@@ -86,6 +128,9 @@ impl CellList {
 
     /// `getPreferredSize`'s width of a cell with `text`.
     pub(super) fn preferred_width(&self, text: &str, window: &Window, cx: &App) -> f32 {
+        if self.look == CellLook::Label {
+            return ComboBoxLabel::size(text, window, cx).width;
+        }
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let width = |text: &SharedString, icon: bool| {
@@ -99,6 +144,10 @@ impl CellList {
 
     /// The cell with `text`, on the selection's color `background`.
     pub(super) fn cell(&self, text: String, height: f32, color: Hsla, background: Option<Hsla>, has_focus: bool) -> CellPainter {
+        if self.look == CellLook::Label {
+            let text = SharedString::from(text);
+            return Rc::new(move |_, cx| ComboBoxLabel::new(text.clone()).color(color).element(cx).into_any_element());
+        }
         let icon = self.icon_of(&text);
         let cell: CellPainter = Rc::new(move |_, cx| {
             let theme = cx.theme();
@@ -133,8 +182,20 @@ impl CellList {
         framed_cell(cell, has_focus)
     }
 
-    /// The list for a cell with `text`, whose items' ids are their places. It leaves out the values that aren't `applicable`.
-    fn popup(&self, text: &str, applicable: impl Fn(&str) -> bool, cx: &mut App) -> gpui::Entity<ListPopup> {
+    /// The list for a cell with `text` that is this wide. Its items' ids are their places. It leaves out the values that aren't
+    /// `applicable`.
+    fn popup(&self, text: &str, width: f32, applicable: impl Fn(&str) -> bool, cx: &mut App) -> gpui::Entity<ListPopup> {
+        if let ListPlace::Over { is_wide } = self.place {
+            let values = self.values.iter().enumerate().filter(|(_, value)| applicable(&value.text));
+            let items = values.map(|(index, value)| {
+                let item = ListItem::new(index.to_string(), value.text.clone());
+                ListEntry::Item(item.icon(if *value.text == *text { CHECKED } else { EMPTY_ICON }))
+            });
+            let min_width = if is_wide { width } else { 0. };
+            let style = ListStyle { chooser: true, combo_box: true, min_width, ..Default::default() };
+            let entries = items.collect();
+            return cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
+        }
         let mut entries = Vec::new();
         for (index, value) in self.values.iter().enumerate().filter(|(_, value)| applicable(&value.text)) {
             match &value.separator_above {
@@ -163,12 +224,13 @@ impl CellList {
 pub(super) struct OpenList {
     popup: gpui::Entity<ListPopup>,
     window: PopupWindow,
-    _left: Subscription,
+    pub(super) place: ListPlace,
+    _left: Option<Subscription>,
     _removed: Subscription,
 }
 
 impl OpenList {
-    /// `showPopup`: shows the list below the cell at `cell` in the window, without the focus. `closed` hears that it closed and what was
+    /// `showPopup`: shows the list of the cell at `cell` in the window. `closed` hears that it closed and what was
     /// chosen, `leave` that the window lost the focus.
     pub(super) fn show<T: 'static>(
         list: &CellList,
@@ -181,7 +243,7 @@ impl OpenList {
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Self {
-        let popup = list.popup(text, applicable, cx);
+        let popup = list.popup(text, cell.size.width.into(), applicable, cx);
         let values: Vec<_> = list.values.iter().map(|value| value.text.clone()).collect();
         let (this, own, id) = (cx.weak_entity(), window.window_handle(), popup.entity_id());
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
@@ -191,15 +253,20 @@ impl OpenList {
                 own.update(cx, |_, window, cx| this.update(cx, |this, cx| closed(this, id, chosen, window, cx))).ok();
             });
         };
-        let origin = window.bounds().origin + cell.origin + point(px(0.), cell.size.height);
-        let shown_window = PopupWindow::open_unfocused(popup.clone(), origin, window, on_close, cx);
-        let is_shown = move |this: &T, cx: &mut App| cx.active_window().is_some_and(|active| shown(this) == Some(active));
-        let left = crate::popup_window::close_unless_focused(window, cx, is_shown, leave);
+        let origin = window.bounds().origin + cell.origin;
+        let (shown_window, left) = if list.place == ListPlace::Below {
+            let below = origin + point(px(0.), cell.size.height);
+            let shown_window = PopupWindow::open_unfocused(popup.clone(), below, window, on_close, cx);
+            let is_shown = move |this: &T, cx: &mut App| cx.active_window().is_some_and(|active| shown(this) == Some(active));
+            (shown_window, Some(crate::popup_window::close_unless_focused(window, cx, is_shown, leave)))
+        } else {
+            (PopupWindow::open_popup(popup.clone(), origin, window, on_close, cx), None)
+        };
         let closing = popup.downgrade();
         let removed = cx.on_release(move |_, cx| {
             closing.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed)).ok();
         });
-        Self { popup, window: shown_window, _left: left, _removed: removed }
+        Self { popup, window: shown_window, place: list.place, _left: left, _removed: removed }
     }
 
     pub(super) fn id(&self) -> gpui::EntityId {
@@ -283,7 +350,7 @@ mod tests {
     use crate::table::TableColumn;
 
     /// Names that need a text without a blank, each with a letter from a list.
-    struct Rows(Vec<[String; 2]>, usize);
+    struct Rows(Vec<[String; 2]>, CellList);
 
     impl EditableModel for Rows {
         fn row_count(&self) -> usize {
@@ -291,8 +358,7 @@ mod tests {
         }
 
         fn kind(&self, column: usize) -> CellKind {
-            let list = || CellList::new(["A", "B", "C"].map(CellValue::new)).with_click_count(self.1);
-            if column == 0 { CellKind::Text } else { CellKind::List(Rc::new(list())) }
+            if column == 0 { CellKind::Text } else { CellKind::List(Rc::new(self.1.clone())) }
         }
 
         fn text(&self, row: usize, column: usize) -> String {
@@ -317,13 +383,21 @@ mod tests {
         rows: Rc<RefCell<Rows>>,
     }
 
+    fn letters() -> [CellValue; 3] {
+        ["A", "B", "C"].map(CellValue::new)
+    }
+
     fn shown(clicks: usize, cx: &mut TestAppContext) -> (Shown, VisualTestContext) {
+        shown_with(CellList::new(letters()).with_click_count(clicks), cx)
+    }
+
+    fn shown_with(list: CellList, cx: &mut TestAppContext) -> (Shown, VisualTestContext) {
         cx.update(|cx| {
             crate::init("Islands Dark", cx).expect("the theme");
             crate::table::bind_keys(cx);
         });
         let texts = [["one", "A"], ["t wo", "B"], ["thr ee", "C"]].map(|row| row.map(str::to_owned));
-        let rows = Rc::new(RefCell::new(Rows(texts.to_vec(), clicks)));
+        let rows = Rc::new(RefCell::new(Rows(texts.to_vec(), list)));
         let model = rows.clone();
         let (table, mut cx) = cx.add_window_view(|_, cx| {
             let columns = ["Name", "Letter"].map(|name| TableColumn::new(name, 100.)).to_vec();
@@ -386,6 +460,34 @@ mod tests {
         shown.list(cx).update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
         cx.run_until_parked_with_frame();
         assert_eq!((shown.edited(cx), shown.rows.borrow().text(2, 1)), (None, "C".to_owned()));
+    }
+
+    #[gpui::test]
+    fn a_list_opens_over_its_cell(cx: &mut TestAppContext) {
+        let (shown, mut cx) = shown_with(CellList::over_cell(letters(), CellLook::Label).as_wide_as_cell(), cx);
+        let cx = &mut cx;
+        shown.click(1, 1, cx);
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (Some((1, 1, true)), Some(1)));
+        // The first value is selected, whatever the cell has.
+        let list = shown.list(cx);
+        assert_eq!(list.read_with(cx, |list, _| list.selected_id()), Some("0".into()));
+        let at = list.read_with(cx, |list, _| list.screen_bounds()).expect("shown");
+        let (frame, cell) = (cx.update(|window, _| window.bounds().origin), shown.bounds(1, 1, cx));
+        // Its rows start at the cell, after the border where the list draws one.
+        let origin = cx.update(|_, cx| crate::popup_window::shown_at(cell.origin, crate::popup_window::default_content_border(cx)));
+        assert_eq!((at.origin - frame, at.size.width >= cell.size.width), (origin, true));
+        list.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen("2".into())));
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.rows.borrow().text(1, 1)), (None, "C".to_owned()));
+        // A press on the cell beside the list closes it and opens it again.
+        shown.click(1, 1, cx);
+        let list = shown.list(cx).entity_id();
+        shown.click(1, 1, cx);
+        assert_eq!(shown.edited(cx), Some((1, 1, true)));
+        assert_ne!(shown.list(cx).entity_id(), list);
+        shown.list(cx).update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.rows.borrow().text(1, 1)), (None, "C".to_owned()));
     }
 
     #[gpui::test]
