@@ -403,6 +403,8 @@ impl<'a> Text<'a> {
             let separates = matches!(last.kind(), "," | ";");
             let to = of(last).filter(|index| !separates || contents[*index].start_byte() < last.start_byte());
             let to = to.or_else(|| contents.iter().rposition(|node| separates && node.end_byte() <= last.start_byte()))?;
+            // A semicolon by itself is after nothing.
+            let to = to.max(from);
             // Declarations in a script are as elsewhere.
             let declares = |node: &Node| is_guard(*node) || node.kind() == "export_statement" && children(*node).into_iter().any(is_guard);
             let kind = if node.id() == self.root.id() && contents[from..=to].iter().any(declares) { Kind::Members } else { kind };

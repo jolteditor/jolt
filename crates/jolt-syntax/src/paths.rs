@@ -386,7 +386,7 @@ fn between_quotes(text: &str) -> Option<Range<usize>> {
     let run = if run == 2 || run == 1 { 1 } else { 3 };
     let end = text.trim_end_matches('#');
     let close = end.len().checked_sub(run)?;
-    (close >= open + run && end[close..].chars().all(|c| c == quote)).then_some(open + run..close)
+    (close >= open + run && end.get(close..)?.chars().all(|c| c == quote)).then_some(open + run..close)
 }
 
 /// Languages in which single quotes are around one character.
@@ -455,7 +455,9 @@ impl Syntax {
             collect(root, &near, &mut literals);
             in_comment |= literals.iter().any(|(range, literal)| {
                 // The end of a line is still in its comment.
-                let goes_on = || !matches!((rope.byte(range.end - 2), rope.byte(range.end - 1)), (b'*', b'/') | (b'-', b'>'));
+                // The tree may be from before a deletion.
+                let byte = |back: usize| range.end.checked_sub(back).and_then(|at| rope.get_byte(at));
+                let goes_on = || !matches!((byte(2), byte(1)), (Some(b'*'), Some(b'/')) | (Some(b'-'), Some(b'>')));
                 *literal == Literal::Comment && range.start < at && (at < range.end || at == range.end && goes_on())
             });
             let holds = |(range, literal): &(Range<usize>, Literal)| *literal == Literal::String && range.start < at && at < range.end;
@@ -658,6 +660,14 @@ mod tests {
         assert_eq!(after("a.html", "<!-- <a href=\"|\"> -->", "/"), None);
         assert_eq!(after("a.html", "<a href=\"img|\">", "/"), Some("img/".to_owned()));
         assert_eq!(after("a.rs", "fn a() { b(\"src|\"); }", "/"), Some("src/".to_owned()));
+        // The comment that the tree still has is gone.
+        let rope = Rope::from_str("/* a */ x");
+        let mut syntax = Syntax::new(Language::for_path(Path::new("a.rs")).unwrap());
+        assert!(syntax.parse(&rope, None));
+        syntax.edit(&rope, 0..rope.len_bytes(), "x");
+        assert!(syntax.path_at(&Rope::from_str("x"), 1).is_none());
+        // An open quote before a character of several bytes.
+        assert_eq!(between_quotes("'é"), None);
     }
 
     #[test]

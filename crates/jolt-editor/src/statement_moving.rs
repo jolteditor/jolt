@@ -182,12 +182,16 @@ pub(crate) fn change(doc: &Document, caret: Position, selection: Option<(Positio
         replacement: Replacement { start: doc.char_index(first, 0), end: line_end(doc, end - 1), text, after: CaretState::at(caret) },
         places: Places { first, lines: places },
     };
+    let count = doc.line_count() + new.len() - (end - first);
     // Relative to the lines that move.
     let place = |at: Position| {
         if at.line >= moved.own.end {
-            // The start of the line after them.
+            // The start of the line after them, or their end where there is none now.
             let last = change.places.moved(Position { line: moved.own.end - 1, column: 0 }).line;
-            return Position { line: last + 1, column: at.column };
+            return match new.get(last - first) {
+                Some((_, row, _)) if last + 1 == count => Position { line: last, column: row.chars().count() },
+                _ => Position { line: last + 1, column: at.column },
+            };
         }
         let to = change.places.moved(at);
         // Whole lines stay selected from their start.
@@ -312,6 +316,10 @@ mod tests {
         check("a.rs", "fn f() {\n    a|();\n\n    b();\n}\n", "fn f() {\n\n    a|();\n    b();\n}\n");
         // The function's end is the end.
         stays("a.rs", "fn f() {\n    a|();\n}\n\nfn g() {\n    b();\n}\n", true);
+        // A semicolon alone, after a statement that isn't its own.
+        check("a.rs", "fn f() {\n    a();\n    ;|\n    b();\n}\n", "fn f() {\n    a();\n    b();\n    ;|\n}\n");
+        // The line that is selected is the last one then, without a line break.
+        assert_eq!(moved("a.py", "|a()\n|b()", true), "b()\n|a()|");
     }
 
     #[test]

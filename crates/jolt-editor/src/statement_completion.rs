@@ -881,7 +881,8 @@ fn source<'a>(document: &Document, (caret, is_chosen): (usize, bool), family: Fa
     let line = document.position_of(caret).0;
     let mut start = document.char_index(line.saturating_sub(REACH.0), 0);
     // Not in the middle of a comment.
-    if let Some((literal, _)) = document.literals(start..start + 1).first().filter(|(literal, _)| start > 0 && literal.contains(&start)) {
+    let after = (start + 1).min(document.len_chars());
+    if let Some((literal, _)) = document.literals(start..after).first().filter(|(literal, _)| start > 0 && literal.contains(&start)) {
         start = literal.start;
     }
     let last = (line + REACH.1).min(document.line_count() - 1);

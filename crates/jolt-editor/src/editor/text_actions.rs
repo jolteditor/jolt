@@ -310,7 +310,8 @@ impl Editor {
         carets.sort_by_key(|own| own.selection());
         let settings = SmartKeysSettings::get(cx);
         let change = |own: CaretState| {
-            let at = own.caret;
+            // A caret past the end of its line counts as at the end.
+            let at = self.in_text(own.caret);
             let own = own.moved(|at| self.char_index(at));
             let is_blank = self.document.line_slice(at.line, 0, at.column).chars().all(char::is_whitespace);
             // Enter goes to the next line, and the caret comes back.
@@ -433,8 +434,8 @@ impl Editor {
                 let start = range.start.saturating_add_signed(added);
                 added += text.chars().count() as isize - range.len() as isize;
                 let end = range.end.saturating_add_signed(added);
-                // The caret stays where it is.
-                carets.push(CaretState::selecting((start, end), (own.caret - range.start + start).min(end)).staying_as(own));
+                // The caret stays where it is, also before what is selected.
+                carets.push(CaretState::selecting((start, end), (own.caret + start).saturating_sub(range.start).min(end)).staying_as(own));
                 (range, text)
             })
             .collect();
@@ -690,5 +691,16 @@ mod tests {
         // In IntelliJ the first throws an exception, and the second selects two lines more.
         assert_eq!(after("EditorUniqueLines", "a\nb\na\nb", 0, 7), ("a\nb".into(), "3:0-3".into()));
         assert_eq!(after("EditorUniqueLines", "a\na\na\nb\nc\nd", 0, 5), ("a\nb\nc\nd".into(), "2:0-2".into()));
+        let mut both = |text: &str, from, to| {
+            let perform = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                editor.set_text(text, 0, cx);
+                editor.select_range(from, to, cx);
+                editor.perform_all(&["EditorSplitLine".to_owned(), "EditorToggleCase".to_owned()], window, cx);
+                (editor.text(), editor.caret_offset())
+            };
+            window.update(cx, perform).unwrap()
+        };
+        // Split Line leaves the caret before what is selected, and changing the case leaves it there.
+        assert_eq!(both("foo\nb", 5, 0), ("\nFOO\nB".into(), 0));
     }
 }

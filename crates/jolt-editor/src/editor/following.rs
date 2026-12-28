@@ -48,8 +48,11 @@ impl Editor {
         if caret + line_height > px(0.) && caret < height || height <= px(0.) {
             return KeptPosition { first: None, shift: caret };
         }
-        let first = Position { line: (scroll / line_height).floor().max(0.) as usize, column: 0 };
-        let first = self.projection(cx).map_or(first, |view| view.logical(first));
+        let view = self.projection(cx);
+        // The view may still be scrolled past a text that got shorter.
+        let last = view.as_ref().map_or(self.document.line_count(), |view| view.doc.line_count()) - 1;
+        let first = Position { line: ((scroll / line_height).floor().max(0.) as usize).min(last), column: 0 };
+        let first = view.map_or(first, |view| view.logical(first));
         KeptPosition { first: Some(first), shift: self.row_top(first, cx) - scroll }
     }
 
@@ -236,6 +239,8 @@ impl Editor {
         self.sync_document(source, cx);
         self.after_edits(followed, cx);
         self.range_markers.follow(change);
+        self.clicked_selection = None;
+        self.caret_memory.clear();
     }
 }
 

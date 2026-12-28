@@ -173,6 +173,10 @@ To see a component by itself, or a theme on all of them, use the gallery (`cargo
 `CONTRIBUTING.md`). Its `--capture` saves pictures of every component in every state, to compare before and after a change.
 It is no replacement for the comparison with the reference: it shows what Jolt draws, not whether that is right.
 
+The tests `random_input` in `jolt-editor` and `jolt-gallery` put random actions, keys and mouse input into an editor and into the
+gallery's pages, and tell the steps if anything panics. They are short; after a bigger change of the editor or of a component run more:
+`ITERATIONS=500 cargo test -p jolt-editor random_input`. `SEED=12 ITERATIONS=1` does one of them again.
+
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.
 

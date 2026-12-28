@@ -86,6 +86,8 @@ mod paste_text;
 pub(crate) mod path_suggestions;
 pub(crate) mod postfix;
 mod projection;
+#[cfg(test)]
+mod random_input;
 pub(crate) mod renaming;
 mod scrolling;
 mod selected_changes;
@@ -3567,7 +3569,10 @@ impl Editor {
         let (first_line, last_line) = (edit_start.line, edit_end.line);
         self.whole_occurrence = false;
         self.wrap_occurrence = false;
-        self.forget_clones("");
+        // `EditorImpl.changedUpdate` sets `MOUSE_SELECTION_STATE_NONE`.
+        self.clicked_selection = None;
+        // `CaretImpl.updateCachedState`: nor does a caret know its column from before.
+        self.caret_memory.clear();
         let deletes = text.is_empty() && start < end && (start..=end).contains(&self.caret_offset());
         let hints_beside = (self.count_hints(start), self.count_hints(end));
         self.move_inlay_hints(start, end, text.chars().count());

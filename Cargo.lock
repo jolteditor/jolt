@@ -3479,6 +3479,7 @@ dependencies = [
  "jolt-ui",
  "log",
  "percent-encoding",
+ "rand 0.9.5",
  "regex",
  "ropey",
  "roxmltree",
@@ -3510,6 +3511,7 @@ dependencies = [
  "jolt-theme",
  "jolt-ui",
  "log",
+ "rand 0.9.5",
 ]
 
 [[package]]

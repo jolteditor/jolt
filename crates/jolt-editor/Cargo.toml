@@ -28,4 +28,5 @@ serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+rand.workspace = true
 serde_json.workspace = true

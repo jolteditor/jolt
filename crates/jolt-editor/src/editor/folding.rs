@@ -807,6 +807,7 @@ impl Editor {
         let caret = hidden_at.unwrap_or(origin);
         let own = self.own_caret();
         if caret != self.caret {
+            self.completion_disturbed(cx);
             self.beside_wrap = None;
             self.desired_x = None;
             self.set_past_hints(0);

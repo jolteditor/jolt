@@ -37,6 +37,8 @@ gpui = { git = "https://github.com/jolteditor/gpui", rev = "66e1c7c528a1c7a435ad
 gpui_platform = { git = "https://github.com/jolteditor/gpui", rev = "66e1c7c528a1c7a435adb2e8537364c69ceb8f96", features = ["font-kit", "wayland", "x11"] }
 indexmap = "2"
 log = "0.4"
+# For random tests: the version whose `StdRng` `gpui::test` seeds.
+rand = "0.9"
 roxmltree = "0.21"
 regex = "1"
 encoding_rs = "0.8.44"

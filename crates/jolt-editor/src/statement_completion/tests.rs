@@ -30,6 +30,11 @@ fn check_rust(text: &str, expected: &str) {
 }
 
 #[test]
+fn an_empty_file_gets_a_line() {
+    check("a.rs", "|", "\n|");
+}
+
+#[test]
 fn closes_what_is_open_and_ends_statements() {
     check_rust("    foo(1|", "    foo(1);|");
     check_rust("    foo(bar(a|\n    b();", "    foo(bar(a));|\n    b();");

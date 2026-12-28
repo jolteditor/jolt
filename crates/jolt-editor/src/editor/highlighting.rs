@@ -199,7 +199,8 @@ pub(super) fn recolored(styles: Vec<Styled>, ranges: impl Iterator<Item = Range<
     restyled(styles, ranges, Some(color), SchemeFontStyle::Plain, false)
 }
 
-/// The same with a font style, which goes over the syntax's unless it is plain, maybe without a color, and maybe faded.
+/// The same with a font style, which goes over the syntax's unless it is plain, maybe without a color, and maybe faded. The ranges
+/// may be in any order and lie over each other, as what Hippie Completion took a word from does over the matches of a search.
 pub(super) fn restyled(
     styles: Vec<Styled>,
     ranges: impl Iterator<Item = Range<usize>>,
@@ -211,7 +212,16 @@ pub(super) fn restyled(
     let plain = |range| Styled { effects: faded, ..Styled::plain(range, color, font_style) };
     let mut styles = std::collections::VecDeque::from(styles);
     let mut result = Vec::with_capacity(styles.len());
-    for range in ranges.filter(|range| !range.is_empty()) {
+    let mut sorted: Vec<_> = ranges.filter(|range| !range.is_empty()).collect();
+    sorted.sort_by_key(|range| range.start);
+    sorted.dedup_by(|next, last| {
+        let joins = next.start < last.end;
+        if joins {
+            last.end = last.end.max(next.end);
+        }
+        joins
+    });
+    for range in sorted {
         let mut done = range.start;
         while let Some(style) = styles.pop_front_if(|style| style.range.start < range.end) {
             let (start, end) = (style.range.start.max(range.start), style.range.end.min(range.end));
@@ -492,6 +502,13 @@ mod tests {
             plain(20..22, found),
         ];
         assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn matches_may_lie_over_each_other() {
+        let plain = |range| Styled::plain(range, Some(gpui::black()), SchemeFontStyle::Plain);
+        let shown = recolored(vec![plain(2..4)], [5..9, 6..7, 1..3, 0..2].into_iter(), gpui::black());
+        assert_eq!(shown, [plain(0..2), plain(2..3), plain(3..4), plain(5..9)]);
     }
 
     #[test]

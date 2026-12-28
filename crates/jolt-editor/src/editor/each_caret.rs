@@ -195,14 +195,10 @@ impl Editor {
         self.caret_memory.iter().find(|(known, _)| *known == caret).map_or(0, |(_, memory)| memory.in_tab)
     }
 
-    /// An action starts, or the text changes: after some, Clone Caret begins anew.
+    /// An action starts: after some, Clone Caret begins anew.
     pub(super) fn forget_clones(&mut self, id: &str) {
         if !keeps_clones(id) {
             self.caret_memory.iter_mut().for_each(|(_, memory)| (memory.level, memory.cloned) = (0, None));
-        }
-        // The text changed.
-        if id.is_empty() {
-            self.caret_memory.iter_mut().for_each(|(_, memory)| memory.in_tab = 0);
         }
     }
 
