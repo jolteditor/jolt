@@ -821,12 +821,12 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
     button's.
   - Dialogs focus their preferred component, else the default button.
-  - Tab reaches the chosen one of several radio buttons; the arrow keys choose the next or previous enabled one, going round.
+  - Tab reaches the chosen one of several radio buttons, or the first enabled one where none is chosen yet
+    (`RadioGroup::none_selected`); the arrow keys choose the next or previous enabled one, going round.
   - The controls IntelliJ keeps the focus from don't take it: the buttons beside a field, the calendar's button, the check boxes over the
     lists of Search Everywhere and the Switcher, the buttons of Search Everywhere's filter, the viewers of a comparison.
 - **Checked:** the Checkout alert and the New Branch dialog.
 - **Missing:**
-  - Radio buttons of which none is chosen: Tab passes them by, where it goes to the first one. Jolt has none such.
   - A press on a focusable toolbar button in a window that isn't active gives it the focus in IntelliJ
     (`requestFocusInNonFocusedWindow`).
 

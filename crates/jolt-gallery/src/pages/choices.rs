@@ -17,8 +17,9 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
     let (on, off, chosen) = (kept(true), kept(false), kept(0));
     let states = kept([Some(true), None, Some(false)]);
     let (letter, chosen_way) = (kept(true), kept(0));
-    let (group, ways) = (RadioGroup::default(), RadioGroup::default());
+    let chosen_later = kept(None::<usize>);
     Content::new(move |_, cx| {
+        let (group, ways) = (RadioGroup::default(), RadioGroup::default());
         let info = current_theme::window::info_foreground(cx.theme());
         let checkbox = |id: &'static str, text: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
             let value = value.clone();
@@ -43,6 +44,13 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
             CheckBox::radio(("radio", index), text, chosen.get() == index)
                 .in_group(&group)
                 .on_toggle(move |_, window, _| set(&chosen, index, window))
+        };
+        let undecided = if chosen_later.get().is_none() { RadioGroup::none_selected() } else { RadioGroup::default() };
+        let later = |index: usize, text: &'static str| {
+            let chosen = chosen_later.clone();
+            CheckBox::radio(("later", index), text, chosen.get() == Some(index))
+                .in_group(&undecided)
+                .on_toggle(move |_, window, _| set(&chosen, Some(index), window))
         };
         vec![
             section(
@@ -85,6 +93,11 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("Tab reaches the selected one of a group, and the arrow keys select another."),
+            section(
+                "None selected yet",
+                vec![control("First", later(0, "Merge")), control("Second", later(1, "Rebase")), control("Third", later(2, "Squash"))],
+            )
+            .note("Tab reaches the first one."),
             section(
                 "Letters",
                 vec![

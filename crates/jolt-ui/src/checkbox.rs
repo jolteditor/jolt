@@ -76,13 +76,22 @@ struct Member {
 
 /// The radio buttons of which one is selected (`ButtonGroup`), as they are drawn: made anew each time.
 #[derive(Clone, Default)]
-pub struct RadioGroup(Rc<RefCell<Vec<Member>>>);
+pub struct RadioGroup {
+    members: Rc<RefCell<Vec<Member>>>,
+    /// See [`Self::none_selected`].
+    none_selected: bool,
+}
 
 impl RadioGroup {
+    /// One of which no button is selected yet: Tab reaches the first that can be, from either side.
+    pub fn none_selected() -> Self {
+        Self { none_selected: true, ..Self::default() }
+    }
+
     /// Selects the button `by` places from the focused one.
     fn step(&self, by: isize, window: &mut Window, cx: &mut App) {
         let next = {
-            let members = self.0.borrow();
+            let members = self.members.borrow();
             let Some(focused) = members.iter().position(|member| member.focus.is_focused(window)) else { return };
             let next = &members[(focused as isize + by).rem_euclid(members.len() as isize) as usize];
             (members.len() > 1).then(|| (next.focus.clone(), next.on_toggle.clone()))
@@ -319,7 +328,7 @@ impl CheckBox {
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
         let group = self.group.take();
-        let is_tab_stop = group.is_none() || self.checked;
+        let is_tab_stop = self.checked || group.as_ref().is_none_or(|group| group.none_selected && group.members.borrow().is_empty());
         let focus = focus.map(|focus| focus.tab_stop(is_tab_stop));
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
         let mut pieces: Vec<_> = Self::pieces(&self.label, self.bold.clone(), window, cx).into_iter().map(|piece| (piece, None)).collect();
@@ -404,7 +413,7 @@ impl CheckBox {
         check = match focus {
             Some(focus) => {
                 if let Some((group, on_toggle)) = group.zip(self.on_toggle.clone()) {
-                    group.0.borrow_mut().push(Member { focus: focus.clone(), on_toggle });
+                    group.members.borrow_mut().push(Member { focus: focus.clone(), on_toggle });
                     check = check.on_key_down(move |event, window, cx| group.on_key(event, window, cx));
                 }
                 crate::button::takes_arrows(crate::button::with_focus(check, focus, None))
@@ -445,6 +454,81 @@ mod tests {
         assert_eq!(next_state(None, true), Some(true));
         assert_eq!(next_state(Some(false), false), Some(true));
         assert_eq!(next_state(None, false), Some(true), "the third state is left but not reached");
+    }
+
+    struct Choice {
+        chosen: Option<usize>,
+        disabled: Option<usize>,
+        around: [FocusHandle; 2],
+        buttons: [FocusHandle; 3],
+    }
+
+    impl gpui::Render for Choice {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let group = if self.chosen.is_none() { RadioGroup::none_selected() } else { RadioGroup::default() };
+            let [before, after] = self.around.clone().map(|focus| div().size(px(10.)).track_focus(&focus.tab_stop(true)));
+            let this = cx.weak_entity();
+            let radio = |index: usize| {
+                let this = this.clone();
+                let choose = move |_: bool, _: &mut Window, cx: &mut App| {
+                    let choose = |view: &mut Self, cx: &mut gpui::Context<Self>| {
+                        view.chosen = Some(index);
+                        cx.notify();
+                    };
+                    this.update(cx, choose).ok();
+                };
+                CheckBox::radio(("radio", index), "Button", self.chosen == Some(index))
+                    .enabled(self.disabled != Some(index))
+                    .focus_handle(self.buttons[index].clone())
+                    .in_group(&group)
+                    .on_toggle(choose)
+            };
+            div().child(before).children((0..3).map(radio)).child(after)
+        }
+    }
+
+    /// `BasicRadioButtonUI.ButtonGroupInfo` and `LayoutFocusTraversalPolicy`.
+    #[gpui::test]
+    fn tab_reaches_one_button_of_a_group(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (view, mut cx) = cx.add_window_view(|_, cx| Choice {
+            chosen: None,
+            disabled: None,
+            around: std::array::from_fn(|_| cx.focus_handle()),
+            buttons: std::array::from_fn(|_| cx.focus_handle()),
+        });
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        for (chosen, disabled, reached) in
+            [(None, None, 0), (None, Some(0), 1), (None, Some(2), 0), (Some(1), None, 1), (Some(1), Some(0), 1), (Some(2), None, 2)]
+        {
+            for forward in [true, false] {
+                view.update_in(cx, |view, window, cx| {
+                    (view.chosen, view.disabled) = (chosen, disabled);
+                    window.focus(&view.around[usize::from(!forward)], cx);
+                    cx.notify();
+                });
+                cx.run_until_parked_with_frame();
+                let on_way = |on_way: fn(&Choice, &Window) -> bool, cx: &mut gpui::VisualTestContext| {
+                    cx.update(|window, cx| if forward { window.focus_next(cx) } else { window.focus_prev(cx) });
+                    cx.run_until_parked_with_frame();
+                    view.update_in(cx, |view, window, _| on_way(view, window))
+                };
+                assert!(on_way(|view, window| view.buttons.iter().any(|button| button.is_focused(window)), cx));
+                let focused = view.update_in(cx, |view, window, _| view.buttons.iter().position(|button| button.is_focused(window)));
+                assert_eq!(focused, Some(reached), "{chosen:?} chosen, {disabled:?} disabled, forward {forward}");
+                assert!(on_way(|view, window| view.around.iter().any(|button| button.is_focused(window)), cx), "out of the group");
+            }
+        }
+        // The arrows go on from there.
+        view.update_in(cx, |view, window, cx| {
+            (view.chosen, view.disabled) = (None, Some(1));
+            window.focus(&view.buttons[0], cx);
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |view, _| view.chosen), Some(2));
     }
 
     #[test]
