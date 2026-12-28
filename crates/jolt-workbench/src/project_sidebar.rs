@@ -1,0 +1,769 @@
+//! The open projects at the left of the window, beside the one in front. Jolt's own: IntelliJ has a window for each project.
+//!
+//! It is open, with a line for each project in an island, folded to their icons, or hidden. One button of the main toolbar goes
+//! between them.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, EntityId, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Subscription, Window, div, px,
+};
+use jolt_settings::AppProperties;
+use jolt_ui::current_theme::{
+    islands, main_toolbar as toolbar_theme, popup, tool_window, tool_window::stripe, tree, window as window_theme,
+};
+use jolt_ui::fonts::small_font_size;
+use jolt_ui::help_tooltip::{Alignment, HelpTooltip, PopupPanel};
+use jolt_ui::icons::general;
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::press::Releases;
+use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
+
+use crate::island::{IslandCorners, island};
+use crate::main_toolbar::{ToolbarWidget, project_avatar};
+use crate::{OpenProject, OpenProjects, context_menus, projects_window};
+
+/// How the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarState {
+    /// The projects by name.
+    Open,
+    /// Their icons only.
+    Folded,
+    Hidden,
+}
+
+impl SidebarState {
+    /// Each with its name in the settings and in the menu.
+    const ALL: [(Self, &str, &str); 3] =
+        [(Self::Open, "open", "Names"), (Self::Folded, "folded", "Icons Only"), (Self::Hidden, "hidden", "Hidden")];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, known, _)| *known == name).map(|(state, ..)| *state)
+    }
+}
+
+/// How wide the list is open and folded.
+const WIDTH: f32 = 278.;
+const RAIL_WIDTH: f32 = 50.;
+/// The room between the open list and the window's edges.
+const EDGE: f32 = 6.;
+/// The room at the sides of the lines in the list, and in them.
+pub(crate) const PADDING: f32 = 8.;
+/// A line in the list.
+const ROW_HEIGHT: f32 = 26.;
+const ROW_ICON: i32 = 18;
+/// A project in the folded list.
+const CELL: (f32, f32) = (36., 34.);
+const CELL_ICON: i32 = 24;
+/// The header that the list has where the toolbar has no room for its buttons.
+const HEADER_HEIGHT: f32 = 34.;
+
+/// The property the state is stored under.
+const PROPERTY: &str = "projects.sidebar";
+
+struct Settings {
+    state: SidebarState,
+    /// The debug port leaves the list and its button out of the window, for comparing the rest with IntelliJ.
+    is_left_out: bool,
+}
+
+impl gpui::Global for Settings {}
+
+fn load(cx: &mut App) {
+    if !cx.has_global::<Settings>() {
+        let stored = AppProperties::get(PROPERTY).and_then(|state| SidebarState::named(state.as_str()?));
+        cx.set_global(Settings { state: stored.unwrap_or(SidebarState::Open), is_left_out: false });
+    }
+}
+
+/// How the list shows in a project's window; none while there is no place for it, as in presentation mode.
+pub fn state(cx: &App) -> Option<SidebarState> {
+    let settings = cx.try_global::<Settings>()?;
+    let has_place =
+        !settings.is_left_out && !jolt_ui::ide_scale::is_presentation_mode(cx) && !jolt_editor::ViewMode::get(cx).distraction_free;
+    has_place.then_some(settings.state)
+}
+
+/// Shows the list another way, or with none leaves it out until Jolt ends.
+pub fn set_state(state: Option<SidebarState>, cx: &mut App) {
+    load(cx);
+    let settings = cx.global_mut::<Settings>();
+    settings.is_left_out = state.is_none();
+    if let Some(state) = state {
+        settings.state = state;
+        let name = SidebarState::ALL.iter().find(|(known, ..)| *known == state).map(|(_, name, _)| *name);
+        AppProperties::set(PROPERTY, name.into());
+    }
+    cx.refresh_windows();
+}
+
+/// The button goes between the names and the icons, and brings a hidden list back.
+pub(crate) fn toggle(cx: &mut App) {
+    let next = if state(cx) == Some(SidebarState::Open) { SidebarState::Folded } else { SidebarState::Open };
+    set_state(Some(next), cx);
+}
+
+/// Whether the list shows the projects' icons only.
+pub(crate) fn is_folded(cx: &App) -> bool {
+    state(cx) == Some(SidebarState::Folded)
+}
+
+/// The room the list takes at the window's left.
+pub(crate) fn width(cx: &App) -> Pixels {
+    px(match state(cx) {
+        Some(SidebarState::Open) => WIDTH,
+        Some(SidebarState::Folded) => RAIL_WIDTH,
+        _ => 0.,
+    })
+}
+
+/// What the main toolbar has of the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToolbarPart {
+    None,
+    /// The button that opens and folds it.
+    Toggle,
+    /// All its buttons, over the open list, up to where that ends.
+    Header(f32),
+}
+
+impl ToolbarPart {
+    /// `has_menus` is whether the main menu's names are at the left of the toolbar, where they leave no room over the list.
+    pub(crate) fn new(has_menus: bool, cx: &App) -> Self {
+        match state(cx) {
+            Some(SidebarState::Open) if has_menus => Self::None,
+            Some(SidebarState::Open) => Self::Header(WIDTH),
+            Some(_) => Self::Toggle,
+            None => Self::None,
+        }
+    }
+}
+
+/// What the button that opens and folds the list does.
+pub(crate) fn toggle_text(cx: &App) -> &'static str {
+    if state(cx) == Some(SidebarState::Open) { "Show Icons Only" } else { "Show Projects" }
+}
+
+pub(crate) const ADD_TEXT: &str = "Open or Create a Project";
+
+/// How the list shows, as a menu.
+pub(crate) fn state_menu(cx: &App) -> Vec<MenuEntry> {
+    let now = state(cx);
+    let item = |(state, name, text): &(SidebarState, &str, &'static str)| {
+        let icon = if now == Some(*state) { MenuIcon::Checked } else { MenuIcon::Unchecked };
+        MenuEntry::Item(MenuItem { icon, ..MenuItem::new(format!("{STATE_ITEM}{name}"), *text) })
+    };
+    SidebarState::ALL.iter().map(item).collect()
+}
+
+const STATE_ITEM: &str = "projects:";
+
+pub(crate) fn state_chosen(id: &str, cx: &mut App) {
+    if let Some(state) = id.strip_prefix(STATE_ITEM).and_then(SidebarState::named) {
+        set_state(Some(state), cx);
+    }
+}
+
+/// The ways to get another project into the list.
+pub(crate) fn add_menu() -> Vec<MenuEntry> {
+    let mut clone = MenuItem::new("Clone", "Clone Repository\u{2026}");
+    clone.unported = true;
+    vec![MenuEntry::Item(MenuItem::new("OpenFile", "Open Folder\u{2026}")), MenuEntry::Item(clone)]
+}
+
+pub(crate) fn add_chosen(id: &str, cx: &mut App) {
+    if id == "OpenFile" {
+        crate::open_project_with_chooser(cx);
+    }
+}
+
+/// How this computer is called.
+pub(crate) fn this_computer() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "This Mac",
+        "windows" => "This PC",
+        _ => "This Computer",
+    }
+}
+
+/// A project in the list.
+#[derive(Clone, PartialEq)]
+struct Row {
+    root: PathBuf,
+    name: SharedString,
+    /// Its branch, unless that goes without saying.
+    branch: Option<SharedString>,
+    color: usize,
+    in_front: bool,
+}
+
+impl Row {
+    fn new(project: &OpenProject, cx: &App) -> Option<Self> {
+        let workbench = project.workbench.upgrade()?;
+        let toolbar = workbench.read(cx).toolbar();
+        let branch = toolbar.branch.as_ref().map(|branch| branch.text.clone());
+        Some(Self {
+            root: project.root.clone(),
+            name: project.name.clone(),
+            branch: branch.filter(|branch| tells_apart(branch, &project.name)),
+            color: toolbar.color_index(),
+            in_front: project.in_front,
+        })
+    }
+}
+
+/// Whether a project's branch says more than its name does: most are on the main one.
+fn tells_apart(branch: &str, name: &str) -> bool {
+    !matches!(branch, "" | "main" | "master") && branch != name
+}
+
+pub struct ProjectSidebar {
+    rows: Vec<Row>,
+    /// How many of the recent projects aren't open.
+    closed: usize,
+    /// What the rows show of the projects.
+    watched: HashMap<EntityId, Subscription>,
+    /// Whether the projects of this computer are folded under its name.
+    is_shut: bool,
+    frame: Option<SidebarFrame>,
+    scroll: ScrollHandle,
+    scrollbar: gpui::Entity<Scrollbar>,
+    menu: ContextMenu,
+    _projects: Subscription,
+}
+
+/// What the list needs to know of the frame around it.
+#[derive(Clone, Copy)]
+pub(crate) struct SidebarFrame {
+    pub corners: IslandCorners,
+    /// How opaque the parts around the islands are.
+    pub opacity: f32,
+    /// Whether the main toolbar has the list's buttons.
+    pub has_header: bool,
+}
+
+impl ProjectSidebar {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        load(cx);
+        let scroll = ScrollHandle::new();
+        let mut this = Self {
+            rows: Vec::new(),
+            closed: 0,
+            watched: HashMap::new(),
+            is_shut: false,
+            frame: None,
+            scrollbar: scrollbar::for_handle(&scroll, cx),
+            scroll,
+            menu: ContextMenu::default(),
+            _projects: cx.observe_global::<OpenProjects>(Self::update),
+        };
+        this.update(cx);
+        this
+    }
+
+    pub(crate) fn set_frame(&mut self, frame: SidebarFrame) {
+        self.frame = Some(frame);
+    }
+
+    /// Reads the projects again.
+    fn update(&mut self, cx: &mut Context<Self>) {
+        let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
+        self.watched.retain(|id, _| projects.iter().any(|project| project.workbench.entity_id() == *id));
+        for workbench in projects.iter().filter_map(|project| project.workbench.upgrade()) {
+            self.watched.entry(workbench.entity_id()).or_insert_with(|| cx.observe(&workbench, |this, _, cx| this.update_rows(cx)));
+        }
+        let recent = jolt_settings::recent_projects::recent_projects();
+        let closed = recent.iter().filter(|recent| !projects.iter().any(|project| project.root == recent.path)).count();
+        if self.closed != closed {
+            self.closed = closed;
+            cx.notify();
+        }
+        self.update_rows(cx);
+    }
+
+    fn update_rows(&mut self, cx: &mut Context<Self>) {
+        let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
+        let rows: Vec<Row> = projects.iter().filter_map(|project| Row::new(project, cx)).collect();
+        if rows != self.rows {
+            self.rows = rows;
+            cx.notify();
+        }
+    }
+
+    /// The projects, for the debug port: a line for each, as the open list has them.
+    pub fn describe(&self) -> Vec<String> {
+        let line = |row: &Row| {
+            let branch = row.branch.as_ref().map(|branch| format!(" {branch}")).unwrap_or_default();
+            format!("{} {}{branch}", if row.in_front { "*" } else { " " }, row.name)
+        };
+        let shut = if self.is_shut { " (shut)" } else { "" };
+        std::iter::once(format!("{}{shut}, {} closed", this_computer(), self.closed)).chain(self.rows.iter().map(line)).collect()
+    }
+
+    fn show_row_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = |id: &str, text: &'static str| ActionTexts::text(id, None, cx).unwrap_or(text.into());
+        let mut others = MenuItem::new("CloseOtherProjects", text("CloseOtherProjects", "Close Other Projects"));
+        others.set_enabled(self.rows.len() > 1);
+        let entries = vec![
+            MenuEntry::Item(MenuItem::new("CloseProject", text("CloseProject", "Close Project"))),
+            MenuEntry::Item(others),
+            MenuEntry::Separator,
+            MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path")),
+            MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
+        ];
+        let chosen = move |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            "CloseProject" => projects_window::close_projects(vec![root.clone()], cx),
+            "CloseOtherProjects" => {
+                let others = this.rows.iter().map(|row| row.root.clone()).filter(|other| *other != root).collect();
+                projects_window::close_projects(others, cx);
+            }
+            "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
+            "RevealIn" => context_menus::reveal(&root, cx),
+            _ => {}
+        };
+        ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
+    }
+
+    fn show_state_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| state_chosen(&id, cx);
+        ContextMenu::show(self, |this| &mut this.menu, state_menu(cx), position, chosen, window, cx);
+    }
+
+    /// What every place that stands for a project does with the mouse.
+    fn on_project(&self, element: gpui::Stateful<Div>, row: &Row, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let (shown, closed, root) = (row.root.clone(), row.root.clone(), row.root.clone());
+        element
+            .on_click(move |event: &ClickEvent, _, cx| {
+                if !event.modifiers().shift {
+                    show(&shown, cx);
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_row_menu(root.clone(), event.position, window, cx);
+                }),
+            )
+            .child(Releases::closing("close-clicks", move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx)))
+    }
+
+    /// The projects by name.
+    fn render_open(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let places = div().flex().flex_col().child(self.render_place(cx)).when(!self.is_shut, |place| {
+            let rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
+            place.children(rows)
+        });
+        let list = div().id("projects").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(PADDING)).child(places);
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(PADDING))
+            .child(self.render_search(cx))
+            .child(scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).flex_1().min_h_0());
+        let theme = cx.theme();
+        let top = if frame.has_header { islands::margin(theme) } else { px(0.) };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children((!frame.has_header).then(|| render_header(cx).opacity(frame.opacity)))
+            .child(
+                island(theme, tool_window::background(theme), frame.corners, content)
+                    .flex_1()
+                    .min_h_0()
+                    .mt(top)
+                    .mr_0()
+                    .mb(px(EDGE))
+                    .ml(px(EDGE)),
+            )
+            .into_any_element()
+    }
+
+    /// The field that lists all projects, the closed ones too.
+    fn render_search(&self, cx: &App) -> impl IntoElement + use<> {
+        const HEIGHT: f32 = 28.;
+        let theme = cx.theme();
+        let field = div()
+            .id("all-projects")
+            .flex_none()
+            .h(px(HEIGHT))
+            .mx(px(PADDING))
+            .mb(px(6.))
+            .pl(px(7.))
+            .pr(px(PADDING))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(jolt_ui::current_theme::component_radius(theme))
+            .border_1()
+            .border_color(theme.color_or("Component.borderColor", 0x4E5157))
+            .bg(theme.color_or("TextField.background", 0x2B2D30))
+            .text_color(window_theme::info_foreground(theme))
+            .child(icon(general::SEARCH).size(px(16.)))
+            .child(div().flex_1().min_w_0().truncate().child(self.all_text()));
+        jolt_ui::with_bounds(div().flex_none().child(field), |bounds, window, cx| click(ToolbarWidget::AllProjects, *bounds, window, cx))
+    }
+
+    fn all_text(&self) -> String {
+        match self.rows.len() + self.closed {
+            1 => "All Projects".to_owned(),
+            count => format!("All {count} Projects"),
+        }
+    }
+
+    /// The line over the projects of this computer.
+    fn render_place(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        const ARROW: f32 = 16.;
+        const ICON_ROOM: f32 = 25.;
+        let theme = cx.theme();
+        let muted = window_theme::info_foreground(theme);
+        let group = SharedString::new_static("project-place");
+        let hover = tree::hover_background(theme);
+        let name = div()
+            .id("place")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pr(px(4.))
+            .flex()
+            .items_center()
+            .rounded(row_radius(theme))
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_shut = !this.is_shut;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(ARROW - 1.))
+                    .child(icon(if self.is_shut { general::CHEVRON_RIGHT } else { general::CHEVRON_DOWN }).size(px(ARROW))),
+            )
+            .child(div().flex_none().w(px(ICON_ROOM)).child(icon(LAPTOP).size(px(16.))))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(this_computer()));
+        let small = |id: &'static str, text: String, widget: Option<ToolbarWidget>| {
+            let hover = tree::hover_background(theme);
+            let look = div()
+                .id(id)
+                .p(px(4.))
+                .rounded(row_radius(theme))
+                .text_size(small_font_size(theme.ui_font_size))
+                .text_color(muted)
+                .whitespace_nowrap()
+                .hover(move |style| style.bg(hover))
+                .child(text);
+            let look = div().flex_none().child(look);
+            match widget {
+                Some(widget) => jolt_ui::with_bounds(look, move |bounds, window, cx| click(widget, *bounds, window, cx)),
+                None => look.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.is_shut = false;
+                        cx.notify();
+                    }),
+                ),
+            }
+        };
+        let side = if self.is_shut {
+            Some(small("open-projects", format!("{} open", self.rows.len()), None))
+        } else {
+            (self.closed > 0).then(|| small("closed-projects", format!("{} closed", self.closed), Some(ToolbarWidget::ClosedProjects)))
+        };
+        let add = ActionButton::new("add-here", general::ADD).tooltip(ADD_TEXT);
+        let add = add.on_click_bounds(|bounds, window, cx| click(ToolbarWidget::AddProject, *bounds, window, cx));
+        div()
+            .group(group.clone())
+            .h(px(ROW_HEIGHT))
+            .ml(px(-6.))
+            .pr(px(4.))
+            .flex()
+            .items_center()
+            .child(name)
+            .child(div().invisible().group_hover(group, |style| style.visible()).child(add))
+            .children(side)
+    }
+
+    fn render_row(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const LINE: f32 = 18.;
+        let avatar = project_avatar(&row.name, row.color, ROW_ICON, window, cx);
+        let theme = cx.theme();
+        let group = SharedString::from(format!("project-row-{index}"));
+        let hover = tree::hover_background(theme);
+        let muted = HighlightStyle { color: Some(window_theme::info_foreground(theme)), ..Default::default() };
+        let text = row.branch.as_ref().map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name));
+        let muted = (row.name.len()..text.len(), muted);
+        let (closed, root) = (row.root.clone(), row.root.clone());
+        let more = ActionButton::new(("project-more", index), general::MORE_VERTICAL).on_click(
+            cx.listener(move |this, event: &ClickEvent, window, cx| this.show_row_menu(root.clone(), event.position(), window, cx)),
+        );
+        let close = ActionButton::new(("project-close", index), general::CLOSE)
+            .on_click(move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx));
+        let buttons = div()
+            .absolute()
+            .right(px(4.))
+            .top(px(1.))
+            .flex()
+            .invisible()
+            .group_hover(group.clone(), |style| style.visible())
+            .child(more)
+            .child(close);
+        let line = div()
+            .id(ElementId::from(("project", index)))
+            .group(group.clone())
+            .relative()
+            .h(px(ROW_HEIGHT))
+            .px(px(PADDING))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(row_radius(theme))
+            .map(
+                |line| {
+                    if row.in_front { line.bg(tree::selection_background(theme, true)) } else { line.hover(move |style| style.bg(hover)) }
+                },
+            )
+            .child(avatar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(LINE))
+                    .truncate()
+                    // The buttons are over its end.
+                    .group_hover(group, |style| style.mr(px(2. * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
+                    .child(StyledText::new(text).with_highlights([muted])),
+            );
+        let line = self.on_project(line, row, cx).child(buttons);
+        card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
+    }
+
+    /// The projects' icons.
+    fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let cells: Vec<_> = if self.is_shut {
+            Vec::new()
+        } else {
+            self.rows.iter().enumerate().map(|(index, row)| self.render_cell(index, row, window, cx)).collect()
+        };
+        let theme = cx.theme();
+        let hover = tree::hover_background(theme);
+        let place = div()
+            .id("place")
+            .flex_none()
+            .w(px(30.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(row_radius(theme))
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.is_shut = !this.is_shut;
+                cx.notify();
+            }))
+            .child(div().opacity(0.7).child(icon(LAPTOP).size(px(16.))));
+        let place = HelpTooltip::new(this_computer()).location(Alignment::Right).install_on(place, "place-help", window, cx);
+        let theme = cx.theme();
+        let list = div()
+            .id("projects")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(place)
+            .children(cells);
+        let button = |id: &'static str, path: &'static str, text: SharedString, widget: ToolbarWidget| {
+            bar_button(id, path, theme, false)
+                .help(HelpTooltip::new(text).location(Alignment::Right))
+                .on_click_bounds(move |bounds, window, cx| click(widget, *bounds, window, cx))
+        };
+        let settings = ActionTexts::message("messages.ActionsBundle", "group.SettingsEntryPoint.text", &[], cx).unwrap_or_default();
+        let toggle =
+            (!frame.has_header).then(|| button("projects-toggle", general::LAYOUT, toggle_text(cx).into(), ToolbarWidget::Sidebar));
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(7.))
+            .opacity(frame.opacity)
+            .children(toggle)
+            .child(div().flex_1().min_h_0().w_full().child(list))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(button("add-project", general::ADD, ADD_TEXT.into(), ToolbarWidget::AddProject))
+                    .child(button("all-projects", general::SEARCH_20, self.all_text().into(), ToolbarWidget::AllProjects))
+                    .child(button("projects-settings", general::SETTINGS_20, settings, ToolbarWidget::Settings)),
+            )
+            .child(div().absolute().right_0().top(px(10.)).bottom(px(10.)).w(px(1.)).bg(stripe::separator(theme)))
+            .into_any_element()
+    }
+
+    fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
+        let theme = cx.theme();
+        let hover = tree::hover_background(theme);
+        let cell = div()
+            .id(ElementId::from(("project", index)))
+            .relative()
+            .flex_none()
+            .w(px(CELL.0))
+            .h(px(CELL.1))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(toolbar_theme::button_radius(theme))
+            .map(
+                |cell| {
+                    if row.in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
+                },
+            )
+            .child(avatar);
+        card(row).install_on(self.on_project(cell, row, cx), ("project-card", index), window, cx).into_any_element()
+    }
+}
+
+impl Render for ProjectSidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.frame.and_then(|frame| match state(cx)? {
+            SidebarState::Open => Some(self.render_open(frame, window, cx)),
+            SidebarState::Folded => Some(self.render_rail(frame, window, cx)),
+            SidebarState::Hidden => None,
+        });
+        div()
+            .id("project-sidebar")
+            .flex_none()
+            .h_full()
+            .w(width(cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.show_state_menu(event.position, window, cx)),
+            )
+            .children(content)
+            .children(self.menu.render(window))
+    }
+}
+
+const LAPTOP: &str = "own/laptop.svg";
+/// `AllIcons.Vcs.Branch`.
+const BRANCH: &str = "expui/general/vcs.svg";
+
+fn row_radius(theme: &Theme) -> Pixels {
+    tree::selection_radius(theme)
+}
+
+/// A button of the frame, out of the islands: as large as the main toolbar's.
+pub(crate) fn bar_button(id: &'static str, path: &'static str, theme: &Theme, gradient: bool) -> ActionButton {
+    ActionButton::new(id, path)
+        .size(toolbar_theme::button_size(theme))
+        .icon_size(px(jolt_icons::size(path).map_or(16., |size| size.0)))
+        .radius(toolbar_theme::button_radius(theme))
+        .hover_background(toolbar_theme::icon_hover_background(theme, gradient))
+        .pressed_background(toolbar_theme::icon_pressed_background(theme, gradient))
+}
+
+/// The list's title and its buttons, over the open list where the main toolbar hasn't got them.
+fn render_header(cx: &App) -> Div {
+    let theme = cx.theme();
+    let button = |button: ActionButton, text: SharedString, widget: ToolbarWidget| {
+        button.tooltip(text).on_click_bounds(move |bounds, window, cx| click(widget, *bounds, window, cx))
+    };
+    let settings = ActionTexts::message("messages.ActionsBundle", "group.SettingsEntryPoint.text", &[], cx).unwrap_or_default();
+    div()
+        .flex_none()
+        .h(px(HEADER_HEIGHT))
+        .pl(px(10.))
+        .pr(px(PADDING))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(button(bar_button("projects-toggle", general::LAYOUT, theme, false), toggle_text(cx).into(), ToolbarWidget::Sidebar))
+        .child(div().flex_1().ml(px(6.)).font_weight(FontWeight::BOLD).child("Projects"))
+        .child(button(ActionButton::new("add-project", general::ADD), ADD_TEXT.into(), ToolbarWidget::AddProject))
+        .child(button(ActionButton::new("projects-settings", general::SETTINGS), settings, ToolbarWidget::Settings))
+}
+
+/// Brings the project at `root` to the front, once the window has ended what it is doing.
+fn show(root: &Path, cx: &mut App) {
+    let root = root.to_owned();
+    cx.defer(move |cx| {
+        projects_window::activate(&root, cx);
+    });
+}
+
+/// A press on one of the list's buttons, which the project in front handles as those of its toolbar.
+fn click(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if let Some(workbench) = crate::open_projects::front_workbench(window, cx) {
+        workbench.update(cx, |workbench, cx| workbench.toolbar_widget_clicked(widget, bounds, window, cx));
+    }
+}
+
+/// What shows beside a project under the mouse: its name, its folder, its branch and how much is changed in it.
+fn card(row: &Row) -> HelpTooltip {
+    const WIDTH: f32 = 340.;
+    const PADDING: (f32, f32) = (12., 10.);
+    const LINE: f32 = 22.;
+    const GAP: f32 = 4.;
+    let (root, name) = (row.root.clone(), row.name.clone());
+    let panel = move |_: &mut Window, cx: &mut App| {
+        let workbench = OpenProjects::at(&root, cx)?.workbench.upgrade()?;
+        let branch = workbench.read(cx).toolbar().branch.as_ref().map(|branch| branch.text.clone());
+        let changes = workbench.read(cx).changed_files(cx);
+        let changes = match changes {
+            0 => "No changes".to_owned(),
+            1 => "1 changed file".to_owned(),
+            count => format!("{count} changed files"),
+        };
+        let (name, path) = (name.clone(), SharedString::from(crate::project_widget::path_to_display(&root)));
+        let lines = if branch.is_some() { 3. } else { 2. };
+        let render = move |_: &mut Window, cx: &mut App| {
+            let theme = cx.theme();
+            let muted = window_theme::info_foreground(theme);
+            let small = small_font_size(theme.ui_font_size);
+            let line = || div().h(px(LINE)).flex().items_center().gap(px(8.));
+            div()
+                .size_full()
+                .px(px(PADDING.0))
+                .py(px(PADDING.1))
+                .flex()
+                .flex_col()
+                .gap(px(GAP))
+                .bg(popup::background(theme))
+                .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+                .text_size(theme.ui_font_size)
+                .text_color(window_theme::foreground(theme))
+                .child(
+                    line()
+                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(name.clone()))
+                        .child(div().flex_none().text_size(small).text_color(muted).child(this_computer())),
+                )
+                .child(line().child(div().min_w_0().truncate().text_color(muted).child(path.clone())))
+                .children(branch.clone().map(|branch| {
+                    line()
+                        .child(icon(BRANCH).size(px(16.)))
+                        .child(div().min_w_0().truncate().child(branch))
+                        .child(div().flex_none().text_color(muted).child(changes.clone()))
+                }))
+                .into_any_element()
+        };
+        let size = gpui::size(px(WIDTH), px(lines * LINE + (lines - 1.) * GAP + 2. * PADDING.1));
+        Some(PopupPanel { size, render: std::rc::Rc::new(render) })
+    };
+    HelpTooltip::panel(panel).location(Alignment::Right)
+}

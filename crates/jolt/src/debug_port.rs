@@ -213,6 +213,19 @@ impl State {
                 };
                 return projects.iter().map(line).collect::<Vec<_>>().join("\n");
             }
+            "sidebar" => {
+                // sidebar [open|folded|hidden|none]: how the list of projects shows (none leaves it out, for comparing with
+                // IntelliJ), then what is in it.
+                match args.first().copied() {
+                    Some("none") => jolt_workbench::set_sidebar_state(None, cx),
+                    Some(name) => match jolt_workbench::SidebarState::named(name) {
+                        Some(state) => jolt_workbench::set_sidebar_state(Some(state), cx),
+                        None => return format!("error: no state {name}"),
+                    },
+                    None => {}
+                }
+                return jolt_workbench::describe_sidebar(cx).join("\n");
+            }
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, submenus' items indented.
                 jolt_workbench::main_menu::catch_up(cx);

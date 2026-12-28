@@ -7,6 +7,7 @@ use gpui::{
     Window, WindowHandle, div,
 };
 
+use crate::project_sidebar::ProjectSidebar;
 use crate::{OpenProjects, Workbench};
 
 /// How a project opens.
@@ -23,6 +24,8 @@ pub struct ProjectsWindow {
     /// In the order they were opened in.
     projects: Vec<Project>,
     front: Option<EntityId>,
+    /// The list of them, which the one in front draws beside itself.
+    sidebar: Entity<ProjectSidebar>,
 }
 
 struct Project {
@@ -45,7 +48,7 @@ impl ProjectsWindow {
         jolt_ui::window_header::on_close(window, cx, move |window, cx| {
             this.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true)
         });
-        let mut this = Self { projects: Vec::new(), front: None };
+        let mut this = Self { projects: Vec::new(), front: None, sidebar: cx.new(ProjectSidebar::new) };
         this.open(root, Showing::InFront, window, cx);
         this
     }
@@ -69,7 +72,7 @@ impl ProjectsWindow {
         let open = self.projects.iter().find(|project| project.root == root).map(|project| project.workbench.clone());
         let workbench = open.unwrap_or_else(|| {
             let before = window.focused(cx);
-            let workbench = cx.new(|cx| Workbench::new(root.clone(), window, cx));
+            let workbench = cx.new(|cx| Workbench::new(root.clone(), self.sidebar.clone(), window, cx));
             self.projects.push(Project { root, workbench: workbench.clone(), focused: None });
             self.keep_focus(workbench.entity_id(), before, window, cx);
             workbench
@@ -180,6 +183,12 @@ pub(crate) fn activate(root: &Path, cx: &mut App) -> bool {
         log::error!("cannot show the project at {}: {error}", root.display());
     }
     shown.is_ok()
+}
+
+/// The list of projects in the window, for the debug port.
+pub fn describe_sidebar(cx: &App) -> Vec<String> {
+    let sidebar = ProjectsWindow::find(cx).and_then(|window| Some(window.read(cx).ok()?.sidebar.clone()));
+    sidebar.map(|sidebar| sidebar.read(cx).describe()).unwrap_or_default()
 }
 
 /// The window that the project at `root` is open in.

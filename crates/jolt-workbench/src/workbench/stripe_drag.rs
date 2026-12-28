@@ -380,9 +380,10 @@ impl Workbench {
                 Anchor::Bottom => {
                     let stripe_height = px(heights(Anchor::Bottom, split).iter().sum());
                     let height = (if shown(Anchor::Bottom) { bottom_size } else { default }).max(stripe_height + px(BOTTOM_ZONE_EXTRA));
-                    let viewport = window.viewport_size();
-                    let x = if split { viewport.width / 2. } else { px(0.) };
-                    Bounds::new(point(x, pane_bottom - height), size(viewport.width / 2., height)).contains(&position)
+                    let left = crate::project_sidebar::width(cx);
+                    let half = (window.viewport_size().width - left) / 2.;
+                    let x = if split { left + half } else { left };
+                    Bounds::new(point(x, pane_bottom - height), size(half, height)).contains(&position)
                 }
             }
         };
@@ -524,10 +525,10 @@ impl Workbench {
         let theme = cx.theme();
         if let Some(side) = self.more_drag {
             // `relocate`: a third of the frame at the side the More button would go to.
-            let frame = window.viewport_size();
-            let width = (frame.width / 3.).floor();
-            let x = if side == Anchor::Left { px(0.) } else { px(1.) + (frame.width * 2. / 3.).floor() };
-            let area = Bounds::new(point(x, px(0.)), size(width, frame.height));
+            let (left, height) = (crate::project_sidebar::width(cx), window.viewport_size().height);
+            let frame = window.viewport_size().width - left;
+            let x = if side == Anchor::Left { px(0.) } else { px(1.) + (frame * 2. / 3.).floor() };
+            let area = Bounds::new(point(left + x, px(0.)), size((frame / 3.).floor(), height));
             return Some(div().absolute().top_0().left_0().size_full().child(drop_highlight(area, theme)).into_any_element());
         }
         let drag = self.stripe_drag.as_ref()?;

@@ -30,7 +30,10 @@ icons! {
         TERMINAL = "expui/toolwindow/terminal@20x20.svg",
     }
     general {
+        SEARCH = "expui/general/search.svg",
         SEARCH_20 = "expui/general/search@20x20.svg",
+        LAYOUT = "expui/general/layout.svg",
+        CLOSE = "expui/general/close.svg",
         SETTINGS = "expui/general/settings.svg",
         SETTINGS_20 = "expui/general/settings@20x20.svg",
         WINDOWS_MENU_20 = "expui/general/windowsMenu@20x20.svg",

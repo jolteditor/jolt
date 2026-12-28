@@ -105,6 +105,7 @@ mod place_history;
 mod problems_view;
 mod process_popup;
 mod progress_panel;
+mod project_sidebar;
 mod project_view;
 mod project_widget;
 mod projects_window;
@@ -176,8 +177,9 @@ pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
 pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
+pub use project_sidebar::{SidebarState, set_state as set_sidebar_state};
 pub(crate) use projects_window::close_projects;
-pub use projects_window::{ProjectsWindow, Showing};
+pub use projects_window::{ProjectsWindow, Showing, describe_sidebar};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
@@ -302,6 +304,8 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
                 if choice == Some(1) {
                     jolt_settings::recent_projects::remove(&removed);
                     main_menu::refresh_recent_projects(cx);
+                    // The list of projects counts it.
+                    cx.default_global::<OpenProjects>();
                 }
             };
             jolt_ui::alert_dialog::AlertDialog::show(options, window, chosen, cx)

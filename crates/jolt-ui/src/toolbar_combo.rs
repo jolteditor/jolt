@@ -218,10 +218,10 @@ impl ToolbarCombo {
         self
     }
 
-    /// What a button that isn't split is wide without its border and text, with a chevron and a left icon this wide.
-    pub fn frame_width(left_icon: i32, theme: &Theme) -> i32 {
-        let margins = Margins::new(Kind::Combo { chevron: true }, theme);
-        margins.left + part_width(left_icon) + BEFORE_CHEVRON_GAP + CHEVRON + margins.right
+    /// What a button that isn't split is wide without its border and text, with a left icon this wide.
+    pub fn frame_width(left_icon: i32, chevron: bool, theme: &Theme) -> i32 {
+        let margins = Margins::new(Kind::Combo { chevron }, theme);
+        margins.left + part_width(left_icon) + margins.after_icons + margins.right
     }
 
     /// Its size without the border (`getPreferredSize`).

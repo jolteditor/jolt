@@ -72,6 +72,8 @@ and end what they were doing.
   `is_in_front` before it touches them outside of drawing.
 - `OpenProjects` has the open projects, their windows and which is in front. Use it to find a project (`update_project`,
   `front_workbench`), not the window's root view, which can't be read while the window is being updated.
+- The list of the projects (`ProjectSidebar`) belongs to the root view, and the workbench in front draws it beside itself.
+  IntelliJ has none: leave it out with the debug port's `sidebar none` before comparing pixels with the reference.
 - What is told after a wait goes to the project it is about (`NotificationTarget`), not to the window.
 
 ## Plugins

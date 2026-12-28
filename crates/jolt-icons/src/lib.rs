@@ -24,6 +24,16 @@ pub use stroke::stroke_icon;
 #[folder = "icons/"]
 struct Icons;
 
+/// The icons drawn for Jolt.
+#[derive(RustEmbed)]
+#[folder = "own/"]
+#[prefix = "own/"]
+struct OwnIcons;
+
+fn embedded(path: &str) -> Option<rust_embed::EmbeddedFile> {
+    if path.starts_with("own/") { OwnIcons::get(path) } else { Icons::get(path) }
+}
+
 /// The SVG bytes of the icon at `path`, preferring its `_dark` variant when `dark` is set.
 pub fn load(path: &str, dark: bool) -> Option<Cow<'static, [u8]>> {
     load_scaled(path, dark, false)
@@ -38,8 +48,8 @@ pub fn load_scaled(path: &str, dark: bool, sharp: bool) -> Option<Cow<'static, [
         (false, true) => &["@2x"],
         (false, false) => &[],
     };
-    let variant = path.strip_suffix(".svg").and_then(|stem| variants.iter().find_map(|name| Icons::get(&format!("{stem}{name}.svg"))));
-    variant.or_else(|| Icons::get(path)).map(|file| file.data)
+    let variant = path.strip_suffix(".svg").and_then(|stem| variants.iter().find_map(|name| embedded(&format!("{stem}{name}.svg"))));
+    variant.or_else(|| embedded(path)).map(|file| file.data)
 }
 
 /// How large the icon at `path` is (`Icon.getIconWidth`, `getIconHeight`), by its `<svg>` element.

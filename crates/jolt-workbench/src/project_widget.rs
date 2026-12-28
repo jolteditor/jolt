@@ -41,6 +41,24 @@ struct Project {
     opened: bool,
 }
 
+/// The closed projects alone, for the list of projects.
+pub(crate) fn closed_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+    let recent = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path);
+    let closed = recent.filter(|path| !open.contains(path)).take(MAX_RECENT_COUNT);
+    closed.map(|path| project_row(&Project::at(path, open), window, cx)).collect()
+}
+
+impl Project {
+    fn at(path: PathBuf, open: &[PathBuf]) -> Self {
+        Self {
+            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            branch: jolt_git::Repository::locate(&path).and_then(|repository| repository.current_branch()),
+            opened: open.contains(&path),
+            path,
+        }
+    }
+}
+
 /// The popup's entries: `ProjectWidget.Actions` (Open), then the open projects and the recent
 /// ones under their captions (`addProjectSwitchingActions`). `open` are the open projects' roots.
 pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
@@ -60,16 +78,7 @@ pub(crate) fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEn
             paths.insert(0, root.clone());
         }
     }
-    let projects: Vec<Project> = paths
-        .into_iter()
-        .take(MAX_RECENT_COUNT)
-        .map(|path| Project {
-            name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            branch: jolt_git::Repository::locate(&path).and_then(|repository| repository.current_branch()),
-            opened: open.contains(&path),
-            path,
-        })
-        .collect();
+    let projects: Vec<Project> = paths.into_iter().take(MAX_RECENT_COUNT).map(|path| Project::at(path, open)).collect();
     for (opened, caption) in [(true, "Open Projects"), (false, "Recent Projects")] {
         let group: Vec<&Project> = projects.iter().filter(|project| project.opened == opened).collect();
         if group.is_empty() {

@@ -54,6 +54,7 @@ use crate::editor_area::{DiffSource, EditorArea};
 use crate::island::{IslandCorners, editor_island, island};
 use crate::log_view::GitLogView;
 use crate::main_toolbar::{self, MainToolbarModel};
+use crate::project_sidebar::{self, ProjectSidebar, SidebarFrame};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::read_only_status::ReadonlyStatusHandler;
 use crate::status_bar;
@@ -133,6 +134,8 @@ pub struct Workbench {
     /// What changed while the settings said not to look.
     held_changes: crate::file_watcher::Changes,
     toolbar: MainToolbarModel,
+    /// The list of the open projects, at the left.
+    sidebar: Entity<ProjectSidebar>,
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
     pub(crate) commit_view: Entity<CommitView>,
@@ -259,7 +262,7 @@ impl Workbench {
         self.toolbar.project_name.clone()
     }
 
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: PathBuf, sidebar: Entity<ProjectSidebar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let window_id = window.window_handle().window_id();
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         let workbench = cx.weak_entity();
@@ -747,6 +750,7 @@ impl Workbench {
             file_clipboard: None,
             can_paste_files: false,
             clipboard_check: Task::ready(()),
+            sidebar,
             toolbar: MainToolbarModel {
                 project_name,
                 branch: jolt_git::Repository::discover(&root).filter(|_| trusted).map(|repository| BranchWidget::of(&repository, cx)),
@@ -1080,7 +1084,7 @@ impl Workbench {
     /// `ExpandableComboAction`: the Branches popup under the toolbar's widget (`showUnderneathOf`,
     /// its content lined up with the widget's).
     /// A main toolbar widget was clicked: its popup, under it.
-    fn toolbar_widget_clicked(
+    pub(crate) fn toolbar_widget_clicked(
         &mut self,
         widget: main_toolbar::ToolbarWidget,
         bounds: gpui::Bounds<Pixels>,
@@ -1096,7 +1100,16 @@ impl Workbench {
             ToolbarWidget::MoreToolWindows => self.show_more_tool_windows(window, cx),
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
-            ToolbarWidget::Project => self.show_project_widget(bounds, window, cx),
+            ToolbarWidget::Project => {
+                let place = gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
+                self.show_projects(widget, place, window, cx)
+            }
+            ToolbarWidget::Sidebar => project_sidebar::toggle(cx),
+            ToolbarWidget::AddProject => self.show_add_project(bounds, window, cx),
+            ToolbarWidget::AllProjects if project_sidebar::is_folded(cx) => self.show_projects(widget, Self::beside(bounds), window, cx),
+            ToolbarWidget::AllProjects => self.show_projects(widget, bounds.bottom_left(), window, cx),
+            // Beside the list.
+            ToolbarWidget::ClosedProjects => self.show_projects(widget, gpui::point(project_sidebar::width(cx), bounds.top()), window, cx),
             ToolbarWidget::File if window.modifiers().shift => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
             ToolbarWidget::File => self.show_recent_files_under(bounds, window, cx),
             ToolbarWidget::CloseFile => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
@@ -1178,15 +1191,51 @@ impl Workbench {
         saved
     }
 
-    /// `ProjectToolbarWidgetAction`'s popup under the widget, its content lined up with the
-    /// widget's (`showUnderneathOf` with the combo's alignment).
-    fn show_project_widget(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the list of projects reads of the toolbar.
+    pub(crate) fn toolbar(&self) -> &MainToolbarModel {
+        &self.toolbar
+    }
+
+    /// How many files have changed in the project.
+    pub(crate) fn changed_files(&self, cx: &App) -> usize {
+        self.commit_view.read(cx).changed_count()
+    }
+
+    /// The popup of the + over the list of projects.
+    fn show_add_project(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let origin =
+            if project_sidebar::is_folded(cx) { window.bounds().origin + Self::beside(bounds) } else { Self::under_button(bounds, window) };
+        let entries = jolt_ui::list_popup::from_menu(project_sidebar::add_menu());
+        let chosen = |id: SharedString, cx: &mut App| project_sidebar::add_chosen(&id, cx);
+        self.toolbar_popup = Some(jolt_ui::list_popup::PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx));
+        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::AddProject);
+        cx.notify();
+    }
+
+    /// Where the popup of a button of the folded list goes.
+    fn beside(bounds: gpui::Bounds<Pixels>) -> gpui::Point<Pixels> {
+        const GAP: f32 = 4.;
+        gpui::point(bounds.right() + px(GAP), bounds.top())
+    }
+
+    /// `ProjectToolbarWidgetAction`'s popup, at `place`. For its widget that is under it, their contents lined up
+    /// (`showUnderneathOf` with the combo's alignment). The list of projects opens it too, or one with the closed projects.
+    fn show_projects(
+        &mut self,
+        widget: main_toolbar::ToolbarWidget,
+        place: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let open: Vec<PathBuf> = cx
             .try_global::<crate::OpenProjects>()
             .map(|projects| projects.0.iter().map(|project| project.root.clone()).collect())
             .unwrap_or_default();
-        let entries = crate::project_widget::entries(&open, window, cx);
-        let origin = window.bounds().origin + gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
+        let entries = match widget {
+            main_toolbar::ToolbarWidget::ClosedProjects => crate::project_widget::closed_entries(&open, window, cx),
+            _ => crate::project_widget::entries(&open, window, cx),
+        };
+        let origin = window.bounds().origin + place;
         let frame = window.window_handle();
         let popup = jolt_ui::list_popup::PopupWindow::open(
             None,
@@ -1204,7 +1253,7 @@ impl Workbench {
             cx,
         );
         self.toolbar_popup = Some(popup);
-        self.toolbar.popup = Some(main_toolbar::ToolbarWidget::Project);
+        self.toolbar.popup = Some(widget);
         cx.notify();
     }
 
@@ -4439,9 +4488,18 @@ impl Render for Workbench {
             let left = main_toolbar::toolbar_left(rows[index], menu.as_ref().filter(|_| index == 0), window, cx);
             main_toolbar::FrameGradient::new(&self.toolbar, left, opacity, cx.theme())
         });
-        let menu_header = menu.map(|menu| main_toolbar::menu_header(&menu, &self.toolbar, gradient, opacity, window, cx));
+        let menu_header = menu.as_ref().map(|menu| main_toolbar::menu_header(menu, &self.toolbar, gradient, opacity, window, cx));
         self.menu_bar.update(cx, |menu, _| menu.set_header(menu_header));
         self.update_floating_menu_bar(window, cx);
+        let toolbar_row = toolbar_at.map(|index| (rows[index], menu.as_ref().filter(|_| index == 0)));
+        let list_buttons = toolbar_row.map(|(row, menu)| main_toolbar::sidebar_part(row, menu, cx));
+        let list_frame = SidebarFrame {
+            corners: IslandCorners { window: window_theme::background(cx.theme()), gradient },
+            opacity,
+            has_header: list_buttons.is_some_and(|part| part != project_sidebar::ToolbarPart::None),
+        };
+        let toolbar_left = toolbar_row.map_or(0., |(row, menu)| main_toolbar::toolbar_left(row, menu, window, cx));
+        self.sidebar.update(cx, |sidebar, _| sidebar.set_frame(list_frame));
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4691,6 +4749,22 @@ impl Render for Workbench {
                             if !matches!(row, TopRow::Toolbar { .. }) {
                                 return;
                             }
+                            // Over the list of projects and its button.
+                            if event.position.x < px(toolbar_left) && project_sidebar::state(cx).is_some() {
+                                let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+                                    project_sidebar::state_chosen(&id, cx)
+                                };
+                                let (entries, at) = (project_sidebar::state_menu(cx), event.position);
+                                return jolt_ui::popup_menu::ContextMenu::show(
+                                    this,
+                                    |this| &mut this.context_menu,
+                                    entries,
+                                    at,
+                                    chosen,
+                                    window,
+                                    cx,
+                                );
+                            }
                             let color = this.toolbar.color_index();
                             let entries = main_toolbar_menu(color, cx);
                             jolt_ui::popup_menu::ContextMenu::show(
@@ -4710,29 +4784,38 @@ impl Render for Workbench {
                     )
                     .child(shown)
             }))
-            .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .pb(bottom_gap)
-                    .when(left_stripe.is_none(), |row| row.pl(left_side))
-                    .when(right_stripe.is_none(), |row| row.pr(right_side))
-                    .children(left_stripe)
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(docked)
-                            // The balloons, at the bottom right of the tool window pane.
-                            .child(self.notifications.clone()),
-                    )
-                    .children(right_stripe),
+                div().flex().flex_1().min_h_0().child(self.sidebar.clone()).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h_0()
+                                .pb(bottom_gap)
+                                .when(left_stripe.is_none(), |row| row.pl(left_side - project_sidebar::width(cx)))
+                                .when(right_stripe.is_none(), |row| row.pr(right_side))
+                                .children(left_stripe)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(docked)
+                                        // The balloons, at the bottom right of the tool window pane.
+                                        .child(self.notifications.clone()),
+                                )
+                                .children(right_stripe),
+                        )
+                        .children(status_bar),
+                ),
             )
-            .children(status_bar)
             .children(self.render_stripe_drag_overlay(window, cx))
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())

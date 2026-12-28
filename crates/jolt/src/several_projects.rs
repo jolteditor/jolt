@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use jolt_ui::PerformAction;
-use jolt_workbench::{OpenProjects, Showing};
+use jolt_workbench::{OpenProjects, Showing, SidebarState};
 
 use crate::random_input::{own_folder, run_alone, start};
 
@@ -52,8 +52,32 @@ fn one_window(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert_eq!((cx.windows().len(), open(cx)), (1, vec!["a".into(), "B".into(), "c".into()]));
 
-    // The focus is where it was in each.
+    // The list of them beside the one in front.
     let window = cx.windows()[0];
+    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
+    assert!(list(cx)[0].ends_with(", 0 closed"));
+    assert_eq!(list(cx)[1..], ["  a", "* b", "  c"]);
+    let click = |row: f32, cx: &mut TestAppContext| {
+        // `project_sidebar`: the lines are 26 high, the first under the toolbar, the search field and the computer's name.
+        let place = gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
+        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    click(2., cx);
+    assert_eq!(open(cx), ["a", "b", "C"]);
+    // Hidden, there is nothing to click there. Each way to show it can be drawn.
+    for state in [SidebarState::Folded, SidebarState::Hidden] {
+        cx.update(|cx| jolt_workbench::set_sidebar_state(Some(state), cx));
+        cx.run_until_parked_with_frame();
+    }
+    click(0., cx);
+    assert_eq!(open(cx), ["a", "b", "C"]);
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
+    cx.run_until_parked_with_frame();
+    click(1., cx);
+    assert_eq!(open(cx), ["a", "B", "c"]);
+
+    // The focus is where it was in each.
     let text = |root: &Path| std::fs::read_to_string(root.join("text.txt")).expect("the file");
     window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[1].join("text.txt"), cx)).expect("it is open");
     cx.run_until_parked_with_frame();
@@ -87,6 +111,8 @@ fn one_window(cx: &mut TestAppContext) {
     type_text("4", cx);
     perform("CloseProject", window, cx);
     assert_eq!((open(cx), text(&roots[1])), (vec!["a".into(), "C".into()], "124text\n".into()));
+    assert!(list(cx)[0].ends_with(", 1 closed"));
+    assert_eq!(list(cx)[1..], ["  a", "* c"]);
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["A"]);
     type_text("5", cx);

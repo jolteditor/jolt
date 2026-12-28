@@ -291,13 +291,13 @@ impl Workbench {
             || self.stripe_drag.is_some()
     }
 
-    /// The room at the frame's sides: the stripes', or without one the gap there.
+    /// The room at the frame's sides: the stripes', or without one the gap there. The list of projects is at the left of that.
     pub(super) fn side_widths(&self, cx: &App) -> (Pixels, Pixels) {
         let width = |side| {
             // The stripe's border toward the content is a pixel wide.
             if self.shows_stripe(side, cx) { self.bar_metrics(side == Anchor::Left, cx).width + px(1.) } else { empty_gap(cx) }
         };
-        (width(Anchor::Left), width(Anchor::Right))
+        (crate::project_sidebar::width(cx) + width(Anchor::Left), width(Anchor::Right))
     }
 }
 

@@ -1549,11 +1549,32 @@ IntelliJ has a window for each project. In Jolt they share one, which shows one 
     aren't modal), which hide with it. The title and the main menu are those of the project in front.
   - What ends in a project behind is told there. Files are saved in all projects, on closing, on leaving Jolt and when idle.
   - Close Project shows the one after it, or the one before the last. Closing the window closes all of them.
-- **Missing:** a list of the projects beside them. On Windows and Linux, a project's other windows stay when another one comes to
-  the front.
+- **Missing:** on Windows and Linux, a project's other windows stay when another one comes to the front.
 - **Checked:** `several_projects` in `crates/jolt`; in the running program with two repositories, a fetch that ends behind, and Find
   in Files open.
 - **Not checked:** the hidden windows on the screen itself (the program says that they are hidden); Windows and Linux.
+
+#### The list of projects
+
+Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterpart in IntelliJ.
+
+- **Works:**
+  - Open, folded to icons, or hidden, kept for all windows. A button in the main toolbar goes between the first two and brings a
+    hidden list back; a right click on it or on the list has all three.
+  - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
+    right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files.
+  - The field at the top lists all projects. "N closed" lists the closed ones. A click on the computer's name folds its projects.
+  - + opens a folder. The gear is there instead of at the toolbar's right end, and the project widget has no arrow.
+  - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
+- **Missing:**
+  - Clone Repository (marked in the + menu).
+  - The keyboard: its lines can't be reached with Tab or arrows. Its buttons in the toolbar can.
+  - Changing the order by dragging, and the width. In a window under about 600 wide the open list leaves little room.
+  - With the list hidden and no main toolbar, only showing the toolbar brings it back: no menu has it.
+- **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
+  Windows header in its three menu modes; every click and menu above. Left out (`sidebar none` on the debug port), the window is
+  the same pixel by pixel as without the change.
+- **Not checked:** popups with real focus on the screen; Windows and Linux.
 
 #### Compact mode
 

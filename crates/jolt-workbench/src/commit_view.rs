@@ -921,6 +921,11 @@ impl CommitView {
         }
     }
 
+    /// How many files git knows to have changed.
+    pub(crate) fn changed_count(&self) -> usize {
+        self.status.changes.len()
+    }
+
     /// Whether git knows files that have changed.
     pub(crate) fn has_changes(&self) -> bool {
         !self.status.changes.is_empty()
