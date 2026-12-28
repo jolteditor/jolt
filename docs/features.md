@@ -523,8 +523,8 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 - **Works:** icons at both ends, with or without a chevron; a color of its own; the hover color, which stays while the popup is open;
   a text that is cut to its room, down to four characters; disabled ones; the focus ring, Down, Space and Enter.
   Split ones (`ToolbarSplitButton`): the text and the chevron light up and are clicked separately, and Down opens the popup.
-- **Missing:** HTML texts; nothing in Jolt has one.
-- **Checked:** the gallery's Main toolbar buttons page against the reference in Islands Light and Dark, 90 pictures: only glyph edges
+  HTML texts, which nothing in Jolt has yet.
+- **Checked:** the gallery's Main toolbar buttons page against the reference in Islands Light and Dark, 136 pictures: only glyph edges
   differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
   mouse, as in IntelliJ.
 

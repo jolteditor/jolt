@@ -25,7 +25,9 @@ use gpui::{
 use crate::current_theme::main_toolbar::{dropdown, split_dropdown};
 use crate::current_theme::window as window_theme;
 use crate::help_tooltip::HelpTooltip;
+use crate::html::{self, HtmlStyle};
 use crate::text_metrics::{integer_string_width, java_string_width};
+use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme as _, FontMetrics, Theme, icon, icons};
 
 const ICON_TEXT_GAP: i32 = 6;
@@ -73,7 +75,7 @@ pub struct ToolbarCombo {
 }
 
 impl ToolbarCombo {
-    /// One that does the same wherever it is clicked (`ToolbarComboButton`).
+    /// One that does the same wherever it is clicked (`ToolbarComboButton`). A text that begins with `<html>` is shown as such.
     pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         Self::new(id, text, Kind::Combo { chevron: true })
     }
@@ -227,7 +229,8 @@ impl ToolbarCombo {
         let theme = cx.theme();
         let margins = Margins::new(self.kind, theme);
         let size = self.font_size.unwrap_or(theme.ui_font_size);
-        let text = f32::from(java_string_width(&self.text, &crate::fonts::ui_font(&theme.ui_font_family), size, window)) as i32;
+        let shown = self.plain_text(theme);
+        let text = f32::from(java_string_width(&shown, &crate::fonts::ui_font(&theme.ui_font_family), size, window)) as i32;
         let line = if self.text.is_empty() { 0 } else { FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx).height };
         let icons = self.left_icons.iter().chain(&self.right_icons).map(|icon| icon.size).max().unwrap_or_default();
         let height = match self.kind {
@@ -244,6 +247,38 @@ impl ToolbarCombo {
         // An icon without a text has no gap to it.
         let gap = if self.text.is_empty() && !self.left_icons.is_empty() { ICON_TEXT_GAP } else { 0 };
         (self.others_width(&margins) - gap + text, height)
+    }
+
+    fn text_color(&self, theme: &Theme) -> Hsla {
+        self.foreground.unwrap_or_else(|| dropdown::title_foreground(theme))
+    }
+
+    /// The parts of an HTML text (`BasicHTML.createHTMLView`).
+    fn html_runs(&self, theme: &Theme) -> Option<Vec<Run>> {
+        if !html::is_html(&self.text) {
+            return None;
+        }
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let style = HtmlStyle {
+            bold: font.clone().bold(),
+            font,
+            color: self.text_color(theme),
+            link: theme.color_or("Link.activeForeground", 0x548AF7),
+        };
+        let mut runs: Vec<Run> = html::runs(&self.text, &style).into_iter().map(|part| part.run).collect();
+        if !self.enabled {
+            // `GlyphView.paint`.
+            runs.iter_mut().for_each(|run| run.color = theme.color_or("textInactiveText", 0x808080));
+        }
+        Some(runs)
+    }
+
+    /// `AbstractToolbarComboUI.getText`: an HTML text's without its tags.
+    fn plain_text(&self, theme: &Theme) -> SharedString {
+        match self.html_runs(theme) {
+            Some(runs) => runs.iter().map(|run| run.text.replace('\n', " ")).collect::<String>().trim().to_owned().into(),
+            None => self.text.clone(),
+        }
     }
 
     /// What everything but the text takes.
@@ -340,6 +375,7 @@ impl RenderOnce for ToolbarCombo {
         let hover = self.hover_background.unwrap_or_else(|| dropdown::hover_background(theme, true));
         let radius = dropdown::radius(theme);
         let bounds = Rc::new(Cell::new(Bounds::default()));
+        let (runs, foreground) = (self.html_runs(theme), self.text_color(theme));
 
         let part = |x: i32, width: i32| div().absolute().top_0().h(px(height as f32)).left(px(x as f32)).w(px(width as f32));
         let group = SharedString::from(format!("toolbar combo {}", self.id));
@@ -403,17 +439,29 @@ impl RenderOnce for ToolbarCombo {
             // component.
             let drawn = f32::from(integer_string_width(&text, &font, size, window));
             let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
-            let baseline = metrics.label_baseline(0, height + border.top + border.bottom) - border.top - top;
-            let foreground = self.foreground.unwrap_or_else(|| dropdown::title_foreground(theme));
-            content = content.child(
-                at(x + ((room as f32 - drawn) / 2.).max(0.) as i32, 0)
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .text_size(size)
-                    .text_color(if self.enabled { foreground } else { window_theme::disabled_foreground(theme) })
-                    .child(text),
-            );
+            let left = x + ((room as f32 - drawn) / 2.).max(0.) as i32;
+            content = content.child(match runs {
+                // An HTML text is wrapped to the width that its source, cut as other texts are, would take. The baseline is that of
+                // a label with its lines.
+                Some(runs) => {
+                    let least = wrapped_text::least_width(runs.iter().map(|run| (run.text.as_ref(), &run.font)), size, window);
+                    let wide = drawn.max(least);
+                    let lines = wrapped_text::layout(&runs, wide, size, false, window, cx);
+                    // `SwingUtilities.layoutCompoundLabel`.
+                    let y = (height + border.top + border.bottom) / 2 - wrapped_text::height(&lines) as i32 / 2;
+                    at(left, y - border.top - top).child(WrappedText::new(runs, wide, size).laid_out(lines))
+                }
+                None => {
+                    let baseline = metrics.label_baseline(0, height + border.top + border.bottom) - border.top - top;
+                    at(left, 0)
+                        .top(metrics.top_for_baseline(baseline))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .text_size(size)
+                        .text_color(if self.enabled { foreground } else { window_theme::disabled_foreground(theme) })
+                        .child(text)
+                }
+            });
             x += room;
         }
         gap = ICON_TEXT_GAP;
@@ -527,6 +575,18 @@ mod tests {
                         .on_expand(say("expand")),
                 )
         }
+    }
+
+    #[gpui::test]
+    fn an_html_text_takes_the_room_of_a_plain_one(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (_, mut cx) = cx.add_window_view(|_, _| gpui::Empty);
+        cx.update(|window, cx| {
+            let [html, plain] = ["<HTML>jolt &amp;<br><b>main</b></HTML>", "jolt & main"].map(|text| ToolbarCombo::button("combo", text));
+            assert_eq!(html.plain_text(cx.theme()), "jolt & main");
+            assert_eq!(html.preferred_size(window, cx), plain.preferred_size(window, cx));
+            assert_eq!(ToolbarCombo::button("combo", "a <b>").plain_text(cx.theme()), "a <b>");
+        });
     }
 
     #[gpui::test]

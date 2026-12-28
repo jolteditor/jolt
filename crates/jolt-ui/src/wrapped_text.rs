@@ -166,6 +166,21 @@ pub fn natural_width(runs: &[Run], size: Pixels, window: &impl TextSource, cx: &
     layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::natural_width).fold(0., f32::max)
 }
 
+/// The width a paragraph of a component's HTML text has at least, however narrow the component is: the longest word of each run,
+/// side by side with those of the others up to a `<br>` (`View.getMinimumSpan`).
+pub fn least_width<'a>(runs: impl IntoIterator<Item = (&'a str, &'a Font)>, size: Pixels, window: &impl TextSource) -> f32 {
+    let word = |text: &str, font: &Font| f32::from(java_string_width(text, font, size, window));
+    let (mut widest, mut width) = (0f32, 0f32);
+    for (text, font) in runs {
+        for (index, line) in text.split('\n').enumerate() {
+            width = if index > 0 { 0. } else { width };
+            width += line.split(' ').map(|text| word(text, font)).fold(0., f32::max);
+            widest = widest.max(width);
+        }
+    }
+    widest
+}
+
 /// Lays `runs` out in `width`, at `size`, breaking words longer than a line when `break_words`.
 pub fn layout(runs: &[Run], width: f32, size: Pixels, break_words: bool, window: &impl TextSource, cx: &App) -> Vec<Line> {
     layout_spaced(runs, width, size, break_words, None, window, cx)

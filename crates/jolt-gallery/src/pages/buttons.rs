@@ -328,6 +328,8 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
 pub fn toolbar_combos(_: &mut Window, _: &mut App) -> Content {
     Content::new(|_, cx| {
         const LONG: &str = "workbench-with-a-long-name";
+        const MAIN: &str = "<html>jolt on <b>main</b></html>";
+        const LONG_HTML: &str = "<html>workbench-with-a <b>long name</b></html>";
         let highlight = cx.theme().color_or("Banner.infoBackground", 0x25324D);
         let plain = |name: &'static str, text: &'static str| {
             ToolbarCombo::button(name, text).takes_focus().on_click(|bounds, window, cx| {
@@ -375,6 +377,29 @@ pub fn toolbar_combos(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("The text does something, the chevron opens a popup."),
+            section(
+                "HTML texts",
+                vec![
+                    control("Bold part", folder(plain("combo-bold", MAIN))),
+                    control("Gray part", folder(plain("combo-gray", "<html>jolt <span style=\"color:gray\">on main</span></html>"))),
+                    control("Slanted", folder(plain("combo-slanted", "<html><i>jolt</i> &amp; more</html>"))),
+                    control("A link", folder(plain("combo-link", "<html>jolt on <a href=\"x\">main</a></html>"))),
+                    control("Own color", folder(plain("combo-own-color", MAIN)).foreground(gpui::rgb(0xC03030).into())),
+                    control("All bold", folder(plain("combo-all-bold", "<html><b>workbench with a wide name</b></html>"))),
+                    control("One word", folder(plain("combo-word", "<html><b>Workbench</b></html>"))),
+                    control("Two lines", folder(plain("combo-lines", "<html>jolt<br>main</html>"))),
+                    control("Too narrow", folder(plain("combo-html-narrow", LONG_HTML)).width(120)),
+                    control("Disabled", folder(plain("combo-html-disabled", MAIN)).enabled(false)),
+                ],
+            )
+            .note("A button is as wide as its text without the bold parts. One that doesn't fit is wrapped, not cut with dots."),
+            section(
+                "Split, HTML texts",
+                vec![
+                    control("Bold part", folder(split("split-bold", MAIN))).mouse_at(12., 12.),
+                    control("Too narrow", folder(split("split-html-narrow", LONG_HTML)).width(120)).mouse_at(12., 12.),
+                ],
+            ),
         ]
     })
 }

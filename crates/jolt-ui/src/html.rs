@@ -68,6 +68,11 @@ pub(crate) fn decoded(text: &str) -> String {
     result + rest
 }
 
+/// Whether a component shows `text` as HTML (`BasicHTML.isHTMLString`).
+pub fn is_html(text: &str) -> bool {
+    text.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("<html>"))
+}
+
 /// The runs of `html`, `<br>` as a newline. White space collapses; unknown tags are dropped.
 pub fn runs(html: &str, style: &HtmlStyle) -> Vec<HtmlRun> {
     let mut runs: Vec<HtmlRun> = Vec::new();

@@ -875,12 +875,10 @@ impl TipLayout {
             for line in lines {
                 if measure(&line) > max_width {
                     multiline = true;
-                    // Swing's least width of a paragraph: the longest word of each of its runs, side by side.
-                    let longest = |text: &str, run: &dyn Fn(&str) -> f32| text.split(' ').map(run).fold(0., f32::max);
                     let start = slanted.filter(|slanted| line.starts_with(*slanted)).unwrap_or("");
                     let end = shortcut.filter(|shortcut| line.ends_with(shortcut.as_ref())).map_or("", |shortcut| shortcut.as_ref());
                     let middle = &line[start.len()..line.len() - end.len()];
-                    let least = longest(start, &slanted_run) + longest(middle, &run) + longest(end, &run);
+                    let least = wrapped_text::least_width([(start, &slanted_font), (middle, &font), (end, &font)], font_size, window);
                     let room = max_width.max(px(least));
                     width = width.max(room);
                     // HTML shows spaces in a row as one.

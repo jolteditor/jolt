@@ -2948,6 +2948,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `toolbar_combo.rs` does the same.
 - **Fork:** gray the icons and the chevron too, and leave the chevron its room.
 
+### HTML in the main toolbar's wide buttons
+
+- **IntelliJ:** a button with an HTML text (`AbstractToolbarComboUI.drawText`) measures it in the regular font, so a bold word runs into
+  the chevron. One that is too narrow isn't cut with dots: its text is wrapped, and shows the lower half of one line and the upper half
+  of the next. To find the width it wraps to, the source with its tags is cut. A disabled one is a lighter or darker gray than others
+  (`textInactiveText`).
+- **Jolt:** `toolbar_combo.rs` does the same.
+- **Fork:** measure the text as it is drawn, cut it with dots, and give disabled ones one gray.
+
 ### The main toolbar runs out of a narrow window
 
 - **IntelliJ:** below about 630 the toolbar's right part is wider than what is left, and the search and settings buttons are cut off
