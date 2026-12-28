@@ -799,7 +799,8 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   the scope, light and dark: size and pixels.
 - **Not checked** against the reference: when the paths, filters and commits to push show theirs; the tooltips of Stash, Unstash and Tag.
 - **Missing:**
-  - `masterPopupOpenCondition` (other than a drag).
+  - A component's tooltip stays away while a Got It tip points at it (`setMasterPopupOpenCondition`). No tip in Jolt points at
+    something with a tooltip yet.
   - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
 
 #### IDE tooltips
@@ -4136,7 +4137,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     disabled, empty text, without a scroll pane; keys, clicks and the selection by rows; Page Up/Down; Enter starts a new line; Tab types a tab
     and Control Tab goes on.
   - The find fields and all text fields have the same rows: a selection ends a pixel after its text, and tabs show.
-  - Missing: a selection dragged out of the area scrolls it only while the mouse moves; ⌥↑ and ⌥↓ (to a row's start and the next one).
   - Checked against the reference in Islands Light and Dark: 46 pictures, in which one glyph edge differs; the breaks of ten texts, the
     keys and the clicks by their numbers. In the app before and after: the find bar and Find in Files. Not checked: bars that take room.
 - **Multi-select combo boxes** (`multi_select_combo_box.rs` in `jolt-ui`), so far only in the gallery:

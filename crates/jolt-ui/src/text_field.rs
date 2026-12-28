@@ -1934,6 +1934,29 @@ mod tests {
         assert_eq!(selection(cx), last, "nothing goes on after a release outside");
     }
 
+    /// The pointer rests under the area, which scrolls on by itself (`Autoscroller`).
+    #[gpui::test]
+    fn a_drag_held_outside_of_an_area_goes_on(cx: &mut TestAppContext) {
+        let (field, mut cx) = area(&"A line\n".repeat(200), LineWrap::Words, cx);
+        let cx = &mut cx;
+        let bottom = f32::from(field.read_with(cx, |field, _| field.area.bottom()));
+        mouse((30., 10.), 1, cx);
+        drag((30., bottom + 20.), cx);
+        cx.run_until_parked_with_frame();
+        let mut before = state(&field, cx).1;
+        for _ in 0..3 {
+            cx.advance_clock(crate::mouse_drag::AUTOSCROLL_DELAY);
+            cx.run_until_parked_with_frame();
+            let now = state(&field, cx).1;
+            assert!(now > before, "{now} after {before}");
+            before = now;
+        }
+        release((30., bottom + 20.), cx);
+        cx.advance_clock(crate::mouse_drag::AUTOSCROLL_DELAY * 3);
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(&field, cx).1, before);
+    }
+
     #[gpui::test]
     fn a_drag_after_a_double_click_goes_on_from_the_word(cx: &mut TestAppContext) {
         let (field, mut cx) = line("one two three", cx);
