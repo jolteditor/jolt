@@ -3546,6 +3546,16 @@ Where Jolt is meant to differ from IntelliJ today.
 - **Jolt:** the same (`error_label.rs`, `text_with_progress.rs` and `LinkLabel::blue` in `crates/jolt-ui/src`).
 - **Fork:** use the editor's wave under exactly the text, give the icon its room, and drop the extra kind of link.
 
+### Lists with a page for each item
+
+- **IntelliJ** (`MasterDetailsComponent`, `NamedConfigurable`, `Banner`):
+  - A renamed item stays where it was, though the list is in the order of the names. The next one added may then go to a wrong place.
+  - The name of another item is accepted while it is typed; only Apply says that there are two. An empty one isn't taken, but the field
+    keeps showing it.
+  - The banner is as high as its last word, so the larger arrows between the words don't fit.
+- **Jolt:** the same (`crates/jolt-ui/src/master_details.rs`, `named_page.rs`, `details_component.rs`).
+- **Fork:** move an item once its name is entered, and say at the field that a name is taken.
+
 ### The titled line over a part that folds away
 
 - **IntelliJ** (`SplitterWithSecondHideable`, `AbstractTitledSeparatorWithIcon`):

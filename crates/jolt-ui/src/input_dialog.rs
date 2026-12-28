@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/openapi/ui/Messages.java
+// - platform/platform-api/src/com/intellij/openapi/ui/messages/MessageDialog.java (createIconPanel)
 // - platform/platform-api/src/com/intellij/openapi/ui/panel/ComponentPanelBuilder.kt
 
 //! A dialog that asks for a text (`Messages.showInputDialog`): a message, a field under it, OK and Cancel. OK is enabled
@@ -26,7 +27,12 @@ const MESSAGE_RIGHT: f32 = 20.;
 const COMMENT_TOP: f32 = 8.;
 const COMMENT_LEFT: f32 = 2.;
 
+/// `AllIcons.General.QuestionDialog`, and the gap after it (`createIconPanel`).
+const QUESTION_ICON: f32 = 28.;
+const ICON_GAP: f32 = 15.;
+
 struct InputDialog {
+    has_icon: bool,
     message: SharedString,
     field: Entity<TextField>,
     width: f32,
@@ -44,7 +50,8 @@ impl Render for InputDialog {
         let baseline = metrics.label_baseline(0, metrics.height);
         let color = cx.theme().color_or("Label.foreground", 0xD1D3D9);
         let message = crate::form::text_at(self.message.clone(), 0., baseline, cx.theme().ui_font_size, color, cx);
-        div()
+        let left = if self.has_icon { QUESTION_ICON + ICON_GAP } else { 0. };
+        let entry = div()
             .relative()
             .size_full()
             .child(message)
@@ -58,8 +65,12 @@ impl Render for InputDialog {
             )
             .children(self.comment.as_ref().map(|text| {
                 let (comment, height) = crate::form_layout::comment(text, cx);
-                div().absolute().bottom_0().left(px(COMMENT_LEFT)).h(px(height)).child(comment)
-            }))
+                div().absolute().bottom_0().left(px(COMMENT_LEFT - left)).h(px(height)).child(comment)
+            }));
+        let icon = self
+            .has_icon
+            .then(|| div().absolute().left_0().top_0().child(crate::icon("expui/general/questionDialog.svg").size(px(QUESTION_ICON))));
+        div().relative().size_full().children(icon).child(div().size_full().pl(px(left)).child(entry))
     }
 }
 
@@ -74,6 +85,7 @@ pub struct InputDialogOptions {
     message: SharedString,
     initial: String,
     comment: Option<SharedString>,
+    has_icon: bool,
     ok: SharedString,
     accepts: Rc<Accepts>,
     error: Option<Rc<TextError>>,
@@ -86,6 +98,7 @@ impl InputDialogOptions {
             message: message.into(),
             initial: String::new(),
             comment: None,
+            has_icon: false,
             ok: "OK".into(),
             accepts: Rc::new(|_| true),
             error: None,
@@ -100,6 +113,12 @@ impl InputDialogOptions {
     /// A comment under the field.
     pub fn comment(mut self, comment: Option<SharedString>) -> Self {
         self.comment = comment;
+        self
+    }
+
+    /// The question mark at the left (`Messages.getQuestionIcon`).
+    pub fn question(mut self) -> Self {
+        self.has_icon = true;
         self
     }
 
@@ -123,12 +142,13 @@ impl InputDialogOptions {
 
     /// Shows the dialog over `parent`; `on_close` gets the text when it closes with OK.
     pub fn show(self, parent: &Window, on_close: impl FnOnce(String, &mut App) + 'static, cx: &mut App) {
-        let Self { title, message, initial, comment, ok, accepts, error } = self;
+        let Self { title, message, initial, comment, has_icon, ok, accepts, error } = self;
         let theme = cx.theme();
         let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let message_width = f32::from(java_string_width(&message, &font, theme.ui_font_size, parent)) + MESSAGE_RIGHT;
+        let icon_room = if has_icon { QUESTION_ICON + ICON_GAP } else { 0. };
+        let message_width = icon_room + f32::from(java_string_width(&message, &font, theme.ui_font_size, parent)) + MESSAGE_RIGHT;
         let mut height = metrics(cx).height as f32 + MESSAGE_BOTTOM + field_height(cx);
-        let mut width = message_width.max(field_width(COLUMNS, parent, cx));
+        let mut width = message_width.max(icon_room + field_width(COLUMNS, parent, cx));
         if let Some(comment) = &comment {
             let line = f32::from(java_string_width(comment, &font, theme.ui_font_size - px(1.), parent));
             height += COMMENT_TOP + crate::form_layout::comment(comment, cx).1;
@@ -144,7 +164,7 @@ impl InputDialogOptions {
                 cx.notify()
             })
             .detach();
-            InputDialog { message, field, width, comment }
+            InputDialog { has_icon, message, field, width: width - icon_room, comment }
         });
         let field = content.read(cx).field.clone();
         let enabled = {

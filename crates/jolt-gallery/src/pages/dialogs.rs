@@ -90,6 +90,13 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                 .comment(Some("The remote branch keeps its name.".into()))
                 .show(window, |result, cx| say(format!("Closed the dialog: {result:?}"), cx), cx);
         });
+        let asks = opened("With an icon", |_, window, cx| {
+            InputDialogOptions::new("Create New Item", "New name:").question().initial("gallery").show(
+                window,
+                |result, cx| say(format!("Closed the dialog: {result:?}"), cx),
+                cx,
+            );
+        });
         vec![
             section(
                 "Dialogs",
@@ -110,7 +117,7 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                     alert("Long Message", AlertIcon::Information, LONG, &["OK", "Cancel"], false),
                 ],
             ),
-            section("Input", vec![input]),
+            section("Input", vec![input, asks]),
             section("Progress, over the window", vec![progress]).note("Until it ends, nothing else in the window can be used."),
         ]
     })

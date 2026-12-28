@@ -5,6 +5,7 @@ mod balloons;
 mod buttons;
 mod choices;
 mod completion;
+mod details;
 mod dialogs;
 mod documentation;
 mod fields;
@@ -140,6 +141,7 @@ pub const PAGES: &[Page] = &[
     page!("tabbed-panes", "Tabbed panes", PANELS, ["tabbed_pane"], panels::tabbed_panes),
     page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),
     page!("splitter", "Splitter", PANELS, ["splitter", "folding_splitter", "expand_stripe_button"], panels::splitter),
+    page!("details", "Details pages", PANELS, ["details_component", "master_details", "named_page", "named_items"], details::details),
     page!("sliding-panel", "Sliding panel", PANELS, ["sliding_panel"], panels::sliding_panel),
     page!("scroll-bars", "Scroll bars", PANELS, ["scrollbar", "latching_scroll", "gradient_viewport"], panels::scroll_bars),
     page!("inline-banners", "Inline banners", PANELS, ["inline_banner"], panels::inline_banners),
@@ -224,7 +226,6 @@ pub fn find(id: &str) -> Option<&'static Page> {
     PAGES.iter().find(|page| page.id == id)
 }
 
-/// A value that a specimen changes when it is used.
 /// A label in the middle of all the room there is, on a field's background or none.
 struct CenteredText(SharedString, bool);
 
@@ -241,6 +242,12 @@ impl Render for CenteredText {
     }
 }
 
+/// A view in a room of this size.
+fn sized<V: Render>(width: f32, height: f32, view: &Entity<V>) -> gpui::Div {
+    div().w(px(width)).h(px(height)).child(view.clone())
+}
+
+/// A value that a specimen changes when it is used.
 fn kept<T>(value: T) -> Rc<Cell<T>> {
     Rc::new(Cell::new(value))
 }

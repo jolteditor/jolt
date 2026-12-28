@@ -817,6 +817,31 @@ them, as over the diff in IntelliJ's commit dialog. Nothing in Jolt uses it yet.
 - **Checked** against the reference in Islands Light and Dark: folded and open, no difference; the heights as it opens, is dragged beyond
   both ends, gets higher, folds and opens again, in unit tests.
 
+#### Details pages, and lists with a page for each item
+
+In `jolt-ui`; nothing in Jolt uses them yet.
+
+- **Works:**
+  - `details_component` (`DetailsComponent`, `Banner`): a page with a banner that says in bold where it is and has links at the right, or
+    a text in the middle while there is no page.
+  - `master_details` (`MasterDetailsComponent`): a tree of named items, with groups, and the page of the selected one beside it. Its
+    actions are in the toolbar over the tree, in the tree's menu and on keys; an action can offer a list to choose from. A page is made
+    when it first shows, and shows 100 ms after a key selected its item, or at once on a click. After a deletion the next item is
+    selected. Items are added by the order of their names. The check for empty and double names, and the names of an item and its groups
+    to find it again.
+  - `named_page` (`NamedConfigurable`): the item's name over its settings. An empty name gets a wavy line under the label with a tooltip,
+    and isn't taken.
+  - `named_items` (`NamedItemsListEditor`): such a list with Add, Delete and Copy, which ask for a name that no other item has; whether
+    the items changed, to apply them or go back.
+  - The dialog that asks for a text can have the question mark at its left (`InputDialogOptions::question`).
+  - The buttons after the usual ones over a list can have a shortcut, which their tooltip shows, and a popup (`ExtraAction`).
+- **Missing:** the project's icon in the banner (`forProject`), going back and forward between the items (`History`), a page for several
+  selected items (`updateMultiSelection`).
+- **Checked** against the reference in Islands Light and Dark: the banner with a path, with links and with no page; the list with an item
+  that can be renamed and one that can't, the focused name field, an empty name, no items, icons: no difference. The dialog's icon has
+  only different edges. Adding, renaming, copying, deleting, groups, names and paths in unit tests.
+- **Not checked** beside the reference: the tree's menu, the tooltips, the popup of an action that offers a list, dragging the divider.
+
 #### Labels with a state
 
 In `jolt-ui`; nothing in Jolt shows them yet.

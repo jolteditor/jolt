@@ -92,12 +92,41 @@ fn presses(button: DecoratorButton, stroke: &gpui::Keystroke, cx: &App) -> bool 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type BoundsHandler = Rc<dyn Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static>;
 
-/// An action after the buttons (`addExtraAction`).
-struct Extra {
+/// An action after the buttons (`addExtraAction`), given the bounds of its button, under which a popup goes. They are empty when a key
+/// in the component runs it.
+pub struct ExtraAction {
     icon: SharedString,
     text: SharedString,
+    shortcut: Option<gpui::Keystroke>,
     enabled: bool,
-    handler: Handler,
+    handler: BoundsHandler,
+}
+
+impl ExtraAction {
+    pub fn new(
+        icon: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        handler: impl Fn(&gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { icon: icon.into(), text: text.into(), shortcut: None, enabled: true, handler: Rc::new(handler) }
+    }
+
+    /// The key that runs it from the component, which its tooltip shows too (`registerCustomShortcutSet`).
+    pub fn shortcut(mut self, shortcut: Option<gpui::Keystroke>) -> Self {
+        self.shortcut = shortcut;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// A key as tooltips and menus show it.
+pub(crate) fn key_text(key: &gpui::Keystroke) -> SharedString {
+    let held = &key.modifiers;
+    crate::keymap_text::shortcut_text(&[(held.control, held.alt, held.shift, held.platform, &key.key)]).into()
 }
 
 #[derive(IntoElement)]
@@ -108,7 +137,7 @@ pub struct ToolbarDecorator {
     buttons: Vec<(DecoratorButton, bool, Handler)>,
     /// The Add button's popup, and whether its icon tells of it.
     add_popup: Option<(BoundsHandler, bool)>,
-    extras: Vec<Extra>,
+    extras: Vec<ExtraAction>,
     bottom_border: bool,
 }
 
@@ -158,13 +187,19 @@ impl ToolbarDecorator {
 
     /// `addExtraAction`.
     pub fn extra(
-        mut self,
+        self,
         icon: impl Into<SharedString>,
         text: impl Into<SharedString>,
         enabled: bool,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.extras.push(Extra { icon: icon.into(), text: text.into(), enabled, handler: Rc::new(handler) });
+        let handler = move |_: &gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| handler(&ClickEvent::default(), window, cx);
+        self.extra_action(ExtraAction::new(icon, text, handler).enabled(enabled))
+    }
+
+    /// The same with a shortcut, or with a popup.
+    pub fn extra_action(mut self, action: ExtraAction) -> Self {
+        self.extras.push(action);
         self
     }
 
@@ -202,6 +237,7 @@ impl ToolbarDecorator {
         let mut toolbar = ActionToolbar::new(self.id.clone()).insets_x(0., 0.).height(action_toolbar::BUTTON_HEIGHT);
         let add_bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
         let mut keys: Vec<(DecoratorButton, Handler)> = Vec::new();
+        let mut extra_keys: Vec<(gpui::Keystroke, BoundsHandler)> = Vec::new();
         let count = buttons.len();
         for (index, (button, enabled, handler)) in buttons.into_iter().enumerate() {
             let mut action = ActionButton::new(ElementId::NamedInteger(self.id.clone(), index as u64), button.icon())
@@ -231,9 +267,11 @@ impl ToolbarDecorator {
         }
         for (index, extra) in self.extras.into_iter().enumerate() {
             let id = ElementId::NamedInteger(self.id.clone(), (count + index) as u64);
-            let mut action = ActionButton::new(id, extra.icon).disabled(!extra.enabled).help(HelpTooltip::new(extra.text));
+            let help = HelpTooltip::new(extra.text).shortcut(extra.shortcut.as_ref().map(key_text));
+            let mut action = ActionButton::new(id, extra.icon).disabled(!extra.enabled).help(help);
             if extra.enabled {
-                action = action.on_click(move |event, window, cx| (extra.handler)(event, window, cx));
+                extra_keys.extend(extra.shortcut.map(|key| (key, extra.handler.clone())));
+                action = action.on_click_bounds(move |bounds, window, cx| (extra.handler)(bounds, window, cx));
             }
             toolbar = toolbar.button(action);
         }
@@ -254,8 +292,13 @@ impl ToolbarDecorator {
             .child(record.absolute().size_full())
             .child(toolbar);
         let press = move |stroke: &gpui::Keystroke, window: &mut Window, cx: &mut App| {
-            let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, stroke, cx)).cloned() else { return false };
-            press(&ClickEvent::default(), window, cx);
+            if let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, stroke, cx)).cloned() {
+                press(&ClickEvent::default(), window, cx);
+                return true;
+            }
+            let is_pressed = |key: &gpui::Keystroke| key.key == stroke.key && key.modifiers == stroke.modifiers;
+            let Some((_, press)) = extra_keys.iter().find(|(key, _)| is_pressed(key)).cloned() else { return false };
+            press(&Default::default(), window, cx);
             true
         };
         (panel.into_any_element(), Rc::new(press))

@@ -23,15 +23,12 @@ use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{self, CellPainter};
 use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
+use super::sized;
 use crate::gallery::{Content, say};
 use crate::specimen::{draggable, focusable, opens, section, still};
 
 const BRANCHES: [&str; 8] =
     ["master", "gallery", "feature/completion", "feature/a-branch-with-a-name-too-long-for-the-list", "fix/scroll", "v1", "v2", "v3"];
-
-fn sized<V: Render>(width: f32, height: f32, view: &Entity<V>) -> gpui::Div {
-    div().w(px(width)).h(px(height)).child(view.clone())
-}
 
 fn badge_row(index: usize, state: RowState, cx: &App) -> LcrRow {
     let badge = match index {

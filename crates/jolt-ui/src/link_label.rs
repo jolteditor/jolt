@@ -44,6 +44,7 @@ pub struct LinkLabel {
     text: SharedString,
     color: Option<Hsla>,
     font_size: Option<Pixels>,
+    bold: bool,
     html: bool,
     action: bool,
     opens_popup: bool,
@@ -67,6 +68,7 @@ impl LinkLabel {
             text: text.into(),
             color: None,
             font_size: None,
+            bold: false,
             html: false,
             action: false,
             opens_popup: false,
@@ -103,6 +105,12 @@ impl LinkLabel {
     /// (`DefaultLinkButtonUI`).
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
+        self
+    }
+
+    /// In bold, as wide as its text is then.
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
         self
     }
 
@@ -274,11 +282,12 @@ impl RenderOnce for LinkLabel {
         let disabled = self.disabled;
         let gray = theme.color_or("Label.disabledForeground", 0x999999);
         let color = if disabled { theme.color_opt("Link.disabledForeground").unwrap_or(gray) } else { color };
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let weight = if self.bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL };
+        let font = gpui::Font { weight, ..crate::fonts::ui_font(&theme.ui_font_family) };
         let size = self.font_size.unwrap_or(theme.ui_font_size);
-        let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
+        let metrics = FontMetrics::new(&theme.ui_font_family, size, weight, cx);
         let text_width = f32::from(java_string_width(&self.text, &font, size, window));
-        let (width, height) = if self.font_size.is_some() { (text_width, metrics.height as f32) } else { label_size };
+        let (width, height) = if self.font_size.is_some() || self.bold { (text_width, metrics.height as f32) } else { label_size };
         let baseline = metrics.label_baseline(0, height as i32);
         let group = SharedString::from(format!("link-{:?}", self.id));
         let underline = if self.html {
