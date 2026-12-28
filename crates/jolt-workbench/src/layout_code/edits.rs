@@ -69,6 +69,8 @@ impl Lines {
 
 #[cfg(test)]
 mod tests {
+    use rand::prelude::*;
+
     use super::*;
 
     fn after(text: &str, new: &str, wanted: &[Range<usize>]) -> String {
@@ -110,5 +112,24 @@ mod tests {
         assert_eq!(changed_lines_between("a\nb\nc\n", "a\nx\ny\nc\n"), 2);
         assert_eq!(changed_lines_between("a\nb\nc\nd\n", "x\nd\n"), 3);
         assert_eq!(changed_lines_between("a\n", "a\n"), 0);
+    }
+
+    /// All edits make the new text.
+    #[gpui::test(iterations = 300)]
+    fn any_texts(mut random: StdRng) {
+        let mut line = |_| *["", "", "a", "b", " b", "é", "{", "}"].choose(&mut random).expect("a line");
+        let mut old: Vec<&str> = (0..8).map(&mut line).collect();
+        let mut new: Vec<&str> = (0..8).map(&mut line).collect();
+        old.truncate(random.random_range(1..=8));
+        if random.random() {
+            // Most of it stays.
+            new = old.clone();
+            let start = random.random_range(0..=new.len());
+            let end = (start + random.random_range(0..3)).min(new.len());
+            new.splice(start..end, ["c", ""].into_iter().take(random.random_range(0..3)));
+        }
+        let (old, new) = (old.join("\n"), new.join("\n"));
+        let count = old.split('\n').count();
+        assert_eq!(after(&old, &new, std::slice::from_ref(&(0..count))), new, "{old:?}");
     }
 }

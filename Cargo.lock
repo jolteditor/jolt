@@ -3464,6 +3464,7 @@ name = "jolt-diff"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "rand 0.9.5",
 ]
 
 [[package]]
@@ -3726,6 +3727,7 @@ dependencies = [
  "jolt-update",
  "log",
  "notify",
+ "rand 0.9.5",
  "regex",
  "ropey",
  "roxmltree",

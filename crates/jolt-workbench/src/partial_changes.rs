@@ -259,6 +259,11 @@ impl Tracker {
     }
 }
 
+/// The last commit's text with this one of the changes that `text` has.
+pub(crate) fn content_with(base: &str, text: &Rope, change: LineStatusRange) -> String {
+    Tracker::new([Rope::from_str(base), text.clone()], &[change], true).content()
+}
+
 /// `DiffUtil.isSelectedByLine`: also for a change without lines on that side.
 pub(crate) fn touches(change: &Range<usize>, lines: &[Range<usize>]) -> bool {
     lines.iter().any(|lines| lines.start < change.end.max(change.start + 1) && change.start < lines.end)
@@ -380,6 +385,8 @@ impl PartialChanges {
 
 #[cfg(test)]
 mod tests {
+    use rand::prelude::*;
+
     use super::*;
 
     const BASE: &str = "a\nb\nc\nd\ne\nf\ng\n";
@@ -514,6 +521,137 @@ mod tests {
         assert_eq!(base, "a\nB\nc\nd\ne\nE2\nf\ng\n");
         tracker.update([Rope::from_str(&base), Rope::from_str(text)], &ranges(&base, text));
         assert_eq!(states(&tracker), "+-");
+    }
+
+    #[test]
+    fn one_change_alone() {
+        let with = |base: &str, text: &str| {
+            let changes = ranges(base, text);
+            changes.iter().map(|change| content_with(base, &Rope::from_str(text), *change)).collect::<Vec<_>>()
+        };
+        assert_eq!(with("a\nb\nc\n", "A\nb\nc\nd\n"), ["A\nb\nc\n", "a\nb\nc\nd\n"]);
+        // Without a break after the last line.
+        assert_eq!(with("a\nb", "a\nb\nc"), ["a\nb\nc"]);
+        assert_eq!(with("a\nb\nc", "a\nb"), ["a\nb"]);
+        assert_eq!(with("a\nb\nc", "a\nB\nc"), ["a\nB\nc"]);
+    }
+
+    /// The content for a commit against what each line of both texts says, with any changes and lines included, and through edits.
+    /// Rolling back what isn't included makes the same text in the editor.
+    #[gpui::test(iterations = 300)]
+    fn any_content(mut random: StdRng) {
+        let random = &mut random;
+        let mut base = any_text(random);
+        let mut text = edited(&base, random);
+        let mut tracker = Tracker::new([Rope::from_str(&base), Rope::from_str(&text)], &ranges(&base, &text), random.random());
+        for _ in 0..12 {
+            match random.random_range(0..6) {
+                0 => tracker.include_all(random.random()),
+                1 | 2 => {
+                    let side = random.random_range(0..2);
+                    let start = random.random_range(0..tracker.texts[side].len_lines());
+                    let lines = [start..start + random.random_range(1..4)];
+                    match random.random() {
+                        true => tracker.include_changes(side, &lines, random.random()),
+                        false => tracker.include_lines(side, &lines, random.random()),
+                    }
+                }
+                3 => {
+                    // A commit of it, after which the rest is still changed.
+                    base = tracker.content();
+                    tracker.update([Rope::from_str(&base), Rope::from_str(&text)], &ranges(&base, &text));
+                }
+                _ => {
+                    let was = tracker.inclusion();
+                    text = edited(&text, random);
+                    // An earlier text brings its states back.
+                    let is_known = tracker.earlier.iter().any(|(earlier, _)| *earlier == text);
+                    // Typing in a change takes all of it once single lines were chosen, even if none of them is included.
+                    let has_lines = tracker.ranges.iter().any(|range| matches!(range.taken, Taken::Lines(_)));
+                    typed(&mut tracker, &text);
+                    match was {
+                        _ if is_known || has_lines => {}
+                        FileInclusion::All => assert_eq!(tracker.content(), text, "all of it, still"),
+                        FileInclusion::None => assert_eq!(tracker.content(), base, "none of it, still"),
+                        FileInclusion::NoChanges | FileInclusion::Partly => {}
+                    }
+                }
+            }
+            let lines = [&base, &text].map(|text| text.split('\n').collect::<Vec<_>>());
+            let mut expected: Vec<&str> = Vec::new();
+            let mut done = 0;
+            for LocalRange { range, taken } in tracker.ranges() {
+                expected.extend(&lines[0][done..range.vcs_line1]);
+                let is_taken = |side: usize, line: usize| match taken {
+                    Taken::All => true,
+                    Taken::None => false,
+                    Taken::Lines(lines) => lines[side][line],
+                };
+                let of = |side: usize, is_shown: bool| {
+                    let own = lines[side][lines_of(range, side)].iter().enumerate();
+                    own.filter(move |(line, _)| is_taken(side, *line) == is_shown).map(|(_, line)| *line).collect::<Vec<_>>()
+                };
+                expected.extend(of(0, false));
+                expected.extend(of(1, true));
+                done = range.vcs_line2;
+            }
+            expected.extend(&lines[0][done..]);
+            // Without any line, a text is as empty as with a blank one.
+            assert_eq!(tracker.content(), expected.join("\n"), "{base:?} to {text:?}, {:?}", tracker.ranges);
+            assert_eq!(
+                match tracker.inclusion() {
+                    FileInclusion::All | FileInclusion::NoChanges => Some(&text),
+                    FileInclusion::None => Some(&base),
+                    FileInclusion::Partly => None,
+                }
+                .filter(|whole| **whole != tracker.content()),
+                None
+            );
+            check_replacing(&base, &text, &tracker);
+        }
+    }
+
+    /// `roll_back_changes` and `stage_change` for whole changes.
+    fn check_replacing(base: &str, text: &str, tracker: &Tracker) {
+        if tracker.ranges.iter().any(|range| matches!(range.taken, Taken::Lines(_))) {
+            return;
+        }
+        let documents = [base, text].map(jolt_editor::Document::from_text);
+        // The changes that are included go into the last commit's text, or the others go from the file's.
+        for target in [0, 1] {
+            let is_applied = |range: &&LocalRange| (range.taken == Taken::All) == (target == 0);
+            let edits = tracker.ranges.iter().filter(is_applied).filter_map(|LocalRange { range, .. }| {
+                let source = 1 - target;
+                crate::diff_viewer::apply_modification(
+                    &documents[target],
+                    lines_of(range, target),
+                    &documents[source],
+                    lines_of(range, source),
+                )
+            });
+            let mut chars: Vec<char> = [base, text][target].chars().collect();
+            for (start, end, new) in edits.collect::<Vec<_>>().into_iter().rev() {
+                chars.splice(start..end, new.chars());
+            }
+            assert_eq!(chars.into_iter().collect::<String>(), tracker.content(), "{base:?} to {text:?} in {target}, {:?}", tracker.ranges);
+        }
+    }
+
+    fn any_text(random: &mut StdRng) -> String {
+        const LINES: [&str; 8] = ["", "", "a", "b", "c", "  d", "{", "}"];
+        let lines: Vec<&str> = (0..random.random_range(1..14)).map(|_| *LINES.choose(random).expect("a line")).collect();
+        lines.join("\n")
+    }
+
+    fn edited(text: &str, random: &mut StdRng) -> String {
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        for _ in 0..random.random_range(1..4) {
+            let start = random.random_range(0..=lines.len());
+            let end = (start + random.random_range(0..3)).min(lines.len());
+            let new = if random.random_bool(0.3) { Vec::new() } else { any_text(random).split('\n').take(3).map(str::to_owned).collect() };
+            lines.splice(start..end, new);
+        }
+        lines.join("\n")
     }
 
     #[test]

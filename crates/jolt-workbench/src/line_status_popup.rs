@@ -485,19 +485,7 @@ impl LineStatusPopup {
     /// (`handlePartialCommit` with every other range excluded).
     fn committed_content(&self, cx: &App) -> Option<String> {
         let editor = self.editor.upgrade()?;
-        let current = editor.read(cx).text();
-        let base: Vec<&str> = self.base.split_inclusive('\n').collect();
-        let lines: Vec<&str> = current.split_inclusive('\n').collect();
-        let range = self.range;
-        let mut content: String = base[..range.vcs_line1.min(base.len())].concat();
-        content.push_str(&lines[range.line1.min(lines.len())..range.line2.min(lines.len())].concat());
-        let rest = base[range.vcs_line2.min(base.len())..].concat();
-        // A changed last line without a line break, with the base's lines after it.
-        if !rest.is_empty() && !content.is_empty() && !content.ends_with('\n') {
-            content.push('\n');
-        }
-        content.push_str(&rest);
-        Some(content)
+        Some(crate::partial_changes::content_with(&self.base, editor.read(cx).document().rope(), self.range))
     }
 
     /// `commitAction`: commits the range alone with the message (`CommitChunkWorkFlowHandler`,

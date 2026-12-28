@@ -708,7 +708,57 @@ pub fn decode_in(bytes: &[u8], charset: Charset) -> Document {
 
 #[cfg(test)]
 mod format_tests {
+    use rand::prelude::*;
+
     use super::*;
+
+    /// A file that is saved as it was read has the same bytes, in every encoding, or it is known that some were misread.
+    #[gpui::test(iterations = 100)]
+    fn any_bytes(mut random: StdRng) {
+        const PIECES: [&[u8]; 14] = [
+            b"a",
+            b"b\n",
+            b"\r\n",
+            b"\n",
+            b"\r",
+            b"\0",
+            b"\0\n",
+            b"\xe9",
+            "é日😀".as_bytes(),
+            b"\xef\xbb\xbf",
+            b"\xff\xfe",
+            b"\xfe\xff",
+            b"\x1b$B",
+            b"\x0c",
+        ];
+        for charset in Charset::all() {
+            let mut bytes: Vec<u8> = charset.possible_bom().filter(|_| random.random_bool(0.3)).unwrap_or_default().to_vec();
+            if random.random() {
+                let format = FileFormat {
+                    charset,
+                    bom: false,
+                    endings: *[Endings::Lf, Endings::Crlf, Endings::Cr].choose(&mut random).expect("one"),
+                };
+                bytes.extend(format.encode(&Document::from_text("a\nb é\n\nяж 日本 😀")));
+            }
+            for _ in 0..random.random_range(0..8) {
+                match random.random_range(0..4) {
+                    0 => bytes.push(random.random()),
+                    1 if !bytes.is_empty() => drop(bytes.remove(random.random_range(0..bytes.len()))),
+                    _ => bytes.extend(*PIECES.choose(&mut random).expect("some")),
+                }
+            }
+            let document = decode_in(&bytes, charset);
+            assert!(
+                document.misread.is_some() || document.format.encode(&document) == bytes,
+                "{} {bytes:x?}: {:?}",
+                charset.name(),
+                document.contents()
+            );
+            decode(&bytes, Path::new(["a.txt", "a.html", "a.py", "a.properties"].choose(&mut random).expect("a name")));
+        }
+    }
+
     #[test]
     fn lossless_round_trips() {
         let doc = Document::from_text("one\n😀\nno final newline");

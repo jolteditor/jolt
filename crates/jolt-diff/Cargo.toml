@@ -8,3 +8,6 @@ publish.workspace = true
 
 [dependencies]
 flate2 = "1"
+
+[dev-dependencies]
+rand.workspace = true

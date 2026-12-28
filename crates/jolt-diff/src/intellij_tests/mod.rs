@@ -7,6 +7,7 @@
 //! its expected changes or changed characters for each policy, and the checks of its kind.
 
 mod cases;
+mod random;
 
 use crate::by_char;
 use crate::by_word::{self, DiffFragment};

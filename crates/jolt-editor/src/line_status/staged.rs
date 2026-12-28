@@ -135,6 +135,8 @@ fn added_lines(change: &LineStatusRange) -> isize {
 
 #[cfg(test)]
 mod tests {
+    use rand::prelude::*;
+
     use super::*;
 
     fn lines(marked: &MarkedRange) -> ([usize; 6], bool, bool) {
@@ -170,5 +172,79 @@ mod tests {
         let changes = StagedChanges::compute("a\nb\nc\n", "a\nB\nc\n", "a\nb\nc\n");
         assert_eq!(changes.ranges().iter().map(lines).collect::<Vec<_>>(), [([1, 2, 1, 2, 1, 2], true, true)]);
         assert_eq!(StagedChanges::compute("a\n", "a\n", "a\n").ranges(), []);
+    }
+
+    /// Outside of the ranges the three texts are the same, and staging or unstaging them one after the other ends with the file's text or
+    /// the last commit's.
+    #[gpui::test(iterations = 300)]
+    fn any_texts(mut random: StdRng) {
+        let random = &mut random;
+        let base = any_text(random);
+        let staged = if random.random_bool(0.2) { base.clone() } else { edited(&base, random) };
+        let current = if random.random_bool(0.2) { staged.clone() } else { edited(&staged, random) };
+        let changes = StagedChanges::compute(&base, &staged, &current);
+        let ranges = changes.ranges();
+        let texts = [&base, &staged, &current].map(|text| text.split('\n').collect::<Vec<_>>());
+        let mut done = [0; 3];
+        for marked in &ranges {
+            let (range, staged) = (marked.range, marked.staged.expect("told by the index"));
+            let starts = [range.vcs_line1, staged.line1, range.line1];
+            let [base, index, file] = [0, 1, 2].map(|text| &texts[text][done[text]..starts[text]]);
+            assert!(base == index && index == file, "before {marked:?} of {changes:?}");
+            done = [range.vcs_line2, staged.line2, range.line2];
+            assert!(staged.has_staged || staged.has_unstaged);
+            let own = std::slice::from_ref(marked);
+            assert_eq!(
+                (staged.has_staged, staged.has_unstaged),
+                (!changes.staged_in(own).is_empty(), !changes.unstaged_in(own).is_empty()),
+                "{marked:?} of {changes:?}"
+            );
+        }
+        assert!(texts[0][done[0]..] == texts[1][done[1]..] && texts[1][done[1]..] == texts[2][done[2]..], "after all of {changes:?}");
+        assert_eq!((changes.unstaged_in(&ranges), changes.staged_in(&ranges)), (changes.unstaged.clone(), changes.staged.clone()));
+        for stages in [true, false] {
+            let mut index = staged.clone();
+            // What is left may be told apart otherwise, into more of them.
+            for left in (0..100).rev() {
+                let changes = StagedChanges::compute(&base, &index, &current);
+                let of_kind =
+                    |marked: &MarkedRange| marked.staged.is_some_and(|staged| if stages { staged.has_unstaged } else { staged.has_staged });
+                let ranges: Vec<_> = changes.ranges().into_iter().filter(of_kind).collect();
+                let Some(marked) = ranges.choose(random) else { break };
+                assert!(left > 0, "it ends: {changes:?}");
+                let own = std::slice::from_ref(marked);
+                // The lines of the index with those of the file or of the last commit.
+                let taken = if stages {
+                    changes.unstaged_in(own).iter().map(|change| (change.vcs_line1..change.vcs_line2, change.line1..change.line2)).collect()
+                } else {
+                    let taken = changes.staged_in(own);
+                    taken.iter().map(|change| (change.line1..change.line2, change.vcs_line1..change.vcs_line2)).collect::<Vec<_>>()
+                };
+                let source: Vec<&str> = if stages { &current } else { &base }.split('\n').collect();
+                let mut lines: Vec<&str> = index.split('\n').collect();
+                for (to, from) in taken.into_iter().rev() {
+                    lines.splice(to, source[from].iter().copied());
+                }
+                index = lines.join("\n");
+            }
+            assert_eq!(index, if stages { current.as_str() } else { base.as_str() });
+        }
+    }
+
+    fn any_text(random: &mut StdRng) -> String {
+        const LINES: [&str; 8] = ["", "", "a", "b", "c", "  d", "{", "}"];
+        let lines: Vec<&str> = (0..random.random_range(1..14)).map(|_| *LINES.choose(random).expect("a line")).collect();
+        lines.join("\n")
+    }
+
+    fn edited(text: &str, random: &mut StdRng) -> String {
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        for _ in 0..random.random_range(1..4) {
+            let start = random.random_range(0..=lines.len());
+            let end = (start + random.random_range(0..3)).min(lines.len());
+            let new = if random.random_bool(0.3) { Vec::new() } else { any_text(random).split('\n').take(3).map(str::to_owned).collect() };
+            lines.splice(start..end, new);
+        }
+        lines.join("\n")
     }
 }

@@ -780,6 +780,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`rollback_dialog.rs`).
 - **Fork:** roll back only the ticked changes, or say that all of them go.
 
+### Typing in a change ticks lines that were left out
+
+- **IntelliJ:** once single lines of a change were ticked or unticked for the commit, typing in the change ticks all of it, even if none of
+  its lines was (`PartialDocumentTrackerHandler.onRangesChanged` only leaves out what is wholly `Excluded`, and says so in a to-do).
+- **Jolt:** the same (`Tracker::update` in `partial_changes.rs`).
+- **Fork:** keep the lines' ticks, with new lines like those around them; at least leave a change out that had none.
+
+### Patches without lines around a change add a line break at the end
+
+- **IntelliJ:** with no lines around the changes (`patch.context.line.count` 0), a patch that adds lines to the end of a text whose last line
+  loses its break can't tell, and applying it leaves a line break too many (`PlainSimplePatchApplier.handleLastLine`).
+- **Jolt:** the same (`apply_exactly` in `patch_applier.rs`), but it always writes three lines around, and has no setting for it.
+- **Fork:** look at the added line's mark as well.
+
 ### Staging a change from the gutter can't be undone
 
 - **IntelliJ:** Stage and Unstage in the popup change the text of the index, whose undo steps are its own

@@ -182,6 +182,11 @@ that it can't write to anything of the user's, as the test in `jolt` does with a
 `random_text` in `jolt-syntax` asks every question about code at places of randomly edited texts, also with the tree from before the
 edits. Add new questions to it. `RUNS=500 cargo test -p jolt-syntax random_text` tries more, `SEED=12` one of them again.
 
+What ends up in a file or a commit is checked with random texts, too, against a simple model: comparisons and patches in `jolt-diff`
+(`intellij_tests/random.rs`, which has `RUNS` and `SEED`), the lines ticked for a commit and reformatted lines in `jolt-workbench`
+(`partial_changes.rs`, `layout_code/edits.rs`), git's staging area and saving in any encoding in `jolt-editor` (`line_status/staged.rs`,
+`document.rs`).
+
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.
 
