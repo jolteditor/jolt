@@ -300,6 +300,46 @@ mod tests {
         assert_eq!(after("secondary-a space"), state(&[0, 1, 2, 3, 4], "-----"));
     }
 
+    /// The selected rows and the marks after each key, as in IntelliJ.
+    #[gpui::test]
+    fn keys_are_those_of_the_reference(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        for (keys, expected) in [
+            ("pagedown", "4:-xxxx"),
+            ("down pagedown pageup", "0:-xxxx 4:-xxxx 0:-xxxx"),
+            ("down shift-pagedown shift-pageup", "0:-xxxx 01234:-xxxx 0:-xxxx"),
+            ("down shift-end shift-home", "0:-xxxx 01234:-xxxx 0:-xxxx"),
+            ("down down shift-home space", "0:-xxxx 1:-xxxx 01:-xxxx 01:xxxxx"),
+            ("enter", ":-xxxx"),
+            ("down enter", "0:-xxxx 0:-xxxx"),
+            ("down right space", "0:-xxxx 0:-xxxx 0:xxxxx"),
+            ("down left space", "0:-xxxx 0:-xxxx 0:xxxxx"),
+            ("end shift-up shift-up space", "4:-xxxx 34:-xxxx 234:-xxxx 234:-x---"),
+            ("down shift-space", "0:-xxxx 0:-xxxx"),
+        ] {
+            let (chooser, mut cx) = cx.add_window_view(|window, cx| {
+                let elements = (0..5).map(|row| Element { text: format!("{row}").into(), marked: row > 0, ..Default::default() });
+                let chooser = ElementsChooser::new(elements.collect(), cx);
+                window.focus(&chooser.focus_handle(cx), cx);
+                chooser
+            });
+            let cx = &mut cx;
+            cx.run_until_parked_with_frame();
+            let states = keys.split(' ').map(|key| {
+                cx.simulate_keystrokes(key);
+                chooser.read_with(cx, |chooser, cx| {
+                    let rows: String = chooser.table.read(cx).selection().rows().map(|row| row.to_string()).collect();
+                    let marks: String = chooser.marks().iter().map(|marked| if *marked { 'x' } else { '-' }).collect();
+                    format!("{rows}:{marks}")
+                })
+            });
+            assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{keys}");
+        }
+    }
+
     /// Keys, text typed (`'al`), and the focus lost and back; then the names that show, marked ones with `+` and selected ones in
     /// brackets, and the text searched for.
     #[gpui::test]

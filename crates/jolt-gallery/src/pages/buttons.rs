@@ -11,6 +11,7 @@ use jolt_ui::browser_link::BrowserLink;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
 use jolt_ui::disclosure_button::DisclosureButton;
 use jolt_ui::drop_down_link::DropDownLink;
+use jolt_ui::form::Outline;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::hyperlink_label::HyperlinkLabel;
 use jolt_ui::jb_list::{self, JbList};
@@ -243,7 +244,7 @@ const SHOWN_AS: [(&str, &str); 3] =
     [("List", "expui/general/show.svg"), ("Tree", "expui/general/edit.svg"), ("Table", "expui/general/settings.svg")];
 
 pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
-    let chosen = kept([Some(0), Some(0), Some(1), Some(0), None, Some(0)]);
+    let chosen = kept([Some(0), Some(0), Some(1), Some(0), None, Some(0), Some(0), Some(0)]);
     let switches = kept([true, false]);
     // One for the look and one for the list, as a combo box has one place.
     let many = ["many", "many-open"].map(|id| {
@@ -271,6 +272,7 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
                 set(&chosen, all, window);
             })
         };
+        let outlined = |id, index, outline| segmented(id, index, segments(false, true)).outline(Some(outline));
         let mut last_disabled = segments(false, true);
         last_disabled[2] = Segment::text(SHOWN_AS[2].0).enabled(false);
         let mut four = segments(false, true);
@@ -294,6 +296,8 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
                     control("One disabled", segmented("segmented-one-disabled", 3, last_disabled)).mouse_at(87., 11.),
                     control("None chosen", segmented("segmented-none", 4, segments(false, true))).mouse_at(87., 11.),
                     control("As wide as its place", segmented("segmented-wide", 5, four).width(301.)).mouse_at(113., 11.),
+                    control("An error", outlined("segmented-error", 6, Outline::Error)).mouse_at(87., 11.),
+                    control("A warning", outlined("segmented-warning", 7, Outline::Warning)).mouse_at(87., 11.),
                     control("Disabled", SegmentedButton::new("segmented-disabled", segments(false, true), Some(0)).enabled(false)),
                     control("Icons, disabled", SegmentedButton::new("segmented-off", segments(true, false), Some(0)).enabled(false)),
                     control("More than six", many[0].clone()),

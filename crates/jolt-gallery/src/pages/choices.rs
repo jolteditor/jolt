@@ -46,7 +46,7 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 .in_group(&group)
                 .on_toggle(move |_, window, _| set(&chosen, index, window))
         };
-        let undecided = if chosen_later.get().is_none() { RadioGroup::none_selected() } else { RadioGroup::default() };
+        let undecided = RadioGroup::default();
         let later = |index: usize, text: &'static str| {
             let chosen = chosen_later.clone();
             CheckBox::radio(("later", index), text, chosen.get() == Some(index))

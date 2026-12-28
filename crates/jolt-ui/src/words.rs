@@ -80,18 +80,21 @@ impl CaretStopBoundary {
     }
 }
 
-/// The settings of moves by words, which are the editor's and hold in every text (`CaretStopOptions`, `isCamelWords`).
+/// The settings of moves by words and lines, which are the editor's and hold in every text (`CaretStopOptions`, `isCamelWords`,
+/// `isSmartHome`).
 #[derive(Clone, Copy, Debug)]
 pub struct WordSettings {
     /// "CamelHumps" words.
     pub camel: bool,
     pub word_stops: CaretStopBoundary,
     pub line_stops: CaretStopBoundary,
+    /// Whether Home goes to the first letter of the line, and from there to its start.
+    pub smart_home: bool,
 }
 
 impl Default for WordSettings {
     fn default() -> Self {
-        Self { camel: false, word_stops: CaretStopBoundary::Current, line_stops: CaretStopBoundary::Neighbor }
+        Self { camel: false, word_stops: CaretStopBoundary::Current, line_stops: CaretStopBoundary::Neighbor, smart_home: true }
     }
 }
 

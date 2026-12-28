@@ -78,19 +78,20 @@ struct Member {
 #[derive(Clone, Default)]
 pub struct RadioGroup {
     members: Rc<RefCell<Vec<Member>>>,
-    /// See [`Self::none_selected`].
-    none_selected: bool,
+    /// Of each of its buttons, whether it is selected and can have the focus.
+    reachable: Rc<RefCell<Vec<bool>>>,
 }
 
 impl RadioGroup {
-    /// One of which no button is selected yet: Tab reaches the first that can be, from either side.
-    pub fn none_selected() -> Self {
-        Self { none_selected: true, ..Self::default() }
+    /// One whose buttons are drawn one by one, with whether one of them is selected and can have the focus.
+    pub(crate) fn of(is_selected: bool) -> Self {
+        Self { reachable: Rc::new(RefCell::new(vec![is_selected])), ..Self::default() }
     }
 
-    /// Whether Tab reaches the next button: the selected one, or the first where none is.
+    /// Whether Tab reaches the next button to be added: the selected one, or the first that can have the focus, from either side,
+    /// where none is selected or that one can't (`JToggleButton.getGroupSelection`, `BasicRadioButtonUI.ButtonGroupInfo`).
     pub(crate) fn is_tab_stop(&self, selected: bool) -> bool {
-        selected || self.none_selected && self.members.borrow().is_empty()
+        selected || self.members.borrow().is_empty() && !self.reachable.borrow().contains(&true)
     }
 
     /// Adds the next button, which the arrow keys go to from those beside it, and which `on_toggle` then selects.
@@ -147,7 +148,8 @@ pub struct CheckBox {
     /// The focus handle its owner focuses, if it has one; else the box keeps one of its own.
     focus: Option<FocusHandle>,
     radio: bool,
-    group: Option<RadioGroup>,
+    /// With its place among the buttons of the group.
+    group: Option<(RadioGroup, usize)>,
     /// The text's lines after the first, when it wraps (multi-line `<html>` text).
     more_lines: Vec<SharedString>,
     /// The part of the text in bold (`<b>` in `<html>` text).
@@ -233,8 +235,17 @@ impl CheckBox {
 
     /// Makes a radio button one of `group`, after those drawn before it.
     pub fn in_group(mut self, group: &RadioGroup) -> Self {
-        self.group = Some(group.clone());
+        let place = group.reachable.borrow().len();
+        group.reachable.borrow_mut().push(false);
+        self.group = Some((group.clone(), place));
+        self.tell_group();
         self
+    }
+
+    fn tell_group(&self) {
+        if let Some((group, place)) = &self.group {
+            group.reachable.borrow_mut()[*place] = self.checked && self.enabled && self.focusable;
+        }
     }
 
     /// Text wrapped to lines (`<html>` text): the lines after the first, under it.
@@ -310,6 +321,7 @@ impl CheckBox {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self.tell_group();
         self
     }
 
@@ -328,6 +340,7 @@ impl CheckBox {
     /// `setFocusable(false)`: neither Tab nor a click focuses it.
     pub fn unfocusable(mut self) -> Self {
         self.focusable = false;
+        self.tell_group();
         self
     }
 
@@ -349,7 +362,7 @@ impl CheckBox {
         // A `JCheckBox` takes the focus as a button does (`crate::button`): Tab reaches it, a press
         // focuses it, Space toggles it; Swing has no focus owner in an inactive window.
         let focus = crate::button::take_focus(&self.id, self.focus.clone(), self.enabled && self.focusable, window, cx);
-        let group = self.group.take();
+        let group = self.group.take().map(|(group, _)| group);
         let is_tab_stop = group.as_ref().is_none_or(|group| group.is_tab_stop(self.checked));
         let focus = focus.map(|focus| focus.tab_stop(is_tab_stop));
         let focused = self.focused || (focus.as_ref().is_some_and(|focus| focus.is_focused(window)) && window.is_window_active());
@@ -489,7 +502,7 @@ mod tests {
 
     impl gpui::Render for Choice {
         fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-            let group = if self.chosen.is_none() { RadioGroup::none_selected() } else { RadioGroup::default() };
+            let group = RadioGroup::default();
             let [before, after] = self.around.clone().map(|focus| div().size(px(10.)).track_focus(&focus.tab_stop(true)));
             let this = cx.weak_entity();
             let radio = |index: usize| {
@@ -523,9 +536,18 @@ mod tests {
         });
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
-        for (chosen, disabled, reached) in
-            [(None, None, 0), (None, Some(0), 1), (None, Some(2), 0), (Some(1), None, 1), (Some(1), Some(0), 1), (Some(2), None, 2)]
-        {
+        for (chosen, disabled, reached) in [
+            (None, None, 0),
+            (None, Some(0), 1),
+            (None, Some(2), 0),
+            (Some(1), None, 1),
+            (Some(1), Some(0), 1),
+            (Some(2), None, 2),
+            // The selected one can't have the focus.
+            (Some(0), Some(0), 1),
+            (Some(1), Some(1), 0),
+            (Some(2), Some(2), 0),
+        ] {
             for forward in [true, false] {
                 view.update_in(cx, |view, window, cx| {
                     (view.chosen, view.disabled) = (chosen, disabled);

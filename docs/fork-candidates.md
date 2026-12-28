@@ -3640,6 +3640,17 @@ Where Jolt is meant to differ from IntelliJ today.
 - **Jolt:** the same (`crates/jolt-ui/src/master_details.rs`, `named_page.rs`, `details_component.rs`).
 - **Fork:** move an item once its name is entered, and say at the field that a name is taken.
 
+### The editor's actions in text fields
+
+- **IntelliJ** (`TextComponentEditorImpl`, `EditorActionUtil.moveCaretToLineStart`, `DeleteLineAction`):
+  - Home in an empty line of a text area goes to the indentation of the line above, as in an editor. A text area has no space past a
+    line's end, so the caret lands in the next line.
+  - Delete Line keeps the caret's column, and in a line shorter than that the caret lands in the next one.
+  - After Select All the caret stays at the start if it was there, and else goes to the end.
+  - Shrink Selection does nothing after Extend Selection, which works.
+- **Jolt:** the same (`crates/jolt-ui/src/text_moves.rs`, `text_field.rs`).
+- **Fork:** keep the caret within the line, and shrink the selection as in editors.
+
 ### The titled line over a part that folds away
 
 - **IntelliJ** (`SplitterWithSecondHideable`, `AbstractTitledSeparatorWithIcon`):

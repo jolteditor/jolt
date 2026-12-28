@@ -4,6 +4,11 @@ use crate::words::{
     CaretStop, CharClass, Tokens, WordMoves, WordSettings, char_class, hump_at, java_next_word, java_previous_word, java_word_at,
 };
 
+/// `CharArrayUtil.isEmptyOrSpaces`, within a line.
+fn is_blank(ch: char) -> bool {
+    ch == ' ' || ch == '\t'
+}
+
 /// A text with a caret in it. All places are characters.
 pub(crate) struct Moves<'a> {
     pub chars: &'a [char],
@@ -61,11 +66,11 @@ impl Moves<'_> {
     pub fn by_action(&self, id: &str) -> Option<(usize, bool)> {
         let (name, extend) = id.strip_suffix("WithSelection").map_or((id, false), |name| (name, true));
         let (name, other_humps) = name.strip_suffix("InDifferentHumpsMode").map_or((name, false), |name| (name, true));
-        let (line_start, line_end) = self.line_at(self.caret);
+        let (_, line_end) = self.line_at(self.caret);
         let target = match name {
             "EditorNextWord" => self.next_word(other_humps),
             "EditorPreviousWord" => self.previous_word(other_humps),
-            "EditorLineStart" => line_start,
+            "EditorLineStart" => self.line_start(),
             "EditorLineEnd" => line_end,
             "EditorTextStart" => 0,
             "EditorTextEnd" => self.chars.len(),
@@ -81,12 +86,82 @@ impl Moves<'_> {
     }
 
     /// The line around a character, without its line break.
-    fn line_at(&self, index: usize) -> (usize, usize) {
+    pub fn line_at(&self, index: usize) -> (usize, usize) {
         if self.one_line {
             return (0, self.chars.len());
         }
         let start = self.chars[..index].iter().rposition(|ch| *ch == '\n').map_or(0, |at| at + 1);
         (start, self.chars[index..].iter().position(|ch| *ch == '\n').map_or(self.chars.len(), |at| index + at))
+    }
+
+    /// `EditorActionUtil.moveCaretToLineStart`.
+    fn line_start(&self) -> usize {
+        let line = self.line_at(self.caret);
+        let text_column = |(from, to): (usize, usize)| self.chars[from..to].iter().position(|ch| !is_blank(*ch));
+        if !self.words.smart_home {
+            return line.0;
+        }
+        if self.caret > line.0 {
+            return text_column(line).map(|column| line.0 + column).filter(|text| *text < self.caret).unwrap_or(line.0);
+        }
+        // `findSmartIndentColumn`: the indentation of the last line with a text. The caret goes that far even in a line that is
+        // shorter, and so into the next one (`TextComponentEditorImpl.logicalPositionToOffset`).
+        let above = std::iter::successors(Some(line), |(start, _)| start.checked_sub(1).map(|end| self.line_at(end)));
+        above.map(text_column).find_map(|column| column).map_or(line.0, |column| (line.0 + column).min(self.chars.len()))
+    }
+
+    /// The lines of what is selected with a line break: the one after them, or else the one before; the caret's line without a
+    /// selection (`DeleteLineAction.getRangeToDelete`).
+    pub fn lines_to_delete(&self) -> (usize, usize) {
+        let (start, end) = self.selection;
+        // A selection that ends at the start of a line has nothing of that one.
+        let last = if end > start { end - 1 } else { end };
+        let (from, to) = (self.line_at(start).0, self.line_at(last).1);
+        if to < self.chars.len() { (from, to + 1) } else { (from.saturating_sub(1), to) }
+    }
+
+    /// What is selected, or from the caret to the line's start or end, and there the line break (`CutLineActionHandler`).
+    pub fn to_line_edge(&self, to_start: bool) -> (usize, usize) {
+        let (caret, (start, end)) = (self.caret, self.line_at(self.caret));
+        match self.selection {
+            (from, to) if from < to => (from, to),
+            _ if to_start => (if caret == start { start.saturating_sub(1) } else { start }, caret),
+            _ => (caret, self.with_blank_rest(caret, end)),
+        }
+    }
+
+    /// What Cut up to Line End takes, whatever is selected (`CutLineEndAction.getEndOffset`).
+    pub fn to_cut_forward(&self) -> (usize, usize) {
+        (self.caret, self.with_blank_rest(self.caret, self.line_at(self.caret).1))
+    }
+
+    /// The end of a line, after its line break if nothing but blanks is left of it.
+    fn with_blank_rest(&self, from: usize, end: usize) -> usize {
+        if end < self.chars.len() && self.chars[from..end].iter().all(|ch| is_blank(*ch)) { end + 1 } else { end }
+    }
+
+    /// What Cut Line Backward takes: up to the caret from the start of the line before (`CutLineBackwardAction`).
+    pub fn to_cut_backward(&self) -> (usize, usize) {
+        let (start, _) = self.line_at(self.caret);
+        (self.line_at(start.saturating_sub(1)).0, self.caret)
+    }
+
+    /// The blanks and line breaks before the caret, where nothing is selected (`HungryBackspaceAction`).
+    pub fn blanks_before(&self) -> Option<(usize, usize)> {
+        let is_blank = |at: &usize| is_blank(self.chars[*at]) || self.chars[*at] == '\n';
+        let count = (0..self.caret).rev().take_while(is_blank).count();
+        (count > 0 && self.selection.0 == self.selection.1).then_some((self.caret - count, self.caret))
+    }
+
+    /// How many line breaks Join Lines makes blanks, and where the first line ends (`JoinLinesAction`).
+    pub fn to_join(&self) -> (usize, usize) {
+        let (start, end) = self.selection;
+        let first = self.line_at(start).1;
+        if start == end {
+            return (1, first);
+        }
+        let breaks = self.chars[first.min(end)..end].iter().filter(|ch| **ch == '\n').count();
+        (breaks - usize::from(breaks > 0 && self.chars[end - 1] == '\n'), first)
     }
 
     /// `EditorActionUtil.moveCaretToNextWord`, to where the settings have it stop.

@@ -677,7 +677,8 @@ impl SmartKeysSettings {
 pub fn word_settings(cx: &App) -> jolt_ui::words::WordSettings {
     let general = GeneralSettings::get(cx);
     let camel = SmartKeysSettings::get(cx).camel_words;
-    jolt_ui::words::WordSettings { camel, word_stops: general.word_stops, line_stops: general.line_stops }
+    let smart_home = SmartKeysSettings::get(cx).smart_home;
+    jolt_ui::words::WordSettings { camel, word_stops: general.word_stops, line_stops: general.line_stops, smart_home }
 }
 
 impl EditorSettings {

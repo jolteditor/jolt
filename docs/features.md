@@ -468,8 +468,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 - **Checked** against the reference: the line in both Islands themes, its place at each row; the rows that a drag in one-row and
   several-row tables selects, inside the table, beside it and below it.
 - **Missing:** File Nesting's default rules, which IntelliJ's plugins supply.
-- **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; whether the letter that opens a row
-  goes to its field in IntelliJ; the page keys in each table (a unit test has the reference's rows and scroll
+- **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; the page keys in each table (a unit test has the reference's rows and scroll
   places).
 
 #### Table headers
@@ -497,8 +496,8 @@ Remotes, Actions on Save. The Git log has no header and drags its columns over i
 - **Works:** the keymap's shortcuts for the caret (`TableActions`): on macOS ⌃N and ⌃P as Down and Up, ⌃F and ⌃B as Right and Left,
   ⌥← and ⌥→ to the first and last cell, ⌘↑ and ⌘↓ to the first and last row.
 - **Checked** the keys against a plain table in the reference, in a unit test: Tab, ⇧Tab, Left, Right, End, from no cell, at the
-  ends and with two rows selected.
-- **Not checked:** ⇧Enter and Home, which follow the source; ⌃Tab in Jolt's dialogs.
+  ends and with two rows selected; Home, End, Enter and ⇧Enter.
+- **Not checked:** ⌃Tab in Jolt's dialogs.
 
 #### Tabbed panes
 
@@ -616,9 +615,9 @@ chooses its viewer with one.
   focused; Left and Right select, or the keys that the keymap has for them; an error's or a warning's outline; one as wide as its place,
   whose segments share the extra room; more choices than fit (six by default) as a combo box, whose list has
   the disabled ones gray and passes over them.
-- **Checked:** the gallery's page against the reference in Islands Light and Dark, 54 pictures: only glyph edges differ. The clipboard's
+- **Checked:** the gallery's page against the reference in Islands Light and Dark, 62 pictures: only glyph edges differ. The clipboard's
   comparison before and after: no difference but for a pressed segment, which now shows it.
-- **Not checked:** an error's and a warning's outline against the reference; icons in the combo box's list, which nothing asks for yet.
+- **Not checked:** icons in the combo box's list, which nothing asks for yet.
 
 #### Lists
 
@@ -704,8 +703,8 @@ implementations have them.
 - **Differs:** typing always selects the first element found. In IntelliJ it's another one if a mark was changed before by code while
   nothing was selected (the selection isn't carried over to the filtered rows).
 - **Checked** against the reference in both Islands themes: usual, disabled and typed in, also with locations and colors, and those hovered
-  and selected; what is selected after typing, Backspace and Escape.
-- **Not checked:** the other keys, ported from the source, beside the reference.
+  and selected; what is selected after typing, Backspace and Escape; the rows and marks after the arrows, the page keys, Home and End,
+  with and without ⇧, Space and Enter.
 
 #### Text fields
 
@@ -739,9 +738,12 @@ implementations have them.
     chosen, that go on with it. `~` is the user's home. Without path variables (`$HOME$`).
 - **Checked:** 47 keys and double clicks on 29 texts, text, caret and selection after each. The word moves and deletes, Extend
   Selection and Toggle Case at each place of two texts, with a selection and without, with "CamelHumps" on and off: 3692 cases as in
-  the reference. How far a color field's digits scroll, for each place of the caret.
-  Not checked: the cuts and copies of the kill ring beside the reference.
-  A field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
+  the reference. How far a color field's digits scroll, for each place of the caret. 32 editor actions, those that delete, cut, join
+  and select lines and the kill ring's among them, at each caret and selection of three texts, one of them read-only: 14 000 cases
+  as in the reference but for these.
+- **Differs:** Cut up to Line End at the text's end leaves the clipboard alone, which IntelliJ empties. Cut Region only copies from a
+  read-only text, which IntelliJ changes.
+- **Checked** too: a field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
   The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
@@ -777,10 +779,10 @@ implementations have them.
   - Dark: Stash, Pull, Rebase, Find in Files, Search Everywhere's file mask, Rename.
   - Compact: Font, Live Templates, Postfix Completion, Reset Head, Rebase.
   - The closed box's speed search: 24 keys, and its look in dark and light.
-  - Dark and light: items to edit, each kind chosen, and their list; the label with an arrow, enabled, disabled and cut off.
+  - Dark and light: items to edit, each kind chosen, and their list; the focus goes to the text of the chosen one; the label with an arrow, enabled, disabled and cut off.
   - Dark and light: the closed box with text at the items' ends, with and without the focus, and too narrow for both.
 - **Differs:** typed letters look for the text shown; IntelliJ for the value's own name (`toString`), which may be another.
-- **Not checked:** where the focus is in IntelliJ after an item to edit is chosen (in Jolt it goes to the text); Tag's, Unstash's and
+- **Not checked:** Tag's, Unstash's and
   Push's lists; boxes in table cells; path fields with a history; the edges on screen; a long
   list scrolled by dragging; Linux and Windows.
 
@@ -993,8 +995,8 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   - Darcula focus rings; Space presses buttons and toggles check boxes; Enter is the default
     button's.
   - Dialogs focus their preferred component, else the default button.
-  - Tab reaches the chosen one of several radio buttons, or the first enabled one where none is chosen yet
-    (`RadioGroup::none_selected`); the arrow keys choose the next or previous enabled one, going round.
+  - Tab reaches the chosen one of several radio buttons, or the first enabled one where none is chosen yet or that one is
+    disabled, from either side; the arrow keys choose the next or previous enabled one, going round.
   - The controls IntelliJ keeps the focus from don't take it: the buttons beside a field, the calendar's button, the check boxes over the
     lists of Search Everywhere and the Switcher, the buttons of Search Everywhere's filter, the viewers of a comparison.
 - **Checked:** the Checkout alert and the New Branch dialog.

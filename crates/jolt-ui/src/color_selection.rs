@@ -193,7 +193,7 @@ impl Render for ColorSelection {
         // (`BasicToggleButtonUI.paint`).
         let widths = labels.iter().map(|label| f32::from(integer_string_width(label, &font, px(FONT_SIZE), window))).collect::<Vec<_>>();
         let active = window.is_window_active();
-        let group = if self.selected.is_none() { RadioGroup::none_selected() } else { RadioGroup::default() };
+        let group = RadioGroup::of(self.selected.is_some());
         let this = cx.weak_entity();
         let buttons = labels.into_iter().zip(widths).enumerate().map(|(index, (label, text_width))| {
             let focus = self.focus[index].clone().tab_stop(group.is_tab_stop(self.selected == Some(index)));

@@ -988,6 +988,8 @@ impl TextField {
                 return;
             }
             "select-all" => self.select_all(cx),
+            // `TextTransferHandler.getSourceActions`.
+            "cut-to-clipboard" if self.read_only => {}
             "copy-to-clipboard" | "cut-to-clipboard" if has_selection => {
                 let text: String = chars[start..end].iter().collect();
                 crate::clipboard::write(text, cx);
@@ -1116,6 +1118,16 @@ impl TextField {
             | "EditorKillToWordStart"
             | "EditorKillToWordEnd"
                 if self.is_password => {}
+            // `EditorWriteActionHandler`: nor, but for a copy, where the text can't be changed.
+            "$Cut"
+            | "EditorCutLineEnd"
+            | "EditorCutLineBackward"
+            | "EditorKillToWordStart"
+            | "EditorKillToWordEnd"
+            | "EditorDeleteLine"
+            | "EditorJoinLines"
+            | "EditorToggleCase"
+                if self.read_only => {}
             // `NextPrevWordHandler`, for `EditorUtil.isPasswordEditor`.
             id @ ("EditorNextWord" | "EditorNextWordWithSelection") if self.is_password => self.move_to(len, id.ends_with("Selection"), cx),
             id @ ("EditorPreviousWord" | "EditorPreviousWordWithSelection") if self.is_password => {
@@ -1130,8 +1142,21 @@ impl TextField {
                 return;
             }
             "EditorEscape" if self.escape(cx) => {}
-            "$SelectAll" => self.select_all(cx),
-            "EditorSelectLine" | "EditorSelectSingleLineAtCaret" => self.select_range(line_start, line_end, cx),
+            "$SelectAll" => self.set_selection(0, len, cx),
+            // `selectEntireLines`: with their line breaks, and the caret after the last one.
+            "EditorSelectLine" => {
+                let to = (moves.line_at(end).1 + 1).min(len);
+                self.select_range(moves.line_at(start).0, to, cx);
+            }
+            // `SelectLineAction`: then the caret goes to the start of the line that it is in, which is the next one if there is one.
+            "EditorSelectSingleLineAtCaret" => {
+                self.set_selection(line_start, (line_end + 1).min(len), cx);
+                if line_end == len {
+                    self.select_range(len, line_start, cx);
+                }
+            }
+            "EditorHungryBackSpace" if self.caret == 0 => {}
+            "EditorHungryBackSpace" if let Some((from, to)) = moves.blanks_before() => self.replace(from, to, "", cx),
             "EditorBackSpace" | "EditorHungryBackSpace" if has_selection => self.replace(start, end, "", cx),
             "EditorBackSpace" | "EditorHungryBackSpace" => {
                 if self.caret > 0 {
@@ -1158,7 +1183,7 @@ impl TextField {
                 if to > from {
                     crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
                     if id != "EditorKillRingSave" {
-                        self.replace(from, to, "", cx);
+                        self.remove(from, to, cx);
                     }
                 }
             }
@@ -1168,21 +1193,41 @@ impl TextField {
                     self.select_range(anchor, caret, cx);
                 }
             }
-            // The line with its line break, its start or its end.
-            "EditorDeleteLine" if len > 0 => {
-                let from = if line_end == len { line_start.saturating_sub(1) } else { line_start };
-                self.replace(from, (line_end + 1).min(len), "", cx)
+            // The caret stays in its column, and in a line that is shorter gets into the next one
+            // (`TextComponentEditorImpl.logicalPositionToOffset`).
+            "EditorDeleteLine" => {
+                let ((from, to), column) = (moves.lines_to_delete(), self.caret - line_start);
+                self.replace(from, to, "", cx);
+                let chars: Vec<char> = self.text.chars().collect();
+                let start = chars[..from].iter().rposition(|ch| *ch == '\n').map_or(0, |at| at + 1);
+                self.caret = (start + column).min(chars.len());
             }
-            "EditorDeleteToLineStart" if self.caret > line_start => self.replace(line_start, self.caret, "", cx),
-            "EditorDeleteToLineEnd" if self.caret < line_end => self.replace(self.caret, line_end, "", cx),
-            "EditorCutLineEnd" | "EditorCutLineBackward" => {
-                let (from, to) = if action.id.as_ref() == "EditorCutLineEnd" { (self.caret, line_end) } else { (line_start, self.caret) };
+            id @ ("EditorDeleteToLineStart" | "EditorDeleteToLineEnd") => {
+                let (from, to) = moves.to_line_edge(id == "EditorDeleteToLineStart");
+                self.replace(from, to, "", cx);
+            }
+            id @ ("EditorCutLineEnd" | "EditorCutLineBackward") => {
+                let (from, to) = if id == "EditorCutLineEnd" { moves.to_cut_forward() } else { moves.to_cut_backward() };
                 if to > from {
                     crate::clipboard::write(chars[from..to].iter().collect::<String>(), cx);
-                    self.replace(from, to, "", cx);
+                    self.remove(from, to, cx);
                 }
             }
-            "EditorJoinLines" | "EditorDeleteLine" | "EditorDeleteToLineStart" | "EditorDeleteToLineEnd" => {}
+            // `JoinLinesAction`: a blank for each line break and the blanks after it.
+            "EditorJoinLines" => {
+                let (count, first) = moves.to_join();
+                for _ in 0..count {
+                    let chars: Vec<char> = self.text.chars().collect();
+                    let Some(from) = chars[first..].iter().position(|ch| *ch == '\n').map(|at| first + at) else { break };
+                    let blanks = chars[from + 1..].iter().take_while(|ch| matches!(ch, ' ' | '\t')).count();
+                    self.replace_keeping(from, from + 1 + blanks, " ", cx);
+                }
+                match self.anchor.filter(|_| has_selection) {
+                    Some(anchor) => (self.anchor, self.caret) = (Some(anchor.min(self.caret)), anchor.max(self.caret)),
+                    None if !has_selection && first < len => (self.anchor, self.caret) = (None, first + 1),
+                    None => {}
+                }
+            }
             // `ToggleCaseAction`: the selection, or what Extend Selection takes, selected after.
             "EditorToggleCase" => {
                 let (anchor, caret) = match self.anchor {
@@ -1232,6 +1277,32 @@ impl TextField {
         let row = ((position.y - layout.bounds.origin.y - self.insets.top + self.scroll_y) / layout.line_height).floor().max(0.) as usize;
         let row = &layout.rows[row.min(layout.rows.len() - 1)];
         self.character(row.closest(position.x - layout.bounds.origin.x + self.scroll_x))
+    }
+
+    /// Removes a part of the text; what is selected stays so, but for that part.
+    fn remove(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.replace_keeping(from, to, "", cx);
+    }
+
+    /// Puts a text in the place of another, both ends of the selection moving with the text around them (`DefaultCaret`'s
+    /// `removeUpdate` and `insertUpdate`).
+    fn replace_keeping(&mut self, from: usize, to: usize, text: &str, cx: &mut Context<Self>) {
+        let added = text.chars().count();
+        let moved = |at: usize| {
+            let at = if at >= to { at - (to - from) } else { at.min(from) };
+            if at >= from { at + added } else { at }
+        };
+        let (anchor, caret) = (self.anchor.map(moved), moved(self.caret));
+        self.replace(from, to, text, cx);
+        if !self.read_only {
+            (self.anchor, self.caret) = (anchor.filter(|anchor| *anchor != caret), caret);
+        }
+    }
+
+    /// `TextComponentSelectionModel.setSelection`: the caret is at the end, or stays at the start if it was there.
+    fn set_selection(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let (anchor, caret) = if self.caret == from { (to, from) } else { (from, to) };
+        self.select_range(anchor, caret, cx);
     }
 
     /// Puts the caret where the mouse was pressed once the field shows, for a cell's editor that the press opened
@@ -2217,6 +2288,26 @@ mod tests {
         field.read_with(cx, |field, _| assert_eq!(field.text(), "a\tb"));
     }
 
+    /// A text after an action. In both the caret is a `|`, and the other end of what is selected a bracket.
+    fn after_action(field: &Entity<TextField>, text: &str, id: &str, cx: &mut VisualTestContext) -> String {
+        field.update_in(cx, |field, window, cx| {
+            let plain = text.replace(['[', ']'], "");
+            let caret = plain.find('|').expect("a caret");
+            let other = text.replace('|', "").find(['[', ']']);
+            field.multiline = true;
+            field.set_text(&plain.replace('|', ""), cx);
+            field.select_range(other.unwrap_or(caret), caret, cx);
+            field.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
+            let (caret, anchor) = (field.caret, field.anchor.unwrap_or(field.caret));
+            let mut text: Vec<char> = field.text.chars().collect();
+            text.insert(caret, '|');
+            if anchor != caret {
+                text.insert(if anchor > caret { anchor + 1 } else { anchor }, if anchor > caret { ']' } else { '[' });
+            }
+            text.into_iter().collect()
+        })
+    }
+
     /// The digits of a color field, 48 pixels wide inside its margins of 9 and 6: how far IntelliJ scrolls them.
     /// What the editor's actions give in a field, as recorded in IntelliJ: `|` is the caret and `[` or `]` the selection's other end.
     #[gpui::test]
@@ -2226,28 +2317,12 @@ mod tests {
         let cx = &mut cx;
         cx.update(|_, cx| crate::clipboard::keep_private(Some(String::new()), cx));
         let act = |camel: bool, text: &str, id: &str, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                cx.set_global(crate::words::WordSettingsSource(match camel {
-                    true => |_| WordSettings { camel: true, ..Default::default() },
-                    false => |_| WordSettings::default(),
-                }));
-                field.update(cx, |field, cx| {
-                    let plain = text.replace(['[', ']'], "");
-                    let caret = plain.find('|').expect("a caret");
-                    let other = text.replace('|', "").find(['[', ']']);
-                    field.multiline = true;
-                    field.set_text(&plain.replace('|', ""), cx);
-                    field.select_range(other.unwrap_or(caret), caret, cx);
-                    field.perform(&PerformAction { id: id.to_owned().into() }, window, cx);
-                    let (caret, anchor) = (field.caret, field.anchor.unwrap_or(field.caret));
-                    let mut text: Vec<char> = field.text.chars().collect();
-                    text.insert(caret, '|');
-                    if anchor != caret {
-                        text.insert(if anchor > caret { anchor + 1 } else { anchor }, if anchor > caret { ']' } else { '[' });
-                    }
-                    text.into_iter().collect::<String>()
-                })
-            })
+            let settings = match camel {
+                true => |_: &App| WordSettings { camel: true, ..Default::default() },
+                false => |_: &App| WordSettings::default(),
+            };
+            cx.update(|_, cx| cx.set_global(crate::words::WordSettingsSource(settings)));
+            after_action(&field, text, id, cx)
         };
         for (camel, before, id, after) in [
             (false, "|fooBar baz", "EditorNextWord", "fooBar| baz"),
@@ -2280,9 +2355,108 @@ mod tests {
             ("one\n  |two", "EditorKillToWordStart", "|two", "one\n  "),
             ("a [bc| d", "EditorKillRingSave", "a [bc| d", "bc"),
             ("a [bc| d", "EditorKillRegion", "a | d", "bc"),
+            ("a |bc] d", "EditorKillRingSave", "a |bc] d", "bc"),
+            ("a |bc] d", "EditorKillRegion", "a | d", "bc"),
+            // Nothing is selected or nothing follows: what was cut before stays.
+            ("a b|c d", "EditorKillRingSave", "a b|c d", "bc"),
+            ("a b|c d", "EditorKillRegion", "a b|c d", "bc"),
+            ("end|", "EditorKillToWordEnd", "end|", "bc"),
+            ("|end", "EditorKillToWordStart", "|end", "bc"),
+            ("fooBar| baz", "EditorKillToWordStart", "| baz", "fooBar"),
+            ("|fooBar baz", "EditorKillToWordEnd", "| baz", "fooBar"),
+            ("one tw|o three", "EditorKillToWordStart", "one |o three", "tw"),
+            // From the caret, whatever is selected.
+            ("one [two| three", "EditorKillToWordEnd", "one [two|", " three"),
+            ("one [two| three", "EditorKillToWordStart", "one | three", "two"),
+            ("one|\n", "EditorKillToWordEnd", "one|", "\n"),
+            ("one\n\n|two", "EditorKillToWordStart", "|two", "one\n\n"),
         ] {
             assert_eq!(act(false, before, id, cx), after, "{id} in {before:?}");
             assert_eq!(cx.update(|_, cx| crate::clipboard::read(cx)).as_deref(), Some(cut), "{id} in {before:?}");
+        }
+        cx.update(|_, cx| crate::clipboard::keep_private(None, cx));
+    }
+
+    /// Of the 12 000 cases compared with the reference, each action at each caret and selection of a text, some of each kind: the
+    /// text before and after, and what is cut.
+    #[gpui::test]
+    fn line_actions_work_as_in_the_reference(cx: &mut TestAppContext) {
+        let (field, mut cx) = area("", LineWrap::None, cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| crate::clipboard::keep_private(Some(String::new()), cx));
+        let act = |before: &str, id: &'static str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::clipboard::write("before".into(), cx));
+            let after = after_action(&field, before, id, cx);
+            (after, cx.update(|_, cx| crate::clipboard::read(cx)).filter(|text| text != "before"))
+        };
+        for (id, before, after, cut) in [
+            ("$SelectAll", "|ab cD\n  ef \n\ng h", "|ab cD\n  ef \n\ng h]", None),
+            ("$SelectAll", "ab |cD\n  ef \n\ng h", "[ab cD\n  ef \n\ng h|", None),
+            ("$SelectAll", "|ab c]D\n  ef \n\ng h", "|ab cD\n  ef \n\ng h]", None),
+            ("EditorSelectLine", "ab |cD\n  ef \n\ng h", "[ab cD\n|  ef \n\ng h", None),
+            ("EditorSelectLine", "ab [cD\n  |ef \n\ng h", "[ab cD\n  ef \n|\ng h", None),
+            ("EditorSelectLine", "ab |cD\n  ]ef \n\ng h", "[ab cD\n  ef \n|\ng h", None),
+            ("EditorSelectLine", "ab cD\n  ef \n\n|g h", "ab cD\n  ef \n\n[g h|", None),
+            ("EditorSelectSingleLineAtCaret", "|ab cD\n  ef \n\ng h", "|ab cD\n]  ef \n\ng h", None),
+            ("EditorSelectSingleLineAtCaret", "ab |cD\n  ef \n\ng h", "[ab cD\n|  ef \n\ng h", None),
+            ("EditorSelectSingleLineAtCaret", "ab [cD\n  |ef \n\ng h", "ab cD\n[  ef \n|\ng h", None),
+            ("EditorSelectSingleLineAtCaret", "ab cD\n  ef \n\ng| h", "ab cD\n  ef \n\n|g h]", None),
+            ("EditorLineStart", "ab cD\n  ef| \n\ng h", "ab cD\n  |ef \n\ng h", None),
+            ("EditorLineStart", "ab cD\n  |ef \n\ng h", "ab cD\n|  ef \n\ng h", None),
+            ("EditorLineStart", "ab cD\n|  ef \n\ng h", "ab cD\n  |ef \n\ng h", None),
+            ("EditorLineStart", "ab [cD\n | ef \n\ng h", "ab cD\n|  ef \n\ng h", None),
+            ("EditorLineStart", "ab cD\n  ef \n|\ng h", "ab cD\n  ef \n\ng| h", None),
+            ("EditorLineStartWithSelection", "ab cD\n  ef| \n\ng h", "ab cD\n  |ef] \n\ng h", None),
+            ("EditorLineStartWithSelection", "ab [cD\n|  ef \n\ng h", "ab [cD\n  |ef \n\ng h", None),
+            ("EditorHungryBackSpace", "ab cD\n  ef \n|\ng h", "ab cD\n  ef|\ng h", None),
+            ("EditorHungryBackSpace", "ab cD\n  e|f \n\ng h", "ab cD\n  |f \n\ng h", None),
+            ("EditorHungryBackSpace", "ab [cD\n  |ef \n\ng h", "ab |ef \n\ng h", None),
+            ("EditorHungryBackSpace", "|ab c]D\n  ef \n\ng h", "|ab c]D\n  ef \n\ng h", None),
+            ("EditorDeleteLine", "ab |cD\n  ef \n\ng h", "  e|f \n\ng h", None),
+            ("EditorDeleteLine", "ab cD\n  |ef \n\ng h", "ab cD\n\ng| h", None),
+            ("EditorDeleteLine", "ab cD\n  ef \n\ng |h", "ab cD\n  ef \n|", None),
+            ("EditorDeleteLine", "ab [cD\n  |ef \n\ng h", "\ng| h", None),
+            ("EditorDeleteLine", "ab |cD\n  ]ef \n\ng h", "\ng |h", None),
+            ("EditorDeleteLine", "ab[ cD\n|  ef \n\ng h", "|  ef \n\ng h", None),
+            ("EditorDeleteLine", "[ab cD\n  e|f \n\ng h", "\ng |h", None),
+            ("EditorDeleteToLineEnd", "ab |cD\n  ef \n\ng h", "ab |\n  ef \n\ng h", None),
+            ("EditorDeleteToLineEnd", "ab cD|\n  ef \n\ng h", "ab cD|  ef \n\ng h", None),
+            ("EditorDeleteToLineEnd", "ab cD\n  ef| \n\ng h", "ab cD\n  ef|\ng h", None),
+            ("EditorDeleteToLineEnd", "ab [cD\n  |ef \n\ng h", "ab |ef \n\ng h", None),
+            ("EditorDeleteToLineEnd", "ab cD\n  ef \n\ng h|", "ab cD\n  ef \n\ng h|", None),
+            ("EditorDeleteToLineStart", "ab |cD\n  ef \n\ng h", "|cD\n  ef \n\ng h", None),
+            ("EditorDeleteToLineStart", "ab cD\n|  ef \n\ng h", "ab cD|  ef \n\ng h", None),
+            ("EditorDeleteToLineStart", "ab |cD\n  ]ef \n\ng h", "ab |ef \n\ng h", None),
+            ("EditorDeleteToLineStart", "|ab cD\n  ef \n\ng h", "|ab cD\n  ef \n\ng h", None),
+            ("EditorCutLineEnd", "ab |cD\n  ef \n\ng h", "ab |\n  ef \n\ng h", Some("cD")),
+            ("EditorCutLineEnd", "ab cD|\n  ef \n\ng h", "ab cD|  ef \n\ng h", Some("\n")),
+            ("EditorCutLineEnd", "ab cD\n  ef| \n\ng h", "ab cD\n  ef|\ng h", Some(" \n")),
+            ("EditorCutLineEnd", "ab [cD\n  |ef \n\ng h", "ab [cD\n  |\n\ng h", Some("ef ")),
+            ("EditorCutLineEnd", "ab |cD\n  ]ef \n\ng h", "ab |\n  ]ef \n\ng h", Some("cD")),
+            ("EditorCutLineBackward", "ab |cD\n  ef \n\ng h", "|cD\n  ef \n\ng h", Some("ab ")),
+            ("EditorCutLineBackward", "ab cD\n  |ef \n\ng h", "|ef \n\ng h", Some("ab cD\n  ")),
+            ("EditorCutLineBackward", "ab [cD\n  |ef \n\ng h", "|ef \n\ng h", Some("ab cD\n  ")),
+            ("EditorCutLineBackward", "ab cD\n | e]f \n\ng h", "| e]f \n\ng h", Some("ab cD\n ")),
+            ("EditorJoinLines", "ab |cD\n  ef \n\ng h", "ab cD |ef \n\ng h", None),
+            ("EditorJoinLines", "ab cD\n  |ef \n\ng h", "ab cD\n  ef  |\ng h", None),
+            ("EditorJoinLines", "ab cD\n  ef \n\ng| h", "ab cD\n  ef \n\ng| h", None),
+            ("EditorJoinLines", "ab [cD\n  |ef \n\ng h", "ab [cD |ef \n\ng h", None),
+            ("EditorJoinLines", "ab |cD\n  ]ef \n\ng h", "ab [cD |ef \n\ng h", None),
+            ("EditorJoinLines", "ab[ cD\n|  ef \n\ng h", "ab[ cD\n|  ef \n\ng h", None),
+            ("EditorJoinLines", "ab [cD\n  ef \n\ng| h", "ab [cD ef   g| h", None),
+            ("EditorJoinLines", "ab| c]D\n  ef \n\ng h", "ab[ c|D\n  ef \n\ng h", None),
+        ] {
+            assert_eq!(act(before, id, cx), (after.into(), cut.map(str::to_owned)), "{id} in {before:?}");
+        }
+        // Nothing is changed or cut in a text that is only for reading.
+        field.update(cx, |field, _| field.set_read_only(true));
+        for id in ["$Cut", "EditorCutLineEnd", "EditorCutLineBackward", "EditorKillToWordEnd", "EditorKillToWordStart", "EditorKillRegion"]
+        {
+            let kept = (id == "EditorKillRegion").then(|| "b c".to_owned());
+            assert_eq!(act("a[b c|d", id, cx), ("a[b c|d".into(), kept), "{id}");
+        }
+        for id in ["EditorDeleteLine", "EditorJoinLines", "EditorToggleCase", "EditorDeleteToLineEnd"] {
+            assert_eq!(act("a|b\ncd", id, cx), ("a|b\ncd".into(), None), "{id}");
         }
         cx.update(|_, cx| crate::clipboard::keep_private(None, cx));
     }

@@ -2775,6 +2775,16 @@ mod tests {
             ("two shift-right", "12:2.0 12:2.1"),
             ("end tab tab tab home", "0:0.1 1:1.0 1:1.1 2:2.0 2:2.0"),
             ("tab shift-enter shift-enter", "0:0.0 3:3.1 2:2.1"),
+            ("two shift-enter shift-enter shift-enter", "12:2.0 12:1.0 12:2.1 12:1.1"),
+            ("shift-enter", "3:3.1"),
+            ("tab enter enter", "0:0.0 0:0.0 0:0.0"),
+            ("two enter enter", "12:2.0 12:2.0 12:2.0"),
+            ("home", "0:0.0"),
+            ("tab home end home", "0:0.0 0:0.0 0:0.1 0:0.0"),
+            ("two home", "12:2.0 2:2.0"),
+            ("two end", "12:2.0 2:2.1"),
+            ("two shift-end", "12:2.0 12:2.1"),
+            ("tab shift-end shift-home", "0:0.0 0:0.1 0:0.0"),
         ] {
             let (table, mut cx) = cx.add_window_view(|window, cx| {
                 let columns = ["a", "b"].map(|name| TableColumn::new(name, 75.));
