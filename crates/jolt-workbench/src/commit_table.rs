@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogGraphTable.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/GraphCommitCellController.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/RootCellRenderer.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/NewUiRootCellRenderer.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/SelectionSnapshot.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/CurrentBranchHighlighter.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/VcsLogCommitsHighlighter.java
@@ -14,8 +16,11 @@ pub(crate) mod cells;
 pub(crate) mod graph_painter;
 pub(crate) mod labels;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
@@ -33,9 +38,11 @@ use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement, Row as GraphRow};
 use crate::log_refs::LogRefs;
+use crate::repository_colors;
+use crate::table_properties::PreferCommitDate;
 use cells::{
     ADDITIONAL_GAP, CELL_PADDING, CellData, LogColumn, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
-    row_height,
+    row_height, shown_time,
 };
 use graph_painter::{GraphMetrics, graph_width};
 use labels::label_width;
@@ -51,16 +58,47 @@ const MAX_ROWS_TO_CALC_WIDTH: usize = 1000;
 
 const MAX_DYNAMIC_COLUMN_WIDTH: f32 = 300.;
 
+/// `RootCellRenderer`'s `NEW_UI_ROOT_INDICATOR_WIDTH`, `ROOT_NAME_MAX_WIDTH`, and the insets around a name
+/// (`NewUiRootCellRenderer.getRootNameInsets`), which come before `SimpleColoredComponent`'s own.
+const ROOT_INDICATOR_WIDTH: f32 = 10.;
+const ROOT_NAME_MAX_WIDTH: f32 = 300.;
+const ROOT_NAME_INSET: f32 = 4.;
+
 /// The commits table's key context, where the keymap's actions that need the table focused
 /// (`TABLE_ACTIONS`) are bound.
 pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
 
 /// The keymap actions the commits table performs while it has the focus
-/// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s.
-pub const TABLE_ACTIONS: [&str; 2] = ["Vcs.Log.GoToParent", "Vcs.Log.GoToChild"];
+/// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s. Show Diff's owner performs it
+/// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`).
+pub const TABLE_ACTIONS: [&str; 4] = ["Vcs.Log.GoToParent", "Vcs.Log.GoToChild", "Diff.ShowDiff", "Diff.ShowStandaloneDiff"];
 
 /// `VcsLogUtil.MAX_SELECTED_COMMITS`: the most selected commits the log's actions take.
 const MAX_SELECTED_COMMITS: usize = 1000;
+
+/// The paths a file had, which the root column tells apart by color (`VcsLogColorManager` and the
+/// paths of `VisiblePack`), relative to the repository.
+#[derive(Default, Clone)]
+pub(crate) struct RowPaths {
+    pub(crate) paths: Vec<PathBuf>,
+    /// Each row's, by its index there.
+    pub(crate) of_rows: Vec<Option<usize>>,
+}
+
+impl RowPaths {
+    /// `hasMultiplePaths`.
+    fn are_several(&self) -> bool {
+        self.paths.len() > 1
+    }
+
+    fn at(&self, row: usize) -> Option<usize> {
+        self.of_rows.get(row).copied().flatten()
+    }
+
+    fn name(&self, index: usize) -> String {
+        self.paths[index].file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
 
 /// What the table shows (`VisiblePack`): the commits, their graph, and what highlights them.
 pub(crate) struct CommitRows {
@@ -76,13 +114,44 @@ pub(crate) struct CommitRows {
     /// for what they collapsed (upper and lower commit).
     pub(crate) collapsible: bool,
     pub(crate) collapsed_edges: Vec<(String, String)>,
-    /// The rows of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
+    /// The rows of the commits `HEAD` reaches.
     pub(crate) on_current_branch: HashSet<usize>,
-    pub(crate) refs: Rc<LogRefs>,
+    pub(crate) highlighted: HighlightedRows,
+    /// Whether merge commits are grey (`MergeCommitsHighlighter`).
+    pub(crate) grays_merges: bool,
+    pub(crate) paths: RowPaths,
+    pub(crate) refs: Arc<LogRefs>,
     /// The users whose commits show in bold (`MyCommitsHighlighter`): the current one's names.
     pub(crate) bold_users: HashSet<log_filters::User>,
     /// The text filter, whose matches the subjects highlight.
     pub(crate) highlight: Option<crate::log_filter::TextFilter>,
+}
+
+/// The rows that have a background of their own while they aren't selected.
+#[derive(Default)]
+pub(crate) enum HighlightedRows {
+    #[default]
+    None,
+    /// Those of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
+    CurrentBranch,
+    /// Those that a file history's revision reaches (`FileHistoryUi.RevisionHistoryHighlighter`).
+    Revision(HashSet<usize>),
+}
+
+impl CommitRows {
+    /// The background that the row has unless it is selected.
+    fn highlight_background(&self, row: usize, theme: &jolt_ui::Theme) -> Option<Hsla> {
+        match &self.highlighted {
+            HighlightedRows::None => None,
+            // `CurrentBranchHighlighter.CURRENT_BRANCH_BG`.
+            HighlightedRows::CurrentBranch => {
+                self.on_current_branch.contains(&row).then(|| theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336))
+            }
+            HighlightedRows::Revision(rows) => {
+                rows.contains(&row).then(|| theme.color_or("VersionControl.FileHistory.Commit.selectedBranchBackground", 0x1D2336))
+            }
+        }
+    }
 }
 
 impl Default for CommitRows {
@@ -96,6 +165,9 @@ impl Default for CommitRows {
             collapsible: false,
             collapsed_edges: Vec::new(),
             on_current_branch: HashSet::new(),
+            highlighted: HighlightedRows::None,
+            grays_merges: false,
+            paths: Default::default(),
             refs: Default::default(),
             bold_users: HashSet::new(),
             highlight: None,
@@ -109,6 +181,12 @@ pub(crate) enum CommitTableEvent {
     ContextMenu(gpui::Point<Pixels>),
     /// A click on an element of the graph (`GraphCommitCellController.performMouseClick`).
     GraphClicked(GraphElement),
+    /// A double click on a row, away from the columns' edges.
+    DoubleClicked,
+    /// The columns' order or widths, or whether the paths' names show, were changed by the mouse.
+    LayoutChanged,
+    /// An action of the keyboard that the table's owner performs.
+    Perform(SharedString),
 }
 
 /// The lines of the table's empty text, asked for while it has no rows.
@@ -151,6 +229,8 @@ pub(crate) struct CommitTable {
     table_focus: FocusHandle,
     table_scroll: UniformListScrollHandle,
     table_scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
+    /// The table was told to go to a row before it had a height to scroll in: it goes to the selected row once it is laid out.
+    jumps_when_laid_out: Rc<Cell<bool>>,
     /// The author and date columns' widths, measured once from the first rows to load
     /// (`VcsLogGraphTable.myInitializedColumns`), and the UI font they were measured in. New rows
     /// leave them; only changed filters measure again, as would a new font here.
@@ -159,13 +239,18 @@ pub(crate) struct CommitTable {
     /// (`updateDataPack` clearing `myInitializedColumns`).
     stale_columns: std::cell::RefCell<HashSet<LogColumn>>,
     /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
-    /// (`COLUMN_ID_WIDTH`), for the session: IntelliJ keeps them with the project.
+    /// (`COLUMN_ID_WIDTH`), which the table's owner keeps (`TableProperties`).
     columns: Vec<LogColumn>,
     column_widths: HashMap<LogColumn, f32>,
     /// A column being moved or resized by dragging over the rows (`InvisibleResizableHeader`),
     /// and the columns' widths while one is resized.
     header_drag: jolt_ui::table_header::HeaderDrag,
     resize_widths: Option<Vec<f32>>,
+    /// `CommonUiProperties.PREFER_COMMIT_DATE` and `SHOW_ROOT_NAMES`.
+    prefer_commit_date: bool,
+    path_names: bool,
+    /// The root column's width as last drawn, before the other columns.
+    root_width: f32,
 }
 
 impl gpui::EventEmitter<CommitTableEvent> for CommitTable {}
@@ -180,6 +265,11 @@ impl CommitTable {
     pub(crate) fn new(columns: Vec<LogColumn>, empty_text: impl Fn(&App) -> Vec<StatusLine> + 'static, cx: &mut Context<Self>) -> Self {
         let table_scroll = UniformListScrollHandle::new();
         let table_scrollbar = jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx);
+        cx.observe_global::<PreferCommitDate>(|this, cx| {
+            this.prefer_commit_date = PreferCommitDate::get(cx);
+            cx.notify();
+        })
+        .detach();
         Self {
             rows: CommitRows::default(),
             empty_text: Rc::new(empty_text),
@@ -199,13 +289,46 @@ impl CommitTable {
             table_focus: cx.focus_handle(),
             table_scrollbar,
             table_scroll,
+            jumps_when_laid_out: Rc::default(),
             measured_columns: Default::default(),
             stale_columns: Default::default(),
             columns,
             column_widths: HashMap::new(),
             header_drag: Default::default(),
             resize_widths: None,
+            prefer_commit_date: PreferCommitDate::get(cx),
+            path_names: false,
+            root_width: 0.,
         }
+    }
+
+    pub(crate) fn columns(&self) -> &[LogColumn] {
+        &self.columns
+    }
+
+    /// Other columns, or another order of them (`onColumnOrderSettingChanged`).
+    pub(crate) fn set_columns(&mut self, columns: Vec<LogColumn>, cx: &mut Context<Self>) {
+        self.columns = columns;
+        self.selected_column = None;
+        cx.notify();
+    }
+
+    /// The widths given to columns with the mouse.
+    pub(crate) fn column_widths(&self) -> &HashMap<LogColumn, f32> {
+        &self.column_widths
+    }
+
+    pub(crate) fn set_column_widths(&mut self, widths: HashMap<LogColumn, f32>) {
+        self.column_widths = widths;
+    }
+
+    pub(crate) fn shows_path_names(&self) -> bool {
+        self.path_names
+    }
+
+    pub(crate) fn set_path_names(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.path_names = shown;
+        cx.notify();
     }
 
     pub(crate) fn rows(&self) -> &CommitRows {
@@ -232,7 +355,7 @@ impl CommitTable {
 
     /// Measures the dynamic columns again from the next rows, as other filters do.
     pub(crate) fn measure_columns_again(&mut self) {
-        self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Date]);
+        self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Hash, LogColumn::Date]);
     }
 
     /// Selects one row and brings it to the middle (`jumpToGraphRow`).
@@ -309,8 +432,8 @@ impl CommitTable {
     }
 
     /// `VcsLogGraphTable.performCopy`: each selected row (up to `MAX_SELECTED_COMMITS`) as its
-    /// columns' values in view order with a space between them (the subject without its labels),
-    /// a line for each row.
+    /// columns' values in view order with a space between them (the subject without its labels, and
+    /// nothing for the root column, which is always there), a line for each row.
     fn copy_text(&self) -> String {
         let now = Local::now();
         self.selected_commits()
@@ -322,7 +445,8 @@ impl CommitTable {
                     .map(|column| match column {
                         LogColumn::Commit => commit.subject.clone(),
                         LogColumn::Author => author_presentation(commit),
-                        LogColumn::Date => pretty_date(commit.author_time, &now),
+                        LogColumn::Hash => crate::change_diff::short_hash(&commit.hash).to_owned(),
+                        LogColumn::Date => pretty_date(shown_time(commit, self.prefer_commit_date), &now),
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -367,12 +491,18 @@ impl CommitTable {
     /// rows around the row brought into view, so that it shows in the middle, or the view at the
     /// table's end.
     fn scroll_to_row(&self, row: usize, cx: &App) {
-        let mut viewport = self.table_viewport(cx);
+        let viewport = self.table_viewport(cx);
+        self.jumps_when_laid_out.set(viewport.height <= 0.);
+        self.set_table_offset(Self::offset_showing(row, viewport));
+    }
+
+    /// Where the view is with a row in its middle.
+    fn offset_showing(row: usize, mut viewport: list_selection::Viewport) -> f32 {
         let visible = viewport.visible_row_count();
         if visible <= 0 {
             viewport.scroll_rows_to_visible(row as isize, row as isize);
         } else {
-            let last = self.rows.commits.len() as isize - 1;
+            let last = viewport.rows as isize - 1;
             let mut top = (row as isize - (visible - 1) / 2).max(0);
             let bottom = (top + visible - 1).min(last);
             if bottom == last {
@@ -380,7 +510,21 @@ impl CommitTable {
             }
             viewport.scroll_rows_to_visible(top, bottom);
         }
-        self.set_table_offset(viewport.offset);
+        viewport.offset
+    }
+
+    /// Goes to the selected row when the table is first laid out, before its rows are.
+    fn first_jump(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let row = self.selection.lead().filter(|_| self.jumps_when_laid_out.get())?;
+        let (viewport, handle) = (self.table_viewport(cx), self.table_scroll.0.borrow().base_handle.clone());
+        let jumps = self.jumps_when_laid_out.clone();
+        let jump = move |bounds: gpui::Bounds<Pixels>, _: &mut Window, _: &mut App| {
+            if jumps.take() {
+                let viewport = list_selection::Viewport { offset: 0., height: f32::from(bounds.size.height), ..viewport };
+                handle.set_offset(point(handle.offset().x, px(-Self::offset_showing(row, viewport))));
+            }
+        };
+        Some(gpui::canvas(jump, |_, _, _, _| {}).absolute().inset_0())
     }
 
     /// The commits table's rows in its viewport.
@@ -440,8 +584,15 @@ impl CommitTable {
     /// bold, unless they are the only user or the log is filtered by them alone
     /// (`isFilteredByCurrentUser`); in the New UI, with the author column shown, only in that
     /// column.
-    fn highlights_author(&self, commit: &jolt_git::Commit) -> bool {
-        self.rows.bold_users.contains(&log_filters::User::new(&commit.author, &commit.author_email))
+    fn is_bold(&self, commit: &jolt_git::Commit, column: LogColumn) -> bool {
+        (column == LogColumn::Author || !self.columns.contains(&LogColumn::Author))
+            && self.rows.bold_users.contains(&log_filters::User::new(&commit.author, &commit.author_email))
+    }
+
+    /// The font of a cell's text (`VcsLogGraphTable.getStyle`).
+    fn cell_font(&self, commit: &jolt_git::Commit, column: LogColumn, cx: &App) -> gpui::Font {
+        let weight = if self.is_bold(commit, column) { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+        gpui::Font { weight, ..jolt_ui::fonts::ui_font(&cx.theme().ui_font_family) }
     }
 
     /// A dynamic column's width from its data (`VcsLogGraphTable.getColumnWidthFromData`): the
@@ -450,20 +601,26 @@ impl CommitTable {
     /// side it is on as it's measured (`VcsLogNewUiTableCellRenderer.getAdjustedWidth`).
     fn column_width_from_data(&self, column: LogColumn, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        // `Font.BOLD` of the table font, as the cells draw it.
-        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
         let size = theme.ui_font_size;
-        let width =
-            |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), font, size, window));
+        let width = |text: &str, commit: &jolt_git::Commit| {
+            let font = self.cell_font(commit, column, cx);
+            f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), &font, size, window))
+        };
         let rows = || self.rows.commits.iter().take(MAX_ROWS_TO_CALC_WIDTH);
         let data = match column {
             LogColumn::Author => rows()
-                .map(|commit| (author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }))
+                .map(|commit| (author_presentation(commit), commit))
                 .filter(|(author, _)| !author.is_empty())
-                .map(|(author, font)| width(&author, font))
+                .map(|(author, commit)| width(&author, commit))
                 .fold(0., f32::max),
-            LogColumn::Date => rows().map(|commit| width(&pretty_date(commit.author_time, now), &font)).fold(0., f32::max),
+            // Its sample, of whatever length the hashes have (`contentSampleProvider`).
+            LogColumn::Hash => {
+                let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&theme.ui_font_family) };
+                f32::from(jolt_ui::text_metrics::java_string_width(&"e".repeat(crate::change_diff::SHORT_HASH_LENGTH), &bold, size, window))
+            }
+            LogColumn::Date => {
+                rows().map(|commit| width(&pretty_date(shown_time(commit, self.prefer_commit_date), now), commit)).fold(0., f32::max)
+            }
             LogColumn::Commit => 0.,
         };
         let (left, right) = self.outer_sides(column);
@@ -519,15 +676,108 @@ impl CommitTable {
         if let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) {
             view[commit] = (table_width - others).max(jolt_ui::table_header::MIN_COLUMN_WIDTH);
         }
-        view
+        if view.iter().sum::<f32>() <= table_width || table_width <= 0. {
+            return view;
+        }
+        let columns: Vec<_> = view.into_iter().map(jolt_ui::table_header::ColumnSpec::new).collect();
+        jolt_ui::table_header::share_width(&columns, table_width)
     }
 
-    /// The rows' width: the table's, less an opaque scroll bar's.
+    /// The root column's width (`RootCellRenderer.getColumnWidth`): none for one path, else a stripe's or the
+    /// widest name's.
+    fn measure_root_column(&self, window: &Window, cx: &App) -> f32 {
+        let paths = &self.rows.paths;
+        if !paths.are_several() {
+            return 0.;
+        }
+        if !self.path_names {
+            return ROOT_INDICATOR_WIDTH;
+        }
+        let theme = cx.theme();
+        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+        let width =
+            |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}  "), &font, theme.ui_font_size, window));
+        let widest = (0..paths.paths.len()).map(|index| width(&paths.name(index))).fold(0., f32::max);
+        (widest + 2. * ROOT_NAME_INSET).min(ROOT_NAME_MAX_WIDTH)
+    }
+
+    /// Where the columns after the root column start.
+    fn columns_origin(&self) -> gpui::Point<Pixels> {
+        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        point(origin.x + px(self.root_width), origin.y)
+    }
+
+    /// `RootCellRenderer.isTextShown`: the first of the rows with a path has its name, or the first one not hidden by more than
+    /// half (`ScrollingUtil.getReadableRow`).
+    fn shows_path_name(&self, row: usize, cx: &App) -> bool {
+        let (offset, height) = (self.table_viewport(cx).offset, row_height(cx));
+        let first = (offset / height).floor();
+        let is_readable = offset - first * height <= (height * 0.5).round();
+        let readable = (first as usize + usize::from(!is_readable)).min(self.rows.commits.len().saturating_sub(1));
+        row >= readable && (row == 0 || row == readable || self.rows.paths.at(row) != self.rows.paths.at(row - 1))
+    }
+
+    /// The root column's cell (`NewUiRootCellRenderer`): a stripe in the path's color, or its name over that color.
+    fn render_root_cell(&self, row: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let paths = &self.rows.paths;
+        let path = paths.at(row);
+        let joins =
+            |other: Option<usize>| path.is_some() && other.is_some_and(|other| other < paths.of_rows.len() && paths.at(other) == path);
+        let mut cell = div().relative().flex_none().w(px(self.root_width)).h_full().overflow_hidden();
+        if self.path_names {
+            cell = cell.bg(jolt_ui::current_theme::tool_window::background(theme));
+        }
+        if let Some(index) = path {
+            let color = repository_colors::color(index, paths.paths.len(), self.path_names, theme);
+            let width = self.path_names.then_some(self.root_width - 2. * repository_colors::LEFT_GAP);
+            cell = cell.child(repository_colors::stripe(color, width, joins(row.checked_sub(1)), joins(Some(row + 1))));
+        }
+        if let Some(index) = path.filter(|_| self.path_names && self.shows_path_name(row, cx)) {
+            let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
+            let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
+            // `VcsLogUiUtil.getHorizontalTextPadding`: `SimpleColoredComponent`'s ipad and the insets, at both sides.
+            let left = ROOT_NAME_INSET + jolt_ui::colored_text::IPAD_LEFT;
+            let name = shorten_to_fit(&paths.name(index), self.root_width - 2. * left, &font, theme.ui_font_size, window);
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(metrics.top_for_baseline(metrics.colored_component_baseline(row_height(cx) as i32)))
+                    .line_height(metrics.line_height())
+                    .whitespace_nowrap()
+                    .text_color(jolt_ui::current_theme::tree::foreground(theme))
+                    .child(name),
+            );
+        }
+        // `RootCellRenderer.getTooltipText`.
+        let key =
+            if self.path_names { "vcs.log.click.to.collapse.paths.column.tooltip" } else { "vcs.log.click.to.expand.paths.column.tooltip" };
+        let click = jolt_ui::popup_menu::ActionTexts::message("messages.VcsLogBundle", key, &[], cx).unwrap_or_default();
+        let tooltip = match path {
+            Some(index) => format!("<html><b>{}</b><br/>{click}</html>", paths.paths[index].display()),
+            None => click.to_string(),
+        };
+        let cell = cell.id(("log-root-cell", row)).cursor(gpui::CursorStyle::PointingHand).on_click(cx.listener(
+            |this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 1 {
+                    this.path_names = !this.path_names;
+                    cx.emit(CommitTableEvent::LayoutChanged);
+                    cx.notify();
+                }
+            },
+        ));
+        jolt_ui::help_tooltip::HelpTooltip::by_place(move |_, _| Some(tooltip.clone().into()))
+            .wrap(cell, ("log-root-tooltip", row))
+            .into_any_element()
+    }
+
+    /// The columns' width after the root column: the table's, less an opaque scroll bar's.
     fn table_width(&self, cx: &App) -> f32 {
         let scroll = self.table_scroll.0.borrow().base_handle.clone();
         let overflows = scroll.max_offset().y > px(0.);
         let room = if overflows && self.table_scrollbar.read(cx).takes_space(cx) { jolt_ui::scrollbar::THICKNESS } else { px(0.) };
-        f32::from(scroll.bounds().size.width - room).max(0.)
+        (f32::from(scroll.bounds().size.width - room) - self.root_width).max(0.)
     }
 
     /// The columns as the drag over the rows sees them.
@@ -549,19 +799,33 @@ impl CommitTable {
     /// edge toward the commit column, which takes or gives the room.
     fn table_mouse_down(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.graph_press = (event.click_count == 1).then_some(event.position);
-        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let origin = self.columns_origin();
         let (x, y) = (f32::from(event.position.x - origin.x), f32::from(event.position.y - origin.y));
+        if x < 0. {
+            return;
+        }
         let (specs, width) = self.column_specs(window, cx);
         self.header_drag.press(&specs, width, x, y);
+        // The table's `DoubleClickListener`: not while a column is resized.
+        if event.click_count == 2 && !self.header_drag.resizing() && f32::from(event.position.y - origin.y) >= 0. {
+            let row = (y + self.table_viewport(cx).offset) / row_height(cx);
+            if (row as usize) < self.rows.commits.len() {
+                cx.emit(CommitTableEvent::DoubleClicked);
+            }
+        }
         if event.click_count == 2 {
-            self.reset_column_width_at(x, &specs);
+            if self.reset_column_width_at(x, &specs) {
+                cx.emit(CommitTableEvent::LayoutChanged);
+            }
         }
         cx.notify();
     }
 
-    fn reset_column_width_at(&mut self, x: f32, specs: &[jolt_ui::table_header::ColumnSpec]) {
-        let Some(at) = jolt_ui::table_header::column_at(specs, x) else { return };
-        let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) else { return };
+    /// Whether an edge was there.
+    fn reset_column_width_at(&mut self, x: f32, specs: &[jolt_ui::table_header::ColumnSpec]) -> bool {
+        let mut is_reset = false;
+        let Some(at) = jolt_ui::table_header::column_at(specs, x) else { return false };
+        let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) else { return false };
         let use_left = at > commit;
         let left = |index: usize| specs[..index].iter().map(|spec| spec.width).sum::<f32>();
         let on_border = |index: usize| {
@@ -575,10 +839,12 @@ impl CommitTable {
             // `resetColumnWidth`: no stored width, measured again where it now is (`forceReLayout`).
             let column = self.columns[index];
             self.column_widths.remove(&column);
+            is_reset = true;
             if let Some((_, measured)) = self.measured_columns.borrow_mut().as_mut() {
                 measured.remove(&column);
             }
         }
+        is_reset
     }
 
     /// A drag over the rows: the resized widths, stored for the dynamic columns as they change
@@ -587,7 +853,7 @@ impl CommitTable {
         if self.header_drag.gesture().is_none() {
             return;
         }
-        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let origin = self.columns_origin();
         let (x, y) = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
         let (specs, width) = self.column_specs(window, cx);
         match self.header_drag.drag(&specs, width, x, y) {
@@ -619,6 +885,7 @@ impl CommitTable {
         if self.header_drag.gesture().is_some() {
             self.header_drag.release();
             self.resize_widths = None;
+            cx.emit(CommitTableEvent::LayoutChanged);
             cx.notify();
         }
     }
@@ -628,11 +895,10 @@ impl CommitTable {
     /// text and padding, each with the New UI's gap on an outer side.
     fn cell_preferred_width(&self, index: usize, view: usize, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
-        let font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        let size = theme.ui_font_size;
-        let width = |text: &str, font: &gpui::Font| f32::from(jolt_ui::text_metrics::java_string_width(text, font, size, window));
         let commit = &self.rows.commits[index];
         let column = self.columns[view];
+        let (font, size) = (self.cell_font(commit, column, cx), theme.ui_font_size);
+        let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, size, window));
         let left = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right = if view + 1 == self.columns.len() { ADDITIONAL_GAP } else { 0. };
         let content = match column {
@@ -642,13 +908,11 @@ impl CommitTable {
                 // `SimpleColoredComponent.getPreferredSize` counts its ipad and its border at both
                 // sides, though the graph's padding places the text.
                 let colored = 2. * (jolt_ui::colored_text::IPAD_LEFT + jolt_ui::colored_text::TEXT_BORDER);
-                graph + width(&commit.subject, &font) + colored + labels
+                graph + width(&commit.subject) + colored + labels
             }
-            LogColumn::Author => {
-                let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
-                width(&author_presentation(commit), if self.highlights_author(commit) { &bold } else { &font }) + CELL_PADDING
-            }
-            LogColumn::Date => width(&pretty_date(commit.author_time, &Local::now()), &font) + CELL_PADDING,
+            LogColumn::Author => width(&author_presentation(commit)) + CELL_PADDING,
+            LogColumn::Hash => width(crate::change_diff::short_hash(&commit.hash)) + CELL_PADDING,
+            LogColumn::Date => width(&pretty_date(shown_time(commit, self.prefer_commit_date), &Local::now())) + CELL_PADDING,
         };
         left + content + right
     }
@@ -696,7 +960,7 @@ impl CommitTable {
     /// New UI gap, and from the row's top), in whole points as AWT has them.
     fn point_in_commit_cell(&self, position: gpui::Point<Pixels>, window: &Window, cx: &App) -> Option<(usize, f32, f32)> {
         let view = self.columns.iter().position(|&column| column == LogColumn::Commit)?;
-        let origin = self.table_scroll.0.borrow().base_handle.bounds().origin;
+        let origin = self.columns_origin();
         let widths = self.view_widths(self.table_width(cx), window, cx);
         let left: f32 = widths[..view].iter().sum();
         let x = f32::from(position.x - origin.x).floor() - left;
@@ -820,7 +1084,7 @@ impl CommitTable {
         // The cell as it is now, drawn by the hint without reading the log.
         let data = self.cell_data(index, view, window, cx);
         let painter: jolt_ui::expandable_items::ItemPainter =
-            std::rc::Rc::new(move |window, cx| render_cell_data(&data, Some(width), window, cx));
+            std::rc::Rc::new(move |window, cx| render_cell_data(&data, width, window, cx));
         Some(jolt_ui::expandable_items::ExpandableDetails { item, background, painter })
     }
 
@@ -835,12 +1099,8 @@ impl CommitTable {
                 theme.color_chain(&["VersionControl.Log.Commit.selectionInactiveBackground", "List.selectionInactiveBackground"], 0x393B40)
             };
         }
-        let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
-        let unselected = if self.rows.on_current_branch.contains(&index) {
-            current_branch
-        } else {
-            jolt_ui::current_theme::tool_window::background(theme)
-        };
+        let highlight = self.rows.highlight_background(index, theme);
+        let unselected = highlight.unwrap_or_else(|| jolt_ui::current_theme::tool_window::background(theme));
         if self.hovered_row == Some(index) {
             hovered_background(theme.color_opt("VersionControl.Log.Commit.hoveredBackground"), unselected)
         } else {
@@ -849,11 +1109,10 @@ impl CommitTable {
     }
 
     /// A cell's content (`VcsLogNewUiCellWrapper`: the outer columns hold the New UI's gap on their
-    /// outer side, before or after the cell's renderer). Expanded to `expanded` (its renderer's
-    /// preferred width, `ExpandedItemRendererComponentWrapper`), the content keeps that width
-    /// rather than the cell's, its labels after its text.
-    fn render_cell(&self, index: usize, view: usize, expanded: Option<f32>, window: &Window, cx: &App) -> AnyElement {
-        render_cell_data(&self.cell_data(index, view, window, cx), expanded, window, cx)
+    /// outer side, before or after the cell's renderer), `width` wide: as its column, or, expanded, as its renderer would like to
+    /// be (`ExpandedItemRendererComponentWrapper`), its labels after its text.
+    fn render_cell(&self, index: usize, view: usize, width: f32, window: &Window, cx: &App) -> AnyElement {
+        render_cell_data(&self.cell_data(index, view, window, cx), width, window, cx)
     }
 
     /// What a cell's renderer draws, taken from the log: the hint draws a copy of it, so that its
@@ -875,7 +1134,8 @@ impl CommitTable {
             column: self.columns[view],
             is_head: self.rows.refs.head.as_deref() == Some(commit.hash.as_str()),
             row_background: self.row_background(index, window, cx),
-            is_me: self.highlights_author(&commit),
+            is_bold: self.is_bold(&commit, self.columns[view]),
+            is_gray: self.rows.grays_merges && commit.parents.len() > 1 && !self.selection.contains(index),
             subject_matches: self
                 .rows
                 .highlight
@@ -883,6 +1143,7 @@ impl CommitTable {
                 .map(|filter| filter.matching_ranges(&commit.subject))
                 .filter(|ranges| !ranges.is_empty()),
             label: self.rows.refs.ref_label(&commit.hash),
+            prefer_commit_date: self.prefer_commit_date,
             graph,
             graph_selected,
             graph_width,
@@ -892,7 +1153,6 @@ impl CommitTable {
 
     fn render_rows(&self, range: std::ops::Range<usize>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let current_branch = theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336);
         let table_background = jolt_ui::current_theme::tool_window::background(theme);
         // `VcsLogGraphTable.getSelectionBackground`: focused or not.
         let selection = if jolt_ui::popup_window::has_focus(&self.table_focus, window) {
@@ -906,7 +1166,10 @@ impl CommitTable {
         let selection_radius = px(theme.int("Popup.Selection.arc", 8) as f32 / 2.);
         let table_width = self.table_width(cx);
         let widths = self.view_widths(table_width, window, cx);
-        let lefts: Vec<f32> = widths.iter().scan(0., |x, width| Some(std::mem::replace(x, *x + width))).collect();
+        let root_width = self.root_width;
+        let lefts: Vec<f32> = widths.iter().scan(root_width, |x, width| Some(std::mem::replace(x, *x + width))).collect();
+        // `SelectedRowType.tune`: beside a root column the selection starts at its column.
+        let left_inset = if self.rows.paths.are_several() { 0. } else { SELECTION_INSET };
         let resizing = self.resize_widths.is_some();
         let moving = self.header_drag.moving();
         let columns = self.columns.clone();
@@ -922,7 +1185,7 @@ impl CommitTable {
                     RowShape::Middle => (false, false),
                     RowShape::Bottom => (false, true),
                 };
-                let background = self.rows.on_current_branch.contains(&index).then_some(current_branch);
+                let background = self.rows.highlight_background(index, cx.theme());
                 let unselected_background = background.unwrap_or(table_background);
                 // `VcsLogGraphTable.getStyle`: a hovered row that isn't selected takes the hovered
                 // background in every cell, the labels' too.
@@ -931,9 +1194,10 @@ impl CommitTable {
                 let group = SharedString::from(format!("log-row-{index}"));
                 let expanded =
                     self.expandable.expanded().filter(|(row, _)| *row == index).map(|&(row, view)| (row, view, self.expanded_width));
+                let root_cell = (root_width > 0.).then(|| self.render_root_cell(index, window, cx));
                 let cell = |view: usize| {
                     let width = expanded.filter(|(_, expanded_view, _)| *expanded_view == view).map(|(_, _, width)| width);
-                    self.render_cell(index, view, width, window, cx)
+                    self.render_cell(index, view, width.unwrap_or(widths[view]), window, cx)
                 };
                 let mut row = div()
                     .id(("log-row", index))
@@ -958,13 +1222,14 @@ impl CommitTable {
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .left(px(SELECTION_INSET))
+                            .left(px(root_width + left_inset))
                             .right(px(SELECTION_INSET))
                             .when(round_top, |d| d.rounded_tl(selection_radius).rounded_tr(selection_radius))
                             .when(round_bottom, |d| d.rounded_bl(selection_radius).rounded_br(selection_radius))
                             .when(selected, |d| d.bg(selection))
                             .when(is_hovered, |d| d.bg(hover)),
                     );
+                row = row.children(root_cell);
                 // The cells in the columns' order: the commit column takes the rest, unless a
                 // resize gives every column its width.
                 for view in 0..count {
@@ -1000,7 +1265,7 @@ impl CommitTable {
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .left(px(if outer_left { SELECTION_INSET } else { 0. }))
+                            .left(px(if outer_left { left_inset } else { 0. }))
                             .right(px(if outer_right { SELECTION_INSET } else { 0. }))
                             .bg(color);
                         if outer_left {
@@ -1039,8 +1304,12 @@ impl CommitTable {
                             cx.emit(CommitTableEvent::ContextMenu(event.position));
                             return;
                         }
-                        // A press on the graph's elements leaves the selection for the click
-                        // (`shouldChangeSelect`, `GraphCommitCellController.shouldSelectCell`).
+                        // A press on the graph's elements, and one on the root column, leaves the selection for the
+                        // click (`shouldChangeSelect`, `VcsLogCellController.shouldSelectCell`).
+                        if event.position.x < this.columns_origin().x {
+                            this.selecting = None;
+                            return;
+                        }
                         if let Some((row, x, y)) = this.point_in_commit_cell(event.position, window, cx)
                             && this.graph_element_at(row, x, y, window, cx).is_some()
                         {
@@ -1053,7 +1322,7 @@ impl CommitTable {
                         this.selecting = Some(toggle);
                         // `changeSelection` also selects the pressed column.
                         let (specs, _) = this.column_specs(window, cx);
-                        let origin = this.table_scroll.0.borrow().base_handle.bounds().origin;
+                        let origin = this.columns_origin();
                         let column = jolt_ui::table_header::column_at(&specs, f32::from(event.position.x - origin.x));
                         if std::mem::replace(&mut this.selected_column, column) != column {
                             this.selection_unseen = true;
@@ -1114,8 +1383,8 @@ impl CommitTable {
         } else {
             widths
                 .iter()
-                .scan(0., |x, width| Some(std::mem::replace(x, *x + width) + width))
-                .filter(|&edge| (table_width - edge).abs() > jolt_ui::table_header::RESIZE_AREA)
+                .scan(self.root_width, |x, width| Some(std::mem::replace(x, *x + width) + width))
+                .filter(|&edge| (self.root_width + table_width - edge).abs() > jolt_ui::table_header::RESIZE_AREA)
                 .collect()
         };
         let cursor = if self.header_drag.resizing() {
@@ -1129,7 +1398,7 @@ impl CommitTable {
         };
         // The table's `StatusText`, above the center.
         let empty = self.rows.commits.is_empty().then(|| {
-            let owner = gpui::size(table_width, self.table_viewport(cx).height);
+            let owner = gpui::size(self.root_width + table_width, self.table_viewport(cx).height);
             jolt_ui::status_text::status_lines((self.empty_text)(cx), owner, true, window, cx)
         });
         let refs_tooltip = self
@@ -1166,6 +1435,10 @@ impl CommitTable {
                     }
                     "Vcs.Log.GoToChild" => {
                         this.go_to_relative(false, cx);
+                        true
+                    }
+                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                        cx.emit(CommitTableEvent::Perform(action.id.clone()));
                         true
                     }
                     // The table is the copy provider (`VcsLogGraphTable.performCopy`).
@@ -1234,6 +1507,7 @@ impl CommitTable {
             .relative()
             .size_full()
             .when_some(cursor, |table, cursor| table.cursor(cursor))
+            .children(self.first_jump(cx))
             .child(table)
             .children(empty)
             .children(tooltip)
@@ -1272,7 +1546,18 @@ impl CommitTable {
 
 impl Render for CommitTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.root_width = self.measure_root_column(window, cx);
         self.expandable_track_selection(window, cx);
         self.render_table(window, cx)
     }
+}
+
+/// `VcsLogUiUtil.shortenTextToFit`: as many of the text's first characters as fit with "…" after them.
+fn shorten_to_fit(text: &str, available: f32, font: &gpui::Font, size: Pixels, window: &Window) -> String {
+    let fits = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, font, size, window)) <= available;
+    if fits(text) {
+        return text.to_owned();
+    }
+    let cut = |length: usize| format!("{}\u{2026}", text.chars().take(length).collect::<String>());
+    (0..text.chars().count()).rev().map(cut).find(|text| fits(text)).unwrap_or_else(|| "\u{2026}".to_owned())
 }

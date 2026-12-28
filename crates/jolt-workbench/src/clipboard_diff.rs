@@ -35,7 +35,7 @@ use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
 
 use crate::change_diff::{ChangeRequest, Revision};
-use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, INCLUDE_WHOLE, SimpleDiffViewer, Start};
+use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, INCLUDE_WHOLE, RevisionLabel, SimpleDiffViewer, Start};
 use crate::partial_changes::PartialChanges;
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
@@ -58,8 +58,8 @@ pub(super) struct ChainPlace {
     pub accept_texts: [Option<SharedString>; 2],
     /// Each side's file path as its title shows it (`DiffTitleWithDetailsCustomizers`).
     pub paths: [Option<String>; 2],
-    /// Whether the titles have the revisions in plain labels (`DiffTitle::has_plain_revision`).
-    pub has_plain_revision: bool,
+    /// What the titles have the revisions in.
+    pub label: RevisionLabel,
     /// Each side's revision of its file, whose lines can be annotated.
     pub revisions: [Option<(Revision, PathBuf)>; 2],
 }
@@ -74,7 +74,11 @@ impl ChainPlace {
             change_list: request.change_list(),
             accept_texts: request.accept_texts(cx),
             paths: request.title_paths(),
-            has_plain_revision: request.staging,
+            label: match (request.staging, &request.titles) {
+                (true, _) => RevisionLabel::Plain,
+                (_, Some(_)) => RevisionLabel::Copyable,
+                (_, None) => RevisionLabel::Pane,
+            },
             revisions: [request.before.clone(), request.after.clone()],
         }
     }
@@ -139,6 +143,8 @@ pub(super) struct ClipboardDiff {
     settings_popup: Option<jolt_ui::list_popup::PopupChain>,
     /// Where it is in its window.
     bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Whether it is part of a tool window, whose contents all have its background.
+    is_in_tool_window: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -173,6 +179,7 @@ impl ClipboardDiff {
             menu: ContextMenu::default(),
             settings_popup: None,
             bounds: Rc::default(),
+            is_in_tool_window: false,
             _subscriptions: subscriptions,
         }
     }
@@ -283,7 +290,7 @@ impl ClipboardDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths, has_plain_revision, revisions } = place;
+        let ChainPlace { chain, counter, source_paths, change_list, accept_texts, paths, label, revisions } = place;
         let [left_path, right_path] = paths;
         let has_document = [&left, &right].iter().any(|content| matches!(content, SideContent::Document(_) | SideContent::Staged(_)));
         let side = |content: SideContent, title: DiffTitle| match content {
@@ -295,9 +302,8 @@ impl ClipboardDiff {
         };
         // `DiffEditorTitleDetails.getFilePathLabel`.
         let full = |side: usize| revisions[side].as_ref().map(|(_, path)| crate::search_everywhere::user_home_relative(path));
-        let left = side(left, DiffTitle { revision: left_title, path: left_path, full_path: full(0), has_plain_revision, format: None });
-        let right =
-            side(right, DiffTitle { revision: right_title, path: right_path, full_path: full(1), has_plain_revision, format: None });
+        let left = side(left, DiffTitle { revision: left_title, path: left_path, full_path: full(0), label, format: None });
+        let right = side(right, DiffTitle { revision: right_title, path: right_path, full_path: full(1), label, format: None });
         let mut diff = Self::with_viewer(crate::change_diff::tab_title(&title).into(), [left, right], change_list, window, cx);
         diff.chain = chain;
         diff.counter = counter;
@@ -306,6 +312,15 @@ impl ClipboardDiff {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(path, cx));
         }
         diff.source_paths = source_paths;
+        for (side, revision) in revisions.iter().enumerate().filter(|_| label == RevisionLabel::Pane) {
+            let Some((Revision::Commit(hash), path)) = revision else { continue };
+            let text = crate::revision_tooltips::read(hash, path.clone(), cx);
+            cx.spawn(async move |this, cx| {
+                let Some(text) = text.await else { return };
+                this.update(cx, |this, cx| this.viewer.update(cx, |viewer, _| viewer.set_revision_tooltip(side, text))).ok();
+            })
+            .detach();
+        }
         diff.revisions = revisions;
         diff
     }
@@ -514,6 +529,10 @@ const ISLAND_ARC_RADIUS: f32 = 6.;
 const STATUS_INSET: f32 = 2. + 2.;
 
 impl ClipboardDiff {
+    pub(crate) fn set_in_tool_window(&mut self) {
+        self.is_in_tool_window = true;
+    }
+
     /// `SimpleDiffViewer.getStatusTextMessage`: `DiffUtil.getStatusText`, or for a local change
     /// with commit inclusion `LocalTrackerDiffUtil.getStatusText`, which adds how many are
     /// included when not all are. A file with one side has none (`SimpleOnesideDiffViewer`).
@@ -651,7 +670,7 @@ impl ClipboardDiff {
                     .on_click(cx.listener(|this, _, window, cx| this.choose_setting(menus::COLLAPSE_UNCHANGED, window, cx))),
             );
         }
-        let toolbar_width = toolbar.preferred_width(cx.theme());
+        let toolbar_widths = (toolbar.minimum_width(cx.theme()), toolbar.preferred_width(cx.theme()));
 
         // The right toolbar: the editor settings group (`SetEditorSettingsActionGroup`), a popup
         // group, so its button carries the drop-down mark.
@@ -700,15 +719,13 @@ impl ClipboardDiff {
         // The row takes the panel's height (`resizableRow`); each cell is centered in it.
         let row_height = panel_height - 2. * outside_top;
         let top = |visual: f32, padding: f32| panel_top + outside_top + centered(visual, row_height) - padding;
-        // From the panel's right edge: the right toolbar, then the chooser and the status, each
-        // `HEADER_GAP` from the next one's visual bounds.
-        let right_visual_left = outside_x + (right_width - insets.left - insets.right);
-        let chooser_right = right_visual_left + HEADER_GAP - chooser_padding;
-        let status_right = chooser_right + chooser_width - chooser_padding + HEADER_GAP;
-        let left = panel_side + outside_x - insets.left;
 
         let island = islands.then(|| {
-            let fill = theme.color_or("Editor.SearchField.background", 0x2B2D30);
+            // `ToolWindowImpl.updateContentBackgroundColors` sets it for all that a tool window holds.
+            let fill = match self.is_in_tool_window {
+                true => jolt_ui::current_theme::tool_window::background(theme),
+                false => theme.color_or("Editor.SearchField.background", 0x2B2D30),
+            };
             let border = theme.color_or("Editor.SearchField.borderColor", 0x393B40);
             gpui::canvas(
                 |_, _, _| {},
@@ -737,33 +754,58 @@ impl ClipboardDiff {
             .when(!islands, |d| d.bg(theme.color_or("Panel.background", 0x2B2D30)))
             .children(island)
             .child(
+                // Each `HEADER_GAP` from the next one's visual bounds. What there is no room for ends up past the right edge.
                 div()
                     .absolute()
-                    .left(px(left))
-                    .top(px(top(toolbar_visual, insets.top)))
-                    // Its preferred width while there's room; less, down to the status, hides its
-                    // last actions behind the expand icon (`AutoLayoutStrategy`).
-                    .max_w(px(toolbar_width))
-                    // `HEADER_GAP` from the status's visual bounds to its own, inside its insets.
-                    .right(px(panel_side + status_right + status_width + HEADER_GAP - insets.right))
-                    .overflow_hidden()
-                    .child(toolbar),
-            )
-            .children(status.map(|status| {
-                div()
-                    .absolute()
-                    .right(px(panel_side + status_right))
-                    .top(px(top(status_height, 0.)))
-                    .h(px(status_height))
-                    .px(px(STATUS_INSET))
+                    .top_0()
+                    .bottom_0()
+                    .left(px(panel_side))
+                    .right(px(panel_side))
+                    .pl(px(outside_x - insets.left))
+                    .pr(px(outside_x - insets.right))
                     .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
-                    .child(status)
-            }))
-            .child(div().absolute().right(px(panel_side + chooser_right)).top(px(top(chooser_visual, chooser_padding))).child(chooser))
-            .child(div().absolute().right(px(panel_side)).top(px(top(toolbar_visual, insets.top))).w(px(right_width)).child(right_toolbar))
+                    .items_start()
+                    .overflow_hidden()
+                    .child(
+                        // Its preferred width while there's room; less hides its last actions behind the expand icon
+                        // (`AutoLayoutStrategy`), which stays (`KotlinUiDslServiceImpl` has the grid respect minimum sizes).
+                        div()
+                            .flex_1()
+                            .min_w(px(toolbar_widths.0))
+                            .mt(px(top(toolbar_visual, insets.top)))
+                            .child(div().max_w(px(toolbar_widths.1)).overflow_hidden().child(toolbar)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(px(HEADER_GAP - insets.right))
+                            .mt(px(top(status_height, 0.)))
+                            .w(px(status_width))
+                            .h(px(status_height))
+                            .px(px(if status.is_some() { STATUS_INSET } else { 0. }))
+                            .flex()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .text_color(theme.color_or("Label.foreground", 0xDFE1E5))
+                            .children(status),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(px(HEADER_GAP - chooser_padding))
+                            .mt(px(top(chooser_visual, chooser_padding)))
+                            .w(px(chooser_width))
+                            .child(chooser),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(px(HEADER_GAP - chooser_padding - insets.left))
+                            .mt(px(top(toolbar_visual, insets.top)))
+                            .w(px(right_width))
+                            .child(right_toolbar),
+                    ),
+            )
             .into_any_element()
     }
 }

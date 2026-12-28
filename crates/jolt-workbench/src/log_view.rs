@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
@@ -25,18 +24,19 @@ use jolt_ui::splitter::Splitter;
 use jolt_ui::{ActionButton, ActiveTheme};
 
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::colored_text::ColoredCell;
+use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
 use crate::commit_details_list::CommitDetailsList;
-use crate::commit_table::cells::LogColumn;
-use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
+use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
+use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_changes::{self, LogChange};
 use crate::log_data::{Collapsed, LogData, LogDataEvent, WholeLog};
 use crate::log_filters;
 use crate::log_graph::{self, GraphElement};
 use crate::stage_tree::{self, Place};
+use crate::table_properties::TableProperties;
 use jolt_settings::ProjectProperties;
 use jolt_ui::status_text::StatusLine;
 
@@ -65,40 +65,8 @@ const TEXT_FILTER_MIN_WIDTH: f32 = 150.;
 /// the others.
 type MeasuredFilters = (Option<(String, bool, bool)>, log_filters::Filters);
 
-/// The log's filters, in the toolbar's order (`VcsLogClassicFilterUi.createActionGroup`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FilterKind {
-    Branch,
-    User,
-    Date,
-    Paths,
-}
-
-impl FilterKind {
-    const ALL: [Self; 4] = [Self::Branch, Self::User, Self::Date, Self::Paths];
-
-    /// VcsLogBundle `vcs.log.branch.filter.label`, `user`, `date` and `vcs.log.filter.popup.paths`.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Branch => "Branch",
-            Self::User => "User",
-            Self::Date => "Date",
-            Self::Paths => "Paths",
-        }
-    }
-}
-
-/// The key context of the filters' popups, where the keymap's Delete clears their filter
-/// (`VcsLogPopupComponent.showPopupMenu`'s `registerCustomShortcutSet`).
-pub const FILTER_POPUP_KEY_CONTEXT: &str = "GitLogFilterPopup";
 /// `VcsLogClassicFilterUi.VCS_LOG_TEXT_FILTER_HISTORY`.
 const TEXT_HISTORY_KEY: &str = "Vcs.Log.Text.Filter.History";
-/// The actions bound there.
-pub const FILTER_POPUP_ACTIONS: [&str; 1] = ["$Delete"];
-/// `UserLogSpeedSearchPopup` and `BranchLogSpeedSearchPopup`'s least widths.
-const USER_POPUP_MIN_WIDTH: f32 = 200.;
-const BRANCH_POPUP_MIN_WIDTH: f32 = 250.;
-
 /// What the log asks of the workbench: its context menu at a window position, or a commit to
 /// cherry-pick (`VcsCherryPickAction`).
 pub enum LogRequest {
@@ -125,6 +93,8 @@ pub enum LogRequest {
     StandaloneDiff(Vec<crate::change_diff::ChangeRequest>, usize),
     /// `OpenRepositoryVersionAction`: files as commits have them.
     OpenVersions(Vec<crate::change_diff::ChangeRequest>),
+    /// `TabbedShowHistoryForRevisionAction`: the history of a file up to a commit.
+    ShowHistory(PathBuf, String),
     /// Files to edit.
     EditFiles(Vec<PathBuf>),
     /// The filters changed, and with them the log's tab name (`onDisplayNameChange`).
@@ -197,14 +167,34 @@ pub struct GitLogView {
     measured_filters: Option<MeasuredFilters>,
     /// The Branch, User and Date filters (`VcsLogClassicFilterUi`'s models), the values filtered
     /// by lately, and the filter popup showing.
-    filters: log_filters::Filters,
-    recent_filters: log_filters::Recent,
-    filter_popup: Option<jolt_ui::list_popup::PopupChain>,
+    filter: FilterState,
     /// The commits touching the Paths filter's paths, as Git found them for those paths; read
     /// again for new paths and after the log is read again.
     path_commits: Option<(Vec<String>, HashSet<String>)>,
     /// A fetch runs, which disables Fetch (`GitFetch.update`).
     fetching: bool,
+}
+
+impl FilterOwner for GitLogView {
+    fn log_data(&self) -> &Entity<LogData> {
+        &self.data
+    }
+
+    fn whole_log(&self) -> &WholeLog {
+        &self.log
+    }
+
+    fn filter(&self) -> &FilterState {
+        &self.filter
+    }
+
+    fn filter_mut(&mut self) -> &mut FilterState {
+        &mut self.filter
+    }
+
+    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_changed(cx);
+    }
 }
 
 impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
@@ -225,12 +215,17 @@ impl GitLogView {
         let table = cx.new(|cx| {
             let view = view.clone();
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
-            CommitTable::new(vec![LogColumn::Commit, LogColumn::Author, LogColumn::Date], empty_text, cx)
+            CommitTable::new(Vec::new(), empty_text, cx)
         });
-        cx.subscribe(&table, |this: &mut Self, _, event: &CommitTableEvent, cx| match event {
+        let properties = TableProperties::of_log(&root);
+        properties.apply(&table, cx);
+        cx.subscribe(&table, move |this: &mut Self, table, event: &CommitTableEvent, cx| match event {
             CommitTableEvent::SelectionChanged => this.selection_changed(cx),
             CommitTableEvent::ContextMenu(position) => cx.emit(LogRequest::ContextMenu(*position)),
             CommitTableEvent::GraphClicked(element) => this.graph_clicked(*element, cx),
+            CommitTableEvent::DoubleClicked => {}
+            CommitTableEvent::Perform(id) => this.perform_on_changes(id, cx),
+            CommitTableEvent::LayoutChanged => properties.keep(table.read(cx)),
         })
         .detach();
         let branches_layout = TreeLayout::from_theme(cx);
@@ -343,9 +338,7 @@ impl GitLogView {
             branch_no_hits: false,
             changes_tree,
             measured_filters: None,
-            filters: Default::default(),
-            recent_filters: Default::default(),
-            filter_popup: None,
+            filter: Default::default(),
             path_commits: None,
             fetching: false,
             changes_read: false,
@@ -435,7 +428,7 @@ impl GitLogView {
     /// The filter over the loaded commits (`log_filter::filter` with the applied text and the
     /// regular expression and match case options); the selection follows its commits while the
     /// filter keeps them.
-    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+    fn filters_changed(&mut self, cx: &mut Context<Self>) {
         self.refilter(false, cx);
     }
 
@@ -452,7 +445,7 @@ impl GitLogView {
     fn show_commits(&mut self, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
         // The Paths filter asks Git (`VcsLogFiltererImpl.filterByDetails` through the log
         // provider): the shown commits stay until it answers.
-        if let Some(paths) = self.filters.paths.clone()
+        if let Some(paths) = self.filter.set.paths.clone()
             && self.path_commits.as_ref().is_none_or(|(loaded, _)| *loaded != paths)
         {
             self.load_path_commits(paths, permanent_changed, cx);
@@ -465,16 +458,20 @@ impl GitLogView {
         }
         // `updateDataPack`: other filters measure the dynamic columns again.
         let text = (!self.applied_filter.trim().is_empty()).then(|| (self.applied_filter.clone(), self.regex, self.match_case));
-        let filters = (text.is_some() || !self.filters.is_empty()).then(|| (text, self.filters.clone()));
+        let filters = (text.is_some() || !self.filter.set.is_empty()).then(|| (text, self.filter.set.clone()));
         if filters != self.measured_filters {
             self.measured_filters = filters;
             self.table.update(cx, |table, _| table.measure_columns_again());
         }
-        let filtered_by_me = self.filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
+        let filtered_by_me = self.filter.set.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
         let rows = CommitRows {
             highlight,
             bold_users: if filtered_by_me { HashSet::new() } else { self.data.read(cx).bold_users() },
-            ..self.log.visible_rows(commits, self.collapsible().then_some(&self.collapsed))
+            highlighted: log_filters::highlights_current_branch(self.filter.set.branch.as_deref(), &self.log.refs)
+                .then_some(HighlightedRows::CurrentBranch)
+                .unwrap_or_default(),
+            grays_merges: true,
+            ..self.log.graph().visible_rows(commits, &self.log.refs, self.collapsible().then_some(&self.collapsed))
         };
         self.table.update(cx, |table, cx| table.set_rows(rows, permanent_changed, scroll, cx));
         cx.emit(LogRequest::DisplayNameChanged);
@@ -485,12 +482,12 @@ impl GitLogView {
     /// those the matching branches reach (`getMatchingHeads`, with the revision and range
     /// filters), by the users and in the dates set.
     fn filter_by_others(&self, commits: Vec<Commit>, cx: &App) -> Vec<Commit> {
-        if self.filters.is_empty() {
+        if self.filter.set.is_empty() {
             return commits;
         }
-        let reachable: Option<HashSet<String>> = self.filters.branch.as_ref().map(|values| {
-            let rows = self.log.rows();
-            let parents = self.log.parents(&rows);
+        let reachable: Option<HashSet<String>> = self.filter.set.branch.as_ref().map(|values| {
+            let graph = self.log.graph();
+            let (rows, parents) = (&graph.rows, &graph.parents);
             let head = self.log.refs.head.as_deref().and_then(|hash| rows.get(hash).copied());
             // A ref or a hash to its row (`VcsLogRefs`, `findCommitId`).
             let resolve = |name: &str| -> Option<usize> {
@@ -520,18 +517,18 @@ impl GitLogView {
                 );
             }
             heads.extend(filter.revisions.iter().filter_map(|hash| rows.get(hash.as_str()).copied()));
-            let mut visible = log_filters::reachable(&parents, heads);
+            let mut visible = log_filters::reachable(parents, heads);
             // `VcsLogRangeFilter`: what the range's end reaches and its start doesn't.
             for (from, to) in &filter.ranges {
-                let to = log_filters::reachable(&parents, resolve(to));
-                let from = log_filters::reachable(&parents, resolve(from));
+                let to = log_filters::reachable(parents, resolve(to));
+                let from = log_filters::reachable(parents, resolve(from));
                 for row in 0..visible.len() {
                     visible[row] |= to[row] && !from[row];
                 }
             }
             self.log.commits.iter().zip(visible).filter(|(_, visible)| *visible).map(|(commit, _)| commit.hash.clone()).collect()
         });
-        let users = self.filters.user.as_ref().map(|values| {
+        let users = self.filter.set.user.as_ref().map(|values| {
             let current = self.data.read(cx).me().map(|(name, email)| log_filters::User::new(name, email));
             (values, log_filters::UserResolver::new(&log_filters::all_users(&self.log.commits), current))
         });
@@ -540,8 +537,8 @@ impl GitLogView {
             .filter(|commit| {
                 reachable.as_ref().is_none_or(|reachable| reachable.contains(&commit.hash))
                     && users.as_ref().is_none_or(|(values, resolver)| resolver.matches(values, commit))
-                    && self.filters.date.is_none_or(|date| date.matches(commit))
-                    && (self.filters.paths.is_none()
+                    && self.filter.set.date.is_none_or(|date| date.matches(commit))
+                    && (self.filter.set.paths.is_none()
                         || self.path_commits.as_ref().is_some_and(|(_, commits)| commits.contains(&commit.hash)))
             })
             .collect()
@@ -555,7 +552,7 @@ impl GitLogView {
         cx.spawn(async move |this, cx| {
             let commits = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
-                if this.filters.paths.as_ref() == Some(&paths) {
+                if this.filter.set.paths.as_ref() == Some(&paths) {
                     this.path_commits = Some((paths, commits));
                     this.refilter(permanent_changed, cx);
                 }
@@ -567,7 +564,7 @@ impl GitLogView {
 
     /// Whether any filter is set (`VcsLogFilterCollection.isEmpty`, negated).
     fn has_filters(&self) -> bool {
-        !self.applied_filter.trim().is_empty() || !self.filters.is_empty()
+        !self.applied_filter.trim().is_empty() || !self.filter.set.is_empty()
     }
 
     /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no filter, the text
@@ -575,356 +572,8 @@ impl GitLogView {
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.text_filter.update(cx, |field, cx| field.set_text("", cx));
         self.applied_filter.clear();
-        self.filters = Default::default();
+        self.filter.set = Default::default();
         self.apply_filters(cx);
-    }
-
-    /// A filter component's text (`FilterPopupComponent.getCurrentText`), when it is set.
-    fn filter_value(&self, kind: FilterKind) -> Option<String> {
-        match kind {
-            FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::values_text(&log_filters::branch_values(values))),
-            FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::values_text(&log_filters::localized_users(values))),
-            FilterKind::Date => self.filters.date.map(|date| date.text()),
-            FilterKind::Paths => self.filters.paths.as_ref().map(|paths| log_filters::paths_text(paths)),
-        }
-    }
-
-    /// `FilterPopupComponent.getToolTip`.
-    fn filter_tooltip(&self, kind: FilterKind, cx: &App) -> Option<SharedString> {
-        let text = match kind {
-            FilterKind::Branch => log_filters::branch_values(self.filters.branch.as_ref()?).join(", "),
-            FilterKind::User => log_filters::localized_users(self.filters.user.as_ref()?).join(", "),
-            FilterKind::Date => return None,
-            FilterKind::Paths => {
-                let title = crate::main_menu::message("messages.VcsLogBundle", "vcs.log.filter.tooltip.folders", &[], cx);
-                log_filters::paths_tooltip(&title, self.filters.paths.as_ref()?)
-            }
-        };
-        Some(text.into())
-    }
-
-    /// `FilterPopupComponent.createResetAction`: the filter cleared.
-    fn reset_filter(&mut self, kind: FilterKind, cx: &mut Context<Self>) {
-        match kind {
-            FilterKind::Branch => self.filters.branch = None,
-            FilterKind::User => self.filters.user = None,
-            FilterKind::Date => self.filters.date = None,
-            FilterKind::Paths => self.filters.paths = None,
-        }
-        self.apply_filters(cx);
-    }
-
-    /// `PredefinedValueAction.actionPerformed`: the filter set to the values, remembered among
-    /// the recent ones when the action does.
-    fn set_filter_values(&mut self, kind: FilterKind, values: Vec<String>, add_to_recent: bool, cx: &mut Context<Self>) {
-        match kind {
-            FilterKind::Branch => self.filters.branch = Some(values.clone()),
-            FilterKind::User => self.filters.user = Some(values.clone()),
-            FilterKind::Paths => self.filters.paths = Some(values.clone()),
-            FilterKind::Date => return,
-        }
-        if add_to_recent {
-            self.recent_filters.add(kind.name(), values);
-        }
-        self.apply_filters(cx);
-    }
-
-    /// `SelectPathsInTreeAction.actionPerformed`: the repository's tree with the filter's paths
-    /// checked; OK sets the filter to the checked ones and remembers them (`setStructureFilter`).
-    fn show_structure_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.repository(cx).map(|repository| repository.root().to_owned()) else { return };
-        let initial = self.filters.paths.clone().unwrap_or_default();
-        let view = cx.entity().downgrade();
-        crate::structure_chooser::show(&root, initial, window, cx, move |values, cx| {
-            view.update(cx, |this, cx| this.set_filter_values(FilterKind::Paths, values, true, cx)).ok();
-        });
-    }
-
-    /// `SelectMultipleValuesAction.actionPerformed`: the filter's values, one a line, in a
-    /// `MultilinePopupBuilder` popup under the component; finished, the values typed set the
-    /// filter (and are remembered), or clear it when there are none.
-    fn show_select_popup(&mut self, kind: FilterKind, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let values = match kind {
-            FilterKind::Branch => self.filters.branch.as_ref().map(|values| log_filters::branch_values(values)),
-            FilterKind::User => self.filters.user.as_ref().map(|values| log_filters::localized_users(values)),
-            // `EditPathsAction`: the paths in order, one a line (`path2Text`).
-            FilterKind::Paths => self.filters.paths.clone().map(|mut paths| {
-                paths.sort_by(|a, b| log_filters::plain_path(a).cmp(log_filters::plain_path(b)));
-                paths
-            }),
-            FilterKind::Date => {
-                let (after, before) = self.filters.date.map_or((None, None), |date| (date.after, date.before));
-                let view = cx.entity().downgrade();
-                crate::date_filter_dialog::show(after, before, window, cx, move |after, before, cx| {
-                    view.update(cx, |this, cx| {
-                        this.filters.date = Some(log_filters::DateFilter { after, before });
-                        this.apply_filters(cx);
-                    })
-                    .ok();
-                });
-                return;
-            }
-        };
-        let separators: &'static [char] = if kind == FilterKind::Paths { &['\n'] } else { crate::multiline_popup::SEPARATORS };
-        let root = self.repository(cx).map(|repository| repository.root().to_owned());
-        // `getAllValues`.
-        let completed = match kind {
-            FilterKind::Branch => {
-                let names = log_filters::branch_names(&self.log.refs.refs).into_iter().collect();
-                Some(crate::multiline_popup::completion(names, Some(log_filters::typed_branch)))
-            }
-            FilterKind::User => {
-                let users = log_filters::user_names(&log_filters::all_users(&self.log.commits));
-                let names = std::iter::once(log_filters::ME_TEXT.to_owned()).chain(users).collect();
-                Some(crate::multiline_popup::completion(names, None))
-            }
-            _ => None,
-        };
-        let view = cx.entity().downgrade();
-        crate::multiline_popup::MultilinePopup::open(
-            values.unwrap_or_default().join("\n"),
-            separators,
-            completed,
-            origin,
-            window,
-            move |values, cx| {
-                let Some(values) = values else { return };
-                view.update(cx, |this, cx| {
-                    // `parseLocalizedValues`: "me" is the current user.
-                    let values: Vec<String> = match kind {
-                        FilterKind::User => values
-                            .into_iter()
-                            .map(|value| if value == log_filters::ME_TEXT { log_filters::ME.to_owned() } else { value })
-                            .collect(),
-                        // `text2Path`: relative to the root, a folder when it ends with a slash or
-                        // is one.
-                        FilterKind::Paths => values.into_iter().map(|value| structure_path(&value, root.as_deref())).collect(),
-                        _ => values,
-                    };
-                    if values.is_empty() {
-                        this.reset_filter(kind, cx);
-                    } else {
-                        this.set_filter_values(kind, values, true, cx);
-                    }
-                })
-                .ok();
-            },
-            cx,
-        );
-    }
-
-    /// `VcsLogPopupComponent.showPopupMenu`: the filter's actions in a list popup under its
-    /// component (`showUnderneathOf`), with the reset shortcut advertised at its bottom and
-    /// bound in it.
-    fn show_filter_popup(&mut self, kind: FilterKind, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain, SearchShow};
-        if let Some(popup) = self.filter_popup.take() {
-            popup.close(cx);
-        }
-        // Each level's actions, by their ids.
-        let mut steps: Vec<(SharedString, FilterChoice)> = Vec::new();
-        // `SelectMultipleValuesAction` (Branch, User), the Date's period dialog and the Paths'
-        // `EditPathsAction`; the last two aren't ported.
-        let select = ListItem::new("select", "Select\u{2026}");
-        let mut entries = vec![ListEntry::Item(select)];
-        steps.push(("select".into(), FilterChoice::Select));
-        let min_width = match kind {
-            FilterKind::Branch => {
-                let actions = log_filters::branch_actions(&self.log.refs.refs, self.recent_filters.get(kind.name()), |kind, name| {
-                    crate::branches_popup::is_favorite(kind, name, cx)
-                });
-                entries.extend(branch_entries(&actions, "b", &mut steps));
-                // `BranchLogSpeedSearchPopup.createSpeedSearchActionGroup`: while searching, each
-                // submenu's branches under its name instead of the submenu.
-                for (index, action) in actions.iter().enumerate() {
-                    if let log_filters::BranchAction::Group { text, actions } = action {
-                        entries.push(ListEntry::Header(text.clone().into()));
-                        let mut flat = Vec::new();
-                        let items = branch_entries(actions, &format!("b{index}."), &mut flat);
-                        entries.extend(items.into_iter().map(|entry| match entry {
-                            ListEntry::Item(item) => ListEntry::Item(item.search(SearchShow::OnlyWhileSearching)),
-                            entry => entry,
-                        }));
-                    }
-                }
-                BRANCH_POPUP_MIN_WIDTH
-            }
-            FilterKind::User => {
-                // `UserFilterPopupComponent.createActionGroup`: me, when the current user is known,
-                // then the recent values.
-                // While searching (`UserLogSpeedSearchPopup.shouldBeShowing`), single values show
-                // only from the searchable group.
-                if self.data.read(cx).me().is_some() {
-                    entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::NotWhileSearching)));
-                    steps.push(("me".into(), FilterChoice::Values(vec![log_filters::ME.to_owned()], true)));
-                }
-                entries.extend(recent_entries(self.recent_filters.get(kind.name()), &mut steps, |values| {
-                    log_filters::action_name(&log_filters::localized_users(values))
-                }));
-                // `createSpeedSearchActionGroup`: me, then every user, shown only while searching.
-                entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::OnlyWhileSearching)));
-                entries.push(ListEntry::Separator);
-                for (index, user) in log_filters::user_names(&log_filters::all_users(&self.log.commits)).into_iter().enumerate() {
-                    let id = SharedString::from(format!("u{index}"));
-                    entries.push(ListEntry::Item(ListItem::new(id.clone(), user.clone()).search(SearchShow::OnlyWhileSearching)));
-                    steps.push((id, FilterChoice::Values(vec![user], true)));
-                }
-                USER_POPUP_MIN_WIDTH
-            }
-            FilterKind::Date => {
-                for (index, (text, after)) in log_filters::date_presets(Local::now()).into_iter().enumerate() {
-                    let id = SharedString::from(format!("d{index}"));
-                    entries.push(ListEntry::Item(ListItem::new(id.clone(), text)));
-                    steps.push((id, FilterChoice::Date(log_filters::DateFilter { after: Some(after), before: None })));
-                }
-                0.
-            }
-            FilterKind::Paths => {
-                // `StructureFilterPopupComponent.createActionGroup`: Select, Select in Tree, then
-                // the recent paths (`SelectFromHistoryAction`), the current one checked.
-                entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}")));
-                steps.push(("tree".into(), FilterChoice::SelectInTree));
-                let recent = self.recent_filters.get(kind.name());
-                if !recent.is_empty() {
-                    entries.push(ListEntry::Header("Recent".into()));
-                }
-                for (index, paths) in recent.iter().enumerate() {
-                    let id = SharedString::from(format!("p{index}"));
-                    let mut item = ListItem::new(id.clone(), log_filters::paths_text(paths));
-                    if self.filters.paths.as_ref() == Some(paths) {
-                        item = item.icon("expui/actions/checked.svg");
-                    }
-                    entries.push(ListEntry::Item(item));
-                    steps.push((id, FilterChoice::Values(paths.clone(), true)));
-                }
-                0.
-            }
-        };
-        let steps = std::rc::Rc::new(steps);
-        let shortcut = jolt_ui::popup_menu::ActionShortcuts::text("$Delete", cx).unwrap_or_default();
-        // The Branch filter's renderer (`PopupListElementRendererWithIcon`): the icon, its gap
-        // (`ActionsList.icon.gap`) and a text label with a border of 1.
-        let colored_renderer = (kind == FilterKind::Branch).then(|| jolt_ui::list_popup::ColoredRenderer {
-            icon_gap: cx.theme().int("ActionsList.icon.gap", 6) as f32,
-            column_gap: 0.,
-            icon_when_any: true,
-        });
-        // `SelectFromHistoryAction`: its check (`AllIcons.Actions.Checked`, 16 in the New UI) in a
-        // slot of `CHECKBOX_ICON_SIZE` (15).
-        let sized_icons = (kind == FilterKind::Paths).then_some((15., 16.));
-        let style =
-            ListStyle { min_width, key_context: Some(FILTER_POPUP_KEY_CONTEXT), colored_renderer, sized_icons, ..Default::default() };
-        let view = cx.entity().downgrade();
-        let reset_view = view.clone();
-        let make_popup = {
-            let reset_view = reset_view.clone();
-            let steps = steps.clone();
-            // The root has the least width and the ad; its steps neither.
-            move |entries: Vec<ListEntry>, root: bool, cx: &mut App| {
-                let reset_view = reset_view.clone();
-                let steps = steps.clone();
-                let style = if root { style } else { ListStyle { min_width: 0., ..style } };
-                let ad = root.then(|| format!("Press {shortcut} to clear the filter"));
-                cx.new(|cx| {
-                    let popup = ListPopup::new(None, entries, cx).with_style(style);
-                    // `FlatSpeedSearchPopup`: typing filters the Branch and User popups.
-                    let popup = if matches!(kind, FilterKind::Branch | FilterKind::User) { popup.with_speed_search() } else { popup };
-                    let popup = match ad {
-                        Some(ad) => popup.with_ad_text(ad),
-                        None => popup,
-                    };
-                    popup
-                        // `resetFilter` and `cancel`.
-                        .with_on_action(move |id, cx| {
-                            if id != "$Delete" {
-                                return false;
-                            }
-                            reset_view
-                                .update(cx, |this, cx| {
-                                    if let Some(popup) = this.filter_popup.take() {
-                                        popup.close(cx);
-                                    }
-                                    this.reset_filter(kind, cx);
-                                })
-                                .ok();
-                            true
-                        })
-                        // `MyBranchLogSpeedSearchPopup.handleSelect`: a branch's star toggles its
-                        // favorite, the popup staying open.
-                        .with_on_icon_click(move |id, cx| {
-                            let Some((_, FilterChoice::Branch { kind: Some(ref_kind), name, .. })) =
-                                steps.iter().find(|(step, _)| step == id)
-                            else {
-                                return None;
-                            };
-                            crate::branches_popup::toggle_favorite(*ref_kind, name, cx);
-                            Some(branch_icons(crate::branches_popup::is_favorite(*ref_kind, name, cx)))
-                        })
-                })
-            }
-        };
-        let popup = make_popup(entries, true, cx);
-        // `AbstractPopup.calcHorizontalAlignment`: the popup's content lined up with the
-        // component's (its insets, less the popup's selection insets).
-        let component_left = jolt_ui::filter_component::BORDER_SIZE + 2.;
-        let origin = window.bounds().origin + jolt_ui::popup_window::underneath(bounds, component_left, cx);
-        let main_window = window.window_handle();
-        let chain = PopupChain::open(
-            popup,
-            origin,
-            window,
-            move |chain, level, event, cx| {
-                let ListPopupEvent::Chosen(id) = event else { return };
-                let Some((_, choice)) = steps.iter().find(|(step, _)| step == id) else { return };
-                match choice {
-                    FilterChoice::Group(entries) => {
-                        let popup = make_popup(entries.clone(), false, cx);
-                        chain.open_step(level, popup, cx);
-                    }
-                    FilterChoice::SelectInTree => {
-                        chain.close(cx);
-                        let view = view.clone();
-                        cx.defer(move |cx| {
-                            main_window
-                                .update(cx, |_, window, cx| {
-                                    view.update(cx, |this, cx| this.show_structure_chooser(window, cx)).ok();
-                                })
-                                .ok();
-                        });
-                    }
-                    FilterChoice::Select => {
-                        chain.close(cx);
-                        // Once the list's windows are gone, so that the frame's activation as they
-                        // close doesn't count as a click outside the new popup.
-                        let view = view.clone();
-                        cx.defer(move |cx| {
-                            main_window
-                                .update(cx, |_, window, cx| {
-                                    view.update(cx, |this, cx| this.show_select_popup(kind, origin, window, cx)).ok();
-                                })
-                                .ok();
-                        });
-                    }
-                    choice => {
-                        chain.close(cx);
-                        let choice = choice.clone();
-                        view.update(cx, |this, cx| match choice {
-                            FilterChoice::Values(values, add_to_recent) => this.set_filter_values(kind, values, add_to_recent, cx),
-                            FilterChoice::Branch { values, .. } => this.set_filter_values(kind, values, true, cx),
-                            FilterChoice::Date(date) => {
-                                this.filters.date = Some(date);
-                                this.apply_filters(cx);
-                            }
-                            FilterChoice::Group(_) | FilterChoice::Select | FilterChoice::SelectInTree => {}
-                        })
-                        .ok();
-                    }
-                }
-            },
-            |_| {},
-            cx,
-        );
-        self.filter_popup = Some(chain);
     }
 
     /// The log's tab name (`VcsLogTabsUtil.generateDisplayName`): VcsLogBundle `vcs.log.tab.name`,
@@ -935,13 +584,13 @@ impl GitLogView {
         const TAB_NAME: &str = "Log";
         let text = &self.applied_filter;
         let has_text = !text.trim().is_empty();
-        if !has_text && self.filters.is_empty() {
+        if !has_text && self.filter.set.is_empty() {
             return TAB_NAME.to_owned();
         }
         let presentation = match crate::log_filter::hashes(text).filter(|_| has_text) {
             // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
             Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
-            None => log_filters::presentation(&self.filters, has_text.then(|| format!("'{text}'"))),
+            None => log_filters::presentation(&self.filter.set, has_text.then(|| format!("'{text}'"))),
         };
         // `StringUtil.shortenTextWithEllipsis(presentation, 150, 20)`: three dots.
         format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_symbol(&presentation, 150, 20, "..."))
@@ -1564,24 +1213,9 @@ impl GitLogView {
         let mut toolbar = ActionToolbar::new("log-filters").height(main_height);
         let mut items_width = 0.;
         for kind in FilterKind::ALL {
-            let value = self.filter_value(kind);
-            let tooltip = self.filter_tooltip(kind, cx);
-            let width = jolt_ui::filter_component::FilterComponent::preferred_width(kind.name(), value.as_deref(), window, cx);
+            let (width, component) = self.filter_component(kind, window, cx);
             items_width += width;
-            let view = cx.entity().downgrade();
-            toolbar = toolbar.custom(width, move |_, _| {
-                let (popup_view, reset_view) = (view.clone(), view.clone());
-                jolt_ui::filter_component::FilterComponent::new(SharedString::from(format!("log-filter-{}", kind.name())), kind.name())
-                    .value(value.clone().map(SharedString::from))
-                    .tooltip(tooltip.clone())
-                    .on_show_popup(move |bounds, window, cx| {
-                        popup_view.update(cx, |this, cx| this.show_filter_popup(kind, bounds, window, cx)).ok();
-                    })
-                    .on_reset(move |_, cx| {
-                        reset_view.update(cx, |this, cx| this.reset_filter(kind, cx)).ok();
-                    })
-                    .into_any_element()
-            });
+            toolbar = toolbar.custom(width, component);
         }
         let main_width = toolbar_insets.left + toolbar_insets.right + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
@@ -1651,7 +1285,10 @@ impl GitLogView {
     /// graph is `CollapsedController`'s, whose clicks collapse; other filters make it
     /// `FilteredController`'s, which takes no actions.
     fn collapsible(&self) -> bool {
-        self.applied_filter.trim().is_empty() && self.filters.user.is_none() && self.filters.date.is_none() && self.filters.paths.is_none()
+        self.applied_filter.trim().is_empty()
+            && self.filter.set.user.is_none()
+            && self.filter.set.date.is_none()
+            && self.filter.set.paths.is_none()
     }
 
     /// `GraphCommitCellController.performMouseClick`: a click on the graph expands the collapse
@@ -1664,10 +1301,10 @@ impl GitLogView {
         let rows = table.rows();
         if let Some((up, down)) = table.collapse_edge(element) {
             let (up_hash, down_hash) = (rows.commits[up].hash.clone(), rows.commits[down].hash.clone());
-            let all_rows = self.log.rows();
+            let graph = self.log.graph();
             let all_parents: Vec<Vec<(usize, bool)>> =
-                self.log.parents(&all_rows).into_iter().map(|parents| parents.into_iter().map(|row| (row, false)).collect()).collect();
-            let (Some(&up), Some(&down)) = (all_rows.get(up_hash.as_str()), all_rows.get(down_hash.as_str())) else { return };
+                graph.parents.iter().map(|parents| parents.iter().map(|row| (*row, false)).collect()).collect();
+            let (Some(&up), Some(&down)) = (graph.rows.get(up_hash.as_str()), graph.rows.get(down_hash.as_str())) else { return };
             let middle = log_graph::LiteGraph::new(&all_parents).middle_nodes(up, down, true);
             for row in middle {
                 self.collapsed.hidden.remove(&self.log.commits[row].hash);
@@ -1710,6 +1347,11 @@ impl GitLogView {
             link = link.append_text(format!(" ({shortcut})"), cx);
         }
         vec![StatusLine::text("No changes committed.", cx), link]
+    }
+
+    /// What the repository's log is read into.
+    pub(crate) fn data(&self) -> &Entity<LogData> {
+        &self.data
     }
 
     /// The commits table.
@@ -1775,6 +1417,24 @@ impl GitLogView {
         self.selected_changes(cx).into_iter().filter(|request| request.after.is_some()).collect()
     }
 
+    /// The file and the commit whose history `TabbedShowHistoryForRevisionAction` shows (`getFileAndRevision`): those of the one
+    /// selected change; of a deleted file, where it was, in the commit selected.
+    fn file_and_revision(&self, cx: &App) -> Option<(PathBuf, String)> {
+        let [change] = <[_; 1]>::try_from(self.selected_changes(cx)).ok()?;
+        let of = |(revision, path)| match revision {
+            crate::change_diff::Revision::Commit(hash) => Some((path, hash)),
+            _ => None,
+        };
+        match change.after {
+            Some(after) => of(after),
+            None => {
+                let (path, before) = of(change.before?)?;
+                let commits = self.table.read(cx).action_commits();
+                Some((path, commits.first().map_or(before, |commit| commit.hash.clone())))
+            }
+        }
+    }
+
     /// The selected changes' files that are there now (`ChangesUtil.iterateFiles`).
     fn files_to_edit(&self, cx: &App) -> Vec<PathBuf> {
         let mut files = Vec::new();
@@ -1784,6 +1444,18 @@ impl GitLogView {
             }
         }
         files
+    }
+
+    /// The files for actions from elsewhere while the log has the focus (`VIRTUAL_FILE_ARRAY`).
+    pub(crate) fn selected_files(&self, window: &Window, cx: &App) -> Vec<PathBuf> {
+        use gpui::Focusable as _;
+        if self.changes_tree.focus_handle(cx).contains_focused(window, cx) {
+            self.files_to_edit(cx)
+        } else if self.table.focus_handle(cx).contains_focused(window, cx) {
+            self.repository(cx).map(|repository| repository.root().to_owned()).into_iter().collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The chain of `ShowDiffWithLocalAction`, or `ShowDiffBeforeWithLocalAction` (`before`).
@@ -1802,6 +1474,7 @@ impl GitLogView {
             "Diff.ShowDiff" => self.can_show_diff(),
             "Vcs.OpenRepositoryVersion" => !self.versions(cx).is_empty(),
             "Vcs.EditSource" => !self.files_to_edit(cx).is_empty(),
+            "Vcs.ShowHistoryForRevision" => self.file_and_revision(cx).is_some(),
             "Vcs.ShowDiffWithLocal" => self.chain_with_local(false, cx).is_some(),
             "Vcs.ShowDiffWithLocal.Before" => self.chain_with_local(true, cx).is_some(),
             _ => false,
@@ -1829,6 +1502,11 @@ impl GitLogView {
             }
             "Vcs.EditSource" | "EditSource" => cx.emit(LogRequest::EditFiles(self.files_to_edit(cx))),
             "Vcs.OpenRepositoryVersion" => cx.emit(LogRequest::OpenVersions(self.versions(cx))),
+            "Vcs.ShowHistoryForRevision" => {
+                if let Some((path, hash)) = self.file_and_revision(cx) {
+                    cx.emit(LogRequest::ShowHistory(path, hash));
+                }
+            }
             _ => log::info!("action {id} is not ported yet"),
         }
     }
@@ -1871,8 +1549,8 @@ impl GitLogView {
                 toolbar.button(
                     ActionButton::new("log-history", "expui/general/history.svg")
                         .action("Vcs.ShowHistoryForRevision", None)
-                        .disabled(selected_changes != 1)
-                        .unported(),
+                        .disabled(self.file_and_revision(cx).is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.perform_on_changes("Vcs.ShowHistoryForRevision", cx))),
                 )
             })
             // `Vcs.Log.ChangesBrowser.PresentationSettings`.
@@ -1961,113 +1639,6 @@ pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let icon_path = crate::project_view::file_icon(&name);
     if icon_path == jolt_ui::icons::file_types::UNKNOWN { jolt_ui::icons::file_types::TEXT } else { icon_path }
-}
-
-/// The filters' widths together (`FilterComponent`: insets, name, gap, arrow).
-/// `StructureFilterPopupComponent.text2Path` then `path2Text`: a typed path relative to `root`
-/// (an absolute one under it made relative), ending with a slash when it names a folder.
-fn structure_path(text: &str, root: Option<&Path>) -> String {
-    let folder = text.ends_with('/');
-    let plain = text.trim_end_matches('/');
-    let relative = match root {
-        Some(root) if Path::new(plain).is_absolute() => {
-            Path::new(plain).strip_prefix(root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| plain.to_owned())
-        }
-        _ => plain.to_owned(),
-    };
-    let is_folder = folder || root.is_some_and(|root| root.join(&relative).is_dir());
-    if is_folder { format!("{relative}/") } else { relative }
-}
-
-/// What choosing an item of a filter's popup does.
-#[derive(Clone)]
-enum FilterChoice {
-    /// Sets the filter to the values, remembering them when asked (`PredefinedValueAction`).
-    Values(Vec<String>, bool),
-    /// A branch (`BranchFilterAction`), with the ref its star toggles.
-    Branch {
-        values: Vec<String>,
-        kind: Option<RefKind>,
-        name: String,
-    },
-    Date(log_filters::DateFilter),
-    /// A submenu's entries.
-    Group(Vec<jolt_ui::list_popup::ListEntry>),
-    /// Select…: the values typed in a popup (`SelectMultipleValuesAction`).
-    Select,
-    /// Select in Tree…: the paths checked in a dialog (`SelectPathsInTreeAction`).
-    SelectInTree,
-}
-
-/// The Branch filter's actions as a popup's entries, each item's choice in `steps`: a branch with
-/// its star, or an empty icon that shows the hollow star while selected (`BranchFilterAction`'s
-/// layered icons), a group as a submenu.
-fn branch_entries(
-    actions: &[log_filters::BranchAction],
-    prefix: &str,
-    steps: &mut Vec<(SharedString, FilterChoice)>,
-) -> Vec<jolt_ui::list_popup::ListEntry> {
-    use jolt_ui::list_popup::{ListEntry, ListItem};
-    actions
-        .iter()
-        .enumerate()
-        .map(|(index, action)| {
-            let id = SharedString::from(format!("{prefix}{index}"));
-            match action {
-                log_filters::BranchAction::Separator => ListEntry::Separator,
-                log_filters::BranchAction::Group { text, actions } => {
-                    let entries = branch_entries(actions, &format!("{id}."), steps);
-                    steps.push((id.clone(), FilterChoice::Group(entries)));
-                    // `BranchLogSpeedSearchPopup.shouldBeShowing`: no groups while searching.
-                    ListEntry::Item(
-                        ListItem::new(id, text.clone()).submenu(true).search(jolt_ui::list_popup::SearchShow::NotWhileSearching),
-                    )
-                }
-                log_filters::BranchAction::Values { text, values, favorite, add_to_recent } => {
-                    let mut item = ListItem::new(id.clone(), text.clone());
-                    match favorite {
-                        Some((kind, name, favorite)) => {
-                            let (icon, selected) = branch_icons(*favorite);
-                            item.icon = icon;
-                            item.selected_icon = selected;
-                            steps.push((id, FilterChoice::Branch { values: values.clone(), kind: *kind, name: name.clone() }));
-                        }
-                        None => steps.push((id, FilterChoice::Values(values.clone(), *add_to_recent))),
-                    }
-                    ListEntry::Item(item)
-                }
-            }
-        })
-        .collect()
-}
-
-/// `BranchFilterAction.updateIcons`: a favorite's star, or an empty icon whose selected variant
-/// is the hollow star (`AllIcons.Nodes.Favorite`, `NotFavoriteOnHover`).
-fn branch_icons(favorite: bool) -> jolt_ui::list_popup::ItemIcons {
-    if favorite { (Some("expui/nodes/star.svg".into()), None) } else { (None, Some("expui/nodes/starEmpty.svg".into())) }
-}
-
-/// `MultipleValueFilterPopupComponent.createRecentItemsActionGroup`: the Recent separator, each
-/// recent group's action, and a separator.
-fn recent_entries(
-    recent: &[Vec<String>],
-    steps: &mut Vec<(SharedString, FilterChoice)>,
-    text: impl Fn(&[String]) -> String,
-) -> Vec<jolt_ui::list_popup::ListEntry> {
-    use jolt_ui::list_popup::{ListEntry, ListItem, SearchShow};
-    if recent.is_empty() {
-        return Vec::new();
-    }
-    let mut entries = vec![ListEntry::Header("Recent".into())];
-    for (index, values) in recent.iter().enumerate().filter(|(_, values)| !values.is_empty()) {
-        let id = SharedString::from(format!("r{index}"));
-        // While searching, only groups of several values (`UserLogSpeedSearchPopup`).
-        let search = if values.len() > 1 { SearchShow::Always } else { SearchShow::NotWhileSearching };
-        entries.push(ListEntry::Item(ListItem::new(id.clone(), text(values)).search(search)));
-        steps.push((id, FilterChoice::Values(values.clone(), true)));
-    }
-    entries.push(ListEntry::Separator);
-    entries
 }
 
 /// The offset `MigLayout`'s "center" gives a part `height` tall in a row `row` tall: the room

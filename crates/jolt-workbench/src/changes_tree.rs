@@ -678,7 +678,7 @@ impl Render for ChangesTree {
 }
 
 /// A toggle in a popup of view options.
-pub(crate) fn toggle_entry(id: &'static str, text: &'static str, on: bool, cx: &App) -> ListEntry {
+pub(crate) fn toggle_entry(id: &'static str, text: impl Into<SharedString>, on: bool, cx: &App) -> ListEntry {
     let mut item = ListItem::new(id, text);
     item.shortcut = ActionShortcuts::text(id, cx);
     ListEntry::Item(item.toggle(on))

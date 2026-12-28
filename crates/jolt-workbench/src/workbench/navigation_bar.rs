@@ -140,6 +140,10 @@ impl Workbench {
                 let file = self.bookmarks_view.read(cx).selected_files(cx).into_iter().next()?;
                 Some(Target { item: of_path(file), caret: None })
             }
+            Some(VCS_TOOL_WINDOW) => {
+                let path = self.files_of_vcs_tab(window, cx).into_iter().next()?;
+                Some(Target { item: of_path(path), caret: None })
+            }
             Some(_) => None,
             None => {
                 let editors = self.editors.read(cx);

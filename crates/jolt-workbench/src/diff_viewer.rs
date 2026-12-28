@@ -44,9 +44,12 @@ use jolt_editor::markup::{
 };
 use jolt_editor::{Document, EditMenuState, Editor, EditorEvent, EditorKind, Inspected, LineNumbers, Position, RangeMarker};
 use jolt_settings::{HighlightPolicy, IgnorePolicy, TextDiffSettings};
+use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::editor_hint::{EditorHint, GutterTooltip};
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::selectable_text::{Selectable, SelectableKind};
+use jolt_ui::wrapped_text::{Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, Theme};
 
 use crate::annotate::menu::LineContext;
@@ -409,10 +412,21 @@ pub struct DiffTitle {
     pub path: Option<String>,
     /// The path as its tooltip has it, from the user's home on.
     pub full_path: Option<String>,
-    /// Whether the revision beside the path is in a plain label, not in a text pane (`ContentRevisionLabel`).
-    pub has_plain_revision: bool,
+    pub label: RevisionLabel,
     /// What the side's file is written in (`DocumentContent.getCharset`, `hasBom`, `getLineSeparator`): none for other texts.
     pub format: Option<jolt_editor::document::FileFormat>,
+}
+
+/// What a title has its text in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RevisionLabel {
+    /// A copyable label (`DiffUtil.createTitle`).
+    #[default]
+    Copyable,
+    /// A plain one (`DiffEditorTitleDetails.RevisionLabelProvider`).
+    Plain,
+    /// A text pane, whose tooltip tells the commit (`ContentRevisionLabel`).
+    Pane,
 }
 
 /// What a side shows: an editor's document, which it changes too, or a text of its own.
@@ -505,6 +519,8 @@ pub struct SimpleDiffViewer {
     editable: [bool; 2],
     /// What taking the text of each side is called, where not Accept or Revert (`VCS_DIFF_ACCEPT_LEFT_ACTION_TEXT`).
     accept_texts: [Option<SharedString>; 2],
+    /// What the titles' revisions tell of their commits.
+    revision_tooltips: [Option<SharedString>; 2],
     change_list: ChangeList,
     policies: Policies,
     changes: Rc<Vec<Change>>,
@@ -683,6 +699,7 @@ impl SimpleDiffViewer {
             locked: editable.map(|editable| !editable),
             editable,
             accept_texts: [None, None],
+            revision_tooltips: [None, None],
             change_list,
             policies: Policies { ignore: settings.ignore, highlight: settings.highlight },
             changes: Rc::default(),
@@ -976,6 +993,10 @@ impl SimpleDiffViewer {
     /// Has taking the text of a side go by another name.
     pub fn set_accept_texts(&mut self, texts: [Option<SharedString>; 2]) {
         self.accept_texts = texts;
+    }
+
+    pub(crate) fn set_revision_tooltip(&mut self, side: usize, text: SharedString) {
+        self.revision_tooltips[side] = Some(text);
     }
 
     /// Copies the changes at `indices` to the other side as one command (`replaceChange`, `appendChange`).
@@ -1746,18 +1767,33 @@ impl SimpleDiffViewer {
                         .child(jolt_ui::icon(READ_ONLY_ICON).size(px(LOCK_SIZE))),
                 );
         }
-        let revision = div().flex_none().text_color(foreground).child(title.revision.clone());
+        let label = |part: &'static str| (part, side);
+        let revision = match title.label {
+            RevisionLabel::Copyable => {
+                CopyableLabel::new(label("diff-revision"), title.revision.clone()).color(foreground).into_any_element()
+            }
+            RevisionLabel::Plain => div().text_color(foreground).child(title.revision.clone()).into_any_element(),
+            RevisionLabel::Pane => WrappedText::new(vec![Run::new(title.revision.clone(), font.clone(), foreground)], f32::MAX, size)
+                .selectable(Selectable::new(label("diff-revision"), SelectableKind::TextPane))
+                .into_any_element(),
+        };
+        let revision_box = div().id(label("diff-revision-box")).h_full().overflow_hidden().flex().items_center().child(revision);
+        // `ContentRevisionLabel.setRevisionTooltip`.
+        let commit = self.revision_tooltips[side].clone();
+        let commit = jolt_ui::help_tooltip::HelpTooltip::by_place(move |_, _| commit.clone());
+        let in_box = |revision: gpui::Stateful<gpui::Div>| commit.wrap(revision, label("diff-revision-tooltip"));
         row = match &title.path {
             Some(path) => {
-                let caret_width = if title.has_plain_revision { 0. } else { jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH };
+                let caret_width = if title.label == RevisionLabel::Plain { 0. } else { jolt_ui::text_metrics::TEXT_PANE_CARET_WIDTH };
                 let text = SharedString::from(jolt_ui::notification_balloon::escape_html(title.full_path.as_ref().unwrap_or(path)));
                 let tooltip = jolt_ui::help_tooltip::HelpTooltip::by_place(move |_, _| Some(text.clone()));
                 // The label takes the rest of the row.
-                let label = div().id(("diff-path", side)).flex_1().min_w_0().overflow_hidden().text_color(path_color).child(path.clone());
-                row.child(revision.w(px(revision_width + caret_width + REVISION_LABEL_IPAD)))
-                    .child(tooltip.wrap(label, ("diff-path-tooltip", side)))
+                let path = CopyableLabel::path(label("diff-path-text"), path.clone()).color(path_color);
+                let path = div().id(label("diff-path")).flex_1().min_w_0().h_full().child(path);
+                let width = revision_width + caret_width + REVISION_LABEL_IPAD;
+                row.child(in_box(revision_box.flex_none().w(px(width)))).child(tooltip.wrap(path, label("diff-path-tooltip")))
             }
-            None => row.child(revision),
+            None => row.child(in_box(revision_box.flex_1().min_w_0())),
         };
         // `createTitle`: the labels take their room first.
         let row = div().flex().items_center().h(px(TITLE_LABEL_HEIGHT)).w_full().whitespace_nowrap().child(row.flex_1().min_w_0());

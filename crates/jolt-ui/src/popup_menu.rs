@@ -1546,7 +1546,7 @@ pub struct ContextMenu {
 }
 
 /// `ide.popup.hide.show.threshold`.
-const RECENTLY: std::time::Duration = std::time::Duration::from_millis(200);
+pub const RECENTLY: std::time::Duration = std::time::Duration::from_millis(200);
 
 type PopupCallback = std::rc::Rc<dyn Fn(&mut App)>;
 

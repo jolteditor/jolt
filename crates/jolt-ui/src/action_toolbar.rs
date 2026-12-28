@@ -98,6 +98,18 @@ impl Item {
         }
     }
 
+    /// The item in a horizontal toolbar of this `height`: in its middle, by whole pixels (`AutoLayoutStrategy.doCalculateBounds`).
+    fn render_in(self, height: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+        // The others are as tall as they like.
+        let is_own_size = matches!(self, Item::Button(_) | Item::Separator);
+        let item = self.render(false, window, cx);
+        if !is_own_size {
+            return item;
+        }
+        let top = ((height - BUTTON_HEIGHT) / 2.).floor();
+        div().flex_none().self_start().mt(px(top)).child(item).into_any_element()
+    }
+
     fn render(self, vertical: bool, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = cx.theme();
         let (width, height) = if vertical { (BUTTON_HEIGHT, BUTTON_WIDTH) } else { (BUTTON_WIDTH, BUTTON_HEIGHT) };
@@ -247,6 +259,7 @@ struct PopupToolbar {
 impl Render for PopupToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shift = window.bounds().origin - self.owner_origin;
+        let height = f32::from(window.viewport_size().height);
         let items: Vec<AnyElement> = self
             .items
             .iter()
@@ -255,7 +268,7 @@ impl Render for PopupToolbar {
                 Item::Button(button) => Item::Button(Box::new(button.for_owner(self.owner, shift))),
                 item => item,
             })
-            .map(|item| item.render(false, window, cx))
+            .map(|item| item.render_in(height, window, cx))
             .collect();
         let background = cx.theme().color_or("Panel.background", 0x191A1C);
         let insets = insets(cx.theme());
@@ -389,6 +402,14 @@ impl ActionToolbar {
         toolbars * (left + right) + (0..self.items.len()).map(length).sum::<f32>()
     }
 
+    /// The least width the toolbar is laid out at (`AutoLayoutStrategy.calcMinimumSize`): the expand icon in the insets, or
+    /// nothing without items.
+    pub fn minimum_width(&self, theme: &Theme) -> f32 {
+        let insets = insets(theme);
+        let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
+        if self.items.is_empty() { 0. } else { left + EXPAND_ICON_SIZE + right }
+    }
+
     /// Whether an item is a separator with nothing before it, or nothing but another one after it, in its toolbar
     /// (`ActionUpdater.removeUnnecessarySeparators`).
     fn is_unnecessary(&self, index: usize) -> bool {
@@ -512,14 +533,18 @@ impl RenderOnce for ActionToolbar {
                     cx.notify();
                 });
             }
-            let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| item.render(vertical, window, cx)).collect();
+            let render = |item: Item, window: &mut Window, cx: &mut App| match vertical {
+                true => item.render(true, window, cx),
+                false => item.render_in(height, window, cx),
+            };
+            let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| render(item, window, cx)).collect();
             if overflows {
                 // `paintComponent`: the icon at the end of the space past the last item shown, a
                 // pixel in, centered across the toolbar by whole halves; the mouse over that space shows the popup.
                 let hover = state.clone();
                 let expand: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
                 let measured = expand.clone();
-                let space = div().id("toolbar-expand").flex_1().flex();
+                let space = div().id("toolbar-expand").flex_1().min_w_0().min_h_0().flex();
                 let space = if vertical {
                     space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
                 } else {
@@ -528,7 +553,8 @@ impl RenderOnce for ActionToolbar {
                 };
                 row.push(
                     space
-                        .child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON)))
+                        // Where there is less room than its size, it reaches over what is before it.
+                        .child(div().flex_none().child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON))))
                         .relative()
                         .child(gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().inset_0())
                         .on_hover(move |hovered, window, cx| {
@@ -558,7 +584,7 @@ impl RenderOnce for ActionToolbar {
                     row.push(div().flex_1().into_any_element());
                 }
                 row.push(div().flex_none().w(px(insets)).into_any_element());
-                row.extend(right.iter().cloned().map(|item| item.render(vertical, window, cx)));
+                row.extend(right.iter().cloned().map(|item| render(item, window, cx)));
             }
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
             let moved = state.clone();

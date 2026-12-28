@@ -1057,6 +1057,8 @@ Settings are one.
   - A middle or ⇧-click closes a tab where it can be closed, pinned ones too, and hides the window from its title or its only tab.
     On the empty part of a header ⇧-click hides all windows on the side, as ⌃ with either does anywhere on it. A double click there
     maximizes the window or restores it. ⌥-click on a tab or its button closes the other tabs.
+  - Every tab's menu: Close Tab, Close All and Close Other Tabs, the next and previous tab, Show List of Tabs (⌃⇧↓), Close All of
+    a group. The list opens under the tab; tabs in one, such as several files' histories, are a step of it.
   - Hide All (⇧⌘F12), which brings them back when chosen again, also after a restart; Hide Side, Bottom and Active (⇧Esc);
     Jump to Last (F12); Close Active Tab (⌃⇧F4); Maximize (⇧⌘') and Stretch (⌃⌥ and an arrow).
   - View | Appearance | Tool Window Bars hides the bars. ⌘ pressed twice and held shows them for as long.
@@ -1084,7 +1086,8 @@ Settings are one.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; the window buttons at other zoom levels and in
   real full screen; Windows and Linux.
 - **Missing:**
-  - The lists of tabs other than the Project view's (Show List of Tabs).
+  - While a floating window has the focus, the shortcuts of the main menu do nothing, only those of the window's own.
+  - Several tabs in one ("Split Group" and "Merge Group" in the tabs' menu); pinning tabs.
   - Marked: Dock Unpinned, Undock, Window, Speed Search, Help,
     Show on Double-Click, Configure Local Changes.
   - Windows: IntelliJ's own undecorated frame.
@@ -3823,7 +3826,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 | Merge conflicts | Three-way merge tool | Todo (merges and rebases stop at conflicts) |
 | Changelists and shelf | Grouping and setting aside changes | Todo |
 | Patches | Creating and applying patches | Todo |
-| File history | A file's commits | Todo |
+| [File history](#file-history) | A file's commits | Partial |
 | Local History | Revision browser and rollback of local changes | Todo (deferred; may become agent checkpoints) |
 
 #### Diff
@@ -3855,6 +3858,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Those boxes, the title's, and one at the line under the mouse choose what the commit takes, down to single lines
     (`diff_viewer/inclusion.rs`, `partial_changes.rs`). Also from the menus: Include and Exclude lines, or whole changes. Lines
     chosen one by one split a change; what is left out is paler.
+  - A title without room ends in dots, and its path loses folders in the middle (`CopyableLabel` in `jolt-ui`). Both can be selected
+    and copied. A revision's tooltip tells its commit (`revision_tooltips.rs`).
   - The titles name both sides' line separators or encodings where they differ, and the banner over equal texts says that only
     these do (`diff_viewer/content_formats.rs`). The labels follow a conversion.
   - After a commit the open comparison goes on from the new one.
@@ -3916,6 +3921,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   selected changes; included or not; over a dialog; dark. Each option switched there and back, and scrolled. Append and Revert with
   undo. In Jolt only: Compare with Clipboard, with and without a selection.
 - **Not checked:** Stage and Unstage chosen from the menu; these menus' shadows on screen.
+- **Checked:** the header and the titles in windows from 420 to 1200 points wide, light: short and long titles, with line separators,
+  with paths; a revision's tooltip. In Jolt only: selecting in a title.
 - **Checked:** the Commit view's diffs (top, scrolled, wide, narrow), the header and its tooltips,
   the previews (tab row, title, status bar, selection moves, both open, Escape). The Git submenu's
   Show Diff, light and dark: a changed, unchanged, renamed, wide and too big file; both banners, Hide
@@ -3974,10 +3981,40 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   sides of a comparison, scrolled, wrapped (dark too), and after another file. The tooltip, also with the mouse in it; the marks;
   the menu; each column, color and name; Show Diff; the cursor over a mirrored gutter. Tooltip, marks and menu in dark too.
 - **Missing:**
-  - Show in File History.
   - Links to issues in the tooltip.
   - Show Diff in the comparison dialog; the details of a commit that isn't in the log.
   - Opening another log tab for a commit that the filters hide.
+
+#### File history
+
+`file_history_view.rs` in `jolt-workbench`, `file_history.rs` in `jolt-git`.
+
+- **Works:**
+  - Show History, from a file's menus, the main menu, the Commit window's and the staging area's trees; from a commit's file in the
+    log and from an annotation, up to that commit. It opens a tab in the Git window; several files share one.
+  - The commits that changed the file, under its earlier names too, with the graph. A stripe tells the names apart; its tooltip and
+    a click on it as in the log.
+  - The Branch filter, which starts with the current branch. The first commits show before all are read.
+  - The columns (Author, Hash, Date), their order and widths, Commit Timestamp, the details, and a preview beside or under the
+    table; all kept for each project.
+  - A comparison of the selected commit, or of the first and the last of several: in the preview, and in a tab "History: file" by
+    Show Diff, a double click or ⌘D.
+  - The menu: copying the revision, Cherry-Pick, Show File at Revision, Compare with Local, Show Diff in a New Tab, Annotate, Show
+    in Git Log, Revert Commit. Select in Git Log in the toolbar.
+- **Checked** against the reference: the table, with rows selected, hovered and without the focus; the header; one path and two; the
+  details; the preview at both places; the options' popup and the branch filter's; the menu for one and for several commits, by
+  entries and size; the lists of tabs. Light and dark, windows from 520 to 1200 points wide. A file deleted on another branch.
+- **Not checked:** the background of a revision's commits while another branch is chosen, which IntelliJ failed to show; more tabs
+  than there is room for; closing a tab by Close Active Tab.
+- **Differs:**
+  - The comparison is side by side at first. IntelliJ's is unified, with the unchanged parts collapsed.
+  - With another branch chosen for a revision's history, IntelliJ shows an exception instead of the commits.
+- **Missing:**
+  - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
+  - Show History for Selection.
+  - Marked: Show All Affected Files, Get, Create Patch, Fixup, Squash Into and New Tag.
+  - The GPG Signature column; the Console tab.
+  - Branches filtered by lately aren't kept.
 
 #### Files at a revision
 
@@ -4478,7 +4515,7 @@ Apache 2.0.
   - Stash tab, partial staging, before-commit checks.
   - Leaving out parts of a file while the staging area is off can't be switched off (the Changelists page).
   - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
-  - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Show History, Local History.
+  - In the trees' menus: patches, shelving, stashing files, comparing with a revision or branch, Local History.
   - Errors of rolling back don't have IntelliJ's tab in the Messages tool window.
 - **Differs:** after a fix in the message IntelliJ leaves the bulb there, though nothing is left to do. Rollback's tree opens up to
   17 points further down when the chosen file is far down in it.
@@ -4499,16 +4536,22 @@ Apache 2.0.
     Shift extends; Cmd+A selects all; Cmd+C copies the rows.
   - Selected runs round only their outer corners; each subject starts after its own row's graph.
   - Columns move and resize by dragging over the rows (`InvisibleResizableHeader`); a double click
-    on an edge measures the column again. Order and widths last for the session.
+    on an edge measures the column again. Order and widths are kept: the order for all projects, widths for each.
+  - In a narrow table the columns share the room, and a commit's labels go next to its graph.
+  - The current branch's commits have a background, unless the log is filtered to that branch. One's own commits are bold: the
+    author, or all columns while the Author column is hidden.
+  - Cmd+D and a double click compare the selected commit. The navigation bar shows what is selected.
   - Cut-off cells show a hint (see Expanded item hints).
   - Up to 1000 commits.
 - **Checked:** selection, anchor, lead and scroll after each click and key; selection runs; column
   resize, move and mid-drag, pixel for pixel.
+- **Differs:** Git > Selected Directory offers .git/info/exclude while the log's table has the focus. IntelliJ takes the selected
+  commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
 - **Missing:**
   - Dragging past the table's ends doesn't scroll it.
   - Go to Parent/Child on a merge or fork has no choice popup.
-  - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) and Cmd+D do nothing.
-  - Column order and widths aren't saved with the project.
+  - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
+  - Presentation Settings (marked): the columns shown and Commit Timestamp, which a file's history has.
 - **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`);
   links in subjects (`vcs.log.render.commit.links`).
 
@@ -4543,7 +4586,7 @@ Apache 2.0.
 - **Checked:** stacked details, overflow label, copied text, each grouping and hidden details; the menu's entries with one and with
   several commits; comparisons with the local files of a changed, a renamed and a missing file, and among two.
 - **Missing:**
-  - Show Diff Preview, Revert Selected Changes and Show History for Revision are marked, as are the menu's
+  - Show Diff Preview and Revert Selected Changes are marked, as are the menu's
     Cherry-Pick, Extract and Drop Selected Changes, Create Patch, Get from Revision and Show Changes to Parents.
 
 **Graph**
@@ -4597,6 +4640,7 @@ Apache 2.0.
   - Date: Select…, Last 24 hours, Last 7 days.
   - Paths: Select… (a path a line), Select in Tree…, recent paths; "src/ + 1"; commits from
     `git log --full-history --simplify-merges -- paths`.
+  - The popups are the same for the log and a file's history (`filter_popups.rs`).
   - Typing in the Branch and User popups filters them (`FlatSpeedSearchPopup`).
   - Select… in Branch and User opens the text popup (`MultilinePopupBuilder`); Cmd+Enter applies. It is as large as its text.
   - Typing there lists the branches, or the users and "me": any that contain it, for a branch also after `..` or a minus.

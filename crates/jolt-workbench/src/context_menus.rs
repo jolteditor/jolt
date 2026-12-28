@@ -845,8 +845,14 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `CompareWithSelectedRevisionAction` and `ShowBaseRevisionAction`: shown for files and
         // folders alike.
         "Compare.Selected" | "Show.Current.Revision" => {}
-        // `GitCompareWithRefAction` and `TabbedShowHistoryAction`: shown with Git, for files it tracks.
-        "Git.CompareWithBranch" | "Vcs.ShowTabbedFileHistory" => {}
+        // `GitCompareWithRefAction`: shown with Git, for files it tracks.
+        "Git.CompareWithBranch" => {}
+        // `TabbedShowHistoryAction`: shown with Git, for what it tracks. A folder's would be a tab of the log.
+        "Vcs.ShowTabbedFileHistory" => {
+            if file {
+                item.set_enabled(vcs.tracked && !vcs.statuses.contains(&FileStatus::Added));
+            }
+        }
         // `RollbackAction.update`: shown with a version control, enabled while the project has
         // changes anywhere (`hasReversibleFiles`); for a selection without changes it offers them
         // all.
@@ -1037,10 +1043,12 @@ pub(crate) struct ChangesContext {
     pub file: FileContext,
 }
 
+/// `ShowStandaloneDiffAction.commonUpdate`: comparisons open in editor tabs.
+pub(crate) const STANDALONE_DIFF_TEXT: &str = "Show Diff in a New Tab";
+
 /// `Diff.ShowDiff` and `Diff.ShowStandaloneDiff`, as menus list them that a changes browser builds itself.
 pub(crate) fn diff_item(id: &'static str, enabled: bool, cx: &App) -> MenuEntry {
-    // `ShowStandaloneDiffAction.commonUpdate`: comparisons open in editor tabs.
-    let text = if id == "Diff.ShowDiff" { "Show Diff" } else { "Show Diff in a New Tab" };
+    let text = if id == "Diff.ShowDiff" { "Show Diff" } else { STANDALONE_DIFF_TEXT };
     let shortcut = jolt_ui::popup_menu::ActionShortcuts::text(id, cx);
     MenuEntry::Item(MenuItem { enabled, shortcut, icon: action_icon("AllIcons.Actions.Diff"), ..MenuItem::new(id, text) })
 }
@@ -1066,7 +1074,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         // `ChangesViewShowDiffActionProvider.canShowDiff`.
         "Diff.ShowDiff" => item.set_enabled(count > 0),
         "Diff.ShowStandaloneDiff" => {
-            item.text = "Show Diff in a New Tab".into();
+            item.text = STANDALONE_DIFF_TEXT.into();
             item.set_enabled(count > 0);
         }
         // `MoveChangesToAnotherListAction`: "Files" with changelists selected.
@@ -1141,6 +1149,8 @@ pub(crate) struct StageContext {
     pub conflicted: bool,
     /// The selected nodes' files that are on disk.
     pub on_disk: Vec<PathBuf>,
+    /// Just one file is selected, which a commit has.
+    pub has_history: bool,
     pub repository: Option<jolt_git::Repository>,
 }
 
@@ -1211,7 +1221,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         }
         "Git.Stage.ThreeSideDiff" => return any,
         "Diff.ShowStandaloneDiff" => {
-            item.text = "Show Diff in a New Tab".into();
+            item.text = STANDALONE_DIFF_TEXT.into();
             item.set_enabled(any);
             return any;
         }
@@ -1220,7 +1230,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
             return on_disk;
         }
         "ChangesView.CreatePatchFromChanges" | "ChangesView.CreatePatchToClipboard" => return any,
-        "Vcs.ShowTabbedFileHistory" => {}
+        "Vcs.ShowTabbedFileHistory" => item.set_enabled(context.has_history),
         // `VIRTUAL_FILE`: the one of the selected files, if there is just one.
         "LocalHistory" | "LocalHistory.ShowHistory" | "LocalHistory.ShowProjectHistory" | "RecentChanges" | "LocalHistory.PutLabel" => {
             if context.on_disk.len() != 1 {

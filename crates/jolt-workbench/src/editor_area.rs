@@ -131,36 +131,55 @@ impl DiffFile {
 /// Where a comparison tab comes from. A changes tree's diff preview has one tab, which follows the
 /// tree (`EditorTabDiffPreview.previewFile`); Show Diff opens a tab of its own each time
 /// (`ChainDiffVirtualFile`), as do the other comparisons.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum DiffSource {
     /// The Commit view's changes or staging area (`ChangesViewEditorDiffPreview`,
     /// `GitStageEditorDiffPreview`).
     Commit,
     /// The Git log's changes (`VcsLogEditorDiffPreview`).
     Log,
+    /// The changes of a file in its history (`FileHistoryEditorDiffPreview`), each history having a preview of its own, with
+    /// the name of the history's file.
+    History(gpui::EntityId, SharedString),
     /// `ShowDiffAction`'s chain.
     Chain,
 }
 
 impl DiffSource {
     /// The preview's tab, kept as the preview changes; none for a chain, which gets a new tab.
-    fn preview(self) -> Option<&'static str> {
+    fn preview(&self) -> Option<&'static str> {
         match self {
             Self::Commit => Some("Commit"),
             Self::Log => Some("Repository Diff"),
+            // VcsLogBundle `file.history.diff.preview.editor.tab.name`.
+            Self::History(..) => Some("History"),
             Self::Chain => None,
+        }
+    }
+
+    /// The path of the preview's tab.
+    fn preview_key(&self) -> Option<PathBuf> {
+        match self {
+            Self::History(view, _) => Some(diff_key(&format!("History {}", view.as_u64()))),
+            _ => self.preview().map(diff_key),
         }
     }
 
     /// The tab's name (`getEditorTabName`): a preview's is VcsBundle
     /// `commit.editor.diff.preview.title` or VcsLogBundle `vcs.log.diff.preview.editor.tab.name`
-    /// with the change's file name (`Wrapper.getPresentableName`); a chain's is its request's title
+    /// with the change's file name (`Wrapper.getPresentableName`), a history's with its file's; a chain's is its request's title
     /// (`ChainDiffVirtualFile`).
-    fn title(self, request: &crate::change_diff::ChangeRequest) -> String {
-        match self.preview() {
-            Some(prefix) => format!("{prefix}: {}", request.file_name()),
-            None => request.title(),
+    fn title(&self, request: &crate::change_diff::ChangeRequest) -> String {
+        match (self, self.preview()) {
+            (Self::History(_, name), Some(prefix)) => format!("{prefix}: {name}"),
+            (_, Some(prefix)) => format!("{prefix}: {}", request.file_name()),
+            (_, None) => request.title(),
         }
+    }
+
+    /// Whether the preview gets other files (`isNavigationEnabled`), which a file's history doesn't.
+    fn has_other_files(&self) -> bool {
+        matches!(self, Self::Commit | Self::Log)
     }
 }
 
@@ -516,7 +535,7 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.diff_key(source);
+        let key = self.diff_key(&source);
         match self.keep_comparison(&key, &chain, index, cx) {
             Some(tab) => self.activate(tab, window, cx),
             None => self.load_change_diff(key, source, chain, index, start, true, window, cx),
@@ -556,8 +575,7 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = source.preview() else { return };
-        let key = diff_key(name);
+        let Some(key) = source.preview_key() else { return };
         let Some(tab) = self.tabs.iter().find(|tab| tab.path == key) else { return };
         let (TabContent::Diff(diff), Some(requested)) = (&tab.content, self.diffs_requested.get(&key)) else { return };
         let chain = &event.chain;
@@ -584,9 +602,9 @@ impl EditorArea {
     }
 
     /// A new comparison tab's path, or its preview's.
-    fn diff_key(&mut self, source: DiffSource) -> PathBuf {
-        match source.preview() {
-            Some(name) => diff_key(name),
+    fn diff_key(&mut self, source: &DiffSource) -> PathBuf {
+        match source.preview_key() {
+            Some(key) => key,
             None => {
                 self.diffs_opened += 1;
                 diff_key(&self.diffs_opened.to_string())
@@ -624,13 +642,19 @@ impl EditorArea {
                     let title = source.title(&request);
                     let in_chain = request.titles.is_none();
                     // `isNavigationEnabled`: a preview can get other files.
-                    let chain = Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.preview().is_some()));
-                    let place = crate::clipboard_diff::ChainPlace::of(&request, chain, Some(counter).filter(|_| in_chain), cx);
+                    let chain = Some(chain).filter(|(_, count)| in_chain && (*count > 1 || source.has_other_files()));
+                    let place = crate::clipboard_diff::ChainPlace::of(
+                        &request,
+                        chain,
+                        Some(counter).filter(|_| in_chain && !matches!(source, DiffSource::History(..))),
+                        cx,
+                    );
                     let view = cx.new(|cx| crate::clipboard_diff::ClipboardDiff::change(title, titles, contents, place, window, cx));
                     this.update_formats(&view, cx);
                     view.update(cx, |view, cx| view.track(&request, &this.partial_changes, cx));
                     // `DiffActionExecutor.getSelectedLine`: from the caret's line in the file's editor.
-                    let local = request.local_path().filter(|_| !in_chain).and_then(|path| this.cached_editor(path));
+                    let local =
+                        request.local_path().filter(|_| !in_chain && !request.is_with_local).and_then(|path| this.cached_editor(path));
                     let line = local.map(|editor| editor.read(cx).caret().line);
                     let start = start.or_else(|| Some(crate::diff_viewer::Start::Line(1, line?)));
                     let mut places = match this.tabs.iter_mut().find(|tab| tab.path == key).map(|tab| &mut tab.content) {
@@ -641,13 +665,13 @@ impl EditorArea {
                         _ => Default::default(),
                     };
                     let go_to = {
-                        let key = key.clone();
+                        let (key, source) = (key.clone(), source.clone());
                         cx.subscribe_in(&view, window, move |this, _, event: &crate::clipboard_diff::GoToChange, window, cx| {
                             let Some(chain) = this.diffs_requested.get(&key).map(|requested| requested.chain.clone()) else { return };
                             let shown = chain.get(event.0).cloned();
-                            this.load_change_diff(key.clone(), source, chain, event.0, event.1.clone(), true, window, cx);
+                            this.load_change_diff(key.clone(), source.clone(), chain, event.0, event.1.clone(), true, window, cx);
                             if let Some(shown) = shown {
-                                cx.emit(EditorAreaEvent::PreviewShows(source, shown));
+                                cx.emit(EditorAreaEvent::PreviewShows(source.clone(), shown));
                             }
                         })
                     };
@@ -709,7 +733,7 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.diff_key(DiffSource::Chain);
+        let key = self.diff_key(&DiffSource::Chain);
         let subscriptions = self.listen_to_comparison(&view, window, cx).into();
         let files = files.map(|path| path.map(|path| DiffFile::new(path, true)));
         self.put_diff(
@@ -784,7 +808,7 @@ impl EditorArea {
     /// its tab; a preview gives the focus back to its tree.
     fn close_diff(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let source = match self.tabs.get(index).map(|tab| &tab.content) {
-            Some(TabContent::Diff(diff)) => diff.source,
+            Some(TabContent::Diff(diff)) => diff.source.clone(),
             _ => DiffSource::Chain,
         };
         self.close(index, cx);

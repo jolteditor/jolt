@@ -100,6 +100,9 @@ pub struct PartialFile {
     pub content: Vec<u8>,
 }
 
+/// What `git log` starts from for the commits of all references (`GitLogUtil.LOG_ALL`).
+pub const LOG_ALL: [&str; 4] = ["--branches", "--remotes", "--tags", "HEAD"];
+
 /// A change of a file against `HEAD` (`Change`): its path relative to the root, its status and,
 /// for a rename, the path it had.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1070,7 +1073,7 @@ impl Repository {
     /// The commits reachable from the branches, tags and `HEAD`, newest first, a commit always
     /// before its parents (`GitLogUtil.readFullDetails` order, `--date-order`).
     pub fn log(&self, limit: usize) -> Result<Vec<Commit>> {
-        self.log_with(&["--branches", "--remotes", "--tags", "HEAD", "--date-order", &format!("--max-count={limit}")])
+        self.log_with(&[&LOG_ALL[..], &["--date-order", &format!("--max-count={limit}")]].concat())
     }
 
     /// `GitOutgoingCommitsProvider.getOutgoingCommits`: the commits pushing `source` sends,
@@ -1098,6 +1101,11 @@ impl Repository {
             Err(error) => return Err(error),
         };
         Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
+    }
+
+    /// The commit that `revision` stands for (`GitLogUtil.collectMetadataForCommit`).
+    pub fn commit_with(&self, revision: &str) -> Result<Option<Commit>> {
+        Ok(self.log_with(&["--no-walk", revision, "--"])?.into_iter().next())
     }
 
     /// `git log` with these arguments, read into commits.

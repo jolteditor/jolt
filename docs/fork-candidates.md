@@ -350,6 +350,27 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `stage_tree.rs`, `group`.
 - **Fork:** leave the node out, or show the project's name.
 
+### Cherry-Pick is offered for merge commits
+
+- **IntelliJ:** the log's and a file history's Cherry-Pick is enabled for merge commits (`VcsCherryPickAction`), though git refuses them
+  without being told which parent to take, so that all it does is show git's error. Revert Commit is disabled for them.
+- **Jolt:** the same (`log_view.rs`, `file_history_view.rs`).
+- **Fork:** disable it, or ask for the parent.
+
+### Commit columns share too little room by their numbers
+
+- **IntelliJ:** a commit table narrower than its columns cuts all of them alike (`JTable.doLayout`), so the graph and the dates
+  get cut while authors have room to spare; the table never scrolls sideways.
+- **Jolt:** `table_header::share_width`.
+- **Fork:** give the subject what is left, and hide columns once there is no room for them.
+
+### Titles of comparisons shorten in three ways
+
+- **IntelliJ:** a title without room ends in dots after a letter fewer than fits (`JBLabel.setCopyable`), a path loses folders in its
+  middle (`SplitBySeparatorPolicy`), and a revision is cut off (`ContentRevisionLabel`).
+- **Jolt:** `CopyableLabel` in `jolt-ui`, and `diff_viewer.rs`.
+- **Fork:** one way, with the whole text in the tooltip.
+
 ## Layout
 
 ### Encodings lose their underscore in the popup

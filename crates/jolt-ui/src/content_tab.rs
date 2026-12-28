@@ -17,11 +17,13 @@ use gpui::{
 
 use crate::current_theme::tool_window;
 use crate::help_tooltip::HelpTooltip;
+use crate::list_popup::CustomRow;
 use crate::popup_menu::{ActionShortcuts, ActionTexts};
 use crate::press::Releases;
 use crate::{ActiveTheme as _, islands_tab};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type BoundsHandler = Box<dyn Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App)>;
 
 /// `ContentLabel.ICONS_GAP`, and the 4 pixels its icons after the text go into the right inset.
 const ICONS_GAP: f32 = 3.;
@@ -41,8 +43,11 @@ pub struct ContentTab {
     active: bool,
     multiple: bool,
     pinned: bool,
+    /// The tab stands for several contents (`TabbedContentTabLabel`), of which a click shows the list.
+    has_choices: bool,
     on_close: Option<ClickHandler>,
     on_click: Option<ClickHandler>,
+    on_click_bounds: Option<BoundsHandler>,
     close_clicks: Option<Releases>,
 }
 
@@ -63,15 +68,17 @@ impl ContentTab {
             active: false,
             multiple: false,
             pinned: false,
+            has_choices: false,
             on_close: None,
             on_click: None,
+            on_click_bounds: None,
             close_clicks: None,
         }
     }
 
     /// A number after the title in the inactive text color (`ProblemsViewPanel.getName`).
     pub fn counter(mut self, count: usize) -> Self {
-        self.counter = (count > 0).then(|| count.to_string().into());
+        self.counter = counter_text(count);
         self.table = true;
         self
     }
@@ -107,11 +114,65 @@ impl ContentTab {
         self
     }
 
+    /// Has an arrow tell that the tab has a list of contents to choose from (`SelectContentTabAction`).
+    pub fn choices(mut self, has_choices: bool) -> Self {
+        self.has_choices = has_choices;
+        self
+    }
+
+    /// A click which wants to know where the tab is, to show something under it.
+    pub fn on_click_bounds(mut self, handler: impl Fn(gpui::Bounds<gpui::Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click_bounds = Some(Box::new(handler));
+        self
+    }
+
     /// What a middle or Shift-click on the tab does (`ToolWindowContentUi.processHide`), after its own click.
     pub fn on_close_click(mut self, handler: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static) -> Self {
         self.close_clicks = Some(Releases::closing((self.id.clone(), "close-clicks"), handler));
         self
     }
+}
+
+/// A title, with its counter if it is an HTML table.
+fn titled(title: SharedString, table: bool, counter: Option<SharedString>, foreground: gpui::Hsla, theme: &crate::Theme) -> gpui::Div {
+    div()
+        .flex()
+        .whitespace_nowrap()
+        .when(table, |title| title.px(px(TABLE_BORDER)))
+        .child(div().text_color(foreground).child(title))
+        .children(counter.map(|counter| {
+            let color = crate::current_theme::window::info_foreground(theme);
+            div().pl(COUNTER_GAP).text_color(color).child(counter)
+        }))
+}
+
+/// The number after a title, none for 0.
+fn counter_text(count: usize) -> Option<SharedString> {
+    (count > 0).then(|| count.to_string().into())
+}
+
+/// The row of a tab with a counter in a list of tabs, a label with the same HTML.
+pub fn counted_row(title: SharedString, count: usize, window: &Window, cx: &App) -> CustomRow {
+    let theme = cx.theme();
+    let height = f32::from(crate::current_theme::list::row_height(theme));
+    let left = f32::from(crate::popup_window::content_left(theme));
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let width_of = |text: &str| crate::text_metrics::java_text_width(text, &font, theme.ui_font_size, window).ceil();
+    let counter = counter_text(count);
+    let number = counter.as_ref().map_or(0., |counter| f32::from(COUNTER_GAP) + width_of(counter));
+    let width = 2. * (left + TABLE_BORDER) + width_of(&title) + number;
+    let render = move |selected: bool, _: &mut Window, cx: &mut App| {
+        let theme = cx.theme();
+        let metrics = crate::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let foreground = theme.color_or(if selected { "List.selectionForeground" } else { "List.foreground" }, 0xD1D3D9);
+        titled(title.clone(), true, counter.clone(), foreground, theme)
+            .absolute()
+            .left(px(left))
+            .top(metrics.top_for_baseline(metrics.label_baseline(0, height as i32)))
+            .line_height(metrics.line_height())
+            .into_any_element()
+    };
+    CustomRow { height, width, selection: None, inset: None, background: None, render: std::rc::Rc::new(render) }
 }
 
 impl RenderOnce for ContentTab {
@@ -126,15 +187,24 @@ impl RenderOnce for ContentTab {
             tool_window::header_tab_foreground(theme)
         };
         // `updateText`: the text cut to the greatest width, a tooltip showing it whole.
-        let icons = if self.on_close.is_some() { ICON_SIZE + ICONS_GAP } else { 0. };
+        let icon_count = [self.has_choices, self.on_close.is_some()].into_iter().filter(|shows| *shows).count();
+        let icons = icon_count as f32 * (ICON_SIZE + ICONS_GAP);
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let available = MAX_WIDTH - icons - f32::from(insets.left + insets.right);
         let title: SharedString =
             crate::text_metrics::clip_string(&self.title, available, &font, tool_window::header_font_size(theme), window).into();
         let cut = title != self.title;
+        // The icons after the text, from 4 pixels into the right inset; a pixel under the middle
+        // (`AdditionalIcon.getIconY`).
+        let icon_top = px(((f32::from(height) - ICON_SIZE) / 2.).floor() + 1.);
+        let last_icon_right = ICONS_GAP + ICONS_INTO_INSET;
+        // `JBUI.CurrentTheme.ToolWindow.comboTabIcon`. A click on it is one on the tab.
+        let arrow = self.has_choices.then(|| {
+            let right = last_icon_right + if self.on_close.is_some() { ICON_SIZE + ICONS_GAP } else { 0. };
+            div().absolute().right(px(right)).top(icon_top).child(crate::icon("expui/general/chevronDown.svg"))
+        });
         let close = self.on_close.map(|on_close| {
-            // The icon after the text, from 4 pixels into the right inset; a pixel under the middle
-            // (`AdditionalIcon.getIconY`). Its click area is as tall as the tab.
+            // Its click area is as tall as the tab.
             let (icon, hovered_icon) = if self.pinned {
                 ("expui/general/pin.svg", "expui/general/pin.svg")
             } else {
@@ -151,17 +221,24 @@ impl RenderOnce for ContentTab {
                 }
             };
             let hover = SharedString::from(format!("{group}-close"));
-            let top = px(((f32::from(height) - ICON_SIZE) / 2.).floor() + 1.);
             let button = div()
                 .id("close")
                 .group(hover.clone())
                 .absolute()
                 .top_0()
-                .right(px(ICONS_GAP + ICONS_INTO_INSET))
+                .right(px(last_icon_right))
                 .w(px(ICON_SIZE))
                 .h(height)
-                .child(div().absolute().left_0().top(top).group_hover(hover.clone(), |d| d.invisible()).child(crate::icon(icon)))
-                .child(div().absolute().left_0().top(top).invisible().group_hover(hover, |d| d.visible()).child(crate::icon(hovered_icon)))
+                .child(div().absolute().left_0().top(icon_top).group_hover(hover.clone(), |d| d.invisible()).child(crate::icon(icon)))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(icon_top)
+                        .invisible()
+                        .group_hover(hover, |d| d.visible())
+                        .child(crate::icon(hovered_icon)),
+                )
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -169,7 +246,6 @@ impl RenderOnce for ContentTab {
                 });
             HelpTooltip::new(tooltip).wrap(button, "close-help")
         });
-        let border = if self.table { TABLE_BORDER } else { 0. };
         let tab = div()
             .id(self.id)
             .group(group.clone())
@@ -179,17 +255,20 @@ impl RenderOnce for ContentTab {
             .text_size(tool_window::header_font_size(theme))
             .flex()
             .items_center()
-            .pl(insets.left + px(border))
-            .pr(insets.right + px(icons + border))
+            .pl(insets.left)
+            .pr(insets.right + px(icons))
             .child(islands_tab::pill(height, false, self.active, self.selected, None, group, theme))
-            .child(div().relative().whitespace_nowrap().text_color(foreground).child(title))
-            .children(self.counter.map(|counter| {
-                let color = crate::current_theme::window::info_foreground(theme);
-                div().relative().pl(COUNTER_GAP).whitespace_nowrap().text_color(color).child(counter)
-            }))
+            .child(titled(title, self.table, self.counter, foreground, theme).relative())
+            .children(arrow)
             .children(close)
             .children(self.close_clicks)
-            .when_some(self.on_click, |d, handler| d.on_click(handler));
+            .when_some(self.on_click, |d, handler| d.on_click(handler))
+            .when_some(self.on_click_bounds, |tab, handler| {
+                let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+                let drawn = bounds.clone();
+                tab.child(gpui::canvas(move |area, _, _| drawn.set(area), |_, _, _, _| {}).absolute().inset_0())
+                    .on_click(move |_, window, cx| handler(bounds.get(), window, cx))
+            });
         if cut { HelpTooltip::new(self.title).wrap(tab, "content-tab-help").into_any_element() } else { tab.into_any_element() }
     }
 }

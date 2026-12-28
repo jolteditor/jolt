@@ -8,9 +8,9 @@
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupWindow};
 use jolt_ui::popup_menu::ContextMenu;
 
+use super::content_tabs::HeaderTab;
 use super::*;
 use crate::problems_view::{ProblemsView, ProblemsViewEvent, Tab};
-use crate::tab_navigation::TabStep;
 
 impl Workbench {
     pub(super) fn problems_view_event(
@@ -94,9 +94,18 @@ impl Workbench {
         }
     }
 
-    fn select_problems_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.problems_view.update(cx, |view, cx| view.select_tab(tab, cx));
-        self.problems_view.focus_handle(cx).focus(window, cx);
+    pub(super) fn select_problems_tab(&self, index: usize, cx: &mut Context<Self>) {
+        if let Some(&tab) = Tab::ALL.get(index) {
+            self.problems_view.update(cx, |view, cx| view.select_tab(tab, cx));
+        }
+    }
+
+    pub(super) fn problems_header_tabs(&self, cx: &App) -> (Vec<HeaderTab>, usize) {
+        let view = self.problems_view.read(cx);
+        let selected = view.selected();
+        let tab = |&tab: &Tab| HeaderTab { count: Some(view.count(tab)), ..HeaderTab::new(tab.title(cx)) };
+        let tabs = Tab::ALL.iter().map(tab).collect();
+        (tabs, Tab::ALL.iter().position(|tab| *tab == selected).unwrap_or_default())
     }
 
     /// The header's tabs.
@@ -122,33 +131,11 @@ impl Workbench {
                         .selected(tab == selected)
                         .active(active)
                         .multiple(true)
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_problems_tab(tab, window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_header_tab(layout::PROBLEMS, index, window, cx))),
                 )
                 .into_any_element()
         };
         let tabs = Tab::ALL.into_iter().enumerate().map(tab).collect();
         self.problems_tab_strip.render(tabs, Tab::ALL.iter().position(|tab| *tab == selected), cx)
-    }
-
-    pub(super) fn step_problems_tab(&mut self, step: TabStep, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.problems_view.read(cx).selected();
-        let selected = Tab::ALL.iter().position(|tab| *tab == selected).unwrap_or_default();
-        if let Some(target) = step.target(selected, Tab::ALL.len()) {
-            self.select_problems_tab(Tab::ALL[target], window, cx);
-        }
-    }
-
-    /// `TabContentLayout.showMorePopup`.
-    pub(super) fn show_hidden_problems_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let hidden = self.problems_tab_strip.hidden();
-        let tabs = hidden.into_iter().filter_map(|index| Some((index, *Tab::ALL.get(index)?)));
-        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title(cx)))).collect();
-        let origin = window.bounds().origin + self.problems_tab_strip.popup_origin();
-        let (this, main) = (cx.weak_entity(), window.window_handle());
-        let choose = move |id: SharedString, cx: &mut App| {
-            let Some(tab) = id.parse::<usize>().ok().and_then(|index| Tab::ALL.get(index).copied()) else { return };
-            main.update(cx, |_, window, cx| this.update(cx, |this, cx| this.select_problems_tab(tab, window, cx)).ok()).ok();
-        };
-        self.toolbar_popup = Some(PopupWindow::open(None, entries, Default::default(), origin, window, choose, cx));
     }
 }

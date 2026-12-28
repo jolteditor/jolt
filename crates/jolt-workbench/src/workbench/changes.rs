@@ -300,7 +300,11 @@ impl Workbench {
     fn stage_context(&self, files: &StageFiles, cx: &App) -> StageContext {
         let has = |kind: Kind| files.iter().any(|(k, ..)| *k == kind);
         let view = self.commit_view.read(cx);
+        let has_history = |(kind, status, path): &(Kind, Option<jolt_git::FileStatus>, PathBuf)| {
+            *path == files[0].2 && *kind != Kind::Untracked && *status != Some(jolt_git::FileStatus::Added)
+        };
         StageContext {
+            has_history: !files.is_empty() && files.iter().all(has_history),
             staged: has(Kind::Staged),
             unstaged: has(Kind::Unstaged),
             untracked: has(Kind::Untracked),
@@ -354,6 +358,12 @@ impl Workbench {
                 self.commit_view.update(cx, |view, cx| view.stage_operation(Operation::Revert, paths, cx));
             }
             "EditSource" => self.edit_files(&context.on_disk, window, cx),
+            "Vcs.ShowTabbedFileHistory" => {
+                if let Some((.., path)) = files.first() {
+                    let path = self.commit_view.read(cx).absolute_path(path);
+                    self.show_file_history(&path, None, None, window, cx);
+                }
+            }
             "$Delete" => self.delete_to_trash(context.on_disk.clone(), window, cx),
             // `GitStageShowDiffAction`: the first selected file's two-sided comparison, in
             // the staging area's diff preview (`GitStageEditorDiffPreview`) or a tab of its own.

@@ -237,15 +237,26 @@ pub fn resize_subsequent(columns: &[ColumnSpec], column: usize, width: f32) -> V
         return widths;
     }
     let within = |(least, most): (f32, f32), width: f32| width.min(most).max(least);
-    let total: f64 = widths[after.clone()].iter().map(|&w| f64::from(w)).sum();
-    let wanted = total - f64::from(within(columns[column].limits, width) - widths[column]);
+    let total: f32 = widths[after.clone()].iter().sum();
+    let wanted = total - (within(columns[column].limits, width) - widths[column]);
+    let shared = share_width(&columns[after.clone()], wanted);
+    widths[column] += total - shared.iter().sum::<f32>();
+    widths.splice(after, shared);
+    widths
+}
+
+/// `JTable.doLayout` for columns that would like to be as wide as they are: `total` shared among them, the difference in
+/// proportion to the room each has within its limits, the shares rounded as they go so they add up.
+pub fn share_width(columns: &[ColumnSpec], total: f32) -> Vec<f32> {
+    let preferred: f32 = columns.iter().map(|column| column.width).sum();
+    let wanted = f64::from(total);
     // Each column's range: from its minimum to its width while they shrink, from its width up to
     // its maximum while they grow.
-    let bounds: Vec<(f64, f64)> = columns[after.clone()]
+    let bounds: Vec<(f64, f64)> = columns
         .iter()
         .map(
             |&ColumnSpec { width, limits: (least, most), .. }| {
-                if wanted < total { (least.min(width), width) } else { (width, most.max(width)) }
+                if total < preferred { (least.min(width), width) } else { (width, most.max(width)) }
             },
         )
         .map(|(lower, upper)| (f64::from(lower), f64::from(upper)))
@@ -253,22 +264,19 @@ pub fn resize_subsequent(columns: &[ColumnSpec], column: usize, width: f32) -> V
     let mut lower_total: f64 = bounds.iter().map(|b| b.0).sum();
     let mut upper_total: f64 = bounds.iter().map(|b| b.1).sum();
     let mut remaining = wanted.min(upper_total).max(lower_total);
-    let mut given = 0.;
-    for (i, (lower, upper)) in after.clone().zip(bounds) {
+    let share = |(lower, upper): (f64, f64)| {
         let size = if upper_total == lower_total {
             lower
         } else {
             let fraction = (remaining - lower_total) / (upper_total - lower_total);
             (lower + fraction * (upper - lower)).round()
         };
-        given += f64::from(widths[i]) - size;
-        widths[i] = size as f32;
         remaining -= size;
         lower_total -= lower;
         upper_total -= upper;
-    }
-    widths[column] += given as f32;
-    widths
+        size as f32
+    };
+    bounds.into_iter().map(share).collect()
 }
 
 #[cfg(test)]
@@ -301,6 +309,14 @@ mod tests {
         assert_eq!(resize(&[100., 50.], 0, 2.), vec![15., 135.]);
         // The last column has none after it.
         assert_eq!(resize(&[100., 50.], 1, 80.), vec![100., 50.]);
+    }
+
+    #[test]
+    fn columns_share_too_little_room() {
+        // The one at its minimum already gives nothing, the others in proportion to what they have over theirs.
+        assert_eq!(share_width(&specs(&[115., 15., 215.]), 245.), vec![82., 15., 148.]);
+        assert_eq!(share_width(&specs(&[100., 50.]), 150.), vec![100., 50.]);
+        assert_eq!(share_width(&specs(&[100., 50.]), 10.), vec![15., 15.]);
     }
 
     #[test]

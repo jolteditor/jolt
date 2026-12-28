@@ -31,8 +31,8 @@ pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
 
 impl Workbench {
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
-    /// Project view, the navigation bar, or the Commit, Structure or Bookmarks tool window while it has the focus, else the selected
-    /// editor's.
+    /// Project view, the navigation bar, or the Commit, Structure, Bookmarks or Git tool window while it has the focus, else the
+    /// selected editor's.
     fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
         if self.project_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.project_view.read(cx).selection(cx), false);
@@ -52,6 +52,9 @@ impl Workbench {
         }
         if self.bookmarks_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.bookmarks_view.read(cx).selected_files(cx), false);
+        }
+        if self.is_active(VCS_TOOL_WINDOW, window, cx) {
+            return (self.files_of_vcs_tab(window, cx), false);
         }
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
@@ -197,6 +200,12 @@ impl Workbench {
                 self.show_recent_locations(crate::recent_locations::Source::Scratches, false, window, cx);
             }
             crate::scratches::CHANGE_LANGUAGE => self.change_language(paths, window, cx),
+            // `TabbedShowHistoryAction.getSelectedPaths`.
+            "Vcs.ShowTabbedFileHistory" => {
+                let editor = || self.editors.read(cx).active_path().map(|path| self.root.join(path));
+                let Some(path) = paths.into_iter().next().or_else(editor).filter(|path| !path.is_dir()) else { return false };
+                self.show_file_history(&path, None, None, window, cx);
+            }
             id if FILE_ACTIONS.contains(&id) => {
                 let path = paths.into_iter().next().unwrap_or_else(|| self.root.clone());
                 let context = self.file_context(path, cx);

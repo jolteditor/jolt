@@ -231,6 +231,22 @@ impl ChangeRequest {
         (!is_empty).then_some(Self { before: revision, after: local, is_with_local: true, ..self })
     }
 
+    /// A commit's file, which `version` has after it, against `local` on the disk (`GitLogDiffHandler.showDiffWithLocal`).
+    pub(crate) fn version_with_local(version: Self, local: &Path) -> Self {
+        let hash = match &version.after {
+            Some((Revision::Commit(hash), _)) => hash.clone(),
+            _ => String::new(),
+        };
+        Self {
+            before: version.after,
+            after: Some((Revision::Local, local.to_owned())),
+            // GitBundle `git.log.diff.handler.local.version.content.title`.
+            titles: Some([hash, "Local".to_owned()]),
+            is_with_local: true,
+            ..version
+        }
+    }
+
     /// `ChangeDiffRequestProducer.getRequestTitle`: `DiffRequestFactoryImpl.getTitleForModification`.
     pub(crate) fn title(&self) -> String {
         let [before, after] = [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.as_path()));
@@ -238,7 +254,7 @@ impl ChangeRequest {
         let title = match (before, after) {
             // `GitStageDiffUtil.getTitle` gives the path a renamed file had as the one after.
             (Some(before), Some(after)) if self.staging && before != after => modification_title(Some(after), Some(before)),
-            _ => modification_title(if self.titles.is_some() { after } else { before }, after),
+            _ => modification_title(if self.titles.is_some() && !self.is_with_local { after } else { before }, after),
         };
         // VcsBundle `change.dialog.title.change.list.name`, of the default change list.
         if self.change_list() == ChangeList::None { title } else { format!("{title} [{}]", crate::stage_tree::Kind::Changes.text()) }
@@ -297,9 +313,12 @@ impl ChangeRequest {
     }
 }
 
-/// `VcsUtil.SHORT_HASH_LENGTH`: the first 8 characters.
+/// `VcsLogUtil.SHORT_HASH_LENGTH`.
+pub(crate) const SHORT_HASH_LENGTH: usize = 8;
+
+/// `VcsLogUtil.getShortHash`: the first characters.
 pub(crate) fn short_hash(hash: &str) -> &str {
-    &hash[..hash.len().min(8)]
+    &hash[..hash.len().min(SHORT_HASH_LENGTH)]
 }
 
 /// `DiffRequestFactoryImpl.getTitle` with `DIFF_TITLE_RENAME_SEPARATOR`.

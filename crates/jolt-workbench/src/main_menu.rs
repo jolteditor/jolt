@@ -150,8 +150,11 @@ pub(crate) struct ActiveToolWindow {
     /// Its tabs, or its views in a drop-down list.
     pub contents: usize,
     pub views: bool,
-    /// Its tabs can be closed and pinned: whether the selected one is pinned.
+    /// Whether the selected tab is pinned, if it can be.
     pub pinned: Option<bool>,
+    /// Some of its tabs can be closed, and some besides the selected one.
+    pub has_closeable: bool,
+    pub has_closeable_others: bool,
     pub view_modes: Vec<MenuEntry>,
     pub places: Vec<MenuEntry>,
 }
@@ -185,17 +188,15 @@ impl WindowState {
                 MenuPresentation { visible: docked.is_some(), ..item(docked.is_some_and(|tool| tool.bottom == vertical)) }
             }
             "CloseActiveTab" => item(active.is_some()),
-            "TW.CloseAllTabs" => MenuPresentation { visible: active.is_some(), ..item(active.is_some_and(|tool| tool.pinned.is_some())) },
+            "TW.CloseAllTabs" => MenuPresentation { visible: active.is_some(), ..item(active.is_some_and(|tool| tool.has_closeable)) },
             "TW.CloseOtherTabs" => {
-                let others = active.is_some_and(|tool| tool.pinned.is_some() && tool.contents > 1);
+                let others = active.is_some_and(|tool| tool.has_closeable_others);
                 MenuPresentation { visible: active.is_some(), ..item(others) }
             }
             "ShowContent" => {
                 let key = if active.is_some_and(|tool| tool.views) { "action.ShowContent.views.text" } else { "action.ShowContent.text" };
                 let several = active.is_some_and(|tool| tool.contents > 1);
-                // Only the Project tool window's list of views is ported.
-                let unported = !active.is_some_and(|tool| tool.views);
-                MenuPresentation { text: message("messages.ActionsBundle", key), enabled: several && !unported, unported, ..shown(several) }
+                MenuPresentation { text: message("messages.ActionsBundle", key), ..shown(several) }
             }
             "PinToolwindowTab" => {
                 let pinned = active.and_then(|tool| tool.pinned);
@@ -588,7 +589,7 @@ fn present_action(
         let text = message("messages.IdeBundle", key, &[&shown], cx);
         return Some(MenuPresentation { checked: false, visible: true, enabled: true, text, unported: false });
     }
-    if let Some(item) = state.window.present(id, text, cx).or_else(|| state.present_git_file_action(id, text)) {
+    if let Some(item) = state.window.present(id, text, cx).or_else(|| state.present_git_file_action(id, text, cx)) {
         return Some(item);
     }
     // `CloseAllUnmodifiedEditorsAction.isActionEnabled`: with version control only.
@@ -834,7 +835,7 @@ pub(crate) fn set_window(window: WindowState, cx: &mut App) {
     let state = cx.default_global::<MainMenuContext>();
     if state.window != window {
         let (was, is) = (&state.window.files, &window.files);
-        let other_file = was.paths.first() != is.paths.first() || was.annotated != is.annotated;
+        let other_file = was.subject() != is.subject() || was.annotated != is.annotated;
         state.window = window;
         if other_file {
             state.file = None;
@@ -858,7 +859,7 @@ pub(crate) fn forget_files(cx: &mut App) {
 fn read_file(cx: &mut App) {
     let staging = crate::VcsSettings::get(cx).staging_area;
     let state = cx.default_global::<MainMenuContext>();
-    let Some(path) = state.window.files.paths.first().cloned() else { return };
+    let Some(path) = state.window.files.subject().cloned() else { return };
     // Its repository is read first.
     let Some(known) = state.context.as_ref().and_then(|context| context.known()) else { return };
     let annotated = state.window.files.annotated;
@@ -870,7 +871,7 @@ fn read_file(cx: &mut App) {
         let file = read.await;
         cx.update(|cx| {
             let state = cx.default_global::<MainMenuContext>();
-            if state.window.files.paths.first() == Some(&path) {
+            if state.window.files.subject() == Some(&path) {
                 state.file = Some(Rc::new(file));
                 rebuild(cx);
             }

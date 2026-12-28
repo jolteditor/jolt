@@ -15,6 +15,7 @@ mod branch_widget;
 mod branches_popup;
 mod cannot_undo_dialog;
 mod change_diff;
+mod change_preview;
 mod changes_comparator;
 mod changes_tree;
 mod changes_ui;
@@ -44,10 +45,13 @@ mod editor_config;
 mod encodings;
 mod external_files;
 mod file_documentation;
+mod file_history;
+mod file_history_view;
 mod file_path_popup;
 mod file_structure_popup;
 mod file_type;
 mod file_watcher;
+mod filter_popups;
 mod find_files;
 mod folding;
 mod frame_bounds;
@@ -99,7 +103,9 @@ mod refactor_this;
 mod refactoring;
 mod remotes_dialog;
 mod rename_dialog;
+mod repository_colors;
 mod reset_dialog;
+mod revision_tooltips;
 mod rollback_dialog;
 mod scratches;
 mod search_everywhere;
@@ -114,6 +120,7 @@ mod structure_view;
 mod surround_with;
 mod switcher;
 mod tab_navigation;
+mod table_properties;
 mod tag_dialog;
 mod target_chooser;
 mod target_popup;
@@ -165,7 +172,7 @@ impl OpenProjects {
 }
 
 /// The key contexts of components with a speed search, which keep plain typing keys for it.
-pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [log_view::FILTER_POPUP_KEY_CONTEXT];
+pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [filter_popups::FILTER_POPUP_KEY_CONTEXT];
 
 /// The keymap actions components register on themselves, by the key context they are bound in
 /// while the component has the focus.
@@ -182,7 +189,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
         ("DiffPanel > Editor", clipboard_diff::ACTIONS.to_vec()),
         (commit_table::TABLE_KEY_CONTEXT, commit_table::TABLE_ACTIONS.to_vec()),
-        (log_view::FILTER_POPUP_KEY_CONTEXT, log_view::FILTER_POPUP_ACTIONS.to_vec()),
+        (filter_popups::FILTER_POPUP_KEY_CONTEXT, filter_popups::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]
 }
@@ -453,7 +460,7 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
 /// the rows in view and the view's offset, as the reference's `tablesel` reports a table's.
 pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
     let workbench = window.root::<workbench::Workbench>().flatten()?;
-    Some(workbench.read(cx).log_view().read(cx).table().read(cx).describe_selection(cx))
+    Some(workbench.read(cx).shown_commit_table(cx).read(cx).describe_selection(cx))
 }
 
 /// The files with unsaved changes in a window's workbench, and those whose staged text is unsaved, for development tools; none

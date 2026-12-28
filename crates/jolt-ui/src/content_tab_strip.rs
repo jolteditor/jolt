@@ -71,6 +71,12 @@ impl ContentTabStrip {
         self.layout.borrow().hidden.clone()
     }
 
+    /// Where a tab is in the window, to show something under it.
+    pub fn tab_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let tab = self.handle.bounds_for_item(index)?;
+        Some(Bounds::new(tab.origin + self.handle.offset(), tab.size))
+    }
+
     /// Where their popup shows, in the window (`morePopupOffset`).
     pub fn popup_origin(&self) -> Point<Pixels> {
         let area = self.layout.borrow().area;

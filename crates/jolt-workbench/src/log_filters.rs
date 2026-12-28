@@ -222,6 +222,31 @@ impl BranchFilter {
     }
 }
 
+/// Whether there are revisions among the branches `values`.
+pub(crate) fn has_revisions(values: &[String], refs: &crate::log_refs::LogRefs) -> bool {
+    !BranchFilter::new(values, &branch_names(&refs.refs)).revisions.is_empty()
+}
+
+/// Whether the current branch's commits get a background when the log is filtered by the branches `values`
+/// (`CurrentBranchHighlighter.update`): not if they are the only ones shown.
+pub(crate) fn highlights_current_branch(values: Option<&[String]>, refs: &crate::log_refs::LogRefs) -> bool {
+    // `GitLogProvider.getCurrentBranch`: `HEAD` stands for a commit checked out.
+    let current = refs.current_branch.as_deref().or(refs.head.as_deref().map(|_| "HEAD"));
+    let Some(current) = current else { return false };
+    let Some(values) = values else { return true };
+    let names = branch_names(&refs.refs);
+    let filter = BranchFilter::new(values, &names);
+    if !filter.has_branches() || !filter.revisions.is_empty() || !filter.ranges.is_empty() {
+        return true;
+    }
+    // `VcsLogUtil.getSingleFilteredBranch`.
+    let mut shown = names.iter().filter(|name| filter.matches(name));
+    match (shown.next(), shown.next()) {
+        (Some(single), None) => single != "HEAD" && single != current,
+        _ => true,
+    }
+}
+
 /// A user as the log knows them (`VcsUser`): a name and an email in lower case.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct User {
@@ -533,7 +558,8 @@ pub(crate) fn branch_actions(refs: &[Ref], recent: &[Vec<String>], is_favorite: 
         let group = match r.kind {
             RefKind::Tag => continue,
             RefKind::LocalBranch => "Local".to_owned(),
-            RefKind::RemoteBranch => r.name.split_once('/').map_or(r.name.clone(), |(remote, _)| remote.to_owned()),
+            // `RemoteRefGroup.getName`.
+            RefKind::RemoteBranch => format!("{}/...", r.name.split_once('/').map_or(r.name.as_str(), |(remote, _)| remote)),
         };
         if is_favorite(r.kind, &r.name) {
             favorites.insert(r.name.clone(), (Some(r.kind), r.name.clone()));

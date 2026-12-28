@@ -75,6 +75,7 @@ mod custom_layouts;
 mod docked_areas;
 mod docking;
 mod file_actions;
+mod file_histories;
 mod frame_options;
 mod hierarchy;
 mod ide_zoom;
@@ -125,6 +126,12 @@ pub struct Workbench {
     project_view: Entity<ProjectView>,
     pub(crate) commit_view: Entity<CommitView>,
     log_view: Entity<GitLogView>,
+    /// The histories of files, and whether their tab is selected in the Git tool window rather than the log's.
+    file_histories: Entity<crate::file_history_view::FileHistories>,
+    history_shown: bool,
+    /// When the list of the histories' tab was closed.
+    history_list_closed: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
+    vcs_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
     pub(crate) editors: Entity<EditorArea>,
@@ -435,6 +442,11 @@ impl Workbench {
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
+        let file_histories = cx.new(|cx| crate::file_history_view::FileHistories::new(root.clone(), cx));
+        cx.observe(&file_histories, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&file_histories, window, |this, _, (view, request), window, cx| this.history_request(view, request, window, cx))
+            .detach();
+        cx.subscribe(&file_histories, |this, _, _: &crate::file_history_view::NoHistories, cx| this.select_log_tab(cx)).detach();
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
@@ -522,6 +534,9 @@ impl Workbench {
                 let changes = changes.clone();
                 this.editors.update(cx, |editors, cx| editors.open_repository_versions(changes, window, cx));
             }
+            crate::log_view::LogRequest::ShowHistory(path, revision) => {
+                this.show_file_history(path, Some(revision.clone()), None, window, cx);
+            }
             crate::log_view::LogRequest::EditFiles(files) => {
                 let files = files.clone();
                 this.edit_files(&files, window, cx);
@@ -530,7 +545,10 @@ impl Workbench {
                 let (chain, index) = (chain.clone(), *index);
                 this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Chain, window, cx));
             }
-            crate::log_view::LogRequest::CherryPick => this.apply_commits(true, window, cx),
+            crate::log_view::LogRequest::CherryPick => {
+                let commits = this.log_view.read(cx).table().read(cx).action_commits();
+                this.apply_commits(commits, true, window, cx)
+            }
             // `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the
             // selected branch, Delete of each selected ref, Toggle Favorite of each.
             crate::log_view::LogRequest::BranchToolbar { action, refs, head } => {
@@ -644,11 +662,12 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
                 DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.select_shown(request, cx)),
-                DiffSource::Chain => {}
+                DiffSource::History(..) | DiffSource::Chain => {}
             },
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
                 DiffSource::Commit => this.activate("Commit", window, cx),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.focus_changes(window, cx)),
+                DiffSource::History(..) => this.activate(VCS_TOOL_WINDOW, window, cx),
                 DiffSource::Chain => {}
             },
             crate::editor_area::EditorAreaEvent::FileAction { id, path } => {
@@ -740,6 +759,10 @@ impl Workbench {
             project_view,
             commit_view,
             log_view,
+            file_histories,
+            history_shown: false,
+            history_list_closed: Default::default(),
+            vcs_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
             editors,
             docked: Default::default(),
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
@@ -2336,26 +2359,8 @@ impl Workbench {
             ToolMenu::Tab(_) => "ToolwindowTabPopup",
         };
         let mut items = Vec::new();
-        // A content tab's actions (`initContentActionGroup`): the Log tab can't close, and is
-        // the only one.
-        if let (layout::FIND, ToolMenu::Tab(index)) = (tool, kind) {
-            items.extend(content_tabs::entries(self.usage_views.read(cx), index, cx));
-        } else if let (layout::HIERARCHY, ToolMenu::Tab(index)) = (tool, kind) {
-            items.extend(content_tabs::entries(self.hierarchy_views.read(cx), index, cx));
-        } else if matches!(kind, ToolMenu::Tab(_)) {
-            for (id, text) in [("TW.CloseAllTabs", "Close All Tabs"), ("TW.CloseOtherTabs", "Close Other Tabs")] {
-                let mut item = MenuItem::new(id, text);
-                item.set_enabled(false);
-                items.push(MenuEntry::Item(item));
-            }
-            items.push(MenuEntry::Separator);
-            for (id, text) in [("NextTab", "Select Next Tab"), ("PreviousTab", "Select Previous Tab")] {
-                let mut item = MenuItem::new(id, text);
-                item.shortcut = ActionShortcuts::text(id, cx);
-                item.set_enabled(tool == layout::PROBLEMS);
-                items.push(MenuEntry::Item(item));
-            }
-            items.push(MenuEntry::Separator);
+        if let ToolMenu::Tab(index) = kind {
+            items.extend(self.tab_entries(tool, index, cx));
         }
         // `GearActionGroup`: the tool window's own gear actions first (`additionalGearActions`).
         let staging = crate::VcsSettings::get(cx).staging_area;
@@ -2404,14 +2409,9 @@ impl Workbench {
             }));
         }
         items.push(MenuEntry::Separator);
+        items.extend(self.close_all_entry(tool, matches!(kind, ToolMenu::Tab(_)), cx));
         // `ToggleContentUiTypeAction`, for a tool window that has had several tabs.
-        let several = match tool {
-            layout::PROBLEMS => true,
-            layout::FIND => self.usage_views.read(cx).contents().tabs.len() > 1,
-            layout::HIERARCHY => self.hierarchy_views.read(cx).contents().tabs.len() > 1,
-            _ => false,
-        };
-        if several {
+        if self.header_tabs(tool, cx).0.len() > 1 {
             let text = ActionTexts::text("ToggleContentUiTypeMode", None, cx).unwrap_or_default();
             let item = MenuItem::new("ToggleContentUiTypeMode", text);
             items.push(MenuEntry::Item(MenuItem { icon: MenuIcon::Unchecked, enabled: false, unported: true, ..item }));
@@ -2463,10 +2463,6 @@ impl Workbench {
         Some(items)
     }
 
-    pub(crate) fn log_view(&self) -> &Entity<GitLogView> {
-        &self.log_view
-    }
-
     pub(crate) fn save_when_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Idle, window, cx));
     }
@@ -2479,6 +2475,10 @@ impl Workbench {
 
     /// Runs a gear menu choice in the main window.
     pub(super) fn tool_option_chosen(&mut self, tool: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The list of tabs shows in the window that has them.
+        if self.tab_option_chosen(tool, id, window, cx) {
+            return;
+        }
         // From a floating tool window's header: the choice runs in the frame's window.
         if window.window_handle() != self.main_window {
             let (main, this, id) = (self.main_window, cx.entity(), id.to_owned());
@@ -2489,11 +2489,6 @@ impl Workbench {
         }
         let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
-        if content_tabs::chosen(&self.usage_views, id, tool == layout::FIND, cx)
-            || content_tabs::chosen(&self.hierarchy_views, id, tool == layout::HIERARCHY, cx)
-        {
-            return;
-        }
         if tool == layout::FIND && self.usage_option_chosen(id, cx) {
             return;
         }
@@ -2503,13 +2498,8 @@ impl Workbench {
         if tool == layout::BOOKMARKS && self.bookmarks_view.update(cx, |view, cx| view.perform(id, window, cx)) {
             return;
         }
-        if tool == layout::PROBLEMS {
-            if let Some(step) = TabStep::of(id) {
-                return self.step_problems_tab(step, window, cx);
-            }
-            if self.problems_view.update(cx, |view, cx| view.perform(id, window, cx)) {
-                return;
-            }
+        if tool == layout::PROBLEMS && self.problems_view.update(cx, |view, cx| view.perform(id, window, cx)) {
+            return;
         }
         if id == "FloatMode" {
             self.float_tool(tool, window, cx);
@@ -3066,6 +3056,7 @@ impl Workbench {
                 }
             }
             "Annotate" => self.annotate(context.path.clone(), window, cx),
+            "Vcs.ShowTabbedFileHistory" => self.show_file_history(&context.path, None, None, window, cx),
             "Git.Add" => self.add_to_vcs(std::slice::from_ref(&context.path), window, cx),
             _ => log::info!("action {id} is not ported yet"),
         }
@@ -3534,8 +3525,6 @@ impl Workbench {
         };
         let Some(commit) = commits.first().cloned() else { return };
         let single = commits.len() == 1;
-        // `VcsCherryPickAction` and `GitRevertAction` don't take merge commits.
-        let merge = commits.iter().any(|commit| commit.parents.len() > 1);
         let branches = self.log_view.read(cx).checkout_branches(&commit.hash);
         let short = commit.hash.chars().take(8).collect::<String>();
         let count = commits.len();
@@ -3593,20 +3582,8 @@ impl Workbench {
                     // `GitDropLogAction`: `rebase.log.drop.action.custom.text` once the commits can
                     // be edited, else the action's own text.
                     "Git.Drop.Commits" if editable && single => item.text = "Drop Commit".into(),
-                    "Vcs.CopyRevisionNumberAction" => item.set_enabled(true),
                     "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => item.set_enabled(single),
-                    // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle
-                    // `cherry.pick.action.text`).
-                    "Vcs.CherryPick" => {
-                        item.text = "Cherry-Pick".into();
-                        item.set_enabled(!merge);
-                    }
-                    // GitBundle `action.Git.Revert.In.Log.template.text`.
-                    "Git.Revert.In.Log" => {
-                        item.text = if single { "Revert Commit" } else { "Revert Commits" }.into();
-                        item.set_enabled(!merge);
-                    }
-                    _ => {}
+                    _ => present_commit_action(item, &commits),
                 }
                 true
             },
@@ -3631,23 +3608,30 @@ impl Workbench {
             entries,
             position,
             move |this, id, window, cx| match id.as_ref() {
-                // `CopyRevisionNumberAction`: the full hashes from the oldest, a space between them.
-                "Vcs.CopyRevisionNumberAction" => {
-                    let hashes: Vec<&str> = commits.iter().rev().map(|commit| commit.hash.as_str()).collect();
-                    jolt_ui::clipboard::write(hashes.join(" "), cx)
-                }
                 "Vcs.Log.GoToParent" | "Vcs.Log.GoToChild" => {
                     let parent = id == "Vcs.Log.GoToParent";
                     let table = this.log_view.read(cx).table().clone();
                     table.update(cx, |table, cx| table.go_to_relative(parent, cx));
                 }
-                "Vcs.CherryPick" => this.apply_commits(true, window, cx),
-                "Git.Revert.In.Log" => this.apply_commits(false, window, cx),
-                _ => log::info!("action {id} is not ported yet"),
+                id => this.perform_on_commits(id, commits.clone(), window, cx),
             },
             window,
             cx,
         );
+    }
+
+    /// An action of the log's or a history's menu on its selected commits.
+    fn perform_on_commits(&mut self, id: &str, commits: Vec<jolt_git::Commit>, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            // `CopyRevisionNumberAction`: the full hashes from the oldest, a space between them.
+            "Vcs.CopyRevisionNumberAction" => {
+                let hashes: Vec<&str> = commits.iter().rev().map(|commit| commit.hash.as_str()).collect();
+                jolt_ui::clipboard::write(hashes.join(" "), cx)
+            }
+            "Vcs.CherryPick" => self.apply_commits(commits, true, window, cx),
+            "Git.Revert.In.Log" => self.apply_commits(commits, false, window, cx),
+            _ => log::info!("action {id} is not ported yet"),
+        }
     }
 
     /// `GitApplyChangesProcess` for the selected commits, one at a time: cherry-picks from the
@@ -3655,9 +3639,9 @@ impl Workbench {
     /// `GitCherryPicker.shouldAddSuffix` decides, or reverts from the newest (`GitRevertProcess`);
     /// until one stops on conflicts or fails, then the notification of how it went, with the
     /// commits done before it (`getSuccessfulCommitDetailsIfAny`).
-    fn apply_commits(&mut self, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut commits = self.log_view.read(cx).table().read(cx).action_commits();
-        if commits.is_empty() || commits.iter().any(|commit| commit.parents.len() > 1) {
+    fn apply_commits(&mut self, mut commits: Vec<jolt_git::Commit>, cherry_pick: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Git refuses to cherry-pick a merge commit, whose error shows then; `GitRevertAction` doesn't ask it.
+        if commits.is_empty() || (!cherry_pick && commits.iter().any(|commit| commit.parents.len() > 1)) {
             return;
         }
         if cherry_pick {
@@ -3751,6 +3735,8 @@ impl Workbench {
             Some(self.structure_view.focus_handle(cx))
         } else if id == layout::BOOKMARKS {
             Some(self.bookmarks_view.focus_handle(cx))
+        } else if let Some(history) = self.shown_history(cx).filter(|_| id == VCS_TOOL_WINDOW) {
+            Some(history.focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }
@@ -3835,6 +3821,7 @@ impl Workbench {
     /// Goes to a commit in the Git log: with a file, without taking the focus from the table's place until the file has it
     /// (`IdeVcsProjectLog.showCommit`), else the commit's row takes it (`showRevisionInMainLog`).
     fn show_in_log(&mut self, revision: &crate::annotate::ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_log_tab(cx);
         self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
         let target = crate::log_view::CommitTarget { hash: revision.hash.clone(), path: revision.path.clone() };
         let to_changes = target.path.is_some();
@@ -4097,58 +4084,33 @@ impl Workbench {
                                 )
                             }),
                     )
-                    // The Git tool window's content tabs (`ContentTabLabel`), the Log tab alone, then
+                    // The Git tool window's content tabs, then
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
                     // drop-down of the other tab actions.
                     .when(id == "Version Control", |header| {
-                        header
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    // A content tab's `PopupHandler`: its own menu.
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            this.tool_options(id, ToolMenu::Tab(0), event.position, window, cx)
-                                        }),
-                                    )
-                                    .child(
-                                        ContentTab::new("vcs-tab-log", self.log_view.read(cx).display_name())
-                                            .selected(true)
-                                            .active(active)
-                                            // It can't be closed: the tool window goes, as it is the only one.
-                                            .on_close_click(cx.listener(move |this, event, window, cx| {
-                                                this.header_close_click(id, window_actions::HeaderPart::Tabs, event, window, cx)
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .when(!icons_visible, |d| d.hidden())
-                                    .self_start()
-                                    .mt(((header_height - button_size) / 2.).floor())
-                                    .flex()
-                                    .child(
-                                        ActionButton::new("vcs-add-tab", general::ADD)
-                                            // `OpenAnotherLogTabAction`: the log's VCS by name.
-                                            .help(HelpTooltip::new(
-                                                ActionTexts::message(
-                                                    "messages.VcsLogBundle",
-                                                    "vcs.log.action.open.new.tab.with.log",
-                                                    &["Git"],
-                                                    cx,
-                                                )
-                                                .unwrap_or_default(),
-                                            ))
-                                            .unported(),
-                                    )
-                                    .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
-                            )
+                        header.child(self.vcs_tabs(active, cx)).child(
+                            div()
+                                .flex_none()
+                                .when(!icons_visible, |d| d.hidden())
+                                .self_start()
+                                .mt(((header_height - button_size) / 2.).floor())
+                                .flex()
+                                .child(
+                                    ActionButton::new("vcs-add-tab", general::ADD)
+                                        // `OpenAnotherLogTabAction`: the log's VCS by name.
+                                        .help(HelpTooltip::new(
+                                            ActionTexts::message(
+                                                "messages.VcsLogBundle",
+                                                "vcs.log.action.open.new.tab.with.log",
+                                                &["Git"],
+                                                cx,
+                                            )
+                                            .unwrap_or_default(),
+                                        ))
+                                        .unported(),
+                                )
+                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
+                        )
                     })
                     .when(id == layout::FIND, |header| header.child(self.content_tabs(layout::FIND, &self.usage_views, active, cx)))
                     .when(id == layout::HIERARCHY, |header| {
@@ -4253,15 +4215,7 @@ impl Workbench {
                                 })),
                         )
                     })
-                    .children((id == layout::FIND).then(|| self.hidden_tabs_button(id, &self.usage_views, cx)).flatten())
-                    .children((id == layout::HIERARCHY).then(|| self.hidden_tabs_button(id, &self.hierarchy_views, cx)).flatten())
-                    .when(id == layout::PROBLEMS && !self.problems_tab_strip.hidden().is_empty(), |toolbar| {
-                        toolbar.child(
-                            ActionButton::new("problems-tab-list", general::CHEVRON_DOWN_LARGE)
-                                .action("TabList", Some(TOOLWINDOW_TITLE))
-                                .on_click(cx.listener(|this, _, window, cx| this.show_hidden_problems_tabs(window, cx))),
-                        )
-                    })
+                    .children(self.hidden_tabs_button(id, cx))
                     .when(id == layout::BOOKMARKS, |toolbar| toolbar.children(self.bookmarks_title_actions(cx)))
                     // `updateHeaderActions`: sorting, filters and groups, of which a server's symbols have none.
                     .when(id == layout::STRUCTURE && self.structure_view.read(cx).has_structure(), |toolbar| {
@@ -4327,7 +4281,9 @@ impl Workbench {
             self.structure_view.clone().into_any_element()
         } else if id == layout::BOOKMARKS {
             self.bookmarks_view.clone().into_any_element()
-        } else if id == "Version Control" {
+        } else if let Some(history) = self.shown_history(cx).filter(|_| id == VCS_TOOL_WINDOW) {
+            history.into_any_element()
+        } else if id == VCS_TOOL_WINDOW {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
                 content = content.track_focus(handle);
@@ -4471,11 +4427,34 @@ fn log_changes_menu(
             // `GitSingleCommitEditingAction`s.
             "Git.InMemory.Extract.Selected.Changes" | "Git.Drop.Selected.Changes" => selected && is_one_commit,
             // Shown for selected changes only, as the reference build shows it.
-            "Vcs.ShowHistoryForRevision" => selected,
+            "Vcs.ShowHistoryForRevision" => {
+                item.set_enabled(can_perform(&item.id));
+                selected
+            }
             _ => true,
         },
     ));
     entries
+}
+
+/// How the log's and a history's menus show an action that takes the selected `commits`.
+fn present_commit_action(item: &mut jolt_ui::popup_menu::MenuItem, commits: &[jolt_git::Commit]) {
+    // `GitRevertAction` doesn't take merge commits.
+    let merge = commits.iter().any(|commit| commit.parents.len() > 1);
+    match item.id.as_ref() {
+        "Vcs.CopyRevisionNumberAction" => item.set_enabled(true),
+        // `VcsCherryPickAction.update`: the Git cherry-picker's title (DvcsBundle `cherry.pick.action.text`).
+        "Vcs.CherryPick" => {
+            item.text = "Cherry-Pick".into();
+            item.set_enabled(true);
+        }
+        // GitBundle `action.Git.Revert.In.Log.template.text`.
+        "Git.Revert.In.Log" => {
+            item.text = if commits.len() == 1 { "Revert Commit" } else { "Revert Commits" }.into();
+            item.set_enabled(!merge);
+        }
+        _ => {}
+    }
 }
 
 /// The main toolbar's popup menu (`CustomizationUtil.installToolbarCustomizationHandler` with
@@ -4753,6 +4732,9 @@ impl Render for Workbench {
             }))
             .on_modifiers_changed(crate::diff_viewer::follow_control_key)
             .on_action(cx.listener(|this, action: &crate::annotate::ShowRevisionInLog, window, cx| this.show_in_log(action, window, cx)))
+            .on_action(cx.listener(|this, action: &crate::annotate::ShowFileHistory, window, cx| {
+                this.show_file_history(&action.path, action.revision.clone(), action.commit.as_deref(), window, cx);
+            }))
             .on_action(cx.listener(|this, action: &crate::annotate::AnnotateRevision, window, cx| {
                 this.editors.update(cx, |editors, cx| editors.annotate_revision(action.clone(), window, cx));
             }))

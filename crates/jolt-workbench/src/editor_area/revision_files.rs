@@ -229,6 +229,13 @@ impl EditorArea {
         .detach();
     }
 
+    /// Opens the file that a change has after it, with its lines annotated (`AnnotateRevisionFromHistoryAction`).
+    pub(crate) fn annotate_version(&mut self, version: ChangeRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((Revision::Commit(hash), path)) = version.after {
+            self.annotate_revision(AnnotateRevision { root: version.root, hash, path, line: 0, text: "".into() }, window, cx);
+        }
+    }
+
     fn show_revision(&mut self, key: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         match line {
             Some(line) => self.jump(key, Some(line), window, cx),

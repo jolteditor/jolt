@@ -11,6 +11,7 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/AnnotatePreviousRevisionAction.java
 // - plugins/git4idea/backend/src/actions/GitToggleAnnotationOptionsActionProvider.java
 // - platform/diff-api/src/com/intellij/openapi/diff/DiffNavigationContext.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/history/ShowInFileHistoryAnnotationActionProvider.kt
 
 //! The menu of a line's annotation, and what its entries do.
 
@@ -36,6 +37,7 @@ const SHOW_DIFF: &str = "Annotations.ShowDiff";
 const COPY_REVISION: &str = "Annotations.CopyRevisionNumber";
 const ANNOTATE_REVISION: &str = "Annotations.AnnotateRevision";
 const ANNOTATE_PREVIOUS: &str = "Annotations.AnnotatePreviousRevision";
+const SHOW_IN_HISTORY: &str = "Annotations.ShowInFileHistory";
 const DIFF_ON_HOVER: &str = "Annotations.ShowDiffOnHover";
 const COMMIT_DATE: &str = "Annotations.ShowCommitTimestamp";
 /// `ShowDiffFromAnnotation.ourVicinity`.
@@ -216,7 +218,7 @@ impl FileAnnotation {
         }
         if line.is_some() {
             let text = message(LOG_BUNDLE, "vcs.log.action.show.in.file.history.text", cx);
-            entries.push(MenuEntry::Item(MenuItem { unported: true, ..MenuItem::new("Annotations.ShowInFileHistory", text) }));
+            entries.push(MenuEntry::Item(MenuItem::new(SHOW_IN_HISTORY, text)));
         }
         entries.push(submenu("Annotations.Options", message(GIT_BUNDLE, "annotations.options.group", cx), {
             let options = blame_options(settings.blame);
@@ -255,6 +257,14 @@ impl FileAnnotation {
             CLOSE => return editor.update(cx, |editor, cx| editor.set_annotation(None, cx)),
             ANNOTATE_REVISION | ANNOTATE_PREVIOUS => return self.annotate_revision(id, at, editor, window, cx),
             SHOW_DIFF => return line.map_or((), |line| self.show_diff(line, window, cx)),
+            // The history of what is annotated, at the line's commit.
+            SHOW_IN_HISTORY => {
+                if let Some(commit) = line.and_then(|line| self.commit(line)) {
+                    let (path, revision) = (self.repository.root().join(&self.path), self.revision.clone());
+                    window.dispatch_action(Box::new(super::ShowFileHistory { path, revision, commit: Some(commit.hash.clone()) }), cx);
+                }
+                return;
+            }
             COPY_REVISION => {
                 if let Some(commit) = line.and_then(|line| self.commit(line)) {
                     cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(commit.hash.clone()));

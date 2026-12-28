@@ -176,9 +176,6 @@ impl Workbench {
     pub(super) fn step_tool_window_tab(&mut self, id: &str, step: TabStep, window: &mut Window, cx: &mut Context<Self>) {
         use crate::project_view::Pane;
         match id {
-            layout::FIND => self.usage_views.update(cx, |views, cx| views.step(step, cx)),
-            layout::HIERARCHY => self.hierarchy_views.update(cx, |views, cx| views.step(step, cx)),
-            layout::PROBLEMS => self.step_problems_tab(step, window, cx),
             layout::PROJECT => {
                 let pane = self.project_view.read(cx).pane();
                 let selected = Pane::ALL.iter().position(|other| *other == pane).unwrap_or_default();
@@ -186,7 +183,7 @@ impl Workbench {
                     self.show_pane(Pane::ALL[target], window, cx);
                 }
             }
-            _ => {}
+            _ => self.step_header_tab(id, step, window, cx),
         }
     }
 
@@ -198,20 +195,8 @@ impl Workbench {
     }
 
     fn active_state(&self, tool: &ToolWindowInfo, cx: &App) -> ActiveToolWindow {
-        let pinned = |contents: Option<bool>| contents.or(Some(false));
-        let (contents, pinned) = match tool.id {
-            layout::FIND => {
-                let contents = self.usage_views.read(cx).contents();
-                (contents.tabs.len(), pinned(contents.selected().map(|tab| tab.pinned)))
-            }
-            layout::HIERARCHY => {
-                let contents = self.hierarchy_views.read(cx).contents();
-                (contents.tabs.len(), pinned(contents.selected().map(|tab| tab.pinned)))
-            }
-            layout::PROBLEMS => (crate::problems_view::Tab::ALL.len(), None),
-            layout::PROJECT => (crate::project_view::Pane::ALL.len(), None),
-            _ => (1, None),
-        };
+        let (tabs, selected) = self.header_tabs(tool.id, cx);
+        let contents = if tool.id == layout::PROJECT { crate::project_view::Pane::ALL.len() } else { tabs.len().max(1) };
         let options = |mut entries: Vec<MenuEntry>| {
             for entry in &mut entries {
                 if let MenuEntry::Item(item) = entry {
@@ -226,7 +211,9 @@ impl Workbench {
             bottom: tool.anchor == Anchor::Bottom,
             contents,
             views: tool.id == layout::PROJECT,
-            pinned,
+            pinned: tabs.get(selected).and_then(|tab| tab.pinned),
+            has_closeable: tabs.iter().any(|tab| tab.is_closeable),
+            has_closeable_others: tabs.iter().enumerate().any(|(index, tab)| index != selected && tab.is_closeable),
             view_modes: options(view_modes(tool)),
             places: options(places(tool, cx)),
         }
@@ -287,11 +274,7 @@ impl Workbench {
             "CloseActiveTab" => {
                 let Some(id) = active else { return false };
                 // A tab that can close does; otherwise the tool window hides.
-                let closed = match id {
-                    layout::FIND => content_tabs::perform_on_selected(&self.usage_views, "close", cx),
-                    layout::HIERARCHY => content_tabs::perform_on_selected(&self.hierarchy_views, "close", cx),
-                    _ => false,
-                };
+                let closed = self.perform_on_selected_tab(id, "close", window, cx);
                 if !closed {
                     self.hide_tool_window(id, window, cx);
                 }
@@ -302,16 +285,13 @@ impl Workbench {
                     "TW.CloseOtherTabs" => "close-others",
                     _ => "pin",
                 };
-                return match active {
-                    Some(layout::FIND) => content_tabs::perform_on_selected(&self.usage_views, action, cx),
-                    Some(layout::HIERARCHY) => content_tabs::perform_on_selected(&self.hierarchy_views, action, cx),
-                    _ => false,
-                };
+                return active.is_some_and(|tool| self.perform_on_selected_tab(tool, action, window, cx));
             }
             "ShowContent" if active == Some(layout::PROJECT) => {
                 let Some(label) = self.island_bounds.borrow().get(PROJECT_VIEWS).copied() else { return false };
                 self.project_panes(label, window, cx);
             }
+            "ShowContent" => return active.is_some_and(|tool| self.perform_on_selected_tab(tool, "list", window, cx)),
             "DockToolWindow" => {
                 let Some(id) = active else { return false };
                 self.redock(id, window, cx);

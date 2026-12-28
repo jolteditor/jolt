@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, SharedString};
 use jolt_git::{Commit, Repository};
@@ -25,8 +25,10 @@ const FIRST_COMMITS: usize = 1000;
 /// The commits read, newest first, and the repository's references.
 #[derive(Clone, Default)]
 pub(crate) struct WholeLog {
-    pub(crate) commits: Rc<Vec<Commit>>,
-    pub(crate) refs: Rc<LogRefs>,
+    pub(crate) commits: Arc<Vec<Commit>>,
+    pub(crate) refs: Arc<LogRefs>,
+    /// All commits' hashes and parents as git tells them, for a view that needs more than the commits read.
+    graph: Option<Arc<str>>,
 }
 
 /// `CollapsedGraph`'s changes to the graph, by commit: the commits collapsing hid, and the dotted
@@ -37,30 +39,56 @@ pub(crate) struct Collapsed {
     pub(crate) edges: Vec<(String, String)>,
 }
 
-impl WholeLog {
+/// All commits with the edges between them (`PermanentGraph`), newest first.
+pub(crate) struct PermanentGraph<'a> {
+    hashes: Vec<&'a str>,
     /// Each commit's row.
-    pub(crate) fn rows(&self) -> HashMap<&str, usize> {
-        self.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect()
+    pub(crate) rows: HashMap<&'a str, usize>,
+    /// Each commit's parents, by row, as far as they are among these commits.
+    pub(crate) parents: Vec<Vec<usize>>,
+}
+
+impl<'a> PermanentGraph<'a> {
+    fn new<P: Iterator<Item = &'a str>>(commits: impl Iterator<Item = (&'a str, P)>) -> Self {
+        let (hashes, parents): (Vec<&str>, Vec<P>) = commits.unzip();
+        let rows: HashMap<&str, usize> = hashes.iter().enumerate().map(|(row, hash)| (*hash, row)).collect();
+        let parents = parents.into_iter().map(|parents| parents.filter_map(|parent| rows.get(parent).copied()).collect()).collect();
+        Self { hashes, rows, parents }
     }
 
-    /// Each commit's parents, by row, as far as they are read.
-    pub(crate) fn parents(&self, rows: &HashMap<&str, usize>) -> Vec<Vec<usize>> {
-        self.commits.iter().map(|commit| commit.parents.iter().filter_map(|parent| rows.get(parent.as_str()).copied()).collect()).collect()
+    /// The commits alone, as if none was another's parent.
+    pub(crate) fn without_edges(commits: &'a [Commit]) -> Self {
+        Self::new(commits.iter().map(|commit| (commit.hash.as_str(), std::iter::empty())))
     }
 
-    /// The rows of `commits`, some of the log's in its order, with their graph
-    /// (`PermanentGraphImpl.createVisibleGraph`); `collapsed` for a graph whose clicks collapse.
-    pub(crate) fn visible_rows(&self, commits: Vec<Commit>, collapsed: Option<&Collapsed>) -> CommitRows {
+    fn of_commits(commits: &'a [Commit]) -> Self {
+        Self::new(commits.iter().map(|commit| (commit.hash.as_str(), commit.parents.iter().map(String::as_str))))
+    }
+
+    /// The one git tells (`Repository::commit_graph`).
+    fn parse(text: &'a str) -> Self {
+        Self::new(text.lines().filter_map(|line| {
+            let mut hashes = line.split_ascii_whitespace();
+            Some((hashes.next()?, hashes))
+        }))
+    }
+
+    /// The commits that `hash` reaches, itself included, by row (`getContainedInBranchCondition`).
+    pub(crate) fn reached_from(&self, hash: &str) -> Vec<bool> {
+        log_filters::reachable(&self.parents, self.rows.get(hash).copied())
+    }
+
+    /// The rows of `commits`, some of these in their order, with their graph (`createVisibleGraph`); `collapsed` for a graph
+    /// whose clicks collapse.
+    pub(crate) fn visible_rows(&self, commits: Vec<Commit>, refs: &Arc<LogRefs>, collapsed: Option<&Collapsed>) -> CommitRows {
         let rows: HashMap<&str, usize> = commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
         // The whole graph's layout and colors (`PermanentGraphInfo`), which the shown rows keep.
-        let all_rows = self.rows();
-        let all_parents = self.parents(&all_rows);
-        let (heads, head_refs) = self.refs.graph_heads(&all_rows);
-        let (layout, colors) = log_graph::layout_indexes(&all_parents, &heads, |row| head_refs.get(&row).cloned());
-        let shown: Vec<usize> = commits.iter().map(|commit| all_rows.get(commit.hash.as_str()).copied().unwrap_or(0)).collect();
+        let (heads, head_refs) = refs.graph_heads(&self.rows);
+        let (layout, colors) = log_graph::layout_indexes(&self.parents, &heads, |row| head_refs.get(&row).cloned());
+        let shown: Vec<usize> = commits.iter().map(|commit| self.rows.get(commit.hash.as_str()).copied().unwrap_or(usize::MAX)).collect();
         // A filtered log keeps the edges between shown commits, and joins them through hidden ones
         // with dotted edges (`FilteredController`'s `CollapsedGraph` and `DottedFilterEdgesGenerator`).
-        let mut visible = vec![false; self.commits.len()];
+        let mut visible = vec![false; self.hashes.len()];
         for &row in &shown {
             if let Some(visible) = visible.get_mut(row) {
                 *visible = true;
@@ -68,7 +96,7 @@ impl WholeLog {
         }
         // What collapsing hid isn't filtered out: its dotted edges are the collapse's own.
         for hash in collapsed.iter().flat_map(|collapsed| &collapsed.hidden) {
-            if let Some(&row) = all_rows.get(hash.as_str()) {
+            if let Some(&row) = self.rows.get(hash.as_str()) {
                 visible[row] = true;
             }
         }
@@ -76,13 +104,13 @@ impl WholeLog {
         let mut parents: Vec<Vec<(usize, bool)>> = shown
             .iter()
             .map(|&all| {
-                let parents = all_parents.get(all).into_iter().flatten();
+                let parents = self.parents.get(all).into_iter().flatten();
                 parents.filter_map(|parent| shown_row.get(parent).map(|&row| (row, false))).collect()
             })
             .collect();
         // A dotted edge also where a shown one joins the same commits: the `CollapsedGraph`
         // keeps both, side by side.
-        for (up, down) in log_graph::dotted_edges(&all_parents, &visible) {
+        for (up, down) in log_graph::dotted_edges(&self.parents, &visible) {
             if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down)) {
                 parents[up].push((down, true));
             }
@@ -90,7 +118,7 @@ impl WholeLog {
         // `CollapsedGraph`'s additional edges.
         let collapsed_edges = collapsed.map(|collapsed| collapsed.edges.clone()).unwrap_or_default();
         for (up, down) in &collapsed_edges {
-            let row = |hash: &String| all_rows.get(hash.as_str()).and_then(|all| shown_row.get(all)).copied();
+            let row = |hash: &String| self.rows.get(hash.as_str()).and_then(|all| shown_row.get(all)).copied();
             if let (Some(up), Some(down)) = (row(up), row(down)) {
                 parents[up].push((down, true));
             }
@@ -98,14 +126,7 @@ impl WholeLog {
         let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
         let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
         let graph = log_graph::rows(&parents, &layout, &colors);
-        // The commits HEAD reaches, through hidden ones too.
-        let head = self.refs.head.as_deref().and_then(|head| all_rows.get(head)).copied();
-        let on_current_branch = log_filters::reachable(&all_parents, head)
-            .iter()
-            .enumerate()
-            .filter(|(_, reached)| **reached)
-            .filter_map(|(row, _)| rows.get(self.commits[row].hash.as_str()).copied())
-            .collect();
+        let on_current_branch = refs.head.as_deref().map(|head| self.rows_reached_from(head, &rows)).unwrap_or_default();
         CommitRows {
             lite_graph: log_graph::LiteGraph::new(&parents),
             recommended_width: log_graph::recommended_width(&graph),
@@ -114,27 +135,47 @@ impl WholeLog {
             collapsible: collapsed.is_some(),
             collapsed_edges,
             on_current_branch,
-            refs: self.refs.clone(),
+            refs: refs.clone(),
             commits,
             ..CommitRows::default()
+        }
+    }
+
+    /// The `shown` rows that `hash` reaches, through hidden ones too.
+    pub(crate) fn rows_reached_from(&self, hash: &str, shown: &HashMap<&str, usize>) -> HashSet<usize> {
+        let reached = self.reached_from(hash);
+        self.hashes.iter().zip(reached).filter(|(_, reached)| *reached).filter_map(|(hash, _)| shown.get(hash).copied()).collect()
+    }
+}
+
+impl WholeLog {
+    /// The same with the graph of all commits, of which `graph` is what `Repository::commit_graph` tells.
+    pub(crate) fn with_all_commits(self, graph: String) -> Self {
+        Self { graph: Some(graph.into()), ..self }
+    }
+
+    pub(crate) fn graph(&self) -> PermanentGraph<'_> {
+        match &self.graph {
+            Some(graph) => PermanentGraph::parse(graph),
+            None => PermanentGraph::of_commits(&self.commits),
         }
     }
 
     /// `ContainingBranchesGetter.GraphTask`: for each of `hashes` the branch references (the head,
     /// local and remote branches) whose commits reach it, in the labels' order.
     pub(crate) fn containing_branches(&self, hashes: &[&str]) -> Vec<Vec<String>> {
-        let rows = self.rows();
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.commits.len()];
-        for (child, parents) in self.parents(&rows).into_iter().enumerate() {
+        let graph = self.graph();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); graph.hashes.len()];
+        for (child, parents) in graph.parents.iter().enumerate() {
             for parent in parents {
-                children[parent].push(child);
+                children[*parent].push(child);
             }
         }
         hashes
             .iter()
             .map(|hash| {
-                let reached = log_filters::reachable(&children, rows.get(hash).copied());
-                let reaches = |hash: &str| rows.get(hash).is_some_and(|&row| reached[row]);
+                let reached = log_filters::reachable(&children, graph.rows.get(hash).copied());
+                let reaches = |hash: &str| graph.rows.get(hash).is_some_and(|&row| reached[row]);
                 self.refs.branches_where(reaches).into_iter().map(|branch| branch.name).collect()
             })
             .collect()
@@ -239,7 +280,7 @@ impl LogData {
                         let current = me.as_ref().map(|(name, email)| log_filters::User::new(name, email));
                         this.my_users = log_filters::UserResolver::new(&log_filters::all_users(&commits), current).current_users();
                         this.me = me;
-                        this.log = WholeLog { commits: Rc::new(commits), refs: Rc::new(refs) };
+                        this.log = WholeLog { commits: Arc::new(commits), refs: Arc::new(refs), graph: None };
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error.to_string().into()),

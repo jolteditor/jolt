@@ -1,12 +1,19 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/SelectContentStep.kt
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/TabContentLayout.java
+// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/ToolWindowContentUi.java
 // - platform/platform-impl/src/com/intellij/ui/content/impl/ContentManagerImpl.java
 
-//! A tool window's closeable tabs in its header, and their menu.
+//! The tabs in a tool window's header, their menu and the lists of them.
 
+use std::time::Duration;
+
+use jolt_ui::content_tab_strip::ContentTabStrip;
+use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupChain};
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
+use super::file_histories::VCS_HISTORIES;
 use super::*;
 use crate::contents::{Content, ContentManager};
 use crate::tab_navigation::TabStep;
@@ -14,6 +21,27 @@ use crate::tab_navigation::TabStep;
 const IDE: &str = "messages.IdeBundle";
 /// Before the tab's number and an action in the ids of its menu.
 const PREFIX: &str = "content-tab:";
+/// How long the list of all tabs waits before it opens the selected group's (`toggleContentPopup`'s alarm).
+const GROUP_DELAY: Duration = Duration::from_millis(50);
+
+/// A tab of a tool window's header, as its menu and the lists of tabs need it.
+pub(super) struct HeaderTab {
+    pub title: SharedString,
+    /// The number after the title, for a tab that has one.
+    pub count: Option<usize>,
+    pub is_closeable: bool,
+    /// Whether it is pinned, where it can be (`Content.isPinnable`).
+    pub pinned: Option<bool>,
+    /// The name of the group it stands for, with several tabs in it (`TabbedContent.hasMultipleTabs`).
+    pub group: Option<SharedString>,
+}
+
+impl HeaderTab {
+    /// A tab that always stays.
+    pub fn new(title: SharedString) -> Self {
+        Self { title, count: None, is_closeable: false, pinned: None, group: None }
+    }
+}
 
 impl Workbench {
     /// The header's tabs of `tool`.
@@ -88,93 +116,254 @@ impl Workbench {
         contents.strip.render(tabs, Some(selected), cx)
     }
 
-    /// `TabListAction`, while tabs don't fit.
-    pub(super) fn hidden_tabs_button<M: ContentManager>(
-        &self,
-        tool: &'static str,
-        manager: &Entity<M>,
-        cx: &Context<Self>,
-    ) -> Option<ActionButton> {
-        if manager.read(cx).contents().strip.hidden().is_empty() {
-            return None;
+    /// The tabs of a tool window's header, and the number of the selected one.
+    pub(super) fn header_tabs(&self, tool: &str, cx: &App) -> (Vec<HeaderTab>, usize) {
+        fn of<M: ContentManager>(manager: &Entity<M>, cx: &App) -> (Vec<HeaderTab>, usize) {
+            let contents = manager.read(cx).contents();
+            let tab =
+                |tab: &Content<M::View>| HeaderTab { is_closeable: true, pinned: Some(tab.pinned), ..HeaderTab::new(tab.title.clone()) };
+            (contents.tabs.iter().map(tab).collect(), contents.selected)
         }
-        let manager = manager.clone();
+        match tool {
+            layout::FIND => of(&self.usage_views, cx),
+            layout::HIERARCHY => of(&self.hierarchy_views, cx),
+            layout::PROBLEMS => self.problems_header_tabs(cx),
+            VCS_TOOL_WINDOW => self.vcs_header_tabs(cx),
+            _ => (Vec::new(), 0),
+        }
+    }
+
+    /// Where the header of a tool window shows its tabs.
+    fn tab_strip<'a>(&'a self, tool: &str, cx: &'a App) -> Option<&'a ContentTabStrip> {
+        match tool {
+            layout::FIND => Some(&self.usage_views.read(cx).contents().strip),
+            layout::HIERARCHY => Some(&self.hierarchy_views.read(cx).contents().strip),
+            layout::PROBLEMS => Some(&self.problems_tab_strip),
+            VCS_TOOL_WINDOW => Some(&self.vcs_tab_strip),
+            _ => None,
+        }
+    }
+
+    /// `ContentManager.setSelectedContentCB`: selects a tab and gives it the focus.
+    pub(super) fn select_header_tab(&mut self, tool: &str, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match tool {
+            layout::FIND => self.usage_views.update(cx, |views, cx| views.select(index, cx)),
+            layout::HIERARCHY => self.hierarchy_views.update(cx, |views, cx| views.select(index, cx)),
+            layout::PROBLEMS => self.select_problems_tab(index, cx),
+            VCS_TOOL_WINDOW => self.history_shown = index > 0,
+            _ => return,
+        }
+        if let Some(handle) = self.focus_handle_of(tool, cx) {
+            handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Selects the next or the previous tab (`selectNextContent`, `selectPreviousContent`).
+    pub(super) fn step_header_tab(&mut self, tool: &str, step: TabStep, window: &mut Window, cx: &mut Context<Self>) {
+        let (tabs, selected) = self.header_tabs(tool, cx);
+        if let Some(target) = step.target(selected, tabs.len()) {
+            self.select_header_tab(tool, target, window, cx);
+        }
+    }
+
+    /// A tab's own actions (`ToolWindowContentUi.initContentActionGroup`).
+    pub(super) fn tab_entries(&self, tool: &str, index: usize, cx: &App) -> Vec<MenuEntry> {
+        let (tabs, _) = self.header_tabs(tool, cx);
+        let Some(tab) = tabs.get(index) else { return Vec::new() };
+        let several = tabs.len() > 1;
+        let others = tabs.iter().enumerate().any(|(other, tab)| other != index && tab.is_closeable);
+        let item = |action: &str, text: SharedString, shortcut: Option<&str>, enabled: bool| {
+            let mut item = MenuItem::new(format!("{PREFIX}{index}:{action}"), text);
+            item.shortcut = shortcut.and_then(|id| ActionShortcuts::text(id, cx));
+            item.set_enabled(enabled);
+            MenuEntry::Item(item)
+        };
+        let message = |key: &str, args: &[&str]| ActionTexts::message(IDE, key, args, cx).unwrap_or_default();
+        let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
+        let mut entries = Vec::new();
+        if tab.is_closeable {
+            entries.push(item("close", message("window.tabs.close.tab", &[]), Some("CloseActiveTab"), true));
+        }
+        entries.push(item("close-all", text("TW.CloseAllTabs"), None, tabs.iter().any(|tab| tab.is_closeable)));
+        entries.push(item("close-others", text("TW.CloseOtherTabs"), None, others));
+        entries.push(MenuEntry::Separator);
+        if let Some(pinned) = tab.pinned {
+            let pin = message(if pinned { "action.unpin.tab" } else { "action.pin.tab" }, &[]).replace('_', "");
+            entries.extend([item("pin", pin.into(), None, true), MenuEntry::Separator]);
+        }
+        entries.push(item("next", message("action.text.select.next.tab", &[]), Some("NextTab"), several));
+        entries.push(item("previous", message("action.text.select.previous.tab", &[]), Some("PreviousTab"), several));
+        // `ShowContentAction`.
+        if several {
+            entries.push(item("list", text("ShowContent"), Some("ShowContent"), true));
+        }
+        if let Some(group) = tab.group.as_ref() {
+            let text = message("action.text.split.group", &[group]);
+            let split = MenuItem::new(format!("{PREFIX}{index}:split"), text);
+            entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..split }));
+        }
+        entries.push(MenuEntry::Separator);
+        entries
+    }
+
+    /// `TabbedContentAction.CloseAllAction`, which a tool window's own menu has where it has tabs to close; a tab's only if there
+    /// are others.
+    pub(super) fn close_all_entry(&self, tool: &str, of_tab: bool, cx: &App) -> Option<MenuEntry> {
+        let (tabs, _) = self.header_tabs(tool, cx);
+        let shows = tabs.iter().any(|tab| tab.is_closeable) && (tabs.len() > 1 || !of_tab);
+        // UIBundle's `tabbed.pane.close.all.action.name`.
+        let mut item = MenuItem::new(format!("{PREFIX}0:close-all"), "Close All");
+        item.shortcut = ActionShortcuts::text("CloseAllEditors", cx);
+        shows.then_some(MenuEntry::Item(item))
+    }
+
+    /// Runs a choice of a tab's menu of `tool`; false for another menu's.
+    pub(super) fn tab_option_chosen(&mut self, tool: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((index, action)) = id.strip_prefix(PREFIX).and_then(|rest| rest.split_once(':')) else { return false };
+        index.parse().is_ok_and(|index| self.perform_on_header_tab(tool, index, action, window, cx))
+    }
+
+    /// Runs an action of the tabs' menu on the selected tab; false if there is none that it applies to.
+    pub(super) fn perform_on_selected_tab(
+        &mut self,
+        tool: &'static str,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (_, selected) = self.header_tabs(tool, cx);
+        self.perform_on_header_tab(tool, selected, action, window, cx)
+    }
+
+    pub(super) fn perform_on_header_tab(
+        &mut self,
+        tool: &'static str,
+        index: usize,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (tabs, _) = self.header_tabs(tool, cx);
+        let Some(tab) = tabs.get(index) else { return false };
+        let applies = match action {
+            "close" => tab.is_closeable,
+            "close-all" => tabs.iter().any(|tab| tab.is_closeable),
+            "close-others" => tabs.iter().enumerate().any(|(other, tab)| other != index && tab.is_closeable),
+            "pin" => tab.pinned.is_some(),
+            _ => tabs.len() > 1,
+        };
+        if !applies {
+            return false;
+        }
+        match action {
+            "next" => self.step_header_tab(tool, TabStep::Next, window, cx),
+            "previous" => self.step_header_tab(tool, TabStep::Previous, window, cx),
+            "list" => self.show_tabs(tool, window, cx),
+            _ => match tool {
+                layout::FIND => perform(&self.usage_views, index, action, cx),
+                layout::HIERARCHY => perform(&self.hierarchy_views, index, action, cx),
+                VCS_TOOL_WINDOW => self.perform_on_vcs_tab(index, action, window, cx),
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    /// `TabListAction`, while tabs don't fit.
+    pub(super) fn hidden_tabs_button(&self, tool: &'static str, cx: &Context<Self>) -> Option<ActionButton> {
+        self.tab_strip(tool, cx).filter(|strip| !strip.hidden().is_empty())?;
         let button = ActionButton::new(SharedString::from(format!("{tool}-tab-list")), general::CHEVRON_DOWN_LARGE)
             .action("TabList", Some(TOOLWINDOW_TITLE))
-            .on_click(cx.listener(move |this, _, window, cx| this.show_hidden_tabs(&manager, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.show_hidden_tabs(tool, window, cx)));
         Some(button)
     }
 
     /// `TabContentLayout.showMorePopup`: the tabs that don't fit, by their whole titles.
-    fn show_hidden_tabs<M: ContentManager>(&mut self, manager: &Entity<M>, window: &mut Window, cx: &mut Context<Self>) {
-        use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupWindow};
-        let contents = manager.read(cx).contents();
-        let tabs = contents.strip.hidden().into_iter().filter_map(|index| Some((index, contents.tabs.get(index)?)));
-        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title.clone()))).collect();
-        let origin = window.bounds().origin + contents.strip.popup_origin();
-        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_speed_search());
-        let (manager, main) = (manager.downgrade(), window.window_handle());
-        let chosen = move |id: Option<SharedString>, cx: &mut App| {
-            let Some(index) = id.and_then(|id| id.parse().ok()) else { return };
-            main.update(cx, |_, window, cx| {
-                manager
-                    .update(cx, |manager, cx| {
-                        manager.select(index, cx);
-                        if let Some(handle) = manager.focus_handle(cx) {
-                            handle.focus(window, cx);
-                        }
-                    })
-                    .ok();
+    fn show_hidden_tabs(&mut self, tool: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(strip) = self.tab_strip(tool, cx) else { return };
+        let (tabs, origin) = (strip.hidden(), strip.popup_origin());
+        self.show_tab_list(tool, &tabs, None, origin, window, cx);
+    }
+
+    /// `ToolWindowContentUi.toggleContentPopup`: all tabs, under the selected one. A group of tabs shows its own at once.
+    fn show_tabs(&mut self, tool: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (tabs, selected) = self.header_tabs(tool, cx);
+        let Some(bounds) = self.tab_strip(tool, cx).and_then(|strip| strip.tab_bounds(selected)) else { return };
+        let origin = under_tab(bounds, cx);
+        let all: Vec<usize> = (0..tabs.len()).collect();
+        let popups = self.show_tab_list(tool, &all, Some(selected), origin, window, cx);
+        if tabs[selected].group.is_some() {
+            let histories = self.file_histories.downgrade();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(GROUP_DELAY).await;
+                let list = histories.update(cx, |histories, cx| histories.list(cx));
+                if let Ok(list) = list {
+                    cx.update(|cx| popups.open_step(0, list, cx));
+                }
             })
-            .ok();
+            .detach();
+        }
+    }
+
+    /// Lists `tabs` by their whole titles, to select one, with the one at `selected` selected at first (`SelectContentStep`); a
+    /// group opens a list of its own (`SelectContentTabStep`).
+    fn show_tab_list(
+        &mut self,
+        tool: &'static str,
+        tabs: &[usize],
+        selected: Option<usize>,
+        origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PopupChain {
+        let (all, _) = self.header_tabs(tool, cx);
+        let tab = |&index: &usize| {
+            let tab = all.get(index)?;
+            let text = tab.group.as_ref().unwrap_or(&tab.title).clone();
+            let mut item = ListItem::new(index.to_string(), text).submenu(tab.group.is_some());
+            item.custom = tab.count.map(|count| jolt_ui::content_tab::counted_row(tab.title.clone(), count, window, cx));
+            Some(ListEntry::Item(item))
         };
-        self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, chosen, cx));
+        let (entries, groups) = (tabs.iter().filter_map(tab).collect(), all.iter().map(|tab| tab.group.is_some()).collect::<Vec<_>>());
+        let popup = cx.new(|cx| {
+            let mut popup = ListPopup::new(None, entries, cx).with_speed_search().with_steps_on_hover();
+            if let Some(selected) = selected {
+                popup.select_initially(&selected.to_string(), cx);
+            }
+            popup
+        });
+        let size = popup.read(cx).size_for_window(window, cx);
+        let origin = jolt_ui::popup_window::fitted(window.bounds().origin + origin, size, window, cx);
+        let (this, histories, main) = (cx.weak_entity(), self.file_histories.clone(), window.window_handle());
+        let on_event = move |popups: &PopupChain, level: usize, event: &ListPopupEvent, cx: &mut App| {
+            let index = match event {
+                ListPopupEvent::Hovered => return popups.close_steps(level + 1, cx),
+                ListPopupEvent::Chosen(id) => id.parse::<usize>().unwrap_or_default(),
+                _ => return,
+            };
+            if level == 0 && groups.get(index) == Some(&true) {
+                let list = histories.update(cx, |histories, cx| histories.list(cx));
+                return popups.open_step(0, list, cx);
+            }
+            popups.close(cx);
+            let _ = main.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if level > 0 {
+                        this.file_histories.update(cx, |histories, cx| histories.select(index, cx));
+                    }
+                    this.select_header_tab(tool, if level > 0 { VCS_HISTORIES } else { index }, window, cx)
+                })
+            });
+        };
+        PopupChain::open(popup, origin, window, on_event, |_| {}, cx)
     }
 }
 
-/// A tab's own actions (`ContentManagerImpl`, `TabbedContentAction`, `PinToolwindowTabAction`).
-pub(super) fn entries<M: ContentManager>(manager: &M, index: usize, cx: &App) -> Vec<MenuEntry> {
-    let tabs = &manager.contents().tabs;
-    let several = tabs.len() > 1;
-    let pinned = tabs.get(index).is_some_and(|tab| tab.pinned);
-    let item = |id: &str, text: SharedString, shortcut: Option<&str>, enabled: bool| {
-        let mut item = MenuItem::new(format!("{PREFIX}{index}:{id}"), text);
-        item.shortcut = shortcut.and_then(|id| ActionShortcuts::text(id, cx));
-        item.set_enabled(enabled);
-        MenuEntry::Item(item)
-    };
-    let message = |key: &str| ActionTexts::message(IDE, key, &[], cx).unwrap_or_default();
-    let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
-    let pin = message(if pinned { "action.unpin.tab" } else { "action.pin.tab" }).replace('_', "");
-    vec![
-        item("close", message("window.tabs.close.tab"), Some("CloseActiveTab"), true),
-        item("close-all", text("TW.CloseAllTabs"), None, true),
-        item("close-others", text("TW.CloseOtherTabs"), None, several),
-        MenuEntry::Separator,
-        item("pin", pin.into(), None, true),
-        MenuEntry::Separator,
-        item("next", message("action.text.select.next.tab"), Some("NextTab"), several),
-        item("previous", message("action.text.select.previous.tab"), Some("PreviousTab"), several),
-        MenuEntry::Separator,
-    ]
-}
-
-/// Runs an action of the tabs' menu on the selected tab; false without one.
-pub(super) fn perform_on_selected<M: ContentManager>(manager: &Entity<M>, action: &str, cx: &mut App) -> bool {
-    let contents = manager.read(cx).contents();
-    if contents.tabs.is_empty() {
-        return false;
-    }
-    perform(manager, contents.selected, action, cx);
-    true
-}
-
-/// Runs a choice of the tabs' menu if it was shown for `manager`'s tool window; false for another one.
-pub(super) fn chosen<M: ContentManager>(manager: &Entity<M>, id: &str, shown: bool, cx: &mut App) -> bool {
-    let Some((index, action)) = id.strip_prefix(PREFIX).filter(|_| shown).and_then(|rest| rest.split_once(':')) else { return false };
-    let Ok(index) = index.parse::<usize>() else { return false };
-    perform(manager, index, action, cx);
-    true
+/// Where a popup shows under a tab, whose text its own starts under (`showUnderneathOf`).
+pub(super) fn under_tab(tab: gpui::Bounds<Pixels>, cx: &App) -> gpui::Point<Pixels> {
+    let text_left = jolt_ui::current_theme::tool_window::tab_insets(cx.theme()).left;
+    jolt_ui::popup_window::underneath(tab, f32::from(text_left), cx)
 }
 
 fn perform<M: ContentManager>(manager: &Entity<M>, index: usize, action: &str, cx: &mut App) {
@@ -182,8 +371,6 @@ fn perform<M: ContentManager>(manager: &Entity<M>, index: usize, action: &str, c
         "close" => manager.close(index, cx),
         "close-all" => manager.close_all(cx),
         "close-others" => manager.close_others(index, cx),
-        "pin" => manager.toggle_pinned(index, cx),
-        "next" => manager.step(TabStep::Next, cx),
-        _ => manager.step(TabStep::Previous, cx),
+        _ => manager.toggle_pinned(index, cx),
     });
 }

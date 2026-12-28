@@ -33,6 +33,7 @@ pub(crate) fn row_height(cx: &App) -> f32 {
 
 /// The text inset of a cell: `SimpleColoredComponent`'s 1 pixel border and 2 pixel ipad.
 const CELL_INSET: f32 = 3.;
+const TEXT_IPAD: f32 = 2.;
 
 /// `VcsLogUiUtil.getHorizontalTextPadding`: those on both sides.
 pub(crate) const CELL_PADDING: f32 = 6.;
@@ -43,24 +44,46 @@ pub(crate) const SELECTION_INSET: f32 = 4.;
 /// `VcsLogNewUiCellWrapper.additionalGap`: the room the New UI adds to the outer columns.
 pub(crate) const ADDITIONAL_GAP: f32 = 8.;
 
-/// The log table's columns (`VcsLogColumn`): the commit with the graph, its author and its date.
-/// The root column, shown only with several roots, and the hash column, shown on request, aren't
-/// ported.
+/// The table's columns after its root column (`VcsLogDefaultColumn`): the commit with the graph, its author, its hash and its
+/// date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LogColumn {
     Commit,
     Author,
+    Hash,
     Date,
 }
 
 impl LogColumn {
+    /// `VcsLogDefaultColumn.id`.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            LogColumn::Commit => "Default.Subject",
+            LogColumn::Author => "Default.Author",
+            LogColumn::Hash => "Default.Hash",
+            LogColumn::Date => "Default.Date",
+        }
+    }
+
+    /// `VcsLogColumnManager.defaultColumns`, without the root column.
+    pub(crate) const ALL: [Self; 4] = [LogColumn::Commit, LogColumn::Author, LogColumn::Date, LogColumn::Hash];
+
+    pub(crate) fn by_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|column| column.id() == id)
+    }
+
     /// `isDynamic`: sized from its data, and resizable to a stored width.
     pub(crate) fn is_dynamic(self) -> bool {
         self != LogColumn::Commit
     }
 }
 
-/// A cell's content, as `GitLogView::cell_data` takes it.
+/// `VcsCommitMetadata`'s time the Date column shows, the commit's own with `PREFER_COMMIT_DATE`.
+pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {
+    if prefer_commit_date { commit.commit_time } else { commit.author_time }
+}
+
+/// A cell's content, as `CommitTable::cell_data` takes it.
 #[derive(Clone)]
 pub(crate) struct CellData {
     pub(crate) view: usize,
@@ -72,13 +95,16 @@ pub(crate) struct CellData {
     pub(crate) graph_width: f32,
     pub(crate) is_head: bool,
     pub(crate) row_background: Hsla,
-    pub(crate) is_me: bool,
+    pub(crate) is_bold: bool,
+    /// A merge commit, unless its row is selected.
+    pub(crate) is_gray: bool,
     pub(crate) subject_matches: Option<Vec<std::ops::Range<usize>>>,
     pub(crate) label: Option<RefLabel>,
+    pub(crate) prefer_commit_date: bool,
 }
 
-/// `GitLogView::render_cell` for a cell's data.
-pub(crate) fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &Window, cx: &App) -> AnyElement {
+/// `CommitTable::render_cell` for a cell's data.
+pub(crate) fn render_cell_data(data: &CellData, width: f32, window: &Window, cx: &App) -> AnyElement {
     {
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
@@ -93,13 +119,13 @@ pub(crate) fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &
         let graph_selected = data.graph_selected.clone();
         // `SimpleGraphCellPainter.MARK_COLOR`: `JBColor.BLACK`, the label's foreground in dark themes.
         let mark = if theme.is_dark() { theme.color_or("Label.foreground", 0xBBBBBB) } else { gpui::black() };
-        let (graph_width, is_head, row_background, is_me) = (data.graph_width, data.is_head, data.row_background, data.is_me);
-        let row_foreground = if commit.parents.len() > 1 { merge_foreground } else { foreground };
+        let (graph_width, is_head, row_background, is_bold) = (data.graph_width, data.is_head, data.row_background, data.is_bold);
+        let row_foreground = if data.is_gray { merge_foreground } else { foreground };
         let subject_matches = data.subject_matches.clone();
 
         let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
-        let text = |value: SharedString, bold: bool| {
+        let text = |value: SharedString| {
             div()
                 .absolute()
                 .left(px(CELL_INSET))
@@ -107,20 +133,67 @@ pub(crate) fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &
                 .line_height(metrics.line_height())
                 .whitespace_nowrap()
                 .text_color(row_foreground)
-                .when(bold, |text| text.font_weight(FontWeight::SEMIBOLD))
+                .when(is_bold, |text| text.font_weight(FontWeight::SEMIBOLD))
                 .child(value)
                 .into_any_element()
         };
         // The renderer between the gaps (`createWrappablePanel`'s `BorderLayout`).
-        let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).overflow_hidden();
-        let inner = match expanded {
-            Some(width) => inner.w(px(width - left_pad - right_pad)),
-            None => inner.right(px(right_pad)),
-        };
+        let width = (width - left_pad - right_pad).max(0.);
+        let inner = div().absolute().top_0().bottom_0().left(px(left_pad)).w(px(width)).overflow_hidden();
+        // `SimpleColoredComponent.doPaintText`: no text that would start in the padding at the right.
+        let has_subject = graph_width < width - TEXT_IPAD;
         match data.column {
             // `GraphCommitCellRenderer`: the graph, the subject after it, the labels at
             // the end.
             LogColumn::Commit => inner
+                .children(has_subject.then(|| {
+                    match subject_matches.clone() {
+                        // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
+                        // filter's matches (`vcs.log.filter.text.highlight.matches`).
+                        Some(ranges) => {
+                            let subject = &commit.subject;
+                            let fragment = |text: &str| match is_bold {
+                                true => Fragment::bold(text.to_owned(), row_foreground),
+                                false => Fragment::new(text.to_owned(), row_foreground),
+                            };
+                            let mut fragments = Vec::new();
+                            let mut at = 0;
+                            for range in ranges {
+                                if range.start > at {
+                                    fragments.push(fragment(&subject[at..range.start]));
+                                }
+                                fragments.push(fragment(&subject[range.clone()]).search_match(true));
+                                at = range.end;
+                            }
+                            if at < subject.len() {
+                                fragments.push(fragment(&subject[at..]));
+                            }
+                            div()
+                                .absolute()
+                                .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .overflow_hidden()
+                                .child(ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments))
+                                .into_any_element()
+                        }
+                        None => div()
+                            .absolute()
+                            .left(px(graph_width))
+                            .right_0()
+                            .top(metrics.top_for_baseline(baseline))
+                            .line_height(metrics.line_height())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(row_foreground)
+                            .when(is_bold, |subject| subject.font_weight(FontWeight::SEMIBOLD))
+                            .child(commit.subject.clone())
+                            .into_any_element(),
+                    }
+                }))
+                .children(data.label.clone().map(|label| render_label(label, graph_width, row_background, window, cx)))
+                // Over the text and the labels, whose room it can reach into.
                 .children(graph.clone().map(|graph| {
                     canvas(
                         |_, _, _| {},
@@ -146,49 +219,13 @@ pub(crate) fn render_cell_data(data: &CellData, expanded: Option<f32>, window: &
                     .w(px(element_width(row_height(cx)) * 8.))
                     .h_full()
                 }))
-                .child(match subject_matches.clone() {
-                    // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
-                    // filter's matches (`vcs.log.filter.text.highlight.matches`).
-                    Some(ranges) => {
-                        let subject = &commit.subject;
-                        let mut fragments = Vec::new();
-                        let mut at = 0;
-                        for range in ranges {
-                            if range.start > at {
-                                fragments.push(Fragment::new(subject[at..range.start].to_owned(), row_foreground));
-                            }
-                            fragments.push(Fragment::new(subject[range.clone()].to_owned(), row_foreground).search_match(true));
-                            at = range.end;
-                        }
-                        if at < subject.len() {
-                            fragments.push(Fragment::new(subject[at..].to_owned(), row_foreground));
-                        }
-                        div()
-                            .absolute()
-                            .left(px(graph_width - jolt_ui::colored_text::TEXT_BORDER))
-                            .right_0()
-                            .top_0()
-                            .bottom_0()
-                            .overflow_hidden()
-                            .child(ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments))
-                            .into_any_element()
-                    }
-                    None => div()
-                        .absolute()
-                        .left(px(graph_width))
-                        .right_0()
-                        .top(metrics.top_for_baseline(baseline))
-                        .line_height(metrics.line_height())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(row_foreground)
-                        .child(commit.subject.clone())
-                        .into_any_element(),
-                })
-                .children(data.label.clone().map(|label| render_label(label, row_background, window, cx)))
                 .into_any_element(),
-            LogColumn::Author => inner.child(text(author_presentation(commit).into(), is_me)).into_any_element(),
-            LogColumn::Date => inner.child(text(pretty_date(commit.author_time, &now).into(), false)).into_any_element(),
+            LogColumn::Author => inner.child(text(author_presentation(commit).into())).into_any_element(),
+            LogColumn::Hash => inner.child(text(crate::change_diff::short_hash(&commit.hash).to_owned().into())).into_any_element(),
+            LogColumn::Date => {
+                let time = shown_time(commit, data.prefer_commit_date);
+                inner.child(text(pretty_date(time, &now).into())).into_any_element()
+            }
         }
     }
 }

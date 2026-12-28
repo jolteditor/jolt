@@ -1103,6 +1103,12 @@ impl ListPopup {
         self.screen_bounds
     }
 
+    /// Items with a next step show it as the mouse rests on them (`setShowSubmenuOnHover`).
+    pub fn with_steps_on_hover(mut self) -> Self {
+        self.mouse.shows_steps = true;
+        self
+    }
+
     /// `ListPopupStep.getDefaultOptionIndex`: the item selected at first, scrolled to
     /// (`ListPopupImpl.selectFirstSelectableItem`).
     pub fn select_initially(&mut self, id: &str, cx: &App) {
@@ -3253,9 +3259,8 @@ impl PopupChain {
             let title = title.clone().filter(|_| group.is_none());
             cx.new(|cx| {
                 // `ActionPopupStep.isSpeedSearchEnabled`.
-                let mut popup = ListPopup::new(title, shown, cx).with_speed_search();
+                let mut popup = ListPopup::new(title, shown, cx).with_speed_search().with_steps_on_hover();
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
-                popup.mouse.shows_steps = true;
                 popup
             })
         };

@@ -78,7 +78,8 @@ pub(crate) fn label_width(label: &RefLabel, window: &Window, cx: &App) -> f32 {
     LEFT_PADDING + icon_width + text_width + RIGHT_PADDING
 }
 
-pub(crate) fn render_label(label: RefLabel, background: Hsla, window: &Window, cx: &App) -> AnyElement {
+/// The labels at the end of a commit's cell, or after its graph where they don't fit (`RealCommitRendererComponent.paintComponent`).
+pub(crate) fn render_label(label: RefLabel, graph_width: f32, background: Hsla, window: &Window, cx: &App) -> AnyElement {
     const LEFT_PADDING: f32 = 4.;
     const RIGHT_PADDING: f32 = 4.;
     const ICON_TEXT_PADDING: f32 = 1.;
@@ -99,10 +100,10 @@ pub(crate) fn render_label(label: RefLabel, background: Hsla, window: &Window, c
     let foreground = theme.color_or("VersionControl.Log.Commit.Reference.foreground", 0x909090);
     let baseline = metrics.colored_component_baseline(super::cells::row_height(cx) as i32);
     let icon_y = ((super::cells::row_height(cx) - icon_size) / 2.).floor();
-    div()
-        .absolute()
-        .top_0()
-        .right_0()
+    let label = div()
+        .relative()
+        .flex_none()
+        .ml_auto()
         .w(px(width))
         .h_full()
         .bg(background)
@@ -131,8 +132,8 @@ pub(crate) fn render_label(label: RefLabel, background: Hsla, window: &Window, c
                     .text_color(foreground)
                     .child(label.name),
             )
-        })
-        .into_any_element()
+        });
+    div().absolute().left(px(graph_width)).right_0().top_0().h_full().flex().child(label).into_any_element()
 }
 
 /// `LabelIcon.getWidth`: a tag for the first color and 2 units (of 6.25 to the height) for each

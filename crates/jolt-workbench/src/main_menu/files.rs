@@ -107,6 +107,13 @@ pub(crate) const NEEDS_EDITOR: [&str; 14] = [
     "MaximizeEditorInSplit",
 ];
 
+impl FileState {
+    /// The file whose state in version control the actions are on: the first of them, or the editor's.
+    pub(super) fn subject(&self) -> Option<&PathBuf> {
+        self.paths.first().or(self.editor.as_ref())
+    }
+}
+
 impl TabsState {
     /// Whether an action on tabs is enabled; none for another.
     pub fn enabled(&self, id: &str) -> Option<bool> {
@@ -338,21 +345,39 @@ const GIT_FILE_ACTIONS: [&str; 10] = [
 
 impl MainMenuContext {
     /// One of Git's actions on the current file.
-    pub(super) fn present_git_file_action(&self, id: &str, text: &str) -> Option<MenuPresentation> {
+    pub(super) fn present_git_file_action(&self, id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
         if !GIT_FILE_ACTIONS.contains(&id) {
             return None;
         }
-        let Some(file) = &self.file else {
+        let has_files = !self.window.files.paths.is_empty();
+        // `TabbedShowHistoryAction` takes the editor's file where there are no others, and says so.
+        if let Some(file) = self.file.as_ref().filter(|_| !has_files && id == "Vcs.ShowTabbedFileHistory") {
+            let mut item = MenuItem::new(id.to_owned(), text.to_owned());
+            item.enabled = false;
+            let visible = crate::context_menus::present_main_menu_file(&mut item, file);
+            let name = file.path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+            let text = message("messages.ActionsBundle", "action.Vcs.ShowTabbedFileHistory.for.file.text", &[&name], cx);
+            let text = if item.enabled { text.replace('_', "") } else { item.text.to_string() };
+            return Some(MenuPresentation { visible, ..MenuPresentation::new(&text, item.enabled) });
+        }
+        let Some(file) = self.file.as_ref().filter(|_| has_files) else {
             // Before the file's state is known, or without a file.
-            return Some(MenuPresentation {
-                visible: !matches!(id, "Annotate" | "Git.RemoveFromVcs"),
-                ..MenuPresentation::new(text, false)
-            });
+            let text = match id {
+                "CheckinFiles" => "Commit\u{2026}",
+                "Compare.SameVersion" => "Show Diff",
+                _ => text,
+            };
+            let visible = match id {
+                "Annotate" | "Git.RemoveFromVcs" => false,
+                "Vcs.ShowHistoryForBlock" => self.window.files.in_editor,
+                _ => true,
+            };
+            return Some(MenuPresentation { visible, ..MenuPresentation::new(text, false) });
         };
         let mut item = MenuItem { enabled: false, unported: true, ..MenuItem::new(id.to_owned(), text.to_owned()) };
         let visible = match id {
             // `SelectedBlockHistoryAction`: for an editor's lines.
-            "Vcs.ShowHistoryForBlock" => true,
+            "Vcs.ShowHistoryForBlock" => self.window.files.in_editor,
             _ => crate::context_menus::present_main_menu_file(&mut item, file),
         };
         Some(MenuPresentation {
@@ -384,7 +409,7 @@ impl MainMenuContext {
             // `GitIgnoreFileActionGroup`.
             "Git.Ignore.File" => {
                 let mut item = MenuItem::new(id.to_owned(), text.to_owned());
-                let file = self.file.as_ref()?;
+                let file = self.file.as_ref().filter(|_| !self.window.files.paths.is_empty())?;
                 crate::context_menus::present_main_menu_file(&mut item, file).then_some(MenuEntry::Item(item))
             }
             _ => return None,

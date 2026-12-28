@@ -53,6 +53,16 @@ pub(crate) struct ShowRevisionInLog {
     pub path: Option<PathBuf>,
 }
 
+/// Opens the history of a file, from the current branch or from a commit, at a commit if there is one
+/// (`VcsLogFileHistoryProvider.showFileHistory`).
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = jolt, no_json)]
+pub(crate) struct ShowFileHistory {
+    pub path: PathBuf,
+    pub revision: Option<String>,
+    pub commit: Option<String>,
+}
+
 /// Opens a file as a commit has it, annotated, at the line that has `line` of `text`.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = jolt, no_json)]
