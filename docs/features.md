@@ -1055,11 +1055,12 @@ Settings are one.
   begins on a link selects, a click follows it. A notification's text can't be selected while it is folded, and a long one scrolls
   with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
   them. So can the text of [Quick Documentation](#quick-documentation). Each name of a branch or tag in a commit's details is a
-  text of its own.
-- **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it.
-- **Missing:** ⌘T and ⌘Space, which go through the links of a text and open them.
+  text of its own. ⌘T, ⇧⌘T and ⌘Space (Ctrl elsewhere) go through a text's links and follow them, where the keymap has nothing else
+  for these keys.
+- **Differs:** Select All copies the text alone; IntelliJ puts a line break in front of it. ⌘Space follows every link, IntelliJ's only
+  those that are addresses of the web.
 - **Checked:** against the reference: clicks and drags in and around the text, which keys move the caret, the look in both themes with
-  a part selected, with and without the focus, and a banner whose text is cut off. In Jolt by tests.
+  a part selected, with and without the focus, a banner whose text is cut off, and the frame around links. In Jolt by tests.
 - **Not checked:** a real mouse; Windows and Linux.
 
 #### Main toolbar

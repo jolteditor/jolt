@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
+use gpui::{App, AppContext as _, FocusHandle, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
 use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -45,8 +45,9 @@ pub fn software_list(_: &mut Window, cx: &mut App) -> Content {
     })
 }
 
-pub fn text(_: &mut Window, _: &mut App) -> Content {
-    Content::new(|window, cx| {
+pub fn text(_: &mut Window, cx: &mut App) -> Content {
+    let focus = [(); 2].map(|_| cx.focus_handle().tab_stop(false));
+    Content::new(move |window, cx| {
         let theme = cx.theme();
         let (color, gray) = (current_theme::window::foreground(theme), current_theme::window::info_foreground(theme));
         let link = theme.color_or("Link.activeForeground", 0x548AF7);
@@ -103,6 +104,14 @@ pub fn text(_: &mut Window, _: &mut App) -> Content {
             )
             .note("With the mouse or the keys. They differ in what happens to the selection once something else has the focus."),
             section(
+                "Links with the keys",
+                vec![
+                    linked("Framed", &focus[0], cx).typed_keys(&["secondary-t"]),
+                    linked("In two lines", &focus[1], cx).typed_keys(&["secondary-t", "secondary-t", "secondary-t", "right"]),
+                ],
+            )
+            .note("With the focus, ⌘T (elsewhere Ctrl+T) goes to the next link, with Shift to the one before; with Space the link is followed."),
+            section(
                 "Without room",
                 vec![
                     still("Label", div().w(px(110.)).h(px(17.)).child(CopyableLabel::new("short-label", "The current version"))),
@@ -138,7 +147,21 @@ pub fn text(_: &mut Window, _: &mut App) -> Content {
     })
 }
 
+/// A text whose links are gone through with the keys.
+fn linked(name: &'static str, focus: &FocusHandle, cx: &App) -> Specimen {
+    let html = "One <a href='first'>a link</a> three four <a href='second'>another one</a> five six <a href='third'>the last</a> seven.";
+    let selectable = Selectable { focus_handle: Some(focus.clone()), ..Selectable::new(name, SelectableKind::EditorPane) };
+    let text = html_text(html, 150., cx).selectable(selectable);
+    still(name, div().size_full().child(text)).focused_by(focus.clone())
+}
+
 fn selectable(name: &'static str, kind: SelectableKind, width: f32, cx: &App) -> Specimen {
+    let html = "One two <b>three</b> four five six<br>seven <a href='link'>a link</a> eight nine ten eleven twelve<br>A new line here.";
+    let text = html_text(html, width, cx).selectable(Selectable::new(name, kind));
+    draggable(name, text).mouse_at(30., 8.).then_mouse_at(70., 42.)
+}
+
+fn html_text(html: &str, width: f32, cx: &App) -> WrappedText {
     let theme = cx.theme();
     let font = fonts::ui_font(&theme.ui_font_family);
     let style = HtmlStyle {
@@ -147,10 +170,8 @@ fn selectable(name: &'static str, kind: SelectableKind, width: f32, cx: &App) ->
         color: theme.color_or("EditorPane.foreground", 0xBFBFBF),
         link: theme.color_or("Link.activeForeground", 0x548AF7),
     };
-    let html = "One two <b>three</b> four five six<br>seven <a href='link'>a link</a> eight nine ten eleven twelve<br>A new line here.";
     let (runs, links): (Vec<_>, Vec<_>) = html::runs(html, &style).into_iter().map(|run| (run.run, run.link)).unzip();
-    let text = WrappedText::new(runs, width, theme.ui_font_size).links(links, Rc::new(|_, _, cx| say("Followed the link", cx)));
-    draggable(name, text.selectable(Selectable::new(name, kind))).mouse_at(30., 8.).then_mouse_at(70., 42.)
+    WrappedText::new(runs, width, theme.ui_font_size).links(links, Rc::new(|link, _, cx| say(format!("Followed the link {link}"), cx)))
 }
 
 pub fn icons(_: &mut Window, _: &mut App) -> Content {

@@ -14,7 +14,7 @@ use image::RgbaImage;
 
 use crate::gallery::{self, Gallery};
 use crate::pages::{self, PAGES, Page};
-use crate::specimen::{Kind, MARGIN, Placed, Specimens, State};
+use crate::specimen::{Kind, MARGIN, Placed, Specimens, State, Typed};
 
 /// Nothing in the window is there.
 const AWAY: Point<Pixels> = point(px(-100.), px(-100.));
@@ -269,8 +269,17 @@ pub fn enter(window: AnyWindowHandle, placed: &Placed, state: State, cx: &mut As
         State::Letters => hold(Modifiers::alt(), window, cx),
         State::Typed => {
             focus(window, placed, cx);
-            for c in placed.typed.unwrap_or_default().chars() {
-                window.dispatch_keystroke(gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() }, cx);
+            let letter = |c: char| gpui::Keystroke { key: c.to_string(), key_char: Some(c.to_string()), ..Default::default() };
+            let keys: Vec<_> = match placed.typed {
+                None => Vec::new(),
+                Some(Typed::Text(text)) => text.chars().map(letter).collect(),
+                Some(Typed::Keys(keys)) => {
+                    let os = cx.platform_info().os;
+                    keys.iter().map(|key| gpui::Keystroke::parse_with_os(key, os).expect("a key")).collect()
+                }
+            };
+            for key in keys {
+                window.dispatch_keystroke(key, cx);
                 draw_now(window, cx);
             }
         }

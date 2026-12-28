@@ -13,13 +13,15 @@
 //! Text is measured with the integer metrics Swing's text views use, and each line is as tall as
 //! its tallest font, with no spacing between lines.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Font, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, Window, div, px,
 };
 
 use crate::link_label::WholeLink;
-use crate::selectable_text::{LaidOut, Selectable, Selection};
+use crate::selectable_text::{FollowLink, LaidOut, Selectable, Selection};
 use crate::text_metrics::{FontMetrics, TextSource, java_advances_width, java_string_width};
 
 /// The text of a run that is an icon.
@@ -576,7 +578,19 @@ impl RenderOnce for WrappedText {
         });
         let selection = self.selectable.map(|how| {
             let text = LaidOut { lines: &lines, runs: &self.runs, font_size: self.size, at: Default::default(), width: self.width };
-            Selection::new(how, &[text], window, cx)
+            let selection = Selection::new(how, &[text], window, cx);
+            let Some(open) = &self.open else { return selection };
+            // Runs beside each other with the same link are one.
+            let mut numbers: Vec<usize> = Vec::with_capacity(self.links.len());
+            for (index, link) in self.links.iter().enumerate() {
+                let goes_on = index > 0 && *link == self.links[index - 1];
+                numbers.push(if goes_on { numbers[index - 1] } else { index });
+            }
+            let link = |run: usize| -> Option<(usize, FollowLink)> {
+                let (link, open) = (self.links.get(run)?.clone()?, open.clone());
+                Some((numbers[run], Rc::new(move |window: &mut Window, cx: &mut App| open(&link, window, cx))))
+            };
+            selection.links(lines.iter().flat_map(|line| &line.pieces).map(|piece| link(piece.run)), cx)
         });
         let place = div().relative().w(px(self.width)).h(px(height(&lines)));
         let mut text = div().relative().size_full().text_size(self.size);

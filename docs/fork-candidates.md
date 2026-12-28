@@ -3227,6 +3227,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`selectable_text.rs`, `perform`), also in messages that are plain text, where IntelliJ keeps to the paragraph.
 - **Fork:** go to the start and end of the line, as in a text field.
 
+### Links in a text are hard to reach with the keys
+
+- **IntelliJ:** in a text that can be copied, such as a notification's, ⌘T goes to the next link, ⇧⌘T to the one before, and ⌘Space
+  follows it (Ctrl elsewhere), which are Swing's own keys (`HTMLEditorKit`'s link actions). Nothing tells of them, in a project under
+  version control ⌘T updates the project instead, and macOS has ⌘Space for its search. The frame around the link stays when the caret
+  goes on and when something else has the focus. Links that aren't addresses of the web can't be followed this way.
+- **Jolt:** the same (`on_key_down` in `crates/jolt-ui/src/selectable_text.rs`), but every link can be followed.
+- **Fork:** go through links with Tab, as in documentation, and follow them with Enter.
+
 ### The outline of a link in documentation goes around other text
 
 - **IntelliJ:** a link chosen by Tab gets one rectangle, which for a link over two lines goes around both lines whole

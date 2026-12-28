@@ -8,16 +8,20 @@
 //!
 //! What such a pane does with the mouse and with keys was found by trying them in the reference: it has the arrow for a cursor, takes
 //! the focus from a press but isn't a Tab stop, and shows a faint caret that doesn't blink. A drag past the top of the text selects to
-//! its start, one past the bottom to its end.
+//! its start, one past the bottom to its end. ⌘T, or Ctrl+T elsewhere, frames the next link and moves the caret to it, with Shift the
+//! one before, and with Space instead of T the link at the caret is followed.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled, Window, canvas, div, fill, point, px, size,
+    App, Bounds, Context, Div, ElementId, Entity, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled, Window, canvas, div, fill, point, px,
+    size,
 };
 
 use crate::clipboard::system_selection;
+use crate::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 use crate::mouse_drag::{MouseDrag, track_drag};
 use crate::text_field::{AREA_KEY_CONTEXT, KEY_CONTEXT, READ_ONLY_CARET, TextFieldKey};
 use crate::text_metrics::java_advances_width;
@@ -121,6 +125,15 @@ impl Row {
     }
 }
 
+/// What a click on a link does.
+pub type FollowLink = Rc<dyn Fn(&mut Window, &mut App)>;
+
+struct Link {
+    /// Its characters.
+    range: Range<usize>,
+    follow: FollowLink,
+}
+
 pub struct SelectableText {
     focus_handle: FocusHandle,
     chars: Vec<char>,
@@ -143,6 +156,9 @@ pub struct SelectableText {
     scroll: Option<ScrollHandle>,
     /// A press beside the text isn't for it.
     leaves_drags_beside: bool,
+    links: Vec<Link>,
+    /// The link that was gone to with the keys, which stays framed until another is.
+    framed: Option<Range<usize>>,
     /// What it last told the system is selected.
     shared: (usize, usize),
     /// Its caret and selection when it was drawn last.
@@ -185,6 +201,8 @@ impl SelectableText {
             painted_offset: Point::default(),
             scroll: None,
             leaves_drags_beside: false,
+            links: Vec::new(),
+            framed: None,
             shared: (0, 0),
             drawn: (0, 0, 0),
         }
@@ -214,7 +232,7 @@ impl SelectableText {
             Self::lay_out_text(text, &mut chars, &mut rows, window, cx);
         }
         if chars != self.chars {
-            (self.caret, self.anchor, self.drag) = (0, None, None);
+            (self.caret, self.anchor, self.drag, self.framed) = (0, None, None, None);
             self.chars = chars;
         }
         (self.rows, self.laid_out, self.magic_x) = (rows, laid_out, None);
@@ -434,6 +452,37 @@ impl SelectableText {
         cx.notify();
     }
 
+    /// The keys for links (`EditorPane.focusInputMap`), which no action of the keymap is for: ⌘T is the usual one to update the project.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        let is_held = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
+        if !is_held || modifiers.number_of_modifiers() != 1 + u8::from(modifiers.shift) {
+            return;
+        }
+        match (key, modifiers.shift) {
+            ("t", shift) => {
+                let caret = self.caret;
+                let mut starts = self.links.iter().map(|link| link.range.clone());
+                let link = match shift {
+                    false => starts.find(|link| link.start > caret),
+                    true => starts.rfind(|link| link.start < caret),
+                };
+                if let Some(link) = link {
+                    self.move_to(link.start, false, cx);
+                    self.framed = Some(link);
+                }
+            }
+            ("space", false) => {
+                let at_caret = |link: &&Link| (link.range.start..=link.range.end).contains(&self.caret);
+                if let Some(follow) = self.links.iter().find(at_caret).map(|link| link.follow.clone()) {
+                    window.defer(cx, move |window, cx| follow(window, cx));
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// `DefaultCaret.mousePressed`.
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.leaves_drags_beside && !self.has_text_near(event.position) {
@@ -584,6 +633,22 @@ impl Selection {
         }
     }
 
+    /// The links in the texts: for each piece the number of the link it is a part of, and what follows that.
+    pub fn links(self, pieces: impl IntoIterator<Item = Option<(usize, FollowLink)>>, cx: &mut App) -> Self {
+        self.state.update(cx, |text, _| {
+            let mut links: Vec<(usize, Link)> = Vec::new();
+            for (piece, link) in text.rows.iter().flat_map(|row| &row.pieces).zip(pieces) {
+                match (link, links.last_mut()) {
+                    (Some((number, _)), Some((last, link))) if number == *last => link.range.end = piece.end(),
+                    (Some((number, follow)), _) => links.push((number, Link { range: piece.start..piece.end(), follow })),
+                    (None, _) => {}
+                }
+            }
+            text.links = links.into_iter().map(|(_, link)| link).collect();
+        });
+        self
+    }
+
     /// The text itself.
     pub fn text(&self) -> Entity<SelectableText> {
         self.state.clone()
@@ -621,6 +686,31 @@ impl Selection {
                 quads.push((row.caret(row.end), background));
             }
         }
+        // `HTMLEditorKit`'s highlighter for them: `Graphics.drawRect` around each of the link's pieces.
+        let framed = selectable.framed.clone().unwrap_or_default();
+        let pieces = selectable.rows.iter().flat_map(|row| &row.pieces);
+        let pieces = pieces.filter(|piece| piece.start < framed.end && piece.end() > framed.start);
+        let frames: Vec<_> = pieces
+            .map(|piece| {
+                let (left, right) = (piece.x(piece.start), piece.x(piece.end()));
+                Bounds::new(point(left, piece.top), size(right - left - 1., piece.height))
+            })
+            .collect();
+        let frame_color = cx.theme().color_or("EditorPane.selectionBackground", 0x2E436E);
+        let paint_frames = move |area: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+            for frame in &frames {
+                let frame = Bounds::new(frame.origin + area.origin.map(f32::from), frame.size);
+                let frame = [
+                    Segment::Move(frame.left(), frame.top()),
+                    Segment::Line(frame.right(), frame.top()),
+                    Segment::Line(frame.right(), frame.bottom()),
+                    Segment::Line(frame.left(), frame.bottom()),
+                    Segment::Close,
+                ];
+                let paint = Paint { fill: None, stroke: Some(Stroke::new(frame_color, 1.)), normalize: StrokeControl::Normalize };
+                java2d::paint_path(&frame, paint, area, window, cx);
+            }
+        };
         let row = selectable.rows.get(selectable.row_of(selectable.caret));
         let caret = caret.zip(row).map(|(color, row)| (row.caret(selectable.caret), color));
         let paint = |quads: Vec<(Bounds<f32>, Hsla)>| {
@@ -638,7 +728,7 @@ impl Selection {
             canvas(|_, _, _| {}, paint).absolute().top_0().left_0().size_full()
         };
         let focus_handle = selectable.focus_handle.clone();
-        let (keys, actions, presses) = (state.clone(), state.clone(), state.clone());
+        let (keys, actions, presses, typed) = (state.clone(), state.clone(), state.clone(), state.clone());
         // The keymap's editor actions come before the pane's input map, as in a text field.
         let pane = div()
             .id(id)
@@ -648,9 +738,11 @@ impl Selection {
             .track_focus(&focus_handle)
             .on_action(move |key: &TextFieldKey, window, cx| keys.update(cx, |text, cx| text.on_key(key, window, cx)))
             .on_action(move |action: &PerformAction, window, cx| actions.update(cx, |text, cx| text.perform(action, window, cx)))
+            .on_key_down(move |event, window, cx| typed.update(cx, |text, cx| text.on_key_down(event, window, cx)))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| presses.update(cx, |text, cx| text.on_mouse_down(event, window, cx)))
             .children(under)
             .child(paint(quads))
+            .child(canvas(|_, _, _| {}, paint_frames).absolute().top_0().left_0().size_full())
             .child(text)
             .children(caret.map(|caret| paint(vec![caret])))
             .child(track_drag(state, SelectableText::on_mouse_move, |text, _, _, _| text.drag = None));
@@ -750,6 +842,73 @@ mod tests {
             let text = texts[0].read(cx);
             text.rows[text.row_of(at)].caret(at).origin.x + 1.
         })
+    }
+
+    /// The steps of `RLinkKeys` and `RLinkKeys2` in the reference.
+    #[gpui::test]
+    fn keys_go_through_links(cx: &mut TestAppContext) {
+        gpui::actions!(selectable_text_test, [Elsewhere]);
+
+        struct Linked(FocusHandle, Rc<std::cell::RefCell<Vec<SharedString>>>, Rc<Cell<bool>>);
+        impl Render for Linked {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
+                let run = |text: &str| Run::new(text.to_owned(), font.clone(), gpui::black());
+                // The second link is in two runs.
+                let texts = ["One ", "a link", " three four ", "another ", "one", " five six ", "the last", " seven."];
+                let links = [None, Some("x"), None, Some("y"), Some("y"), None, Some("z"), None].map(|link| link.map(SharedString::from));
+                let followed = self.1.clone();
+                let open = Rc::new(move |link: &SharedString, _: &mut Window, _: &mut App| followed.borrow_mut().push(link.clone()));
+                let text = WrappedText::new(texts.map(run).to_vec(), 600., px(13.)).links(links.to_vec(), open);
+                let how = Selectable { focus_handle: Some(self.0.clone()), ..Selectable::new("text", SelectableKind::EditorPane) };
+                let taken = self.2.clone();
+                let elsewhere = move |_: &Elsewhere, _: &mut Window, cx: &mut App| {
+                    if !taken.get() {
+                        cx.propagate()
+                    }
+                };
+                div().on_action(elsewhere).child(text.selectable(how))
+            }
+        }
+
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            crate::text_field::bind_keys(cx);
+            cx.bind_keys([gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" }, Elsewhere, None)]);
+        });
+        let (followed, taken) = (Rc::default(), Rc::new(Cell::new(false)));
+        let (view, mut cx) = cx.add_window_view(|_, cx| Linked(cx.focus_handle(), Rc::clone(&followed), taken.clone()));
+        let cx = &mut cx;
+        view.update_in(cx, |view, window, cx| {
+            window.activate_window();
+            window.focus(&view.0, cx);
+        });
+        cx.run_until_parked_with_frame();
+        let text = focused(cx);
+        let mut press = |keys: &str| {
+            cx.simulate_keystrokes(&keys.replace("secondary", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }));
+            cx.run_until_parked_with_frame();
+            text.read_with(cx, |text, _| (text.caret, text.framed.clone()))
+        };
+        let (first, second, last) = (4..10, 22..33, 43..51);
+        assert_eq!(press("secondary-space"), (0, None));
+        assert_eq!(press("secondary-shift-t"), (0, None));
+        assert_eq!(press("secondary-t"), (4, Some(first.clone())));
+        assert_eq!(press("secondary-t"), (22, Some(second.clone())));
+        assert_eq!(press("secondary-space right secondary-space"), (23, Some(second.clone())));
+        assert_eq!(press("secondary-t"), (43, Some(last.clone())));
+        assert_eq!(press("secondary-t"), (43, Some(last)), "the last one");
+        assert_eq!(press("secondary-shift-t"), (22, Some(second.clone())));
+        assert_eq!(press("secondary-shift-t secondary-shift-t"), (4, Some(first)), "the first one");
+        // The frame stays as the caret goes on. Behind a link's last character it can still be followed.
+        let last_of_first = press("secondary-t secondary-shift-t right right right right right right secondary-space");
+        assert_eq!(last_of_first, (10, Some(4..10)));
+        assert_eq!(*followed.borrow(), ["y", "y", "x"]);
+        // An action of the keymap with the same keys comes first.
+        taken.set(true);
+        assert_eq!(press("secondary-t"), (10, Some(4..10)));
+        taken.set(false);
+        assert_eq!(press("secondary-t"), (22, Some(second)));
     }
 
     #[gpui::test]

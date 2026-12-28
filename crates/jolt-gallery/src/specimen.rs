@@ -55,6 +55,14 @@ pub enum Kind {
     Rested,
 }
 
+/// What a capture run types into a specimen.
+#[derive(Clone, Copy, Debug)]
+pub enum Typed {
+    Text(&'static str),
+    /// Keys as a key binding names them.
+    Keys(&'static [&'static str]),
+}
+
 pub struct Specimen {
     name: SharedString,
     element: AnyElement,
@@ -65,7 +73,7 @@ pub struct Specimen {
     focus: Option<FocusHandle>,
     /// Where the mouse goes in what the specimen opened, or while the button is down, from the specimen's corner.
     then_mouse: Option<Point<Pixels>>,
-    typed: Option<&'static str>,
+    typed: Option<Typed>,
 }
 
 impl Specimen {
@@ -177,7 +185,12 @@ impl Specimen {
 
     /// Has a capture run type something into it, for one more picture.
     pub fn typed(self, text: &'static str) -> Self {
-        Self { typed: Some(text), ..self }
+        Self { typed: Some(Typed::Text(text)), ..self }
+    }
+
+    /// Has a capture run press these keys in it, for one more picture.
+    pub fn typed_keys(self, keys: &'static [&'static str]) -> Self {
+        Self { typed: Some(Typed::Keys(keys)), ..self }
     }
 
     /// Has a capture run focus `focus`, for a component that Tab passes over.
@@ -227,7 +240,7 @@ pub struct Placed {
     /// What to focus instead.
     pub own_focus: Option<FocusHandle>,
     pub then_mouse: Option<Point<Pixels>>,
-    pub typed: Option<&'static str>,
+    pub typed: Option<Typed>,
 }
 
 impl Placed {
