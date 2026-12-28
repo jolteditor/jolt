@@ -10,9 +10,6 @@ use std::time::Instant;
 use gpui::{App, Global};
 use jolt_settings::GeneralOptions;
 
-use crate::OpenProjects;
-use crate::workbench::Workbench;
-
 #[derive(Default)]
 struct IdleTracker {
     last_activity: Option<Instant>,
@@ -64,10 +61,5 @@ fn time_left(cx: &mut App) -> Option<std::time::Duration> {
 
 /// `executeOnIdle`: saves the files of all projects.
 fn save_all(cx: &mut App) {
-    let projects: Vec<_> = cx.default_global::<OpenProjects>().0.iter().map(|project| project.window).collect();
-    for window in cx.windows().into_iter().filter(|window| projects.contains(&window.window_id())) {
-        if let Some(window) = window.downcast::<Workbench>() {
-            window.update(cx, |workbench, window, cx| workbench.save_when_idle(window, cx)).ok();
-        }
-    }
+    crate::open_projects::update_projects(cx, |workbench, window, cx| workbench.save_when_idle(window, cx));
 }

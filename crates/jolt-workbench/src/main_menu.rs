@@ -31,7 +31,7 @@
 
 mod files;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -74,6 +74,8 @@ pub(crate) fn control_text(bundle: &str, key: &str, args: &[&str], cx: &App) -> 
 #[derive(Default)]
 struct MainMenuContext {
     editor: Option<jolt_editor::EditMenuState>,
+    /// The project whose state was asked for last. What another one's still gives is left out.
+    asked: Option<PathBuf>,
     root: Option<PathBuf>,
     context: Option<Rc<FileContext>>,
     /// The state of the first of the current files, once it is read.
@@ -972,6 +974,7 @@ pub fn catch_up(cx: &mut App) {
 pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
     let staging = crate::VcsSettings::get(cx).staging_area;
     forget_files(cx);
+    cx.default_global::<MainMenuContext>().asked = Some(root.clone());
     let read = {
         let root = root.clone();
         cx.background_spawn(async move { FileContext::read(&root, false, staging) })
@@ -980,6 +983,9 @@ pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
         let context = read.await;
         cx.update(|cx| {
             let state = cx.default_global::<MainMenuContext>();
+            if state.asked.as_ref() != Some(&root) {
+                return;
+            }
             state.root = Some(root);
             state.context = Some(Rc::new(context));
             read_file(cx);
@@ -988,6 +994,13 @@ pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// The same for the project at `root`, if the menu is that one's: an operation can end in a project that isn't the active one.
+pub(crate) fn refresh_shown(root: &Path, cx: &mut App) {
+    if cx.default_global::<MainMenuContext>().asked.as_deref() == Some(root) {
+        refresh(root.to_owned(), cx);
+    }
 }
 
 #[cfg(test)]

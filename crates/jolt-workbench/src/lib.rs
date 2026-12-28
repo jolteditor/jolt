@@ -97,6 +97,7 @@ mod nav_bar;
 mod navigation;
 mod new_branch_dialog;
 mod new_commit_message_dialog;
+mod open_projects;
 mod parallel;
 mod partial_changes;
 mod picked_commits;
@@ -170,38 +171,10 @@ pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
 pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
+pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
+pub(crate) use open_projects::{front_workbench, project_window, project_windows};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
-
-/// The open projects, by their windows: what actions outside a window (the Settings dialog) need
-/// to know of the project they act on, readable while the window itself is being updated.
-#[derive(Default)]
-pub struct OpenProjects(pub Vec<OpenProject>);
-
-impl gpui::Global for OpenProjects {}
-
-#[derive(Clone)]
-pub struct OpenProject {
-    pub window: gpui::WindowId,
-    pub name: gpui::SharedString,
-    pub root: PathBuf,
-    pub(crate) workbench: gpui::WeakEntity<Workbench>,
-}
-
-impl OpenProjects {
-    /// The project of `window`, or the first one open.
-    pub fn find(window: Option<gpui::WindowId>, cx: &App) -> Option<OpenProject> {
-        let projects = &cx.try_global::<Self>()?.0;
-        projects.iter().find(|project| Some(project.window) == window).or(projects.first()).cloned()
-    }
-}
-
-/// The workbench of the project that `window` shows, none for a window of another kind. It comes from the open projects rather
-/// than from the window's root view, which can't be read while it is being updated.
-pub(crate) fn front_workbench(window: &gpui::Window, cx: &App) -> Option<gpui::Entity<Workbench>> {
-    let window = window.window_handle().window_id();
-    cx.try_global::<OpenProjects>()?.0.iter().find(|project| project.window == window)?.workbench.upgrade()
-}
 
 /// The key contexts of components with a speed search, which keep plain typing keys for it.
 pub const SPEED_SEARCH_KEY_CONTEXTS: [&str; 1] = [filter_popups::FILTER_POPUP_KEY_CONTEXT];
@@ -300,25 +273,6 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
         return;
     }
     open_project(root, true, |_, _, _| {}, cx);
-}
-
-/// The folders of the open projects, in the order they were opened in.
-pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
-    let projects = cx.try_global::<OpenProjects>();
-    projects.map(|projects| projects.0.iter().map(|project| project.root.clone()).collect()).unwrap_or_default()
-}
-
-/// The window of the open project at `root`.
-pub(crate) fn project_window(root: &std::path::Path, cx: &App) -> Option<gpui::AnyWindowHandle> {
-    let project = cx.try_global::<OpenProjects>()?.0.iter().find(|project| project.root == root)?.window;
-    cx.windows().into_iter().find(|window| window.window_id() == project)
-}
-
-/// The windows of the open projects, in the order they were opened in.
-pub(crate) fn project_windows(cx: &App) -> Vec<gpui::AnyWindowHandle> {
-    let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
-    let windows = cx.windows();
-    projects.iter().filter_map(|project| windows.iter().find(|window| window.window_id() == project.window).copied()).collect()
 }
 
 /// `CloseProjectsActionBase`: closes the projects of `windows`, each once its files are saved. Without any project left the

@@ -107,7 +107,7 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
     let paths = paths.into_iter().map(|path| ExternalPath { path: dunce::canonicalize(&path.path).unwrap_or(path.path), ..path });
     let last = cx.try_global::<LastFocused>().map(|last| last.0);
     let mut open = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
-    open.sort_by_key(|project| Some(project.window) != last);
+    open.sort_by_key(|project| (Some(project.window) != last, !project.in_front));
     let open: Vec<PathBuf> = open.into_iter().map(|project| project.root).collect();
 
     let steps = plan(paths.collect(), &open, origin);

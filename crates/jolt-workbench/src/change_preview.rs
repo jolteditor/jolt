@@ -65,8 +65,8 @@ impl gpui::EventEmitter<ChangePreviewEvent> for ChangePreview {}
 /// The editors of the project at `root`.
 pub(crate) fn editors(root: &Path, cx: &App) -> Option<(AnyWindowHandle, Entity<EditorArea>)> {
     let window = crate::project_window(root, cx)?;
-    let workbench = window.downcast::<crate::Workbench>()?.read(cx).ok()?;
-    Some((window, workbench.editors.clone()))
+    let editors = crate::OpenProjects::at(root, cx)?.parts.as_ref()?.editors.upgrade()?;
+    Some((window, editors))
 }
 
 impl ChangePreview {

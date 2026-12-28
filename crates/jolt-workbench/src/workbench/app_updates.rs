@@ -266,9 +266,16 @@ pub fn tell_update_failed(failure: String, cx: &mut App) {
 }
 
 fn in_workbench(cx: &mut App, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
-    let active = cx.active_window().and_then(|window| window.downcast::<Workbench>());
-    let first = || crate::project_windows(cx).into_iter().find_map(|window| window.downcast::<Workbench>());
-    if let Some(window) = active.or_else(first) {
-        window.update(cx, run).ok();
+    let windows = crate::project_windows(cx);
+    let active = cx.active_window().filter(|window| windows.contains(window));
+    if let Some(window) = active.or(windows.first().copied()) {
+        let ran = window.update(cx, |_, window, cx| {
+            if let Some(workbench) = crate::front_workbench(window, cx) {
+                workbench.update(cx, |workbench, cx| run(workbench, window, cx));
+            }
+        });
+        if let Err(error) = ran {
+            log::error!("cannot tell of an update: {error}");
+        }
     }
 }

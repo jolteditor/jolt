@@ -66,11 +66,15 @@ pub(super) fn perform(id: &str, cx: &mut App) -> bool {
     // After the windows have taken the scale.
     cx.spawn(async move |cx| {
         cx.update(|cx| {
-            for window in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
-                let show = |this: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
-                    this.scale_indicator.update(cx, |indicator, cx| indicator.show(percent, window, cx));
-                };
-                window.update(cx, show).ok();
+            for window in crate::project_windows(cx) {
+                let shown = window.update(cx, |_, window, cx| {
+                    let Some(workbench) = crate::front_workbench(window, cx) else { return };
+                    let indicator = workbench.read(cx).scale_indicator.clone();
+                    indicator.update(cx, |indicator, cx| indicator.show(percent, window, cx));
+                });
+                if let Err(error) = shown {
+                    log::error!("cannot tell the new scale: {error}");
+                }
             }
         })
     })

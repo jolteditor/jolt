@@ -17,7 +17,6 @@ use jolt_ui::popup_menu::ActionTexts;
 use crate::file_type;
 use crate::language_servers::{LanguageServers, Loans};
 use crate::layout_code::{Part, Step, lay_out_editor};
-use crate::workbench::Workbench;
 
 /// A file with what to do to it.
 struct Work {
@@ -108,10 +107,8 @@ fn applicable_types(root: &Path, action: TypedAction, cx: &App) -> Vec<FileTypeC
         TypedAction::Format => Step::Reformat,
         TypedAction::OptimizeImports => Step::OptimizeImports,
     };
-    let workbenches = cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()?.read(cx).ok());
-    let Some(servers) = workbenches.map(|workbench| workbench.language_servers.read(cx)).find(|servers| servers.root() == root) else {
-        return Vec::new();
-    };
+    let project = crate::OpenProjects::at(root, cx).and_then(|project| project.parts.as_ref()?.language_servers.upgrade());
+    let Some(servers) = project.as_ref().map(|servers| servers.read(cx)) else { return Vec::new() };
     let types = file_type::all().into_iter().filter(|file_type| servers.may_serve(file_type, |client| step.can(client)));
     types.map(|found| FileTypeChoice { name: found.name, text: found.display_name.into(), icon: found.icon.into() }).collect()
 }

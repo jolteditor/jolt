@@ -263,17 +263,18 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         let name: SharedString = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into();
         let workbench = cx.weak_entity();
-        cx.default_global::<crate::OpenProjects>().0.push(crate::OpenProject { window: window_id, name, root: root.clone(), workbench });
+        crate::OpenProjects::opened(window_id, name, root.clone(), workbench, cx);
         crate::editor_config::project_opened(&root);
         jolt_settings::encodings::project_opened(&root);
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
         crate::find_files::project_opened(&root, cx);
         jolt_editor::FindHistory::project_shown(window_id, &root, cx);
+        let id = cx.entity_id();
         cx.on_release(move |this, cx| {
             crate::find_files::save(&this.root, cx);
             jolt_editor::FindHistory::project_closed(&this.root, cx);
-            cx.default_global::<crate::OpenProjects>().0.retain(|project| project.window != window_id);
+            crate::OpenProjects::closed(id, cx);
         })
         .detach();
         // The main menu presents its actions for the active project.
@@ -285,6 +286,9 @@ impl Workbench {
         // As Swing hands the focus on when the focused component goes: to the tool window it was in, if that still shows, else
         // to the editors. A tool window that another one replaces would keep it otherwise, and no action would reach the frame.
         cx.on_focus_lost(window, |this, window, cx| {
+            if !this.is_in_front(cx) {
+                return;
+            }
             let shown = |id: &&str| this.tool_windows.iter().any(|tool| tool.id == *id && tool.visible && !tool.floating);
             match this.focused_tool.filter(shown) {
                 Some(id) => this.activate(id, window, cx),
@@ -294,20 +298,11 @@ impl Workbench {
         .detach();
         jolt_ui::clipboard::observe(cx, |this, cx| this.clipboard_changed(cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            if !this.is_in_front(cx) {
+                return;
+            }
             if window.is_window_active() {
-                // Another application may have copied something.
-                this.clipboard_changed(cx);
-                // The floating tool windows are the frame's (`FloatingDecorator` is its dialog):
-                // they come to the front with it.
-                // So does the Find in Files popup, a dialog of the frame's too.
-                let find = this.editors.read(cx).find_window();
-                // And its dialogs that don't block it.
-                let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
-                let floats: Vec<_> = this.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs).collect();
-                jolt_ui::owned_window::order_above_owner(window, floats, cx);
-                crate::main_menu::refresh(this.root.clone(), cx);
-                crate::main_menu::set_editor(this.editors.read(cx).edit_menu_state(window, cx), cx);
-                crate::main_menu::set_places(this.editors.read(cx).places_state(), cx);
+                this.became_active(window, cx);
             } else {
                 crate::main_menu::set_editor(None, cx);
             }
@@ -334,7 +329,7 @@ impl Workbench {
         .detach();
         let project_name: SharedString =
             root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
-        let same_name = |project: &crate::OpenProject| project.window != window_id && project.name == project_name;
+        let same_name = |project: &crate::OpenProject| project.root != root && project.name == project_name;
         // `PlatformFrameTitleBuilder.getProjectTitle`.
         let project_title = if frame_options::options(cx).full_path_in_title || cx.global::<crate::OpenProjects>().0.iter().any(same_name) {
             format!("{project_name} [{}]", crate::search_everywhere::user_home_relative(&root))
@@ -402,6 +397,9 @@ impl Workbench {
         });
         // A key starts the balloons' timers, as the mouse does (`BalloonImpl`'s AWT event listener).
         let balloon_keys = cx.observe_keystrokes(|this, _, window, cx| {
+            if !this.is_in_front(cx) {
+                return;
+            }
             this.notifications.update(cx, |balloons, cx| balloons.input_event(window, cx));
             // `BalloonImpl`'s `hideOnKeyOutside`.
             this.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
@@ -430,8 +428,9 @@ impl Workbench {
             }
         });
         // Leaving the find bar can move focus straight to another tool window.
-        cx.on_focus_out(&editors.focus_handle(cx), window, |_, _, window, cx| {
-            if window.is_window_active() {
+        cx.on_focus_out(&editors.focus_handle(cx), window, |this, _, window, cx| {
+            // Another project that the window shows by now has told the menu of its editor.
+            if window.is_window_active() && this.is_in_front(cx) {
                 crate::main_menu::set_editor(None, cx);
             }
         })
@@ -460,7 +459,7 @@ impl Workbench {
         cx.subscribe_in(&repository_browsers, window, Self::repository_browsers_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
-            if window.is_window_active() {
+            if window.is_window_active() && this.is_in_front(cx) {
                 crate::main_menu::set_editor(editors.read(cx).edit_menu_state(window, cx), cx);
                 crate::main_menu::set_undo(this.commands_to_undo(window, cx), cx);
                 crate::main_menu::set_places(editors.read(cx).places_state(), cx);
@@ -746,6 +745,8 @@ impl Workbench {
         cx.subscribe_in(&bookmarks_view, window, Self::bookmarks_view_event).detach();
         let nav_bar = Self::new_nav_bar(&root, &language_servers, window, cx);
         let menu_bar = Self::new_menu_bar(window, cx);
+        let parts = crate::open_projects::Parts { editors: editors.downgrade(), language_servers: language_servers.downgrade() };
+        crate::OpenProjects::has_parts(id, parts, cx);
 
         let mut workbench = Self {
             floating: Default::default(),
@@ -1111,6 +1112,28 @@ impl Workbench {
             ToolbarWidget::SearchEverywhere => self.show_search_everywhere("AllTab", window, cx),
             ToolbarWidget::Update => self.update_button_clicked(bounds, window, cx),
         }
+    }
+
+    /// Whether the window shows this project: it can have others, which go on without being seen. They leave alone what the
+    /// window has only one of, as its focus and the main menu.
+    fn is_in_front(&self, cx: &Context<Self>) -> bool {
+        crate::open_projects::is_in_front(cx.entity_id(), cx)
+    }
+
+    /// The window became the active one, showing this project.
+    fn became_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Another application may have copied something.
+        self.clipboard_changed(cx);
+        // The floating tool windows are the frame's (`FloatingDecorator` is its dialog): they come to the front with it.
+        // So does the Find in Files popup, a dialog of the frame's too.
+        let find = self.editors.read(cx).find_window();
+        // And its dialogs that don't block it.
+        let dialogs = jolt_ui::dialog::modeless_dialogs(window, cx);
+        let floats: Vec<_> = self.floating.values().map(|float| (*float).into()).chain(find).chain(dialogs).collect();
+        jolt_ui::owned_window::order_above_owner(window, floats, cx);
+        crate::main_menu::refresh(self.root.clone(), cx);
+        crate::main_menu::set_editor(self.editors.read(cx).edit_menu_state(window, cx), cx);
+        crate::main_menu::set_places(self.editors.read(cx).places_state(), cx);
     }
 
     /// Saves the files and the workspace before the project closes; false when something stays unsaved.
@@ -2223,7 +2246,7 @@ impl Workbench {
     pub(crate) fn refresh_vcs(&mut self, cx: &mut Context<Self>) {
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
-        crate::main_menu::refresh(self.root.clone(), cx);
+        crate::main_menu::refresh_shown(&self.root, cx);
         self.expire_notifications(cx);
     }
 
@@ -5211,13 +5234,10 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
 }
 
 pub fn save_all(cx: &mut App) -> bool {
-    let mut ok = true;
-    for handle in cx.windows().into_iter().filter_map(|h| h.downcast::<Workbench>()) {
-        ok &= handle
-            .update(cx, |this, window, cx| this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)))
-            .unwrap_or(false);
-    }
-    ok
+    let saved = crate::open_projects::update_projects(cx, |this, window, cx| {
+        this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx))
+    });
+    saved.into_iter().all(|saved| saved == Some(true))
 }
 
 impl Workbench {

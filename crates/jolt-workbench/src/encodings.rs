@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use gpui::{App, Window};
+use gpui::App;
 use jolt_editor::Document;
 use jolt_editor::charset::{self, Charset, Expected};
 use jolt_editor::code_style;
@@ -22,7 +22,6 @@ use jolt_settings::encoding_choice::is_properties;
 use jolt_settings::encodings::{self, Encodings};
 
 use crate::file_type;
-use crate::workbench::Workbench;
 
 /// Has the documents ask here what encoding their files are in, and the settings what comes of a choice.
 pub(crate) fn install(cx: &mut App) {
@@ -35,11 +34,10 @@ pub(crate) fn install(cx: &mut App) {
 fn apply(root: &Path, chosen: Encodings, cx: &mut App) {
     let root = root.to_owned();
     cx.defer(move |cx| {
-        for workbench in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
-            let area = workbench.read_with(cx, |workbench, _| (workbench.root() == root).then(|| workbench.editors.clone()));
-            let Ok(Some(area)) = area else { continue };
-            let apply = |window: &mut Window, cx: &mut App| area.update(cx, |area, cx| area.apply_encodings(chosen, window, cx));
-            workbench.update(cx, |_, window, cx| apply(window, cx)).ok();
+        if crate::OpenProjects::at(&root, cx).is_some() {
+            crate::open_projects::update_project(&root, cx, |workbench, window, cx| {
+                workbench.editors.update(cx, |area, cx| area.apply_encodings(chosen, window, cx));
+            });
             return;
         }
         encodings::change(&root, |encodings| encodings.choose(chosen));
