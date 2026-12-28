@@ -83,6 +83,7 @@ pub mod keep_popup;
 pub mod keymap_text;
 pub mod label_balloon;
 pub mod latching_scroll;
+pub mod lcr_row;
 pub mod link_label;
 pub mod linked_label;
 pub mod list_filter;

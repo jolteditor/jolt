@@ -23,6 +23,14 @@ pub fn grayed(color: Hsla, theme: &crate::Theme) -> Hsla {
     Rgba { r, g, b, a }.into()
 }
 
+/// The color as a gray between its strongest and its weakest part (`IconUtil.desaturate`).
+pub fn desaturated(color: Hsla) -> Hsla {
+    let own = Rgba::from(color);
+    let [r, g, b] = channels(color);
+    let gray = f32::from(jolt_icons::gray_of(r, g, b)) / 255.;
+    Rgba { r: gray, g: gray, b: gray, a: own.a }.into()
+}
+
 /// `ColorUtil.isDark`, by the color's luminance.
 pub fn is_dark(color: Hsla) -> bool {
     let [r, g, b] = channels(color);

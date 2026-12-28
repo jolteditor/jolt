@@ -31,6 +31,7 @@ mod mouse;
 
 use crate::badge::AnyIcon;
 use crate::keep_popup::{KeepPopup, Toggles};
+use crate::lcr_row;
 use crate::text_metrics::{clip_string, java_string_width};
 use crate::title_panel::TitlePanel;
 use crate::wrapped_text::{self, Run, WrappedText};
@@ -61,8 +62,6 @@ const DEFAULT_MAX_ROW_COUNT: usize = 30;
 const CHOOSER_ROW_COUNT: usize = 15;
 /// `ScrollingUtil.ROW_PADDING`: the rows kept in view beyond the one moved to.
 const ROW_PADDING: usize = 2;
-/// The gap between the parts of a `listCellRenderer` row (`LcrRowImpl.DEFAULT_GAP`).
-const LCR_GAP: f32 = 6.;
 /// The sides of `CustomComboPopup.customizeListRendererComponent`'s border, in a [`ListStyle::flat`] list.
 const FLAT_INSET: f32 = 8.;
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
@@ -1854,7 +1853,7 @@ impl ListPopup {
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
     fn icon_room(&self, item: &ListItem, cx: &App) -> f32 {
         if self.style.combo_box {
-            return if item.icon.is_some() { ICON_SIZE + LCR_GAP } else { 0. };
+            return if item.icon.is_some() { ICON_SIZE + lcr_row::GAP } else { 0. };
         }
         if self.style.own_icon_room || self.style.cells.is_some() {
             let border = if self.style.cells.is_some() { crate::colored_text::TEXT_BORDER } else { 0. };
@@ -1970,7 +1969,7 @@ impl ListPopup {
                             let comment = item
                                 .comment
                                 .as_ref()
-                                .map_or(0., |comment| LCR_GAP + crate::text_metrics::java_text_width(comment, &font, size, window).ceil());
+                                .map_or(0., |comment| lcr_row::GAP + crate::text_metrics::java_text_width(comment, &font, size, window).ceil());
                             let text = crate::text_metrics::java_text_width(&item.text, &font, size, window).ceil();
                             text + comment + indent_width(item, window, cx)
                         }
@@ -2533,7 +2532,7 @@ impl Render for ListPopup {
                         // `LcrSimpleColoredTextImpl.calculateAttributes`: gray in a selected row too.
                         .children(item.comment.clone().map(|comment| {
                             let before = crate::text_metrics::java_text_width(&item.text, &font, font_size, window).ceil();
-                            text(comment, text_x + before + LCR_GAP, if item.enabled { column_color } else { disabled })
+                            text(comment, text_x + before + lcr_row::GAP, if item.enabled { column_color } else { disabled })
                         }))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,
                         // where the description's padding ends: an offset from the renderer's own
@@ -2731,7 +2730,7 @@ fn indent_width(item: &ListItem, window: &Window, cx: &App) -> f32 {
     }
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
-    item.indent as f32 * (crate::text_metrics::java_text_width(" ", &font, theme.ui_font_size, window).ceil() + LCR_GAP)
+    item.indent as f32 * (crate::text_metrics::java_text_width(" ", &font, theme.ui_font_size, window).ceil() + lcr_row::GAP)
 }
 
 /// How much wider a row with a next step is (`PopupListElementRenderer.customizeComponent` in the

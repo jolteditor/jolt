@@ -26,6 +26,7 @@ pub use value_editor::BoxEditor;
 use value_editor::ValueEditor;
 
 use crate::copied_rows::CopiesRows;
+use crate::lcr_row;
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::text_field::TextField;
 use crate::text_metrics::java_string_width;
@@ -278,9 +279,6 @@ impl gpui::RenderOnce for LeftRightRow {
         div().relative().size_full().overflow_hidden().child(end).child(spacer).child(main)
     }
 }
-
-/// The gap between a `listCellRenderer` row's texts (`LcrRowImpl.DEFAULT_GAP`).
-const LCR_GAP: f32 = 6.;
 
 /// The keys of a focused combo box (`BasicComboBoxUI`'s actions): Down opens the popup, or moves down in it as Up moves up;
 /// Home, End and the page keys choose an item with it closed too; Space, or Option with Up or Down, toggles it; Enter chooses
@@ -1293,9 +1291,9 @@ impl ComboBox {
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let icon = if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + LCR_GAP } else { 0. };
+                let icon = if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + lcr_row::GAP } else { 0. };
                 icon + match self.secondary.get(index).cloned().flatten() {
-                    Some(secondary) => text(item) + LCR_GAP + text(&secondary),
+                    Some(secondary) => text(item) + lcr_row::GAP + text(&secondary),
                     None => text(item),
                 }
             })
@@ -1577,7 +1575,7 @@ impl Render for ComboBox {
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;
             let item = self.items.get(index)?;
-            Some((secondary, x + self.text_width(item, &font, size, window) + LCR_GAP))
+            Some((secondary, x + self.text_width(item, &font, size, window) + lcr_row::GAP))
         };
         let text = |text: SharedString, x: f32, baseline: i32, color: Hsla| {
             div()
@@ -1734,7 +1732,7 @@ impl Render for ComboBox {
                     None => {
                         let icon = self.icons.get(self.selected).cloned().flatten();
                         let value_x = value_x + self.renderer.text_inset();
-                        let text_x = if icon.is_some() { value_x + ICON_SIZE + LCR_GAP } else { value_x };
+                        let text_x = if icon.is_some() { value_x + ICON_SIZE + lcr_row::GAP } else { value_x };
                         let style = self.styles.get(self.selected);
                         let disabled = style.is_some_and(|style| style.disabled);
                         let own_color = style.and_then(|style| style.color).or(disabled.then_some(grey));

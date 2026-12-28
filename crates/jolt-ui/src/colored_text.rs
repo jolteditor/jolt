@@ -149,6 +149,10 @@ impl CellFont {
         Self { size: cx.theme().editor_font_size - gpui::px(less), ..Self::editor(cx) }
     }
 
+    pub fn sized(self, size: gpui::Pixels) -> Self {
+        Self { size, ..self }
+    }
+
     pub fn font(&self) -> &gpui::Font {
         &self.font
     }
@@ -251,7 +255,8 @@ pub fn fragments_width(texts: &[Fragment], window: &Window, cx: &App) -> f32 {
     fragments_width_in(texts, &CellFont::label(cx.theme().ui_font_size, cx), window)
 }
 
-fn fragments_width_in(texts: &[Fragment], cell_font: &CellFont, window: &Window) -> f32 {
+/// The width they take in another font than the label's.
+pub fn fragments_width_in(texts: &[Fragment], cell_font: &CellFont, window: &Window) -> f32 {
     texts
         .iter()
         .map(|fragment| {

@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Render, SharedString, Styled as _, Window, div, px};
+use jolt_ui::badge::Badge;
 use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
-use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::jb_list::{self, JbList};
+use jolt_ui::lcr_row::{Align, LcrRow, RowState};
 use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
 use jolt_ui::tree;
@@ -22,6 +24,62 @@ const BRANCHES: [&str; 8] =
 
 fn sized<V: Render>(width: f32, height: f32, view: &Entity<V>) -> gpui::Div {
     div().w(px(width)).h(px(height)).child(view.clone())
+}
+
+fn badge_row(index: usize, state: RowState, cx: &App) -> LcrRow {
+    let badge = match index {
+        0 => Badge::new_badge(cx),
+        1 => Badge::alpha(cx),
+        2 => Badge::beta(cx),
+        3 => Badge::trial(cx),
+        4 => Badge::free(cx),
+        _ => Badge::beta(cx).enabled(false),
+    };
+    LcrRow::new(state, cx).text(format!("Item {index}")).icon(badge)
+}
+
+const ROWS_OF_CELLS: usize = 9;
+
+/// A row with every kind of cell, by its index.
+fn row_of_cells(index: usize, state: RowState, cx: &App) -> LcrRow {
+    const SETTINGS: &str = "expui/general/settings.svg";
+    const FILTER: &str = "expui/general/filter.svg";
+    let theme = cx.theme();
+    let row = LcrRow::new(state, cx);
+    let color = row.foreground();
+    match index {
+        0 => row.text("With a badge").icon(Badge::beta(cx)),
+        1 => row.icon(SETTINGS).text("With an icon").gray("and gray"),
+        2 => row.icon(FILTER).text("At both ends").gray("at the end").align(Align::Right).icon(SETTINGS),
+        3 => row.text("Left").text("centered").align(Align::Center).text("right"),
+        4 => row.text("A switch").align(Align::Left).switch(true),
+        5 => row.text("Off, two aligned").align(Align::Left).switch(false).align(Align::Right),
+        6 => row
+            .fragment(Fragment::bold("Fonts:", color))
+            .text("fn main()")
+            .font(CellFont::editor(cx).sized(px(16.)))
+            .text("small")
+            .font(CellFont::label(jolt_ui::fonts::small_font_size(theme.ui_font_size), cx)),
+        7 => row.text("No").no_gap().text("Gap").icon(Badge::new_badge(cx)).no_gap().icon("expui/general/add.svg"),
+        _ => row.text("Found in this text").matches(&[0..3, 9..13]).fragment(Fragment::new("struck out", color).strikeout(true)),
+    }
+}
+
+/// A list of `count` rows that `row` makes, the one at `selected` selected.
+fn rows(count: usize, selected: usize, is_enabled: bool, row: fn(usize, RowState, &App) -> LcrRow, cx: &mut App) -> Entity<JbList> {
+    cx.new(|cx| {
+        let mut list = LcrRow::list(count, row, cx);
+        list.set_enabled(is_enabled, cx);
+        list.select(Some(selected), cx);
+        list
+    })
+}
+
+fn colored_row(index: usize, state: RowState, cx: &App) -> LcrRow {
+    let color = |light, dark| gpui::Hsla::from(gpui::rgb(if cx.theme().is_dark() { dark } else { light }));
+    let row = LcrRow::new(state, cx).text(["Its own background", "Its own selection", "Both"][index]);
+    let row = if index != 1 { row.background(color(0xFFF6DE, 0x3D3223)) } else { row };
+    if index != 0 { row.selection_color(color(0xC5E5CC, 0x375239)) } else { row }
 }
 
 pub fn list(_: &mut Window, cx: &mut App) -> Content {
@@ -75,6 +133,13 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
     };
     let (check_boxes, second_texts, disabled_boxes) = (boxes(false, cx), boxes(true, cx), boxes(false, cx));
     disabled_boxes.update(cx, |list, cx| list.set_enabled(false, cx));
+    let badges = rows(6, 1, true, badge_row, cx);
+    let cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
+    let colored = [1, 2].map(|selected| rows(3, selected, true, colored_row, cx));
+    let narrow_cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
+    // The rows are cut off instead of scrolled.
+    narrow_cells.update(cx, |list, _| list.set_cell_width(|_, _, _| 0.));
+    let disabled_cells = rows(ROWS_OF_CELLS, 2, false, row_of_cells, cx);
     Content::new(move |_, _| {
         vec![
             section(
@@ -84,6 +149,17 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Typing filters it", sized(240., 150., &filtered)),
                     focusable("Disabled", sized(240., 150., &disabled)),
                     focusable("Empty", sized(240., 150., &empty)),
+                    focusable("With badges", sized(240., 154., &badges)),
+                ],
+            ),
+            section(
+                "Rows of cells",
+                vec![
+                    focusable("Regular", sized(300., 226., &cells)),
+                    focusable("Too narrow", sized(130., 226., &narrow_cells)),
+                    focusable("Disabled", sized(300., 226., &disabled_cells)),
+                    focusable("Colors", sized(200., 82., &colored[0])),
+                    focusable("Colors, both", sized(200., 82., &colored[1])),
                 ],
             ),
             section(

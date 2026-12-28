@@ -51,13 +51,22 @@ impl BadgeColor {
     }
 }
 
+/// How a component that is disabled turns its icons gray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Filter {
+    /// `LookAndFeel.getDisabledIcon`, by the theme.
+    Disabled,
+    /// `IconUtil.desaturate`.
+    Desaturated,
+}
+
 #[derive(Clone, Debug, IntoElement, PartialEq)]
 pub struct Badge {
     text: SharedString,
     color: BadgeColor,
     enabled: bool,
-    /// The whole pill turned gray (`LookAndFeel.getDisabledIcon`), which isn't what a disabled badge looks like.
-    grayed: bool,
+    /// What is done to the whole pill, which isn't what a disabled badge looks like.
+    filter: Option<Filter>,
     /// On graphics set up for fractional metrics, such as a menu's, which spread its letters.
     on_painter: bool,
 }
@@ -65,7 +74,7 @@ pub struct Badge {
 impl Badge {
     /// A word of its own. For "New", "Alpha", "Beta", "Trial" and "Free", use their own functions.
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), color: BadgeColor::default(), enabled: true, grayed: false, on_painter: false }
+        Self { text: text.into(), color: BadgeColor::default(), enabled: true, filter: None, on_painter: false }
     }
 
     pub fn color(mut self, color: BadgeColor) -> Self {
@@ -139,7 +148,18 @@ impl AnyIcon {
                 let (width, height) = jolt_icons::size(path).unwrap_or((16., 16.));
                 crate::icon(path.clone()).area(px(width), px(height)).disabled(disabled).into_any_element()
             }
-            Self::Badge(badge) => Badge { grayed: disabled, ..badge.clone() }.into_any_element(),
+            Self::Badge(badge) => Badge { filter: disabled.then_some(Filter::Disabled), ..badge.clone() }.into_any_element(),
+        }
+    }
+
+    /// In grays, as the rows of a list that is disabled have it.
+    pub fn draw_desaturated(&self) -> AnyElement {
+        match self {
+            Self::File(path) => {
+                let (width, height) = jolt_icons::size(path).unwrap_or((16., 16.));
+                crate::icon(path.clone()).area(px(width), px(height)).desaturated(true).into_any_element()
+            }
+            Self::Badge(badge) => Badge { filter: Some(Filter::Desaturated), ..badge.clone() }.into_any_element(),
         }
     }
 
@@ -180,7 +200,11 @@ impl RenderOnce for Badge {
         };
         let color = |part: &str, (light, dark): (u32, u32)| {
             let color = theme.color_or(&format!("Badge.{name}{part}"), if theme.is_dark() { dark } else { light });
-            if self.grayed { crate::color_util::grayed(color, theme) } else { color }
+            match self.filter {
+                None => color,
+                Some(Filter::Disabled) => crate::color_util::grayed(color, theme),
+                Some(Filter::Desaturated) => crate::color_util::desaturated(color),
+            }
         };
         let size = crate::fonts::small_font_size(theme.ui_font_size);
         let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);

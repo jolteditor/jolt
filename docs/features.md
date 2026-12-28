@@ -521,8 +521,8 @@ actions has the small one in its corner, the changes in the Push dialog the big 
 
 - **Works:** "New", "Alpha", "Beta", "Trial" and "Free" in their own colors; a word of its own in any of the six colors; disabled.
 - **Works:** a badge instead of an icon in tabs (`Tab::icon`), and as the second icon of actions in list popups, after the text or at
-  the row's end, and in menus (`second_icon`). Nothing in Jolt has one there yet; the gallery shows them.
-- **Missing:** badges in the rows of other lists.
+  the row's end, in menus (`second_icon`), and in the rows of lists (`lcr_row.rs`). Nothing in Jolt has one there yet; the gallery
+  shows them.
 - **Checked:** the gallery's Icons page against the reference in Islands Light and Dark, 24 pictures: only glyph edges differ. The settings
   page before and after: the pill is a pixel narrower, as in the reference.
 
@@ -572,6 +572,21 @@ chooses its viewer with one.
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
+
+#### List rows made of cells
+
+`jolt_ui::lcr_row` (`LcrRow`, the UI DSL's `listCellRenderer`). Search Everywhere's files, symbols and actions and the popup of a name's
+implementations have them.
+
+- **Works:** icons, badges, texts and switches in any order, 6 apart or without a gap; each text's font, style and color, the gray that
+  stays gray in a selected row, and what a search found in it; texts of different fonts on one line; one or more cells that take the
+  room that is left, with what they show at the left, in the middle or at the right of it; rows as high as other lists' or as their
+  cells need; a background and a selection color of its own; a disabled list's gray; too little room, where the aligned cells give way and the last ones lie over those before them.
+- **Differs:** a separator above a row, its tooltip and the text that is copied belong to the list (`ListItem`, `JbList::with_text`),
+  not to the row.
+- **Differs:** combo boxes and list popups draw their rows on their own.
+- **Checked:** the gallery's List page against the reference in Islands Light and Dark, 20 pictures: only glyph edges differ. Search
+  Everywhere and the implementations' popup before and after, 12 pictures: no difference.
 
 #### Lists of elements to mark
 

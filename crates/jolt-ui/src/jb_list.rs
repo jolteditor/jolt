@@ -105,8 +105,17 @@ pub struct ListRow {
     pub item: usize,
     pub is_selected: bool,
     pub is_focused: bool,
+    /// Whether the list is.
+    pub is_enabled: bool,
     /// Finds what is typed, for a list that filters.
     pub matcher: Option<Rc<crate::name_matcher::MinusculeMatcher>>,
+}
+
+/// A row's own colors in a list [`with_panel_rows`](JbList::with_panel_rows), where they aren't the list's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowColors {
+    pub background: Option<gpui::Hsla>,
+    pub selection: Option<gpui::Hsla>,
 }
 
 /// Takes a key before the list does, told whether something is typed. Returns whether it has.
@@ -149,6 +158,7 @@ pub struct JbList {
     row_height: f32,
     renderer: Box<Renderer>,
     cell_width: Option<Box<CellWidth>>,
+    row_colors: Option<Box<dyn Fn(&ListRow, &App) -> RowColors>>,
     focus_handle: FocusHandle,
     hovered: Option<usize>,
     /// The hint showing a row cut off at the list's edge, keyed by the row, and the selection and
@@ -221,6 +231,7 @@ impl JbList {
             row_height,
             renderer: Box::new(renderer),
             cell_width: None,
+            row_colors: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             hovered: None,
             expandable: Default::default(),
@@ -343,6 +354,7 @@ impl JbList {
             item: self.item(row),
             is_selected: self.selection.contains(row),
             is_focused: focused,
+            is_enabled: self.enabled,
             matcher: match &self.search {
                 Some(search) => search.state.shown_matcher(),
                 None => self.filter.as_ref().and_then(|filter| filter.state.matcher()),
@@ -511,6 +523,14 @@ impl JbList {
         self.cell_width = Some(Box::new(width));
     }
 
+    pub fn set_row_colors(&mut self, colors: impl Fn(&ListRow, &App) -> RowColors + 'static) {
+        self.row_colors = Some(Box::new(colors));
+    }
+
+    fn row_colors(&self, row: &ListRow, cx: &App) -> RowColors {
+        self.row_colors.as_ref().map(|colors| colors(row, cx)).unwrap_or_default()
+    }
+
     /// `ListExpandableItemsHandler.getCellRendererAndBounds`: the row's renderer at its preferred
     /// width, over the row's background.
     fn expanded_details(
@@ -528,8 +548,10 @@ impl JbList {
         let list_row = self.list_row(row, focused);
         let width = (self.cell_width.as_ref()?)(&list_row, window, cx);
         let theme = cx.theme();
-        let background =
-            if list_row.is_selected && !self.panel_rows { list_selection_background(theme) } else { self.list_background(theme) };
+        let background = match list_row.is_selected && !self.panel_rows {
+            true => list_selection_background(theme),
+            false => self.row_colors(&list_row, cx).background.unwrap_or_else(|| self.list_background(theme)),
+        };
         let item = crate::expandable_items::ExpandedItem {
             cell: gpui::Bounds::new(bounds.origin, gpui::size(px(width), bounds.size.height)),
             visible_right: bounds.right().min(self.scroll.bounds().right()),
@@ -825,6 +847,7 @@ impl JbList {
         let list_row = self.list_row(row, focused);
         let selected = list_row.is_selected;
         let content = (self.renderer)(&list_row, window, cx)(window, cx);
+        let colors = self.row_colors(&list_row, cx);
         let row_index = row;
         let theme = cx.theme();
         div()
@@ -837,6 +860,7 @@ impl JbList {
             .relative()
             // The viewport cuts a row off at the list's edge.
             .overflow_hidden()
+            .when_some(colors.background, |row, color| row.bg(color))
             .when(selected && !self.panel_rows, |d| d.bg(list_selection_background(theme)))
             .when(selected && self.panel_rows, |row| {
                 let (inset, _, arc) = crate::current_theme::popup::selection(theme);
@@ -849,7 +873,7 @@ impl JbList {
                 };
                 let selection = div().absolute().top_0().bottom_0().left(px(inset)).right(px(inset));
                 let selection = selection.when(is_top, |it| it.rounded_t(px(arc / 2.))).when(is_bottom, |it| it.rounded_b(px(arc / 2.)));
-                row.child(selection.bg(selection_background(theme, focused)))
+                row.child(selection.bg(colors.selection.unwrap_or_else(|| selection_background(theme, focused))))
             })
             // `handleMouseEvent`: the row under the mouse is the hint's key; a key press
             // leaves it.

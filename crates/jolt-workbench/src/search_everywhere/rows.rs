@@ -11,21 +11,19 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
-use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER};
+use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
+use jolt_ui::ActiveTheme;
+use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE};
 use jolt_ui::icons::nodes;
-use jolt_ui::on_off_button::{self, OnOffButton};
+use jolt_ui::lcr_row::{Align, GAP, LcrRow, RowState};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::CellPainter;
-use jolt_ui::{ActiveTheme, FontMetrics};
 
 use super::actions::ActionItem;
 use super::files::FileItem;
 use super::symbols::{self, SymbolItem};
 use crate::find_files::Hit;
 
-/// `LcrRow`'s gap between its cells (`DEFAULT_GAP`).
-const LCR_GAP: f32 = 6.;
 /// `UIUtil.getListCellHPadding`: a `ColoredListCellRenderer`'s ipad.
 const LIST_CELL_PADDING: f32 = 7.;
 /// `cutName`: a shorter name is never cut.
@@ -73,105 +71,20 @@ pub(super) fn content_inset(cx: &App) -> f32 {
     theme.int("Popup.Selection.leftRightInset", 8) as f32 + f32::from(inner.left)
 }
 
-/// What a row shows at a place: from the left, or up to the right end.
-enum Part {
-    Icon(SharedString, bool),
-    Text(Fragment, Vec<std::ops::Range<usize>>),
-    /// `LcrSwitchImpl`: whether it is on.
-    Switch(bool),
-}
-
 /// A row's painter, and the width that it would like (`getPreferredSize`).
 pub(super) struct Cell {
     pub painter: CellPainter,
     pub width: f32,
 }
 
-/// `listCellRenderer`'s row (`LcrRow`): its cells one after the other `LCR_GAP` apart from the
-/// left, and those aligned right at the end. In a row too narrow for them the first of those gives
-/// way, down to nothing (`ColumnsSizeCalculator.calculateResizedWidths`: only a cell with an
-/// alignment is resizable); the others keep their width, and what sticks out of the row is cut.
-fn lcr_row(left: Vec<Part>, mut right: Vec<Part>, window: &Window, cx: &App) -> Cell {
-    let theme = cx.theme();
-    let row_height = f32::from(jolt_ui::current_theme::list::row_height(theme));
-    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-    let icon_y = ((row_height - ICON_SIZE) / 2.).floor();
-    // `LcrTextImpl`: a colored component without ipad (its text border around the font's height),
-    // centered in the row rounding down the room above.
-    let cell_height = metrics.height as f32 + 2. * TEXT_BORDER;
-    let cell_top = ((row_height - cell_height + 1.) / 2.).floor();
-    // Each part with where it starts and its width.
-    let lay_out = |parts: Vec<Part>| {
-        let mut x = 0.;
-        let mut placed = Vec::new();
-        for part in parts {
-            let width = match &part {
-                Part::Icon(..) => ICON_SIZE,
-                Part::Switch(_) => on_off_button::WIDTH,
-                Part::Text(fragment, _) => jolt_ui::colored_text::fragments_width(std::slice::from_ref(fragment), window, cx).ceil(),
-            };
-            placed.push((part, x, width));
-            x += width + LCR_GAP;
-        }
-        (placed, (x - LCR_GAP).max(0.))
-    };
-    let inset = content_inset(cx);
-    let last = right.split_off(right.len().min(1));
-    let [(left, left_width), (right, right_width), (last, last_width)] = [left, right, last].map(lay_out);
-    let gap = |after: &Vec<_>, before: &Vec<_>| if after.is_empty() || before.is_empty() { 0. } else { LCR_GAP };
-    let (right_gap, last_gap) = (gap(&left, &right), gap(&right, &last));
-    let width = 2. * inset + left_width + right_gap + right_width + last_gap + last_width;
-    let draw = move |parts: &[(Part, f32, f32)]| -> Vec<gpui::AnyElement> {
-        let draw = |(part, x, width): &(Part, f32, f32)| match part {
-            Part::Icon(path, disabled) => {
-                div().absolute().left(px(*x)).top(px(icon_y)).child(jolt_ui::icon(path.clone()).disabled(*disabled)).into_any_element()
-            }
-            Part::Switch(on) => div()
-                .absolute()
-                .left(px(*x))
-                .top(px(((row_height - on_off_button::HEIGHT) / 2.).floor()))
-                .child(OnOffButton::shown(*on))
-                .into_any_element(),
-            Part::Text(fragment, matches) => div()
-                .absolute()
-                .left(px(x - TEXT_BORDER))
-                .top(px(cell_top))
-                .w(px(width + 2. * TEXT_BORDER))
-                .h(px(cell_height))
-                .child(ColoredCell::new(cell_height).ipad(0., 0.).append(fragment.clone()).highlight_matches(1, matches))
-                .into_any_element(),
-        };
-        parts.iter().filter(|(part, ..)| !matches!(part, Part::Icon(path, _) if path.is_empty())).map(draw).collect()
-    };
-    let painter: CellPainter = Rc::new(move |_, _| {
-        div()
-            .size_full()
-            .pl(px(inset - TEXT_BORDER))
-            .pr(px(inset))
-            .child(
-                // With the first text's border, which lies outside the row's content (`visualPaddings`).
-                div()
-                    .size_full()
-                    .pl(px(TEXT_BORDER))
-                    .flex()
-                    .overflow_hidden()
-                    .child(div().relative().flex_none().w(px(left_width)).h_full().children(draw(&left)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .pl(px(right_gap))
-                            .flex()
-                            .justify_end()
-                            .overflow_hidden()
-                            .child(div().relative().w(px(right_width)).min_w_0().h_full().overflow_hidden().children(draw(&right))),
-                    )
-                    .child(div().relative().flex_none().ml(px(last_gap)).w(px(last_width)).h_full().children(draw(&last))),
-            )
-            .into_any_element()
-    });
-    Cell { painter, width }
+impl Cell {
+    fn of(row: LcrRow, window: &Window, cx: &App) -> Self {
+        Self { width: row.width(window, cx), painter: row.painter() }
+    }
+}
+
+fn lcr_row(selected: bool, cx: &App) -> LcrRow {
+    LcrRow::new(RowState { is_selected: selected, is_focused: true, is_enabled: true }, cx)
 }
 
 /// `StringUtil.indexOfIgnoreCase`: the byte range of the first `pattern` in `text`.
@@ -230,21 +143,20 @@ fn target_row(target: Target, selected: bool, width: f32, window: &Window, cx: &
     let room = width - name_width - 16. - location_width - 20.;
     let container = super::shortener::shorten_container_text(&target.container, room, &text_width);
     let icons = if target.location_icon.is_some() { 2. } else { 1. };
-    let content = 2. * LCR_GAP + 2. * content_inset(cx) + icons * ICON_SIZE + name_width + text_width(&container);
+    let content = 2. * GAP + 2. * content_inset(cx) + icons * ICON_SIZE + name_width + text_width(&container);
     let matches = if selected { target.matches } else { Vec::new() };
-    let mut left = vec![Part::Icon(target.icon.into(), false), Part::Text(target.name, matches)];
+    let mut row = lcr_row(selected, cx).icon(target.icon).fragment(target.name).matches(&matches);
     if !container.is_empty() {
-        left.push(Part::Text(Fragment::new(container, gray), Vec::new()));
+        row = row.gray(container);
     }
-    let mut right = Vec::new();
     if let Some(location) = target.location {
-        right.push(Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new()));
+        row = row.fragment(Fragment::new(location, if selected { foreground } else { gray })).align(Align::Right);
         // Without room for it the icon would lie over the text.
         if let Some(icon) = target.location_icon.filter(|_| content < width) {
-            right.push(Part::Icon(icon.into(), false));
+            row = row.icon(icon);
         }
     }
-    lcr_row(left, right, window, cx)
+    Cell::of(row, window, cx)
 }
 
 /// A symbol with what it is in, as classes have it in IntelliJ, and its file at the right
@@ -320,22 +232,23 @@ fn action_row(action: &ActionItem, selected: bool, query: &str, width: f32, wind
     };
     let name = cut_name(&full_name, action.shortcut.as_deref(), width, window, cx);
     let matches = if selected { find_ignore_case(&name, query).into_iter().collect() } else { Vec::new() };
-    let mut left = Vec::new();
+    let mut row = lcr_row(selected, cx);
     if jolt_ui::UiSettings::get(cx).icons_in_menus {
-        left.push(Part::Icon(action.icon.clone().unwrap_or_default(), disabled));
+        row = match action.icon.clone() {
+            Some(icon) => row.icon(icon).grayed(disabled),
+            None => row.no_icon(),
+        };
     }
-    left.push(Part::Text(Fragment::new(name, name_color), matches));
+    row = row.fragment(Fragment::new(name, name_color)).matches(&matches);
     if let Some(shortcut) = &action.shortcut {
-        left.push(Part::Text(Fragment::bold(shortcut.clone(), group_color).smaller(), Vec::new()));
+        row = row.fragment(Fragment::bold(shortcut.clone(), group_color).smaller());
     }
-    let right = match action.switch {
-        Some(on) => Some(Part::Switch(on)),
-        None => action
-            .location
-            .clone()
-            .map(|location| Part::Text(Fragment::new(location, if selected { foreground } else { gray }), Vec::new())),
-    };
-    lcr_row(left, right.into_iter().collect(), window, cx)
+    if let Some(is_on) = action.switch {
+        row = row.switch(is_on).align(Align::Right);
+    } else if let Some(location) = action.location.clone() {
+        row = row.fragment(Fragment::new(location, if selected { foreground } else { gray })).align(Align::Right);
+    }
+    Cell::of(row, window, cx)
 }
 
 /// `cutName`: a long name cut to the list's width less the shortcut's.

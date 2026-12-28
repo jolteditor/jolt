@@ -11,11 +11,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{App, Context, Entity, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_editor::Editor;
 use jolt_ui::colored_text::{CellFont, ICON_SIZE, ICON_TEXT_GAP, TEXT_BORDER};
 use jolt_ui::form_layout::box_layout_top;
+use jolt_ui::lcr_row::{Align, LcrRow, RowState};
 use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::text_metrics::{java_string_width, java_text_width};
@@ -29,10 +29,6 @@ use crate::editor_area::EditorArea;
 const SPACER: f32 = 2. * 2. + FLOW_GAPS;
 /// 5 before and after, and above and below.
 const FLOW_GAPS: f32 = 2. * 5.;
-/// `LcrRow`'s gap between its cells (`DEFAULT_GAP`).
-const LCR_GAP: f32 = 6.;
-/// How much taller than its tallest cell a `listCellRenderer` row without a height is.
-const LCR_ROW_EXTRA: i32 = 2;
 
 /// Which renderer draws the rows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +84,14 @@ pub(crate) fn show(
             Some(container) if rows == TargetRows::Declarations => format!("{} {container}", target.text),
             _ => target.text.clone(),
         };
-        ListEntry::Item(ListItem { custom: Some(row(target, rows, &list_width, window, cx)), ..ListItem::new(index.to_string(), text) })
+        let row = match rows {
+            TargetRows::Declarations => declaration(target, &list_width, window, cx),
+            TargetRows::Implementations => {
+                let target = target.clone();
+                LcrRow::in_popup(move |state, cx| implementation(&target, state, cx), window, cx)
+            }
+        };
+        ListEntry::Item(ListItem { custom: Some(row), ..ListItem::new(index.to_string(), text) })
     });
     let entries = entries.collect();
     let choose = move |area: &mut EditorArea, id: SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
@@ -113,8 +116,6 @@ struct Layout {
     baseline: i32,
     location_baseline: i32,
     location_width: f32,
-    /// The width of each part of the container's text, where they are components of their own.
-    container: Option<[f32; 3]>,
     name: f32,
 }
 
@@ -128,7 +129,7 @@ pub(crate) struct TargetCell {
 impl TargetCell {
     /// `list_width` tells the width of the rows, which a longer one is cut off at.
     pub fn new(target: TargetPresentation, list_width: &Rc<Cell<f32>>, window: &Window, cx: &App) -> Self {
-        let layout = measure(&target, TargetRows::Declarations, CellFont::label(cx.theme().ui_font_size, cx), window, cx);
+        let layout = measure(&target, CellFont::label(cx.theme().ui_font_size, cx), window, cx);
         Self { target, layout, list_width: list_width.clone() }
     }
 
@@ -145,96 +146,80 @@ impl TargetCell {
         Rc::new(move |_, cx| {
             let selection = is_selected.then(|| jolt_ui::jb_list::selection_foreground(cx.theme(), is_focused));
             let width = cell.width().max(cell.list_width.get());
-            let content = paint(&cell.target, TargetRows::Declarations, &cell.layout, (0., 0.), width, selection, cx);
+            let content = paint(&cell.target, &cell.layout, (0., 0.), width, selection, cx);
             div().flex_none().w(px(width)).h(px(cell.height())).child(content).into_any_element()
         })
     }
 }
 
 /// `list_width` is made as wide as the row needs it to be.
-fn row(target: &TargetPresentation, rows: TargetRows, list_width: &Rc<Cell<f32>>, window: &Window, cx: &App) -> CustomRow {
+fn declaration(target: &TargetPresentation, list_width: &Rc<Cell<f32>>, window: &Window, cx: &App) -> CustomRow {
     let theme = cx.theme();
     // `JBUI.CurrentTheme.Popup.Selection`.
     let inner = theme.insets("Popup.Selection.innerInsets", jolt_ui::Insets::new(0, 8, 0, 8));
     let left_right = f32::from(theme.px("Popup.Selection.leftRightInset", 8));
     let sides = (left_right + f32::from(inner.left), left_right + f32::from(inner.right));
-    let layout = measure(target, rows, CellFont::of_editors(cx), window, cx);
+    let layout = measure(target, CellFont::of_editors(cx), window, cx);
     let (target, width, height) = (target.clone(), sides.0 + layout.width + sides.1, layout.height as f32);
     list_width.set(list_width.get().max(width));
     let list_width = list_width.clone();
     let render = move |selected: bool, _: &mut Window, cx: &mut App| {
         let selection = selected.then(|| cx.theme().color_or("List.selectionForeground", 0xD1D3D9));
-        paint(&target, rows, &layout, sides, list_width.get(), selection, cx)
+        paint(&target, &layout, sides, list_width.get(), selection, cx)
     };
     CustomRow { height, width, selection: None, inset: None, background: None, render: Rc::new(render) }
 }
 
-fn measure(target: &TargetPresentation, rows: TargetRows, font: CellFont, window: &Window, cx: &App) -> Layout {
+fn measure(target: &TargetPresentation, font: CellFont, window: &Window, cx: &App) -> Layout {
     let theme = cx.theme();
     let name_metrics = font.metrics(FontWeight::NORMAL, cx);
     let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let ui_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
     let name_width = |text: &str| java_text_width(text, font.font(), font.size(), window);
     let location = target.location.as_deref().unwrap_or_default();
-    let icon_after = if target.location_icon.is_some() { ICON_SIZE } else { 0. };
     let name = name_width(&target.text);
     let container = target.container.as_ref().map(|container| format!(" ({container})"));
-    match rows {
-        TargetRows::Declarations => {
-            let height = f32::from(jolt_ui::current_theme::list::row_height(theme)) as i32;
-            let text_x = ICON_SIZE + ICON_TEXT_GAP + TEXT_BORDER;
-            // `SimpleColoredComponent.computePreferredSize`.
-            let main = (ICON_SIZE as i32).max(name_metrics.height) + 2 * TEXT_BORDER as i32;
-            let text_width = name + container.as_deref().map_or(0., name_width);
-            let cell = (text_x + text_width + TEXT_BORDER).ceil();
-            let location_width = f32::from(java_string_width(location, &ui_font, theme.ui_font_size, window));
-            Layout {
-                font,
-                height,
-                text_x,
-                text_width: cell - text_x,
-                width: cell + SPACER + location_width,
-                baseline: name_metrics.colored_component_baseline(height),
-                location_baseline: box_layout_top(&[main, FLOW_GAPS as i32, label.height], label.height, height) + label.ascent,
-                location_width,
-                container: None,
-                name,
-            }
-        }
-        TargetRows::Implementations => {
-            // `PatchedSimpleColoredComponent`: without a border at its sides.
-            // `WideSelectionListUI` makes no row lower than the list's usual ones.
-            let least = f32::from(jolt_ui::current_theme::list::row_height(theme)) as i32;
-            let height = ((ICON_SIZE as i32).max(name_metrics.height).max(label.height) + LCR_ROW_EXTRA).max(least);
-            let parts = target.container.as_deref().map(|container| [" (", container, ")"].map(|part| name_width(part).ceil()));
-            let text_width = name.ceil() + parts.map_or(0., |parts| parts.iter().sum());
-            let location_width = java_text_width(location, &ui_font, theme.ui_font_size, window).ceil();
-            let after = if target.location.is_some() { LCR_GAP + location_width } else { 0. };
-            let icon = if target.location_icon.is_some() { LCR_GAP + icon_after } else { 0. };
-            // Each text is a pixel lower than centered, on the baseline of the others.
-            let cell_height = name_metrics.height + 2 * TEXT_BORDER as i32;
-            let baseline = (height - cell_height + 1).div_euclid(2) + name_metrics.colored_component_baseline(cell_height);
-            let text_x = ICON_SIZE + LCR_GAP;
-            Layout {
-                font,
-                height,
-                text_x,
-                text_width,
-                width: text_x + text_width + after + icon,
-                baseline,
-                location_baseline: baseline,
-                location_width,
-                container: parts,
-                name: name.ceil(),
-            }
+    let height = f32::from(jolt_ui::current_theme::list::row_height(theme)) as i32;
+    let text_x = ICON_SIZE + ICON_TEXT_GAP + TEXT_BORDER;
+    // `SimpleColoredComponent.computePreferredSize`.
+    let main = (ICON_SIZE as i32).max(name_metrics.height) + 2 * TEXT_BORDER as i32;
+    let text_width = name + container.as_deref().map_or(0., name_width);
+    let cell = (text_x + text_width + TEXT_BORDER).ceil();
+    let location_width = f32::from(java_string_width(location, &ui_font, theme.ui_font_size, window));
+    Layout {
+        font,
+        height,
+        text_x,
+        text_width: cell - text_x,
+        width: cell + SPACER + location_width,
+        baseline: name_metrics.colored_component_baseline(height),
+        location_baseline: box_layout_top(&[main, FLOW_GAPS as i32, label.height], label.height, height) + label.ascent,
+        location_width,
+        name,
+    }
+}
+
+/// `GotoTargetRendererNew`'s row (`createFullTargetPresentationRenderer`), with the names in the editor's font.
+fn implementation(target: &TargetPresentation, state: RowState, cx: &App) -> LcrRow {
+    let font = CellFont::of_editors(cx);
+    let mut row = LcrRow::new(state, cx).with_own_height().icon(target.icon).text(target.text.clone()).font(font.clone());
+    if let Some(container) = &target.container {
+        for part in [" (", container.as_str(), ")"] {
+            row = row.no_gap().gray(part.to_owned()).font(font.clone());
         }
     }
+    if let Some(location) = &target.location {
+        row = row.gray(location.clone()).align(Align::Right);
+        if let Some(icon) = target.location_icon {
+            row = row.icon(icon);
+        }
+    }
+    row
 }
 
 /// The row in a list `list_width` wide, inside the insets `left` and `right`; `selection` is its color when it is selected.
 fn paint(
     target: &TargetPresentation,
-    rows: TargetRows,
     layout: &Layout,
     (left, right): (f32, f32),
     list_width: f32,
@@ -250,23 +235,14 @@ fn paint(
     let name_metrics = font.metrics(FontWeight::NORMAL, cx);
     let label = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
     let foreground = selection.unwrap_or(list);
-    let location_color = selection.filter(|_| rows == TargetRows::Declarations).unwrap_or(gray);
+    let location_color = selection.unwrap_or(gray);
     let icon_y = ((layout.height as f32 - ICON_SIZE) / 2.).floor();
     let container = target.container.as_ref().map(|container| {
-        let parts = [" (", container, ")"].map(str::to_owned);
-        let part = |(index, text)| {
-            let width = layout.container.map(|widths| widths[index]);
-            div().flex_none().when_some(width, |part, width| part.w(px(width))).child(text)
-        };
-        div().flex().text_color(gray).children(parts.into_iter().enumerate().map(part).collect::<Vec<_>>())
+        let part = |text: &str| div().flex_none().child(text.to_owned());
+        div().flex().text_color(gray).children([" (", container, ")"].map(part))
     });
-    let location_end = match rows {
-        TargetRows::Implementations if target.location_icon.is_some() => right + ICON_SIZE + LCR_GAP,
-        // `BoxLayout` shares the room left between the name and the spacer, each of which loses
-        // its fraction: together a pixel, at the end.
-        TargetRows::Declarations if width < list_width => right + 1.,
-        _ => right,
-    };
+    // `BoxLayout` shares the room left between the name and the spacer, each of which loses its fraction: together a pixel, at the end.
+    let location_end = if width < list_width { right + 1. } else { right };
     div()
         .relative()
         .size_full()
@@ -296,6 +272,5 @@ fn paint(
                 .text_color(location_color)
                 .child(location)
         }))
-        .children(target.location_icon.map(|icon| div().absolute().right(px(right)).top(px(icon_y)).child(jolt_ui::icon(icon))))
         .into_any_element()
 }
