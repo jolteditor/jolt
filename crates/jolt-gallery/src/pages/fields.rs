@@ -23,9 +23,10 @@ use jolt_ui::path_field::PathField;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::search_history::SearchHistory;
 use jolt_ui::search_text_area::{self, FieldBorder, Frame, Rows, SearchTextArea, Style};
-use jolt_ui::spinner::Spinner;
+use jolt_ui::spinner::{LAST_PORT, Spinner};
 use jolt_ui::text_area::TextArea;
 use jolt_ui::text_field::{LineWrap, TextField};
+use jolt_ui::value_field::{Integer, Integers, ValueField};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics};
 
 use super::{kept, open_list, set, text_field};
@@ -48,7 +49,10 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
     let extended = text_field("/usr/local/bin/git", cx);
     let numbers = ["15", "900", "4", "900"].map(|text| text_field(text, cx));
     numbers[2].update(cx, |field, cx| field.set_enabled(false, cx));
-    let spinners = ["4", "0.5", "4"].map(|text| text_field(text, cx));
+    let spinners = ["4", "0.5", "4", "8080"].map(|text| text_field(text, cx));
+    let values = ["15", "61", "fifteen", "", "80, 120", "80, 12O", "80, 1200"].map(|text| text_field(text, cx));
+    values[3].update(cx, |field, _| field.set_empty_text("Default: 20"));
+    let arguments = text_field("--release --in \"a folder\"", cx);
     let code = "fn main() {\n    println!(\"A line that is wider than the area\");\n}\n\n// One\n// Two\n// Three";
     let areas = ["", code].map(|text| {
         let area = TextArea::field(cx);
@@ -66,7 +70,10 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
         let field = |field: Entity<TextField>| BorderedField::new(field, WIDTH);
         let [minutes, wrong, stopped, told] = numbers.clone();
         let number = |field: Entity<TextField>| IntTextField::new(field, 80.).range(1..=60);
-        let [whole, decimal, off] = spinners.clone();
+        let [whole, decimal, off, port] = spinners.clone();
+        let [right, large, word, none, all, other, far] = values.clone();
+        let value = |field: Entity<TextField>| ValueField::new(field, 100., Integer { default: 20, ..Integer::new(1..=60) });
+        let several = |field: Entity<TextField>| ValueField::new(field, 100., Integers::new(0..=1000));
         let spinner = |spinner: Spinner| div().w(px(Spinner::width(100, window, cx))).h(px(form::field_height(cx))).child(spinner);
         vec![
             section(
@@ -111,8 +118,30 @@ pub fn text_fields(_: &mut Window, cx: &mut App) -> Content {
                     focusable("Whole numbers", spinner(Spinner::new(whole, 1, 100))),
                     focusable("Fractions", spinner(Spinner::decimal(decimal, 0., 1., 0.05))),
                     focusable("Disabled", spinner(Spinner::new(off, 1, 100).enabled(false))),
+                    focusable(
+                        "A port",
+                        div().w(px(Spinner::width(LAST_PORT, window, cx))).h(px(form::field_height(cx))).child(Spinner::port(port, 0)),
+                    ),
                 ],
             ),
+            section(
+                "Values",
+                vec![
+                    focusable("From 1 to 60", value(right)),
+                    focusable("Out of range", value(large)),
+                    focusable("Not a number", value(word)),
+                    focusable("None", value(none)),
+                    focusable("Several", several(all)),
+                    focusable("Not all numbers", several(other)),
+                    focusable("Not all in range", several(far)),
+                ],
+            )
+            .note("The page that has such a field says what is wrong once it is applied."),
+            section(
+                "Arguments",
+                vec![focusable("Of a program", ExpandableField::new(arguments.clone(), WIDTH, Parts::Spaces).inserts_paths(Browse::Any))],
+            )
+            .note("The context menu, and \u{2303}F or Ctrl+F, put a path that you choose in place of the selected text."),
         ]
     })
 }

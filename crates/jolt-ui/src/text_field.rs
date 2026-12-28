@@ -853,6 +853,12 @@ impl TextField {
         (anchor.min(self.caret), anchor.max(self.caret))
     }
 
+    /// What is selected (`getSelectedText`), or nothing.
+    pub fn selected_text(&self) -> String {
+        let (start, end) = self.selection();
+        self.text[self.byte(start)..self.byte(end)].to_owned()
+    }
+
     fn replace(&mut self, mut start: usize, mut end: usize, text: &str, cx: &mut Context<Self>) {
         if self.read_only {
             return;

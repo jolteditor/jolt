@@ -30,8 +30,6 @@ pub struct IntTextField {
     shows_errors: bool,
 }
 
-/// What a field's `ComponentValidator` keeps between frames.
-
 /// The number in `field`, if its text is one in `range` (`getValidatedIntValue`): other texts
 /// leave the setting as it was.
 pub fn value(field: &Entity<TextField>, range: Option<&RangeInclusive<i32>>, cx: &App) -> Option<i32> {
@@ -48,7 +46,7 @@ fn parse(text: &str, range: Option<&RangeInclusive<i32>>) -> Option<i32> {
 }
 
 /// A number as `MessageFormat` writes it, its thousands apart.
-fn formatted(value: i32) -> String {
+pub(crate) fn formatted(value: i32) -> String {
     let digits = value.unsigned_abs().to_string();
     let mut text = String::new();
     if value < 0 {

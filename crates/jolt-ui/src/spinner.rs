@@ -1,6 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/JBIntSpinner.java
+// - platform/platform-api/src/com/intellij/ui/PortField.java
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaSpinnerUI.java
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/RowImpl.kt (spinner)
 
@@ -30,6 +31,8 @@ const EDITOR_TOP: i32 = 1;
 const LINE_MARGIN: i32 = 2;
 /// The fewest columns of a `JBIntSpinner`'s field.
 const LEAST_COLUMNS: usize = 4;
+/// `PortField`'s largest number.
+pub const LAST_PORT: i64 = 65535;
 /// `BasicSpinnerUI`: a held arrow steps again after the first, and then after each of the second.
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_PERIOD: Duration = Duration::from_millis(60);
@@ -99,6 +102,11 @@ pub struct Spinner {
 impl Spinner {
     pub fn new(field: Entity<TextField>, min: i64, max: i64) -> Self {
         Self { field, numbers: Numbers { min: min as f64, max: max as f64, step: 1., whole: true }, enabled: true }
+    }
+
+    /// Of a port (`PortField`), as wide as [`Self::width`] says for [`LAST_PORT`]. 0 is none, where `min` lets it be.
+    pub fn port(field: Entity<TextField>, min: i64) -> Self {
+        Self::new(field, min, LAST_PORT)
     }
 
     /// Of numbers with a fraction.

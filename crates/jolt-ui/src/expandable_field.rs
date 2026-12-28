@@ -3,6 +3,7 @@
 // - platform/platform-api/src/com/intellij/ui/components/fields/ExpandableTextField.java
 // - platform/platform-api/src/com/intellij/ui/components/fields/ExpandableSupport.java
 // - platform/platform-impl/src/com/intellij/ui/ExpandableActions.java
+// - platform/platform-api/src/com/intellij/ui/RawCommandLineEditor.java
 // - platform/util/src/com/intellij/util/execution/ParametersListUtil.java
 
 //! A text field of one line for a text of several parts, with a button that opens it in a larger area over the field, a line for
@@ -11,12 +12,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Edges, Entity, Font, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
     WindowHandle, canvas, div, px, size,
 };
 
+use crate::browse_field::Browse;
 use crate::field_extensions::{self, Extension};
 use crate::form::{BorderedField, FIELD_INSETS, field_height, field_margins};
 use crate::help_tooltip::HelpTooltip;
@@ -125,16 +128,23 @@ pub struct ExpandableField {
     width: f32,
     parts: Parts,
     font: Option<Font>,
+    inserts: Option<Browse>,
 }
 
 impl ExpandableField {
     pub fn new(field: Entity<TextField>, width: f32, parts: Parts) -> Self {
-        Self { field, width, parts, font: None }
+        Self { field, width, parts, font: None, inserts: None }
     }
 
     /// In place of the editor's (`setMonospaced(false)`).
     pub fn font(mut self, font: Font) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    /// A field for a program's arguments (`RawCommandLineEditor`): its context menu has a path chosen and puts it into the text.
+    pub fn inserts_paths(mut self, what: Browse) -> Self {
+        self.inserts = Some(what);
         self
     }
 }
@@ -158,6 +168,7 @@ impl RenderOnce for ExpandableField {
             let expansion = expansion.clone();
             move |window: &mut Window, cx: &mut App| Expansion::expand(&expansion, &source, window, cx)
         };
+        let source_field = self.field.clone();
         let field = BorderedField::new(self.field, self.width)
             .font(font)
             .enabled(enabled)
@@ -175,6 +186,10 @@ impl RenderOnce for ExpandableField {
                 }
             })
             .child(field)
+            .map(|element| match self.inserts {
+                Some(what) => crate::path_insertion::install(element, &source_field, what, window, cx),
+                None => element,
+            })
     }
 }
 

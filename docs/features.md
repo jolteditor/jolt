@@ -4375,6 +4375,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`).
 
+- **Value fields** (`value_field.rs`), so far only in the gallery: a whole number in a range, with a default for an empty field
+  (`IntegerField`), or several with commas between them, sorted (`CommaSeparatedIntegersField`).
+  - Works: a red outline while the text is no such value, but not for an empty number; what is wrong, for the page to say as it is
+    applied.
+  - Checked against the reference in Islands Light and Dark: 14 pictures, and what 15 texts say.
+- **Ports** (`Spinner::port`, `PortField`): up to 65535, and 0 where none may be given. So far only in the gallery.
+- **Arguments** (`ExpandableField::inserts_paths`, `path_insertion.rs`, `RawCommandLineEditor`): an expandable field whose context menu, and
+  ⌃F or Ctrl+F, put a chosen path in place of the selected text. Any field can have the menu. So far only in the gallery.
+  - Not checked: the menu's pixels beside the reference's; it is the same menu as elsewhere.
 - **Works:**
   - Pages: Color Scheme, General, Language Defaults, VCS, HTML, JSON, Markdown, Python, Shell Script, TOML, XML and YAML.
   - Changing an option of a bundled scheme changes a copy kept under the same name; a changed scheme's name is blue.
