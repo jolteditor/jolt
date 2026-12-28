@@ -5,10 +5,10 @@
 //! everywhere; another word gets [`BadgeColor::BlueSecondary`] unless its meaning asks for a different one. It is an icon: it
 //! doesn't react to the mouse.
 
-use gpui::{App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+use gpui::{AnyElement, App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
 
 use crate::popup_menu::ActionTexts;
-use crate::text_metrics::{FontMetrics, integer_string_width};
+use crate::text_metrics::{FontMetrics, TextSource, integer_string_width};
 use crate::{ActiveTheme as _, form::text_at};
 
 /// `getIconHeight`, and `hPad`.
@@ -51,17 +51,21 @@ impl BadgeColor {
     }
 }
 
-#[derive(IntoElement)]
+#[derive(Clone, Debug, IntoElement, PartialEq)]
 pub struct Badge {
     text: SharedString,
     color: BadgeColor,
     enabled: bool,
+    /// The whole pill turned gray (`LookAndFeel.getDisabledIcon`), which isn't what a disabled badge looks like.
+    grayed: bool,
+    /// On graphics set up for fractional metrics, such as a menu's, which spread its letters.
+    on_painter: bool,
 }
 
 impl Badge {
     /// A word of its own. For "New", "Alpha", "Beta", "Trial" and "Free", use their own functions.
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), color: BadgeColor::default(), enabled: true }
+        Self { text: text.into(), color: BadgeColor::default(), enabled: true, grayed: false, on_painter: false }
     }
 
     pub fn color(mut self, color: BadgeColor) -> Self {
@@ -106,10 +110,63 @@ impl Badge {
     }
 
     /// `getIconWidth`, by the toolkit's font metrics, which have no fractional ones.
-    pub fn width(&self, window: &Window, cx: &App) -> f32 {
+    pub fn width(&self, window: &impl TextSource, cx: &App) -> f32 {
         let theme = cx.theme();
         let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), crate::fonts::small_font_size(theme.ui_font_size));
         f32::from(integer_string_width(&self.text, &font, size, window)) + 2. * PADDING
+    }
+}
+
+/// An icon where a component takes any (`Icon`): a file of an icon set, or a word in a pill.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnyIcon {
+    File(SharedString),
+    Badge(Badge),
+}
+
+impl AnyIcon {
+    pub fn size(&self, window: &impl TextSource, cx: &App) -> gpui::Size<f32> {
+        match self {
+            Self::File(path) => jolt_icons::size(path).map_or(gpui::size(16., 16.), |(width, height)| gpui::size(width, height)),
+            Self::Badge(badge) => gpui::size(badge.width(window, cx), HEIGHT),
+        }
+    }
+
+    /// As large as it is, for a component that is disabled or not.
+    pub fn draw(&self, disabled: bool) -> AnyElement {
+        match self {
+            Self::File(path) => {
+                let (width, height) = jolt_icons::size(path).unwrap_or((16., 16.));
+                crate::icon(path.clone()).area(px(width), px(height)).disabled(disabled).into_any_element()
+            }
+            Self::Badge(badge) => Badge { grayed: disabled, ..badge.clone() }.into_any_element(),
+        }
+    }
+
+    /// The same as [`draw`](Self::draw) by a component whose graphics have fractional metrics.
+    pub(crate) fn draw_on_painter(&self, disabled: bool) -> AnyElement {
+        match self {
+            Self::File(_) => self.draw(disabled),
+            Self::Badge(badge) => Self::Badge(Badge { on_painter: true, ..badge.clone() }).draw(disabled),
+        }
+    }
+}
+
+impl From<Badge> for AnyIcon {
+    fn from(badge: Badge) -> Self {
+        Self::Badge(badge)
+    }
+}
+
+impl From<SharedString> for AnyIcon {
+    fn from(path: SharedString) -> Self {
+        Self::File(path)
+    }
+}
+
+impl From<&'static str> for AnyIcon {
+    fn from(path: &'static str) -> Self {
+        Self::File(path.into())
     }
 }
 
@@ -122,13 +179,17 @@ impl RenderOnce for Badge {
             false => ("disabled", (0xB5B7BD, 0x8B8E94), (0x73767C, 0xB5B7BD)),
         };
         let color = |part: &str, (light, dark): (u32, u32)| {
-            theme.color_or(&format!("Badge.{name}{part}"), if theme.is_dark() { dark } else { light })
+            let color = theme.color_or(&format!("Badge.{name}{part}"), if theme.is_dark() { dark } else { light });
+            if self.grayed { crate::color_util::grayed(color, theme) } else { color }
         };
         let size = crate::fonts::small_font_size(theme.ui_font_size);
         let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
         let baseline = (HEIGHT as i32 + metrics.ascent - metrics.descent) / 2;
         // `drawString` on graphics without a hint for fractional metrics, whatever component it is on.
-        let font = crate::fonts::integer_ui_font(&theme.ui_font_family);
+        let font = match self.on_painter {
+            true => crate::fonts::painter_font(&theme.ui_font_family),
+            false => crate::fonts::integer_ui_font(&theme.ui_font_family),
+        };
         let text = text_at(self.text, PADDING, baseline, size, color("Foreground", foreground), cx).font(font);
         div().flex_none().relative().w(px(width)).h(px(HEIGHT)).rounded(px(HEIGHT / 2.)).bg(color("Background", background)).child(text)
     }

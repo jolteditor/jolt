@@ -519,7 +519,9 @@ actions has the small one in its corner, the changes in the Push dialog the big 
 `jolt_ui::badge` (`Badge`): a word in a pill. The code completion settings have a "Beta" one.
 
 - **Works:** "New", "Alpha", "Beta", "Trial" and "Free" in their own colors; a word of its own in any of the six colors; disabled.
-- **Missing:** badges in lists, tabs and menus, where IntelliJ has them as icons (Jolt's icons are files of an icon set).
+- **Works:** a badge instead of an icon in tabs (`Tab::icon`), and as the second icon of actions in list popups, after the text or at
+  the row's end, and in menus (`second_icon`). Nothing in Jolt has one there yet; the gallery shows them.
+- **Missing:** badges in the rows of other lists.
 - **Checked:** the gallery's Icons page against the reference in Islands Light and Dark, 24 pictures: only glyph edges differ. The settings
   page before and after: the pill is a pixel narrower, as in the reference.
 

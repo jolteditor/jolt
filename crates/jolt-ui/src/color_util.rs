@@ -14,6 +14,15 @@ pub fn gray() -> Hsla {
     gpui::rgb(0x808080).into()
 }
 
+/// What the theme's gray filter makes of a color in a disabled icon (`UIUtil.getGrayFilter`).
+pub fn grayed(color: Hsla, theme: &crate::Theme) -> Hsla {
+    let own = Rgba::from(color);
+    let [r, g, b, a] = [own.r, own.g, own.b, own.a].map(|part| (part * 255.).round() as u8);
+    let gray = theme.gray_filter().filter(Color::rgba(r, g, b, a));
+    let [r, g, b, a] = [gray.r, gray.g, gray.b, gray.a].map(|part| f32::from(part) / 255.);
+    Rgba { r, g, b, a }.into()
+}
+
 /// `ColorUtil.isDark`, by the color's luminance.
 pub fn is_dark(color: Hsla) -> bool {
     let [r, g, b] = channels(color);

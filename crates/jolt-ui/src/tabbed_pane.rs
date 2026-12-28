@@ -23,16 +23,16 @@ use gpui::{
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
 
+use crate::badge::AnyIcon;
 use crate::button::Button;
 use crate::help_tooltip::HelpTooltip;
 use crate::popup_menu::{ActionTexts, ContextMenu, ItemLook, MenuEntry, MenuIcon, MenuItem};
 use crate::text_metrics::{TextSource, java_string_width};
-use crate::{ActiveTheme as _, FontMetrics, icon, islands_tab};
+use crate::{ActiveTheme as _, FontMetrics, islands_tab};
 
 /// `JBTabbedPane.insertTab`: the border of a tab's label, and the gap after its icon (`JLabel.getIconTextGap`).
 const LABEL_BORDER: f32 = 1.;
 const ICON_TEXT_GAP: f32 = 4.;
-const ICON: f32 = 16.;
 /// `DarculaTabbedPaneUI.getOffset`: the line between the tabs and the page.
 const OFFSET: f32 = 1.;
 /// `TabbedPane.tabRunOverlay`: how much of a row the next one covers.
@@ -44,7 +44,7 @@ const HIDDEN_TABS_BUTTON: f32 = 2. * 16.;
 #[derive(Clone)]
 pub struct Tab {
     title: SharedString,
-    icon: Option<SharedString>,
+    icon: Option<AnyIcon>,
     tooltip: Option<SharedString>,
     enabled: bool,
 }
@@ -54,7 +54,8 @@ impl Tab {
         Self { title: title.into(), icon: None, tooltip: None, enabled: true }
     }
 
-    pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+    /// A file of an icon set, or a [`Badge`](crate::badge::Badge).
+    pub fn icon(mut self, icon: impl Into<AnyIcon>) -> Self {
         self.icon = Some(icon.into());
         self
     }
@@ -245,8 +246,8 @@ impl Style {
         let font = crate::fonts::ui_font(&cx.theme().ui_font_family);
         let text = f32::from(java_string_width(&tab.title, &font, self.font_size(cx), window));
         let height = self.metrics(cx).height as f32;
-        let (width, height) = match tab.icon {
-            Some(_) => (ICON + ICON_TEXT_GAP + text, height.max(ICON)),
+        let (width, height) = match tab.icon.as_ref().map(|icon| icon.size(window, cx)) {
+            Some(icon) => (icon.width + ICON_TEXT_GAP + text, height.max(icon.height)),
             None => (text, height),
         };
         size(width + 2. * LABEL_BORDER, height + 2. * LABEL_BORDER)
@@ -471,7 +472,7 @@ impl State {
         let entry = |index: usize| {
             let tab = &style.tabs[index];
             let mut item = MenuItem::new(index.to_string(), tab.title.clone());
-            item.icon = tab.icon.clone().map_or(MenuIcon::None, MenuIcon::Path);
+            item.icon = tab.icon.clone().map_or(MenuIcon::None, MenuIcon::from);
             MenuEntry::Item(item)
         };
         let entries = hidden.into_iter().map(entry).collect();
@@ -609,16 +610,17 @@ impl TabRow {
             let label_y = ((bounds.size.height - label.height) / 2.).floor() + shift.y + LABEL_BORDER;
             let content_height = label.height - 2. * LABEL_BORDER;
             let baseline = metrics.label_baseline(label_y as i32, content_height as i32);
-            let text_x = label_x + if tab.icon.is_some() { ICON + ICON_TEXT_GAP } else { 0. };
+            let icon = tab.icon.as_ref().map(|icon| (icon, icon.size(window, cx)));
+            let text_x = label_x + icon.as_ref().map_or(0., |(_, size)| size.width + ICON_TEXT_GAP);
             let (height, selected) = (px(bounds.size.height), index == style.selected);
             let element = at(bounds)
                 .id(("tab", index))
                 .group(group.clone())
                 // `IslandsUICustomization.paintTab`: the pill of an active tab, whether or not the pane has the focus.
                 .child(islands_tab::pill(height, style.placement.is_side(), true, selected, None, group, theme))
-                .children(tab.icon.clone().map(|path| {
-                    let top = label_y + ((content_height - ICON) / 2.).floor();
-                    div().absolute().left(px(label_x)).top(px(top)).child(icon(path).size(px(ICON)).disabled(!style.enabled))
+                .children(icon.map(|(icon, size)| {
+                    let top = label_y + ((content_height - size.height) / 2.).floor();
+                    div().absolute().left(px(label_x)).top(px(top)).child(icon.draw(!style.enabled))
                 }))
                 .child(
                     div()

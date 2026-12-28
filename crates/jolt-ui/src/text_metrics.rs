@@ -198,12 +198,12 @@ pub fn glyphs(text: &str, font: &gpui::Font, window: &gpui::Window) -> Vec<gpui:
 /// hint (`FRACTIONALMETRICS_DEFAULT`, integer): one no look and feel delegate set up, such as an
 /// `ActionButtonWithText`. Each glyph's advance is rounded to whole pixels, then summed, whatever
 /// the UI's own metrics (a `JLabel`'s are fractional on a Retina default screen).
-pub fn integer_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> Pixels {
-    let id = window.text_system().resolve_font(font);
+pub fn integer_string_width(text: &str, font: &gpui::Font, size: Pixels, window: &impl TextSource) -> Pixels {
+    let id = window.fonts().resolve_font(font);
     px(text
         .chars()
         .map(|ch| {
-            let exact = match window.text_system().advance(id, size, ch) {
+            let exact = match window.fonts().advance(id, size, ch) {
                 Ok(advance) => f32::from(advance.width),
                 Err(_) => fallback::advance(font, size, ch).unwrap_or(0.),
             };

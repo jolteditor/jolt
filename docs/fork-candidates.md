@@ -1561,6 +1561,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** draws it the same (`Tree::set_enabled`), but a disabled tree takes no clicks and no keys.
 - **Fork** could draw the texts and boxes of a disabled tree in the disabled colors, as a disabled table's.
 
+### The badge of a disabled tab can't be read
+
+- **IntelliJ:** a disabled label shows its icon through a gray filter (`UIUtil.getGrayFilter`), a `Badge` too. "New" becomes a gray
+  pill with nothing in it to see, and "Beta" is hardly there, though badges have a disabled look of their own (`Badge.enabled`).
+- **Jolt** draws the same (`Badge::grayed`), in a disabled `TabbedPane`.
+- **Fork** could draw a disabled component's badges in their disabled colors.
+
 ### A disabled table's check boxes stay blue
 
 - **IntelliJ:** a disabled `JBTable` turns its texts and its header grey (`getForeground`), but not its check boxes:

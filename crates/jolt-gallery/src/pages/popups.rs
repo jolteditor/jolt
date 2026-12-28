@@ -7,11 +7,12 @@ use gpui::{
     Window, div, point, px, size,
 };
 use jolt_ui::ActiveTheme as _;
+use jolt_ui::badge::Badge;
 use jolt_ui::button::Button;
 use jolt_ui::current_theme::main_toolbar;
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering};
+use jolt_ui::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListStyle, Numbering};
 use jolt_ui::menu_bar::{BarMenu, Header, MenuBar, MenuBarEvent};
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
@@ -66,6 +67,23 @@ fn menu_item(text: &'static str, shortcut: &'static str, icon: MenuIcon) -> Menu
     MenuItem { shortcut: (!shortcut.is_empty()).then(|| shortcut.into()), icon, ..MenuItem::new(text, text) }
 }
 
+/// Actions with badges: a text, its icon, its badge, whether that is at the end, its shortcut and its second text.
+type Badged = (&'static str, Option<&'static str>, Option<Badge>, bool, Option<&'static str>, Option<&'static str>);
+
+fn badged_actions(cx: &App) -> [Badged; 9] {
+    [
+        ("Simple Action", None, None, false, None, None),
+        ("Action with Icon", Some("expui/general/settings.svg"), None, false, Some("⌘T"), None),
+        ("Action with Badge", None, Some(Badge::beta(cx)), false, None, None),
+        ("At the End", None, Some(Badge::new_badge(cx)), true, None, None),
+        ("With a Shortcut", None, Some(Badge::alpha(cx)), false, Some("⌘K"), None),
+        ("Disabled", None, Some(Badge::beta(cx)), false, None, None),
+        ("The Longest of the Actions", Some("expui/general/filter.svg"), Some(Badge::trial(cx)), false, Some("⇧⌘K"), None),
+        ("With a Second Text", None, Some(Badge::free(cx)), false, None, Some("second")),
+        ("Both at the End", None, Some(Badge::free(cx)), true, None, Some("second")),
+    ]
+}
+
 pub fn menus(_: &mut Window, cx: &mut App) -> Content {
     fn entries(toggles: bool) -> Vec<MenuEntry> {
         let path = |path: &'static str| MenuIcon::Path(path.into());
@@ -103,6 +121,18 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             })
         };
         let host = shown.clone();
+        // A menu has them after the texts only, and no second texts.
+        let badges = opened("With badges", move |bounds, window, cx| {
+            let entries = badged_actions(cx).map(|(text, icon, badge, _, shortcut, _)| {
+                let icon = icon.map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()));
+                let item = MenuItem { second_icon: badge.map(Into::into), ..menu_item(text, shortcut.unwrap_or_default(), icon) };
+                MenuEntry::Item(MenuItem { enabled: text != "Disabled", ..item })
+            });
+            host.update(cx, |host, cx| {
+                ContextMenu::show(host, |host| &mut host.menu, entries.into(), bounds.bottom_left(), |_, _, _, _| {}, window, cx);
+            });
+        });
+        let host = shown.clone();
         let tall = opened("Taller than the screen", move |bounds, window, cx| {
             host.update(cx, |host, cx| {
                 let item = |number: usize| MenuEntry::Item(MenuItem::new(format!("tall-{number}"), format!("Item {number}")));
@@ -123,7 +153,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             });
         });
         vec![
-            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), tall]),
+            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), badges, tall]),
             section("Menu bar", vec![bar]).note("Shown by the menu button on Windows and Linux."),
         ]
     })
@@ -161,6 +191,19 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
     fn toggles() -> Vec<ListEntry> {
         vec![ListEntry::Item(item("Show Tags").toggle(true)), ListEntry::Item(item("Group by Directory").toggle(false))]
     }
+    fn badges(cx: &App) -> Vec<ListEntry> {
+        let entry = |(text, icon, badge, at_end, shortcut, second): Badged| {
+            let item = item(text).icon(icon.unwrap_or(EMPTY_ICON)).enabled(text != "Disabled");
+            ListEntry::Item(ListItem {
+                second_icon: badge.map(Into::into),
+                second_icon_at_end: at_end,
+                shortcut: shortcut.map(Into::into),
+                secondary: second.map(Into::into),
+                ..item
+            })
+        };
+        badged_actions(cx).into_iter().map(entry).collect()
+    }
     Content::new(move |_, _| {
         let style = ListStyle::default();
         vec![section(
@@ -170,6 +213,9 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
                 list("With a title", Some("Choose Language"), style, plain),
                 list("Numbered", Some("Switch To"), ListStyle { numbering: Numbering::Digits, ..style }, plain),
                 list("Toggles", None, style, toggles),
+                opened("With badges", move |bounds, window, cx| {
+                    open_list(None, badges(cx), bounds.bottom_left(), style, window, say_choice, cx);
+                }),
                 list("Empty", None, style, Vec::new),
             ],
         )]

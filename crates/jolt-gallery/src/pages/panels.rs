@@ -4,6 +4,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
 };
+use jolt_ui::badge::Badge;
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
 use jolt_ui::button::Button;
 use jolt_ui::content_tab::ContentTab;
@@ -86,7 +87,7 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
 pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
     const FEW: [&str; 3] = ["General", "Code Style", "Off"];
     const MANY: [&str; 6] = ["General", "Code Style", "Inspections", "Compiler", "Debugger", "Terminal"];
-    let chosen: Vec<_> = [0, 0, 1, 0, 4, 3, 0, 0, 0, 0, 0].into_iter().map(kept).collect();
+    let chosen: Vec<_> = [0, 0, 1, 0, 4, 3, 0, 0, 0, 0, 0, 0, 0].into_iter().map(kept).collect();
     Content::new(move |_, cx| {
         let tabs = |names: &[&'static str]| names.iter().map(|name| Tab::new(*name)).collect::<Vec<_>>();
         let pane = |id: usize, tabs: Vec<Tab>, width: f32, height: f32, with: &dyn Fn(TabbedPane) -> TabbedPane| {
@@ -96,6 +97,8 @@ pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
         };
         let icons = ["expui/general/settings.svg", "expui/general/search.svg", "expui/general/filter.svg"];
         let with_icons = ["General", "Network", "Advanced"].into_iter().zip(icons).map(|(name, icon)| Tab::new(name).icon(icon)).collect();
+        let with_badges =
+            || vec![Tab::new("Settings"), Tab::new("Feature").icon(Badge::beta(cx)), Tab::new("New Feature").icon(Badge::new_badge(cx))];
         let mut one_off = tabs(&FEW);
         one_off[2] = Tab::new(FEW[2]).enabled(false).tooltip("Not for this project");
         let at = |placement: Placement| move |pane: TabbedPane| pane.placement(placement);
@@ -108,6 +111,8 @@ pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
                     control("One that can't be chosen", pane(1, one_off, 320., 100., &|pane| pane)).mouse_at(180., 15.),
                     control("Disabled", pane(2, tabs(&FEW), 320., 100., &|pane| pane.enabled(false))).mouse_at(30., 15.),
                     still("With icons", pane(3, with_icons, 320., 100., &|pane| pane)),
+                    still("With badges", pane(11, with_badges(), 320., 100., &|pane| pane)),
+                    still("With badges, disabled", pane(12, with_badges(), 320., 100., &|pane| pane.enabled(false))),
                 ],
             ),
             section(

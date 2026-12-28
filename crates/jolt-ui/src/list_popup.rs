@@ -29,6 +29,7 @@ use gpui::{
 
 mod mouse;
 
+use crate::badge::AnyIcon;
 use crate::keep_popup::{KeepPopup, Toggles};
 use crate::text_metrics::{clip_string, java_string_width};
 use crate::title_panel::TitlePanel;
@@ -70,6 +71,9 @@ const MNEMONIC_LEFT: f32 = 4.;
 const MNEMONIC_RIGHT: f32 = 8.;
 /// The secondary text's room before it (`mySecondaryTextLabel`'s border).
 const SECONDARY_GAP: f32 = 6.;
+/// `mySecondaryIconLabel`'s border: `ActionsList.elementIconGap()` and a pixel before the icon, and one after it.
+const SECOND_ICON_LEFT: f32 = 6. + 1.;
+const SECOND_ICON_RIGHT: f32 = 1.;
 
 /// An entry of the list.
 #[derive(Clone, Debug)]
@@ -155,6 +159,10 @@ pub struct ListItem {
     pub comment: Option<SharedString>,
     /// Gray text at the row's end, before the shortcut (`ActionUtil.SECONDARY_TEXT`).
     pub secondary: Option<SharedString>,
+    /// An icon after the text, such as a [`Badge`](crate::badge::Badge) (`ActionUtil.SECONDARY_ICON`), or at the row's end before the
+    /// secondary text (`SECONDARY_ICON_RIGHT_ALIGNED`).
+    pub second_icon: Option<AnyIcon>,
+    pub second_icon_at_end: bool,
     /// The icon while the row is selected (`ListPopupStep.getSelectedIconFor`), where it differs.
     pub selected_icon: Option<SharedString>,
     /// Drawn by its owner rather than as an icon, a text and a shortcut.
@@ -250,6 +258,8 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
                 submenu: item.submenu.is_some(),
                 icon: match item.icon {
                     MenuIcon::Path(path) => Some(path),
+                    // Rows have pills after their texts only.
+                    MenuIcon::Badge(_) => None,
                     MenuIcon::Checked => Some(CHECKMARK.into()),
                     MenuIcon::None | MenuIcon::Unchecked => None,
                 },
@@ -304,6 +314,8 @@ impl ListItem {
             shortcut: None,
             icon: None,
             badge: None,
+            second_icon: None,
+            second_icon_at_end: false,
             mark: None,
             buttons: Vec::new(),
             enabled: true,
@@ -1973,6 +1985,7 @@ impl ListPopup {
                             + text
                             // `isReserveSpaceForExtraButtons`: the room of one button.
                             + if item.buttons.is_empty() { 0. } else { button_width(cx) }
+                            + item.second_icon.as_ref().map_or(0., |icon| SECOND_ICON_LEFT + icon.size(window, cx).width + SECOND_ICON_RIGHT)
                             + item.secondary.as_ref().map_or(0., |secondary| SECONDARY_GAP + width_of(secondary, &font))
                             // `customizeComponent`: the label's text is five spaces, then the shortcut.
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(&format!("     {shortcut}"), &font))
@@ -2523,6 +2536,21 @@ impl Render for ListPopup {
                         .children(item.column.clone().zip(column_x).map(|(column, column_x)| {
                             text(column, content_x + column_x, if selected { selected_foreground } else { column_color })
                         }))
+                        // `mySecondaryIconLabel`, which looks the same in a disabled row.
+                        .children(item.second_icon.clone().map(|second| {
+                            let size = second.size(window, cx);
+                            let string_width = |text: &str| f32::from(java_string_width(text, &font, font_size, window));
+                            let left = if item.second_icon_at_end {
+                                let shortcut = item.shortcut.as_ref().map_or(0., |shortcut| string_width(&format!("     {shortcut}")));
+                                let secondary = item.secondary.as_ref().map_or(0., |text| SECONDARY_GAP + string_width(text));
+                                let end = width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - secondary;
+                                end - SECOND_ICON_RIGHT - size.width
+                            } else {
+                                text_x + string_width(&item.text) + SECOND_ICON_LEFT
+                            };
+                            let top = ((row_height - size.height) / 2.).floor();
+                            div().absolute().left(px(left)).top(px(top)).child(second.draw(false))
+                        }))
                         // `mySecondaryTextLabel`.
                         .children(item.secondary.clone().map(|secondary| {
                             let own = f32::from(java_string_width(&secondary, &font, font_size, window));
@@ -2535,7 +2563,9 @@ impl Render for ListPopup {
                             };
                             text(secondary, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - own, color)
                         }))
+                        // The label's text begins with five spaces.
                         .children(item.shortcut.clone().map(|shortcut| {
+                            let shortcut: SharedString = format!("     {shortcut}").into();
                             let shortcut_width = f32::from(java_string_width(&shortcut, &font, font_size, window));
                             // A disabled label's color (`myShortcutLabel.setEnabled`).
                             let color = match (item.enabled, selected) {

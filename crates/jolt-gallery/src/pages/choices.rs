@@ -226,7 +226,7 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                     // With room for what is typed over it.
                     focusable("With a speed search", {
                         let combo = div().absolute().left(px(20.)).top(px(50.)).child(searched.clone());
-                        div().relative().w(px(300.)).h(px(120.)).child(combo)
+                        div().relative().w(px(300.)).h(px(84.)).child(combo)
                     })
                     .typed("t"),
                 ],

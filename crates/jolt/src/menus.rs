@@ -402,25 +402,21 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&st
             MenuEntry::Action { id, text } => {
                 let shortcut = shortcut_text(system, id);
                 Entry::Item(MenuItem {
-                    id: id.clone().into(),
-                    text: text.clone().into(),
                     shortcut,
                     enabled: false,
                     icon: action_icon(system, id),
-                    submenu: None,
                     mnemonic: mnemonic_at(system, id, place),
                     unported: true,
+                    ..MenuItem::new(id.clone(), text.clone())
                 })
             }
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
                 unported: true,
-                id: id.clone().into(),
-                text: text.clone().into(),
-                shortcut: None,
                 enabled: false,
                 icon: action_icon(system, id),
                 submenu: Some(popup_entries(system, children, place)),
                 mnemonic: mnemonic_at(system, id, place),
+                ..MenuItem::new(id.clone(), text.clone())
             }),
         })
         .collect()
@@ -547,14 +543,12 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
                     false => action_icon(system, id),
                 };
                 items.push(Entry::Item(MenuItem {
-                    id: id.clone().into(),
-                    text: text.into(),
                     shortcut: shortcut_text(system, id),
                     enabled,
                     icon,
-                    submenu: None,
                     mnemonic,
                     unported,
+                    ..MenuItem::new(id.clone(), text)
                 }));
             }
             MenuEntry::Submenu { id, text, children } => {

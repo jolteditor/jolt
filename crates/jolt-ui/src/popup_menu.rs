@@ -28,6 +28,7 @@ mod mouse;
 
 pub(crate) use mouse::owner_mouse;
 
+use crate::badge::{AnyIcon, Badge};
 use crate::keep_popup::{KeepPopup, Toggles};
 use crate::mnemonic::Mnemonic;
 use crate::text_metrics::{java_string_width, painter_string_width};
@@ -93,9 +94,9 @@ impl ItemLook {
     }
 
     /// Where a plain item's text starts, after the insets and its icon. `BasicMenuItemUI` aligns the texts of a menu.
-    fn plain_text_x(self, icon: &MenuIcon, entries: &[MenuEntry]) -> f32 {
-        let own = icon_width(icon);
-        let widest = || entries.iter().map(|entry| if let MenuEntry::Item(item) = entry { icon_width(&item.icon) } else { 0. });
+    fn plain_text_x(self, icon: &MenuIcon, entries: &[MenuEntry], cx: &App) -> f32 {
+        let own = icon_width(icon, cx);
+        let widest = || entries.iter().map(|entry| if let MenuEntry::Item(item) = entry { icon_width(&item.icon, cx) } else { 0. });
         let icon = if self == Self::Basic { widest().fold(own, f32::max) } else { own };
         self.plain_rooms().map_or(0., |(before, _)| before) + if icon > 0. { icon + GAP } else { 0. }
     }
@@ -118,11 +119,12 @@ impl ItemLook {
 }
 
 /// How wide an item's icon is, 0 without one.
-fn icon_width(icon: &MenuIcon) -> f32 {
+fn icon_width(icon: &MenuIcon, cx: &App) -> f32 {
     match icon {
         MenuIcon::None | MenuIcon::Unchecked => 0.,
         MenuIcon::Checked => ICON_SIZE,
         MenuIcon::Path(path) => jolt_icons::size(path).map_or(ICON_SIZE, |(width, _)| width),
+        MenuIcon::Badge(badge) => badge.width(cx, cx),
     }
 }
 
@@ -183,6 +185,8 @@ pub struct MenuItem {
     pub enabled: bool,
     pub icon: MenuIcon,
     pub submenu: Option<Vec<MenuEntry>>,
+    /// An icon after the text, such as a [`Badge`] (`ActionUtil.SECONDARY_ICON`).
+    pub second_icon: Option<AnyIcon>,
     /// The letter that chooses it, underlined where menus show them.
     pub mnemonic: Option<Mnemonic>,
     /// Shown but not working yet (`crate::unported`): the row carries the unported mark.
@@ -205,6 +209,7 @@ impl MenuItem {
             enabled: true,
             icon: MenuIcon::None,
             submenu: None,
+            second_icon: None,
             mnemonic: None,
             unported: false,
         }
@@ -227,6 +232,17 @@ pub enum MenuIcon {
     /// A toggle that is on: the checkmark.
     Checked,
     Path(SharedString),
+    /// A word in a pill.
+    Badge(Badge),
+}
+
+impl From<AnyIcon> for MenuIcon {
+    fn from(icon: AnyIcon) -> Self {
+        match icon {
+            AnyIcon::File(path) => Self::Path(path),
+            AnyIcon::Badge(badge) => Self::Badge(badge),
+        }
+    }
 }
 
 /// The IDE's action groups as menu entries (`ActionManager`): the registry's texts and the
@@ -1038,14 +1054,15 @@ impl PopupMenu {
                     };
                     // The checkmark has its own disabled variant; an action's icon is grayed
                     // (`ActionMenuItem`: `getDisabledIcon`).
-                    let icon_path: Option<(SharedString, bool)> = match &item.icon {
+                    let own_icon: Option<(AnyIcon, bool)> = match &item.icon {
                         MenuIcon::None | MenuIcon::Unchecked => None,
                         MenuIcon::Checked => Some((checkmark(theme, item.enabled, selected).into(), false)),
-                        MenuIcon::Path(path) => Some((path.clone(), !item.enabled)),
+                        MenuIcon::Path(path) => Some((path.clone().into(), !item.enabled)),
+                        MenuIcon::Badge(badge) => Some((badge.clone().into(), !item.enabled)),
                     };
                     let text_x = match self.look {
                         ItemLook::Action | ItemLook::MainMenu => item_inset + gutter + GAP,
-                        look => item_inset + look.plain_text_x(&item.icon, entries),
+                        look => item_inset + look.plain_text_x(&item.icon, entries, cx),
                     };
                     let text = |text: SharedString, x: f32, color: Hsla| {
                         div()
@@ -1080,18 +1097,25 @@ impl PopupMenu {
                                     .rounded(px(SELECTION_ARC / 2.)),
                             )
                         })
-                        .children(icon_path.map(|(path, disabled)| {
+                        .children(own_icon.map(|(icon, disabled)| {
                             // As large as it is, centered in the gutter (`checkIconRect`).
-                            let (icon_width, icon_height) = jolt_icons::size(&path).unwrap_or((ICON_SIZE, ICON_SIZE));
+                            let icon_size = icon.size(window, cx);
                             let icon_x = match self.look.plain_rooms() {
                                 Some((before, _)) => before,
-                                None => (GUTTER / 2.).floor() - (icon_width / 2.).floor(),
+                                None => (GUTTER / 2.).floor() - (icon_size.width / 2.).floor(),
                             };
                             div()
                                 .absolute()
                                 .left(px(item_inset + icon_x))
-                                .top(px(((item_height - icon_height) / 2.).floor()))
-                                .child(icon(path).area(px(icon_width), px(icon_height)).disabled(disabled))
+                                .top(px(((item_height - icon_size.height) / 2.).floor()))
+                                .child(icon.draw(disabled))
+                        }))
+                        // `secondaryIconRect`: a gap after the text; it looks the same in a disabled item.
+                        .children(item.second_icon.clone().map(|second| {
+                            let own = second.size(window, cx);
+                            let text_width = f32::from(java_string_width(&item.text, &ui_font, size, window));
+                            let top = (item_height / 2.).floor() - (own.height / 2.).floor();
+                            div().absolute().left(px(text_x + text_width + GAP)).top(px(top)).child(second.draw_on_painter(false))
                         }))
                         .child(text(item.text.clone(), text_x, foreground))
                         .children(mnemonic.map(|(x, width)| {
@@ -1346,18 +1370,21 @@ fn item_widths(entries: &[MenuEntry], look: ItemLook, window: &Window, cx: &App)
     let text_width = |text: &str| f32::from(java_string_width(text, &font, theme.ui_font_size, window));
     let has_icon = |entry: &MenuEntry| matches!(entry, MenuEntry::Item(item) if item.icon != MenuIcon::None);
     let gutter = if look == ItemLook::MainMenu || entries.iter().any(has_icon) { GUTTER } else { 0. };
+    let second_width = |item: &MenuItem| item.second_icon.as_ref().map_or(0., |icon| icon.size(window, cx).width);
     let width = entries
         .iter()
         .filter_map(|entry| match entry {
             MenuEntry::Item(item) => Some(match look {
                 // `IdeaMenuUI.getPreferredMenuItemSize` asks the toolkit for the metrics.
-                ItemLook::Action | ItemLook::MainMenu if item.submenu.is_some() => item_width(item, gutter, look, &|text: &str| {
-                    f32::from(crate::text_metrics::integer_string_width(text, &font, theme.ui_font_size, window))
-                }),
-                ItemLook::Action | ItemLook::MainMenu => item_width(item, gutter, look, &text_width),
+                ItemLook::Action | ItemLook::MainMenu if item.submenu.is_some() => {
+                    item_width(item, gutter, second_width(item), look, &|text: &str| {
+                        f32::from(crate::text_metrics::integer_string_width(text, &font, theme.ui_font_size, window))
+                    })
+                }
+                ItemLook::Action | ItemLook::MainMenu => item_width(item, gutter, second_width(item), look, &text_width),
                 ItemLook::Aqua | ItemLook::Basic => {
                     let after = look.plain_rooms().map_or(0., |(_, after)| after);
-                    look.preferred(2. * look.item_inset() + look.plain_text_x(&item.icon, entries) + text_width(&item.text) + after)
+                    look.preferred(2. * look.item_inset() + look.plain_text_x(&item.icon, entries, cx) + text_width(&item.text) + after)
                 }
             }),
             MenuEntry::Header(text) => Some(crate::list_popup::header_width(text, window, cx)),
@@ -1943,14 +1970,17 @@ impl ContextMenu {
 }
 
 /// The item's preferred width (`BegMenuItemUI.getPreferredSize`): the text, the shortcut and 7
-/// gaps, the gutter, 4 gaps and the insets; `IdeaMenuUI` puts the arrow where the shortcut is.
+/// gaps, the second icon `second` wide and 2 gaps, the gutter, 4 gaps and the insets; `IdeaMenuUI` puts the arrow where the shortcut is.
 /// Odd widths only.
-fn item_width(item: &MenuItem, gutter: f32, look: ItemLook, text_width: &impl Fn(&str) -> f32) -> f32 {
+fn item_width(item: &MenuItem, gutter: f32, second: f32, look: ItemLook, text_width: &impl Fn(&str) -> f32) -> f32 {
     let mut width = text_width(&item.text);
     if item.submenu.is_some() {
         width += ICON_SIZE;
     } else if let Some(shortcut) = &item.shortcut {
         width += text_width(shortcut) + 7. * GAP;
+    }
+    if item.second_icon.is_some() {
+        width += second + 2. * GAP;
     }
     width += gutter + 2. * GAP + 2. * GAP + 2. * look.item_inset();
     if width % 2. == 0. { width + 1. } else { width }
@@ -2058,19 +2088,23 @@ mod tests {
         };
         let mut item = MenuItem::new("ToggleBookmarkWithMnemonic", "Add Mnemonic Bookmark…");
         item.shortcut = Some("⌥F3".into());
-        assert_eq!(item_width(&item, GUTTER, ItemLook::Action, &widths), 287.);
-        assert_eq!(item_width(&MenuItem::new("x", "Highlight Only Current Declaration"), GUTTER, ItemLook::Action, &widths), 275.);
+        assert_eq!(item_width(&item, GUTTER, 0., ItemLook::Action, &widths), 287.);
+        assert_eq!(item_width(&MenuItem::new("x", "Highlight Only Current Declaration"), GUTTER, 0., ItemLook::Action, &widths), 275.);
     }
 
-    #[test]
-    fn plain_items_follow_the_system() {
+    #[gpui::test]
+    fn plain_items_follow_the_system(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let item = |icon: MenuIcon| MenuEntry::Item(MenuItem { icon, ..MenuItem::new("x", "x") });
         let icon = MenuIcon::Path("expui/general/search.svg".into());
         let entries = [item(MenuIcon::None), item(icon.clone())];
         // IntelliJ's text is 16 in from the insets on macOS, and after an icon of its own 36; elsewhere all are 24 in with an icon.
-        assert_eq!([&MenuIcon::None, &icon].map(|icon| ItemLook::Aqua.plain_text_x(icon, &entries)), [16., 36.]);
-        assert_eq!([&MenuIcon::None, &icon].map(|icon| ItemLook::Basic.plain_text_x(icon, &entries)), [24., 24.]);
-        assert_eq!(ItemLook::Basic.plain_text_x(&MenuIcon::None, &entries[..1]), 4.);
+        cx.update(|cx| {
+            let icons = [&MenuIcon::None, &icon];
+            assert_eq!(icons.map(|icon| ItemLook::Aqua.plain_text_x(icon, &entries, cx)), [16., 36.]);
+            assert_eq!(icons.map(|icon| ItemLook::Basic.plain_text_x(icon, &entries, cx)), [24., 24.]);
+            assert_eq!(ItemLook::Basic.plain_text_x(&MenuIcon::None, &entries[..1], cx), 4.);
+        });
         // "Plugins" (44) beside an icon: 107 wide elsewhere, where the sizes are odd.
         assert_eq!(ItemLook::Basic.preferred(2. * 13. + 24. + 44. + 12.), 107.);
         assert_eq!((ItemLook::Basic.preferred(19.), ItemLook::Aqua.preferred(18.)), (19., 18.));
