@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/EditorNotificationPanel.java
 // - platform/platform-api/src/com/intellij/ui/InplaceButton.java
+// - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/FileLevelIntentionComponent.java (the gear)
 // - platform/platform-impl/src/com/intellij/openapi/application/impl/islands/IslandsUICustomization.kt (EditorNotificationPanelWrapper)
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Banner, CurrentTheme.Editor.Notification)
 
@@ -12,13 +13,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    Styled, Window, canvas, div, prelude::*, px,
+    App, Bounds, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, Styled, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::current_theme::editor_tabs;
 use crate::help_tooltip::HelpTooltip;
 use crate::hyperlink_label::HyperlinkLabel;
+use crate::list_popup::{ListEntry, PopupChain};
 use crate::selectable_text::{Selectable, SelectableKind};
 use crate::text_metrics::{java_advances_width, java_string_width};
 use crate::wrapped_text::{self, Run, WrappedText};
@@ -97,10 +99,17 @@ pub struct EditorNotificationPanel {
     /// The links at the right (`createActionLabel`).
     links: Vec<Link>,
     on_close: Option<CloseHandler>,
-    /// Whether it has a gear at the right (`myGearLabel`), with a menu that isn't ported.
-    gear: bool,
+    gear: Option<Gear>,
     /// From edge to edge between two lines (`SEPARATOR_BORDER`), rather than in the Islands themes' frame.
     flat: bool,
+}
+
+/// The gear at the right (`myGearLabel`).
+enum Gear {
+    /// Opens its menu, given the menu's right edge and its top on the screen.
+    Menu(Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>),
+    /// Its menu isn't ported.
+    Unported,
 }
 
 /// A link of a banner (`ActionHyperlinkLabel`).
@@ -123,7 +132,7 @@ impl EditorNotificationPanel {
             place: (true, true),
             links: Vec::new(),
             on_close: None,
-            gear: false,
+            gear: None,
             flat: false,
         }
     }
@@ -171,7 +180,23 @@ impl EditorNotificationPanel {
 
     /// The gear at the right with a menu that isn't ported (`FileLevelIntentionComponent`).
     pub fn unported_gear(mut self) -> Self {
-        self.gear = true;
+        self.gear = Some(Gear::Unported);
+        self
+    }
+
+    /// A gear at the right with a menu, in groups if an entry has one, as [`PopupChain::open_groups`] shows it.
+    pub fn gear(
+        mut self,
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+    ) -> Self {
+        let (entries, perform) = (Rc::new(entries), Rc::new(perform));
+        self.gear = Some(Gear::Menu(Rc::new(move |corner: Point<Pixels>, window: &mut Window, cx: &mut App| {
+            let (entries, perform) = (entries.clone(), perform.clone());
+            let origin = move |size: gpui::Size<f32>, _: &App| point(corner.x - px(size.width), corner.y);
+            let entries = move |group: Option<&str>, cx: &App| entries(group, cx);
+            PopupChain::open_groups_at(None, entries, origin, window, move |id, cx| perform(id, cx), cx);
+        })));
         self
     }
 
@@ -222,8 +247,8 @@ impl RenderOnce for EditorNotificationPanel {
         let right = side + f32::from(insets.right);
         let text_x = left + image.map_or(0., |_| ICON + ICON_TEXT_GAP);
         // `myLastPanel`: the gear's label, which is empty without one, and the button.
-        let gear_width = if self.gear { ICON } else { 0. };
-        let close_width = match (self.on_close.is_some(), self.gear) {
+        let gear_width = if self.gear.is_some() { ICON } else { 0. };
+        let close_width = match (self.on_close.is_some(), self.gear.is_some()) {
             (true, _) => 2. * LINKS_GAP + ICON + gear_width,
             (false, true) => LINKS_GAP + ICON,
             (false, false) => 0.,
@@ -330,10 +355,30 @@ impl RenderOnce for EditorNotificationPanel {
                 });
             HelpTooltip::new("Close").install_on(button, id, window, cx)
         });
-        let gear = self.gear.then(|| {
+        let gear = self.gear.map(|gear| {
             let gear_right = right + close_width - LINKS_GAP - ICON;
-            let gear = crate::unported::wrap(icon("expui/general/settings.svg"), true);
-            div().absolute().right(px(gear_right)).top(px(icon_y)).child(gear)
+            let image = icon("expui/general/settings.svg");
+            let Gear::Menu(open) = gear else {
+                return div().absolute().right(px(gear_right)).top(px(icon_y)).child(crate::unported::wrap(image, true)).into_any_element();
+            };
+            let area = Rc::new(Cell::new(Bounds::default()));
+            let measured = area.clone();
+            // The label is as high as the row. The menu ends where the gear does, the banner's height below the label's top.
+            let below = px(f32::from(insets.top) + row + f32::from(insets.bottom));
+            div()
+                .id(SharedString::from(format!("{id}-gear")))
+                .absolute()
+                .right(px(gear_right))
+                .top(px(row_y))
+                .w(px(ICON))
+                .h(px(row))
+                .child(canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().size_full())
+                .child(div().absolute().left_0().top(px(icon_y - row_y)).child(image))
+                .on_click(move |_, window, cx| {
+                    let corner = area.get().top_right() + point(px(0.), below);
+                    open(window.bounds().origin + corner, window, cx);
+                })
+                .into_any_element()
         });
         div()
             .relative()
@@ -356,5 +401,50 @@ impl RenderOnce for EditorNotificationPanel {
             .children(link_elements)
             .children(gear)
             .children(close)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Modifiers, Render, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::list_popup::ListItem;
+
+    const WIDTH: f32 = 500.;
+
+    struct Host(Rc<Cell<bool>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.0.clone();
+            let entries = |_: Option<&str>, _: &App| vec![ListEntry::Item(ListItem::new("disable", "Disable inspection"))];
+            let panel = EditorNotificationPanel::new("banner", Status::Warning, "Wrong encoding");
+            div().w(px(WIDTH)).child(panel.gear(entries, move |id, _| chosen.set(id == "disable")).on_close(|_, _, _| {}))
+        }
+    }
+
+    #[gpui::test]
+    fn the_gears_menu_ends_where_the_gear_does(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let chosen = Rc::new(Cell::new(false));
+        let (_, mut cx) = cx.add_window_view(|_, _| Host(chosen.clone()));
+        cx.run_until_parked();
+        // From the right: the frame's and the panel's border, the cross, and the gap to the gear.
+        let gear_right = WIDTH - 13. - 12. - ICON - LINKS_GAP;
+        cx.simulate_click(point(px(gear_right - 8.), px(20.)), Modifiers::default());
+        cx.run_until_parked();
+        let origin = cx.update(|window, _| window.bounds().origin);
+        let own = cx.update(|window, _| window.window_handle().window_id());
+        let menu = cx.windows().into_iter().find(|window| window.window_id() != own).expect("the menu");
+        let shown = menu.update(&mut cx, |_, window, _| window.bounds()).expect("the menu's window");
+        // One with a border is shown further up and left by it.
+        let at = point(origin.x + px(gear_right), origin.y);
+        let expected = cx.update(|_, cx| crate::popup_window::shown_at(at, crate::popup_window::default_content_border(cx)));
+        assert_eq!(shown.right(), expected.x);
+        let mut menu = VisualTestContext::from_window(menu, &cx);
+        menu.simulate_click(point(px(40.), shown.size.height / 2.), Modifiers::default());
+        menu.run_until_parked();
+        assert!(chosen.get());
     }
 }

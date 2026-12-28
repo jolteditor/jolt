@@ -257,6 +257,15 @@ pub fn banners(_: &mut Window, _: &mut App) -> Content {
                 .link("Reload", |_, _, cx| say("Pressed Reload", cx))
                 .on_close(|_, _, cx| say("Closed the banner", cx))
         };
+        let problem = |id: &'static str| {
+            let banner = EditorNotificationPanel::new(id, Status::Warning, "The file has the wrong encoding.")
+                .link("Reload", |_, _, cx| say("Pressed Reload", cx))
+                .link("Convert", |_, _, cx| say("Pressed Convert", cx));
+            let entries = |_: Option<&str>, _: &App| {
+                ["Edit inspection settings", "Disable inspection"].map(|text| ListEntry::Item(ListItem::new(text, text))).into()
+            };
+            banner.gear(entries, |id, cx| say(format!("Chose {id}"), cx))
+        };
         let wide = |banner: EditorNotificationPanel| div().w(px(560.)).child(banner);
         let title = |panel: TitlePanel, window: &Window, cx: &App| {
             div().w(px(240.)).h(px(TitlePanel::height(cx))).child(panel.render(240., window, cx))
@@ -272,6 +281,8 @@ pub fn banners(_: &mut Window, _: &mut App) -> Content {
                     }),
                     still("Warning", wide(banner("warning", Status::Warning, "This file is generated. Changes to it will be lost."))),
                     still("From edge to edge", wide(banner("flat", Status::Info, "The file changed on the disk.").flat())),
+                    still("With a gear", wide(problem("gear"))),
+                    still("With a gear and a cross", { wide(problem("gear-and-cross").on_close(|_, _, cx| say("Closed the banner", cx))) }),
                 ],
             ),
             section(

@@ -2490,7 +2490,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - The other 98 of Java's 173 encodings: most of IBM's code pages, variants of Big5, EUC and Shift JIS, ISO-2022 for Chinese and
     Korean, a few of the old Mac's, CESU-8.
   - Transparent native-to-ascii conversion of properties files.
-  - The banner's gear menu, and the options beside the fixes in the context actions: they are an inspection's, and Jolt has no
+  - What the banner's gear offers, and the options beside the fixes in the context actions: they are an inspection's, and Jolt has no
     settings for inspections.
   - The problem of a wrong encoding in the Problems tool window.
   - Copied files don't take `.editorconfig`'s encoding.
@@ -4276,6 +4276,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     and out, which IntelliJ has off for it as well.
   - Checked against the reference in Islands Light and Dark: 58 pictures without differences but for the edges of letters and of a
     picture's corners; the names of the keys in texts. Not checked: 1x and fractional scales.
+- **The gear of a banner over an editor** (`EditorNotificationPanel::gear`), with a menu so far only in the gallery:
+  - Works: the gear beside the links and the cross, and its menu, which ends where the gear does.
+  - Differs: IntelliJ's menu is 2 points further left in Islands Dark, as it leaves room for a border the window doesn't get.
+  - Missing: what the menu offers for a problem in a file: an inspection's options, and Jolt has no settings for inspections.
+  - Checked against the reference in Islands Light and Dark: the banners with a gear, with and without a cross; the menu's place.
 - **Inline banners** (`inline_banner.rs` in `jolt-ui`), so far only in the gallery:
   - Works: information, with less weight too, success, warnings, errors and neutral ones; a text that wraps, with links that open in the
     browser; another icon or none; links and buttons under the text; links that don't fit in a menu, "More", as are all but two of more
