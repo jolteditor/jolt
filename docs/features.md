@@ -421,7 +421,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     Completion), it edits the selected row.
   - The Up, Down and Remove buttons take all the selected rows. In File Nesting several can be selected.
   - Page Up, Page Down, ⌃Home and ⌃End in every table; with ⇧ they and the arrows select several rows where that is allowed.
-  - Cells with a list of values and with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
+  - Cells with a list of values, which opens below the cell by one or two clicks or F2, with icons and lines between its values. A
+    press closes it, on its own cell without doing anything else.
+  - Cells whose text has an error or a warning: its icon at the right, its message above the cell under the mouse; while it is edited
+    also a red or yellow frame, until the text changes.
+  - Cells with check boxes; the grid, the border of the cell with the focus, the hint of a cut-off
     cell; a table that is turned off.
   - Dragging over the rows selects the one the pointer gets to, or all up to it where several can be selected; past the top or
     bottom edge the table scrolls on, faster farther away.
@@ -429,15 +433,19 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     edges, Escape ends the drag, and the setting that asks for ⌥ holds for it too (`row_dragging.rs`).
 - **Checked** against the reference: both dialogs in every state above, dark; File Nesting also light and compact; its error message
   before and after it is corrected; Git Remotes. The same pixels.
+- **Checked** too, in both Islands themes: cells with messages and with lists, selected, focused and edited, the lists themselves and
+  where the messages are. The same pixels.
 - **Differs:**
+  - A cell whose list is open keeps its text; IntelliJ's sometimes goes blank (see fork-candidates).
   - In File Nesting IntelliJ leaves OK grey after an error for good; Jolt enables it once the error is gone.
   - After Reset to Default with no rows left, IntelliJ's Remove button stays enabled.
   - The focused check box cell has the border of the other cells; IntelliJ on macOS shows one from Java's own look.
   - Space ticks the focused check box; in the reference it did nothing.
 - **Checked** against the reference: the line in both Islands themes, its place at each row; the rows that a drag in one-row and
   several-row tables selects, inside the table, beside it and below it.
-- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply.
-- **Not checked:** dragging rows with a real mouse; the page keys in each table (a unit test has the reference's rows and scroll
+- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply; a combo box as a cell's editor that shows an error
+  around itself.
+- **Not checked:** dragging rows with a real mouse; a list and a message at their cell on screen; the page keys in each table (a unit test has the reference's rows and scroll
   places).
 
 #### Table headers
@@ -1097,7 +1105,8 @@ Settings are one.
   A pane that only scrolls down stays where it is when swiped sideways.
   A press beside the thumb goes on by a page, then by more until the thumb is under the mouse, also when it is dragged further. With
   macOS set to jump to the spot that's clicked it brings the thumb there, as the middle button does off macOS and in editors. The
-  right button does nothing on a bar.
+  right button does nothing on a bar. Where nothing scrolls there is no bar, and what would be under it has the mouse; only an editor
+  always has its vertical one.
   Page Up, Page Down, Home, End and the arrows scroll the pane around what has the focus, but for the keys that it has itself: a
   settings page scrolls by Page Down while the focus is in a field or on a check box.
   A slanted swipe scrolls an editor or a text area one way only, the one it went further in the last 200 ms (`latching_scroll`).

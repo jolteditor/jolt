@@ -7,7 +7,9 @@
 // - platform/util/ui/src/com/intellij/ui/TableUtil.java
 
 //! A table whose cells are edited in place: in a text field, one with a button to browse for a file, a combo box or a button that opens
-//! a list; or they are check boxes.
+//! a list; or they are check boxes, or open a list themselves. What is wrong with a text shows as an icon in its cell, and in a popup.
+
+mod cells;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,13 +23,18 @@ use gpui::{
 use crate::browse_field::{Browse, browse};
 use crate::combo_box::ComboBox;
 use crate::combo_box_button::{ComboBoxButton, PANEL_INSET};
-use crate::field_extensions;
+use crate::field_extensions::{self, Extension};
+use crate::form::Outline;
 use crate::form::{field_style, outline_ring};
-use crate::table::{CELL_INSET, CellState, Table, TableColumn, TableEvent, TableLook};
+use crate::table::{CELL_INSET, CellState, Table, TableColumn, TableEvent, TableLook, framed_cell};
 use crate::text_field::TextField;
-use crate::text_metrics::{clip_string, java_string_width};
+use crate::text_metrics::java_string_width;
 use crate::tree::CellPainter;
+use crate::validation_popup::ValidationTooltip;
 use crate::{ActiveTheme as _, FontMetrics, checkbox};
+use cells::{CELL_INSET_Y, OpenList, VALIDATION_ROOM};
+
+pub use cells::{CellList, CellValue};
 
 /// A text field's margin and border at its sides in a cell (`DarculaTextFieldUI.getDefaultMargins`, `DarculaTextBorder`).
 const EDITOR_INSET: f32 = 3. + EDITOR_BORDER_ROOM;
@@ -49,8 +56,13 @@ pub enum CellKind {
     Path(Browse),
     /// A text chosen from the list that a button opens (`ComboBoxAction`), which [`EditableTable::on_choose`] shows.
     Choice,
+    /// A value with an arrow, which opens a list to choose from (`ComboBoxTableRenderer`).
+    List(Rc<CellList>),
     CheckBox,
 }
+
+/// What is wrong with a cell, and whether that is only a warning (`ValidationInfo`).
+pub type Wrong = (String, bool);
 
 /// The rows of an [`EditableTable`] (`EditableModel`).
 pub trait EditableModel {
@@ -82,6 +94,19 @@ pub trait EditableModel {
     fn width(&self, _row: usize, _column: usize, _window: &Window, _cx: &App) -> Option<f32> {
         None
     }
+    /// What is wrong with a text, as an HTML message (`TableCellValidator`).
+    fn validate(&self, _row: usize, _column: usize, _text: &str) -> Option<Wrong> {
+        None
+    }
+    /// Whether a text is checked as it is typed (`ComponentValidator.andRegisterOnDocumentListener`), rather than shows what was wrong
+    /// with the old one until it is changed (`StatefulValidatingCellEditor`).
+    fn validates_typed(&self, _column: usize) -> bool {
+        false
+    }
+    /// Whether the list of a row's cell offers a value (`ComboBoxTableRenderer.isApplicable`).
+    fn is_applicable(&self, _row: usize, _column: usize, _value: &str) -> bool {
+        true
+    }
 }
 
 /// What edits a cell.
@@ -90,6 +115,7 @@ enum CellEditor {
     Path(Entity<TextField>, Browse),
     Combo(Entity<ComboBox>),
     Choice(Choice),
+    List(Option<OpenList>, SharedString),
 }
 
 /// A button with what is chosen now.
@@ -107,7 +133,7 @@ impl CellEditor {
         match self {
             Self::Text(field) | Self::Path(field, _) => Some(field.clone()),
             Self::Combo(combo) => combo.read(cx).editor().cloned(),
-            Self::Choice(_) => None,
+            Self::Choice(_) | Self::List(..) => None,
         }
     }
 
@@ -122,6 +148,7 @@ impl CellEditor {
     fn text(&self, cx: &App) -> Option<String> {
         match self {
             Self::Choice(choice) => Some(choice.text.to_string()),
+            Self::List(_, text) => Some(text.to_string()),
             _ => self.field(cx).map(|field| field.read(cx).text().to_owned()),
         }
     }
@@ -131,8 +158,27 @@ struct Editing {
     row: usize,
     column: usize,
     editor: CellEditor,
+    /// What was wrong with the text (`CELL_VALIDATION_PROPERTY`), until it changes from the one it was.
+    wrong: Rc<RefCell<Option<Wrong>>>,
+    before: String,
+    tooltip: ValidationTooltip,
     /// `terminateEditOnFocusLost`.
     _focus_lost: Option<Subscription>,
+}
+
+impl Editing {
+    /// What is wrong with what the editor has.
+    fn wrong(&self, model: &dyn EditableModel, cx: &App) -> Option<Wrong> {
+        let field = self.editor.field(cx)?;
+        let text = field.read(cx).text();
+        if model.validates_typed(self.column) {
+            return model.validate(self.row, self.column, text);
+        }
+        if *text != *self.before {
+            self.wrong.take();
+        }
+        self.wrong.borrow().clone()
+    }
 }
 
 /// Told of a cell's new text, given its row, its column and the text it had.
@@ -153,6 +199,8 @@ pub struct EditableTable {
     is_searched: bool,
     grid: f32,
     enabled: bool,
+    /// What is wrong with the cell under the mouse (`CellTooltipManager`).
+    tooltip: ValidationTooltip,
     _keys: Subscription,
 }
 
@@ -166,23 +214,6 @@ fn cell_after(row: usize, column: usize, (rows, columns): (usize, usize), offset
 /// The cell above another, or the bottom one of the column before (`selectPreviousRowCell`).
 fn cell_above(row: usize, column: usize, (rows, columns): (usize, usize)) -> (usize, usize) {
     if row > 0 { (row - 1, column) } else { (rows.saturating_sub(1), (column + columns - 1) % columns) }
-}
-
-/// `DefaultTableCellRenderer`'s label.
-fn text_cell(text: String, height: f32, color: gpui::Hsla, has_focus: bool) -> CellPainter {
-    let label: CellPainter = Rc::new(move |_, cx| {
-        let theme = cx.theme();
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
-        let font = crate::fonts::ui_font(&theme.ui_font_family);
-        let baseline = metrics.label_baseline(0, height as i32);
-        let (text, size) = (text.clone(), theme.ui_font_size);
-        let label = crate::size_aware(move |area, window: &mut Window, cx: &mut App| {
-            let shown = clip_string(&text, f32::from(area.width) - 2. * CELL_INSET, &font, size, window);
-            crate::form::text_at(shown, CELL_INSET, baseline, size, color, cx).into_any_element()
-        });
-        div().relative().size_full().child(label).into_any_element()
-    });
-    crate::table::framed_cell(label, has_focus)
 }
 
 impl EditableTable {
@@ -213,13 +244,34 @@ impl EditableTable {
                 }
                 if let Some(editing) = edited.borrow().as_ref().filter(|editing| (editing.row, editing.column) == (row, column)) {
                     let area = size(state.width, cell_height);
-                    return crate::tree::paint_once(render_editor(&editing.editor, area, of_table.get(), window, cx));
+                    if !matches!(editing.editor, CellEditor::List(..)) {
+                        let wrong = editing.wrong(&*model, cx);
+                        return crate::tree::paint_once(render_editor(editing, wrong, area, of_table.get(), window, cx));
+                    }
+                }
+                let kind = model.kind(column);
+                if let CellKind::List(list) = &kind {
+                    let is_edited = |editing: &Editing| (editing.row, editing.column) == (row, column);
+                    let has_focus = state.has_focus || edited.borrow().as_ref().is_some_and(is_edited);
+                    // `TableCellState.collectState`: a selection's color goes by the focus, unlike in the other cells.
+                    let is_focused = of_table.get().is_some_and(|focus| crate::popup_window::has_focus(focus, window));
+                    let background = state.selected.then(|| crate::current_theme::table::selection_background(cx.theme(), is_focused));
+                    return list.cell(model.text(row, column), cell_height, state.foreground, background, has_focus);
+                }
+                if !matches!(kind, CellKind::CheckBox) {
+                    let wrong = model.validate(row, column, &model.text(row, column));
+                    let room = if wrong.is_some() { VALIDATION_ROOM } else { 0. };
+                    let content = CellState { width: state.width - room, has_focus: state.has_focus && wrong.is_none(), ..state.clone() };
+                    let cell = model.painter(row, column, &content, cell_height, cx).unwrap_or_else(|| {
+                        framed_cell(cells::text_cell(model.text(row, column), cell_height, state.foreground), content.has_focus)
+                    });
+                    return match wrong {
+                        Some((_, warning)) => framed_cell(cells::validated_cell(cell, warning, cell_height), state.has_focus),
+                        None => cell,
+                    };
                 }
                 if let Some(painter) = model.painter(row, column, &state, cell_height, cx) {
                     return painter;
-                }
-                if !matches!(model.kind(column), CellKind::CheckBox) {
-                    return text_cell(model.text(row, column), cell_height, state.foreground, state.has_focus);
                 }
                 let (checked, this, width) = (model.is_checked(row, column), this.clone(), state.width);
                 Rc::new(move |_: &mut Window, _: &mut App| {
@@ -252,12 +304,17 @@ impl EditableTable {
                 {
                     return 0.;
                 }
+                let text = model.text(row, column);
+                if let CellKind::List(list) = model.kind(column) {
+                    return list.preferred_width(&text, window, cx);
+                }
+                let room = if model.validate(row, column, &text).is_some() { VALIDATION_ROOM } else { 0. };
                 if let Some(width) = model.width(row, column, window, cx) {
-                    return width;
+                    return width + room;
                 }
                 let theme = cx.theme();
                 let font = crate::fonts::ui_font(&theme.ui_font_family);
-                f32::from(java_string_width(&model.text(row, column), &font, theme.ui_font_size, window)) + 2. * CELL_INSET
+                f32::from(java_string_width(&text, &font, theme.ui_font_size, window)) + 2. * CELL_INSET + room
             });
             table.set_cell_text(move |row, column, _| {
                 let model = copied.borrow();
@@ -293,11 +350,11 @@ impl EditableTable {
                 // `sorterChanged`.
                 this.stop(true, cx);
             }
-            if let TableEvent::CellPressed(row, column) = *event {
+            if let TableEvent::CellPressed(row, column, count) = *event {
                 let this = cx.entity();
                 cx.defer(move |cx| {
                     cx.with_window(this.entity_id(), |window, cx| {
-                        this.update(cx, |this, cx| this.pressed(row, column, window, cx));
+                        this.update(cx, |this, cx| this.pressed(row, column, count, window, cx));
                     });
                 });
             }
@@ -325,8 +382,19 @@ impl EditableTable {
             is_searched: false,
             grid,
             enabled: true,
+            tooltip: Default::default(),
             _keys: keys,
         }
+    }
+
+    /// The row height at which the cells are as tall as the fields that edit them (`ValidatingTableCellRendererWrapper.bindToEditorSize`).
+    pub fn editor_row_height(cx: &App) -> f32 {
+        Table::row_height(cx).max(cells::editor_height())
+    }
+
+    /// What a click on a link does in the message for what is wrong with a cell (`CellTooltipManager.withHyperlinkListener`).
+    pub fn on_validation_link(&mut self, open: impl Fn(&SharedString, &mut Window, &mut App) + 'static) {
+        self.tooltip = ValidationTooltip::default().on_link(open);
     }
 
     /// Shows the list of a cell that has one, whose choice comes back by [`Self::choose`].
@@ -347,8 +415,10 @@ impl EditableTable {
 
     /// What was chosen from the list of the cell being edited, which ends the editing.
     pub fn choose(&mut self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(CellEditor::Choice(choice)) = self.editing.borrow_mut().as_mut().map(|editing| &mut editing.editor) {
-            choice.text = text.into();
+        match self.editing.borrow_mut().as_mut().map(|editing| &mut editing.editor) {
+            Some(CellEditor::Choice(choice)) => choice.text = text.into(),
+            Some(CellEditor::List(_, chosen)) => *chosen = text.into(),
+            _ => {}
         }
         self.stop(true, cx);
         // `removeEditor`.
@@ -396,8 +466,8 @@ impl EditableTable {
         !matches!(self.model.borrow().kind(column), CellKind::CheckBox)
     }
 
-    /// A press starts to edit the cell (`setClickCountToStart(1)`), or goes to its box.
-    fn pressed(&mut self, row: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// A press starts to edit the cell (`setClickCountToStart(1)`), or goes to its box. A list may wait for a second click.
+    fn pressed(&mut self, row: usize, column: usize, count: usize, window: &mut Window, cx: &mut Context<Self>) {
         let is_edited = self.editing.borrow().as_ref().is_some_and(|editing| (editing.row, editing.column) == (row, column));
         if is_edited || !self.enabled {
             return;
@@ -405,7 +475,11 @@ impl EditableTable {
         // `BasicTableUI.mouseDragged` selects nothing while a cell is edited.
         self.table.update(cx, |table, _| table.stop_selecting());
         self.stop(true, cx);
-        if self.is_edited(column) && self.model.borrow().is_editable(row, column) {
+        let kind = self.model.borrow().kind(column);
+        if self.is_edited(column)
+            && self.model.borrow().is_editable(row, column)
+            && !matches!(kind, CellKind::List(list) if count < list.click_count)
+        {
             self.edit(row, column, Some(window.mouse_position()), window, cx);
         } else {
             window.focus(&self.table.focus_handle(cx), cx);
@@ -456,6 +530,21 @@ impl EditableTable {
         };
         let editor = match kind {
             CellKind::CheckBox => return,
+            CellKind::List(list) => {
+                let (cell, model) = (self.table.read(cx).cell_bounds(row, column, cx), self.model.clone());
+                let list = OpenList::show(
+                    &list,
+                    &text,
+                    |value| model.borrow().is_applicable(row, column, value),
+                    cell,
+                    Self::list_closed,
+                    |this, cx| this.stop(false, cx),
+                    |this| this.open_list(|list| list.window()),
+                    window,
+                    cx,
+                );
+                CellEditor::List(Some(list), text.clone().into())
+            }
             CellKind::Path(what) => CellEditor::Path(text_field(&text, cx), what),
             CellKind::Choice => {
                 let choose = self.choose.clone();
@@ -466,7 +555,7 @@ impl EditableTable {
                 };
                 let opens = Rc::new(Cell::new(pressed.is_some()));
                 let button_text = self.model.borrow().button_text(row, column).into();
-                CellEditor::Choice(Choice { text: text.into(), button_text, focus: cx.focus_handle(), opens, open: Rc::new(open) })
+                CellEditor::Choice(Choice { text: text.clone().into(), button_text, focus: cx.focus_handle(), opens, open: Rc::new(open) })
             }
             CellKind::Combo(items) => {
                 let width = self.table.read(cx).column_width(column) - self.grid;
@@ -499,14 +588,24 @@ impl EditableTable {
                 }
             })
         });
-        self.editing.replace(Some(Editing { row, column, editor, _focus_lost: focus_lost }));
+        let wrong = Rc::new(RefCell::new(self.model.borrow().validate(row, column, &text)));
+        // `isEditingStarted`.
+        self.tooltip.close(cx);
+        let tooltip = self.tooltip.with_same_links();
+        self.editing.replace(Some(Editing { row, column, editor, wrong, before: text, tooltip, _focus_lost: focus_lost }));
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
     /// `stopCellEditing`, or `cancelCellEditing`.
     pub fn stop(&mut self, commits: bool, cx: &mut Context<Self>) {
-        let Some(editing) = self.editing.take() else { return };
+        let Some(mut editing) = self.editing.take() else { return };
+        editing.tooltip.close(cx);
+        if let CellEditor::List(list, _) = &mut editing.editor
+            && let Some(list) = list.take()
+        {
+            list.close(cx);
+        }
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
         let Some(text) = editing.editor.text(cx).filter(|_| commits) else { return };
@@ -516,6 +615,72 @@ impl EditableTable {
             edited(editing.row, editing.column, &old, cx);
         }
         self.table.update(cx, |table, cx| table.rows_updated(cx));
+    }
+
+    /// What `read` tells of the open list of the cell that is edited.
+    fn open_list<T>(&self, read: impl Fn(&OpenList) -> Option<T>) -> Option<T> {
+        match &self.editing.borrow().as_ref()?.editor {
+            CellEditor::List(list, _) => read(list.as_ref()?),
+            _ => None,
+        }
+    }
+
+    /// `ComboBoxTableRenderer.onClosed`, and its `ListStep.onChosen` before.
+    fn list_closed(&mut self, list: gpui::EntityId, chosen: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_list(|open| Some(open.id())) != Some(list) {
+            return;
+        }
+        match chosen {
+            Some(text) => self.choose(text, window, cx),
+            None => self.stop(false, cx),
+        }
+    }
+
+    /// Shows what is wrong with the cell under the mouse (`CellTooltipManager.handleMouseEvent`).
+    fn hovered(&mut self, cell: Option<(usize, usize)>, window: &Window, cx: &mut Context<Self>) {
+        let is_edited = |editing: &Editing| Some((editing.row, editing.column)) == cell;
+        let cell = cell.filter(|_| !self.editing.borrow().as_ref().is_some_and(is_edited));
+        let wrong = cell.and_then(|(row, column)| {
+            let model = self.model.borrow();
+            let has_text = row < model.row_count() && !matches!(model.kind(column), CellKind::CheckBox | CellKind::List(_));
+            let wrong = has_text.then(|| model.validate(row, column, &model.text(row, column))).flatten()?;
+            Some((wrong, self.table.read(cx).cell_bounds(row, column, cx).origin))
+        });
+        self.tooltip.over_cell(wrong, CELL_INSET_Y, window, cx);
+    }
+
+    /// While a list is open: any press closes it (`cancelOnClickOutside`), and one on its cell does nothing else
+    /// (`setPopupToggleComponent`).
+    fn list_mouse(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let is_toggle = |this: &Self, cx: &App| {
+                        let editing = this.editing.borrow();
+                        let modifiers = event.modifiers;
+                        let is_plain = event.button == MouseButton::Left
+                            && !(modifiers.shift || modifiers.control || modifiers.alt || modifiers.platform);
+                        let cell = editing.as_ref().map(|editing| this.table.read(cx).cell_bounds(editing.row, editing.column, cx));
+                        is_plain && cell.is_some_and(|cell| cell.contains(&event.position))
+                    };
+                    let is_taken = this.update(cx, |this, cx| {
+                        let is_toggle = is_toggle(this, cx);
+                        this.stop(false, cx);
+                        is_toggle
+                    });
+                    if is_taken.unwrap_or(false) {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     fn select(&mut self, (row, column): (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
@@ -536,6 +701,14 @@ impl EditableTable {
         let modifiers = keystroke.modifiers;
         if !(is_table || is_editor) || !self.enabled || rows == 0 || modifiers.platform || modifiers.control || modifiers.alt {
             return false;
+        }
+        if self.open_list(|_| Some(())).is_some() {
+            // The list has no focus, so the keys are the table's, but for Escape (`StackingPopupDispatcherImpl.dispatchKeyEvent`).
+            let is_escape = keystroke.key == "escape";
+            if is_escape || matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "tab" | "enter") {
+                self.stop(!is_escape, cx);
+            }
+            return is_escape;
         }
         if let Some(CellEditor::Combo(combo)) = self.editing.borrow().as_ref().map(|editing| &editing.editor)
             && (combo.read(cx).is_open() || matches!(keystroke.key.as_str(), "up" | "down"))
@@ -658,16 +831,26 @@ impl EditableTable {
     }
 }
 
-/// A cell's editor, which keeps the presses on it from the table, whose focus handle is `table`.
-fn render_editor(editor: &CellEditor, area: gpui::Size<f32>, table: Option<&FocusHandle>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let content = match editor {
+/// A cell's editor, which keeps the presses on it from the table, whose focus handle is `table`. `wrong` is wrong with what it has.
+fn render_editor(
+    editing: &Editing,
+    wrong: Option<Wrong>,
+    area: gpui::Size<f32>,
+    table: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let outline = wrong.as_ref().map(|(_, warning)| if *warning { Outline::Warning } else { Outline::Error });
+    let icon = wrong.as_ref().map(|(_, warning)| Extension { icon: Some(cells::validation_icon(*warning).into()), ..Extension::plain() });
+    let content = match &editing.editor {
+        CellEditor::List(..) => div().into_any_element(),
         CellEditor::Combo(combo) => combo.clone().into_any_element(),
-        CellEditor::Text(field) => render_field(field, None, area, window, cx),
+        CellEditor::Text(field) => render_field(field, icon.into_iter().collect(), outline, area, window, cx),
         CellEditor::Path(field, what) => {
             let (chosen, what) = (field.clone(), *what);
             let choose = move |window: &mut Window, cx: &mut App| browse(&chosen, what, None, window, cx, |_, _| {});
             let button = crate::browse_field::button(Some(choose.clone()), cx);
-            let field = render_field(field, Some(button), area, window, cx);
+            let field = render_field(field, std::iter::once(button).chain(icon).collect(), outline, area, window, cx);
             div()
                 .capture_key_down(move |event, window, cx| {
                     if crate::browse_field::is_shortcut(event) {
@@ -695,18 +878,24 @@ fn render_editor(editor: &CellEditor, area: gpui::Size<f32>, table: Option<&Focu
                 .into_any_element()
         }
     };
-    div().size_full().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(content).into_any_element()
+    let tooltip = editing.editor.field(cx).map(|field| {
+        let (focus, text) = (field.focus_handle(cx), field.read(cx).text().to_owned());
+        editing.tooltip.over(wrong, focus, &text, EDITOR_BORDER)
+    });
+    let editor = div().relative().size_full().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    editor.child(content).children(tooltip).into_any_element()
 }
 
-/// A text field in a cell `area` large, with a button after the text or without.
+/// A text field in a cell `area` large, with buttons and icons after the text or without, outlined for what is wrong with it.
 fn render_field(
     field: &Entity<TextField>,
-    button: Option<field_extensions::Extension>,
+    extensions: Vec<Extension>,
+    outline: Option<Outline>,
     area: gpui::Size<f32>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let ring = outline_ring(None, field.read(cx).has_focus(window), cx);
+    let ring = outline_ring(outline, field.read(cx).has_focus(window), cx);
     let style = field_style(cx);
     let theme = cx.theme();
     let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -717,10 +906,13 @@ fn render_field(
         field.set_baseline(Some(line + metrics.ascent));
     });
     let border = ring.map(|color| div().absolute().inset_0().border(px(EDITOR_BORDER)).border_color(color));
-    let layout = field_extensions::layout(area.width, area.height, EDITOR_BORDER_ROOM, EDITOR_MARGINS, button.as_slice());
-    let right = if button.is_some() { layout.text_right } else { EDITOR_INSET };
-    let id = gpui::ElementId::from(("editable-table-browse", field.entity_id()));
-    let button = button.zip(layout.holders.first()).and_then(|(button, holder)| field_extensions::render_holder(id, &button, *holder));
+    let layout = field_extensions::layout_in(area.width, area.height, (EDITOR_BORDER_ROOM, EDITOR_BORDER), EDITOR_MARGINS, &extensions);
+    let right = if extensions.is_empty() { EDITOR_INSET } else { layout.text_right };
+    let id = gpui::ElementId::from(("editable-table-extension", field.entity_id()));
+    let holders = extensions.iter().zip(&layout.holders).enumerate();
+    let holders = holders.filter_map(|(index, (extension, holder))| {
+        field_extensions::render_holder(gpui::ElementId::from((id.clone(), index.to_string())), extension, *holder)
+    });
     let text = div().absolute().left(px(EDITOR_INSET)).top_0().w(px((area.width - EDITOR_INSET - right).max(0.))).h(px(area.height));
     div()
         .relative()
@@ -729,7 +921,7 @@ fn render_field(
         .bg(cx.theme().color_or("TextField.background", 0x191A1C))
         .children(border)
         .child(text.child(field.clone()))
-        .children(button)
+        .children(holders)
         .into_any_element()
 }
 
@@ -740,8 +932,22 @@ impl Focusable for EditableTable {
 }
 
 impl Render for EditableTable {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.table.clone()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = self.open_list(|_| Some(())).is_some().then(|| self.list_mouse(cx));
+        div()
+            .id("editable-table")
+            .size_full()
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                let cell = this.table.read(cx).cell_at(event.position, cx);
+                this.hovered(cell, window, cx);
+            }))
+            .on_hover(cx.listener(|this, is_over: &bool, window, cx| {
+                if !is_over {
+                    this.hovered(None, window, cx);
+                }
+            }))
+            .child(self.table.clone())
+            .children(list)
     }
 }
 

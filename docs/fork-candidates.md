@@ -1721,6 +1721,23 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** draws the same (`Badge::grayed`), in a disabled `TabbedPane`.
 - **Fork** could draw a disabled component's badges in their disabled colors.
 
+### A cell's list can't be used by keyboard
+
+- **IntelliJ:** F2 or Space opens the list of a cell with a `ComboBoxTableRenderer`, but the table keeps the focus: an arrow closes the
+  list and goes to the next row, Enter closes it without choosing. The cell itself goes blank once the rows are painted again, as the
+  table uses one component to draw the column and to edit in it, and then another press on the cell opens the list again instead of
+  closing it.
+- **Jolt** leaves the keys to the table too (`EditableTable`), but the cell keeps its text and another press always closes the list.
+- **Fork** could let the arrows and Enter choose from the list.
+
+### A message over a cell moves by two pixels
+
+- **IntelliJ:** the message over a cell with an error is placed above the text, inside the cell's border. When the mouse goes on to
+  another cell with the same message, the popup only moves, and that place leaves the border out (`CellTooltipManager`): it is 2
+  pixels higher there.
+- **Jolt** does the same (`ValidationTooltip::over_cell`).
+- **Fork** could place it the same way each time.
+
 ### A disabled table's check boxes stay blue
 
 - **IntelliJ:** a disabled `JBTable` turns its texts and its header grey (`getForeground`), but not its check boxes:

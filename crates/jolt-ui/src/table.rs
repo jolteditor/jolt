@@ -166,8 +166,8 @@ pub enum TableEvent {
     DoubleClicked(usize),
     /// The second press of a double click.
     DoublePressed(usize),
-    /// A press on a cell, by its row and column, after the selection it made (`editCellAt`).
-    CellPressed(usize, usize),
+    /// A press on a cell, by its row and column and the number of the click, after the selection it made (`editCellAt`).
+    CellPressed(usize, usize, usize),
     /// A press and release on a row (`mouseClicked`), after the selection the press made.
     Clicked {
         row: usize,
@@ -1504,7 +1504,7 @@ impl Table {
             self.pressed_column.take().map_or_else(|| self.columns_selected.lead().unwrap_or(0), |column| self.column_place(column));
         self.change_cell(place, column, toggle, event.modifiers.shift, cx);
         if let Some(column) = self.selected_column() {
-            cx.emit(TableEvent::CellPressed(self.row_at_place(place), column));
+            cx.emit(TableEvent::CellPressed(self.row_at_place(place), column, event.click_count));
         }
         if event.click_count == 2 {
             cx.emit(TableEvent::DoublePressed(self.row_at_place(place)));
@@ -1540,6 +1540,22 @@ impl Table {
                 false => self.change_cell(place, column, false, false, cx),
             }
         }
+    }
+
+    /// The cell at a point in the window, by its row and column (`rowAtPoint`, `columnAtPoint`).
+    pub fn cell_at(&self, position: gpui::Point<gpui::Pixels>, cx: &App) -> Option<(usize, usize)> {
+        let view = self.rows_bounds.get();
+        let place = self.row_under(position, cx).filter(|place| *place < self.row_count && view.contains(&position))?;
+        let column = table_header::column_at(&self.column_specs(), f32::from(position.x - view.left()))?;
+        Some((self.row_at_place(place), self.column_at_place(column)))
+    }
+
+    /// Where a cell is in the window, with the grid's lines at its right and bottom (`getCellRect`).
+    pub fn cell_bounds(&self, row: usize, column: usize, cx: &App) -> gpui::Bounds<gpui::Pixels> {
+        let ((top, height), place) = (self.row_extent(self.place_of_row(row), cx), self.column_place(column));
+        let left: f32 = self.widths[..place].iter().sum();
+        let origin = self.rows_bounds.get().origin + gpui::point(px(left), px(top));
+        gpui::Bounds::new(origin, gpui::size(px(self.widths[place]), px(height)))
     }
 
     /// A press on the rows selects no others as it goes on (`JTable.isEditing`).

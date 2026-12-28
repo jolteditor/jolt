@@ -7,7 +7,7 @@ use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Render, Sh
 use jolt_ui::badge::Badge;
 use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
-use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
+use jolt_ui::editable_table::{CellKind, CellList, CellValue, EditableModel, EditableTable, Wrong};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
 use jolt_ui::jb_list::{self, ItemDropped, ItemsExchanged, JbList};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
@@ -17,7 +17,7 @@ use jolt_ui::tree;
 use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
 use crate::gallery::{Content, say};
-use crate::specimen::{draggable, focusable, section, still};
+use crate::specimen::{draggable, focusable, opens, section, still};
 
 const BRANCHES: [&str; 8] =
     ["master", "gallery", "feature/completion", "feature/a-branch-with-a-name-too-long-for-the-list", "fix/scroll", "v1", "v2", "v3"];
@@ -514,13 +514,94 @@ pub fn editable_table(_: &mut Window, cx: &mut App) -> Content {
         })
     };
     let (regular, disabled) = (new(true), new(false));
+    let height = EditableTable::editor_row_height(cx);
+    let [names, error, warning, changed, lists, icons] = [3, 1, 2, 1, 1, 1].map(|selected| dependencies(selected, height, cx));
+    let low = dependencies(3, Table::row_height(cx), cx);
     Content::new(move |_, _| {
+        let table = |table: &Entity<EditableTable>| sized(400., 150., table);
         vec![
             section(
                 "Tables to edit",
                 vec![focusable("Regular", sized(340., 130., &regular)), still("Disabled", sized(340., 130., &disabled))],
             )
             .note("A click on a cell edits it: a text, a text with choices, or a check box. The rows can be dragged."),
+            section(
+                "Messages and lists in cells",
+                vec![
+                    focusable("Regular", table(&names)).mouse_at(30., 62.),
+                    still("Low rows", table(&low)),
+                    focusable("An error", table(&error)).typed_keys(&["f2"]),
+                    focusable("A warning", table(&warning)).typed_keys(&["f2"]),
+                    focusable("Changed", table(&changed)).typed_keys(&["f2", "n", "e", "w"]),
+                    opens("A list", table(&lists)).mouse_at(170., 62.),
+                    opens("Icons in the list", table(&icons)).mouse_at(300., 62.),
+                ],
+            )
+            .note(
+                "A name that is missing or has a blank gets an icon. What is wrong with it shows while the mouse is over the cell, and as it \
+                 is edited until it changes. The other columns open a list.",
+            ),
         ]
+    })
+}
+
+/// Modules that a project needs: a name, a scope and how bad it is when one is missing.
+struct Dependencies(Vec<[String; 3]>);
+
+impl EditableModel for Dependencies {
+    fn row_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn kind(&self, column: usize) -> CellKind {
+        let list = match column {
+            0 => return CellKind::Text,
+            1 => CellList::new(["Compile", "Runtime", "Test", "Provided"].map(CellValue::new)),
+            _ => {
+                let warning = |text| CellValue::new(text).icon("expui/status/warning.svg");
+                CellList::new([
+                    CellValue::new("Error").icon("expui/status/error.svg"),
+                    warning("Warning"),
+                    warning("Weak Warning"),
+                    CellValue::new("Edit severities...").separated(""),
+                ])
+            }
+        };
+        CellKind::List(Rc::new(list.with_click_count(1)))
+    }
+
+    fn text(&self, row: usize, column: usize) -> String {
+        self.0[row][column].clone()
+    }
+
+    fn set_text(&mut self, row: usize, column: usize, text: String) {
+        self.0[row][column] = text;
+    }
+
+    fn validate(&self, _: usize, _: usize, text: &str) -> Option<Wrong> {
+        match text {
+            "" => Some(("A name is needed".into(), false)),
+            _ => text.contains(' ').then(|| ("Names with blanks are hard to type".into(), true)),
+        }
+    }
+}
+
+/// A table of them with one selected.
+fn dependencies(selected: usize, row_height: f32, cx: &mut App) -> Entity<EditableTable> {
+    let rows = [
+        ["core", "Compile", "Error"],
+        ["", "Runtime", "Warning"],
+        ["two words", "Test", "Error"],
+        ["a_name_too_long_for_its_column", "Provided", "Weak Warning"],
+    ];
+    let model = Rc::new(RefCell::new(Dependencies(rows.map(|row| row.map(str::to_owned)).to_vec())));
+    let columns = vec![TableColumn::new("Name", 140.), TableColumn::new("Scope", 120.), TableColumn::new("Severity", 140.)];
+    cx.new(|cx| {
+        let table = EditableTable::new(columns, model, row_height, cx);
+        table.table().update(cx, |table, cx| {
+            table.select(Some(selected), cx);
+            table.set_selected_column(Some(0));
+        });
+        table
     })
 }

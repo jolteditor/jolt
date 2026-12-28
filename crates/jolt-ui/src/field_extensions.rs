@@ -230,13 +230,18 @@ pub struct Layout {
 /// it, its gap and, before the text, its offset; centered in the height inside the margins
 /// (halves as integers), the icon centered in it (`paintHolder`).
 pub fn layout(width: f32, height: f32, insets: f32, margins: Edges<Pixels>, extensions: &[Extension]) -> Layout {
+    layout_in(width, height, (insets, insets), margins, extensions)
+}
+
+/// [`layout`] for a border whose insets at the sides aren't those above and below.
+pub fn layout_in(width: f32, height: f32, (insets, inset_y): (f32, f32), margins: Edges<Pixels>, extensions: &[Extension]) -> Layout {
     let (margin_top, margin_bottom) = (f32::from(margins.top), f32::from(margins.bottom));
     let mut margin_left = f32::from(margins.left);
     let mut margin_right = f32::from(margins.right);
     let mut bounds_x = insets + margin_left;
     let mut bounds_width = width - 2. * insets - margin_left - margin_right;
-    let bounds_y = insets + margin_top;
-    let bounds_height = height - 2. * insets - margin_top - margin_bottom;
+    let bounds_y = inset_y + margin_top;
+    let bounds_height = height - 2. * inset_y - margin_top - margin_bottom;
     let half = |value: f32| ((value as i32) / 2) as f32;
     let mut holders = Vec::new();
     for extension in extensions {

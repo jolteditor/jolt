@@ -1,6 +1,7 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/openapi/ui/ComponentValidator.java
+// - platform/platform-api/src/com/intellij/openapi/ui/cellvalidators/CellTooltipManager.java
 // - platform/platform-impl/src/com/intellij/ui/popup/StackingPopupDispatcherImpl.java (dispatchKeyEvent)
 
 //! The popup `ComponentValidator` shows over a component with a validation error or warning
@@ -193,6 +194,8 @@ struct TooltipState {
     leaving: Option<Task<()>>,
     /// The mouse is over the popup.
     over_popup: bool,
+    /// Where the table's cell is that it shows for ([`ValidationTooltip::over_cell`]).
+    cell: Option<Point<Pixels>>,
 }
 
 impl TooltipState {
@@ -344,6 +347,39 @@ impl ValidationTooltip {
                 cx.stop_propagation();
             }
         }));
+    }
+
+    /// `CellTooltipManager.handleMouseEvent`: the mouse moves in a table, over a cell at a place in the window with something wrong with
+    /// it, `top_inset` high at its top, or over none. One that was closed shows again.
+    pub fn over_cell(&self, cell: Option<((String, bool), Point<Pixels>)>, top_inset: f32, parent: &Window, cx: &mut App) {
+        let (wrong, origin) = cell.unzip();
+        let shown = {
+            let mut state = self.state.borrow_mut();
+            state.show_again();
+            state.shown.clone()
+        };
+        if self.stays(wrong.is_some(), wrong.as_ref().or(shown.as_ref()), cx) && wrong.is_none() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.state.borrow_mut().cell, origin);
+        let moves = wrong.is_some() && wrong == shown;
+        if moves && before == origin {
+            return;
+        }
+        // One that goes on to another cell with the same message leaves out the cell's inset.
+        let top_inset = if moves { 0. } else { top_inset };
+        self.show(wrong, origin.unwrap_or_default(), top_inset, parent, cx);
+    }
+
+    /// Where its popup is on the screen, while it shows.
+    #[cfg(test)]
+    pub(crate) fn popup_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.state.borrow().popup.as_ref().map(PopupHost::bounds)
+    }
+
+    /// Another one whose messages' links do the same.
+    pub fn with_same_links(&self) -> Self {
+        Self { state: Default::default(), offset_x: self.offset_x, open: self.open.clone() }
     }
 
     /// Closes the popup, as its dialog closes.

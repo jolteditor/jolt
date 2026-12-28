@@ -1,0 +1,439 @@
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-api/src/com/intellij/openapi/ui/ComboBoxTableRenderer.java
+// - platform/platform-api/src/com/intellij/openapi/ui/cellvalidators/ValidatingTableCellRendererWrapper.java
+// - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java (getMinimumHeight)
+
+//! How an [`EditableTable`](super::EditableTable) draws its cells: texts, those with an icon for what is wrong with them, and those with
+//! an arrow that open a list.
+
+use std::rc::Rc;
+
+use gpui::{App, AppContext as _, Bounds, Context, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _};
+use gpui::{Subscription, Window, div, point, px};
+
+use crate::form::text_at;
+use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupWindow};
+use crate::table::{CELL_INSET, framed_cell};
+use crate::text_metrics::{centered, clip_string, java_string_width};
+use crate::tree::CellPainter;
+use crate::{ActiveTheme as _, FontMetrics};
+
+/// `Table.cellNoFocusBorder`'s top and bottom, whose sides are [`CELL_INSET`].
+pub(super) const CELL_INSET_Y: f32 = 2.;
+/// The size of `AllIcons.General.ArrowDown`, `BalloonError` and `BalloonWarning`, and of a value's icon.
+const ICON: f32 = 16.;
+/// `JLabel.getIconTextGap`.
+const ICON_TEXT_GAP: f32 = 4.;
+/// `ComboBoxTableRenderer.addIconSize`.
+const ARROW_GAP: f32 = 2.;
+/// `ValidatingTableCellRendererWrapper.iconBorder`.
+const VALIDATION_ICON_INSET: f32 = 3.;
+/// `DarculaUIUtil.COMPACT_HEIGHT`.
+const COMPACT_HEIGHT: f32 = 20.;
+
+/// One of the values that a cell's list offers.
+#[derive(Clone, Debug)]
+pub struct CellValue {
+    /// `getTextFor`, which is also the cell's text once it is chosen.
+    pub text: SharedString,
+    /// `getIconFor`.
+    pub icon: Option<SharedString>,
+    /// `getSeparatorAbove`: a separator's caption, empty for a line alone.
+    pub separator_above: Option<SharedString>,
+}
+
+impl CellValue {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), icon: None, separator_above: None }
+    }
+
+    pub fn icon(self, icon: impl Into<SharedString>) -> Self {
+        Self { icon: Some(icon.into()), ..self }
+    }
+
+    pub fn separated(self, caption: impl Into<SharedString>) -> Self {
+        Self { separator_above: Some(caption.into()), ..self }
+    }
+}
+
+/// The values of a column whose cells show one with an arrow, and open a list of them (`ComboBoxTableRenderer`).
+#[derive(Clone, Debug)]
+pub struct CellList {
+    pub values: Vec<CellValue>,
+    /// `withClickCount`: how many clicks open the list.
+    pub click_count: usize,
+    /// `getPreferredSizeMaxValues`: how many of the values the cell would like to have the room for.
+    pub measured_values: usize,
+}
+
+impl CellList {
+    pub fn new(values: impl IntoIterator<Item = CellValue>) -> Self {
+        Self { values: values.into_iter().collect(), click_count: 2, measured_values: usize::MAX }
+    }
+
+    pub fn with_click_count(self, click_count: usize) -> Self {
+        Self { click_count, ..self }
+    }
+
+    pub fn with_measured_values(self, measured_values: usize) -> Self {
+        Self { measured_values, ..self }
+    }
+
+    fn icon_of(&self, text: &str) -> Option<SharedString> {
+        self.values.iter().find(|value| *value.text == *text)?.icon.clone()
+    }
+
+    /// `getPreferredSize`'s width of a cell with `text`.
+    pub(super) fn preferred_width(&self, text: &str, window: &Window, cx: &App) -> f32 {
+        let theme = cx.theme();
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let width = |text: &SharedString, icon: bool| {
+            let text = f32::from(java_string_width(text, &font, theme.ui_font_size, window));
+            text + if icon { ICON + ICON_TEXT_GAP } else { 0. }
+        };
+        let own = width(&text.to_owned().into(), self.icon_of(text).is_some());
+        let measured = self.values.iter().take(self.measured_values).map(|value| width(&value.text, value.icon.is_some()));
+        measured.fold(own, f32::max) + 2. * CELL_INSET + ICON + ARROW_GAP
+    }
+
+    /// The cell with `text`, on the selection's color `background`.
+    pub(super) fn cell(&self, text: String, height: f32, color: Hsla, background: Option<Hsla>, has_focus: bool) -> CellPainter {
+        let icon = self.icon_of(&text);
+        let cell: CellPainter = Rc::new(move |_, cx| {
+            let theme = cx.theme();
+            let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+            let baseline = metrics.label_baseline(0, height as i32);
+            let font = crate::fonts::ui_font(&theme.ui_font_family);
+            let (text, size, icon) = (text.clone(), theme.ui_font_size, icon.clone());
+            let label = crate::size_aware(move |area, window: &mut Window, cx: &mut App| {
+                let left = CELL_INSET + if icon.is_some() { ICON + ICON_TEXT_GAP } else { 0. };
+                let width = f32::from(area.width);
+                let shown = clip_string(&text, width - left - CELL_INSET, &font, size, window);
+                let view = height - 2. * CELL_INSET_Y;
+                // `SwingUtilities.layoutCompoundLabel`: the icon in the middle of the text, and both in that of the cell.
+                let tall = ICON.max(metrics.height as f32);
+                let icon_y = CELL_INSET_Y + centered(view, tall) + centered(tall, ICON);
+                let icon = icon.map(|icon| div().absolute().left(px(CELL_INSET)).top(px(icon_y)).child(crate::icon(icon)));
+                // `paintComponent`.
+                let arrow = (!text.is_empty()).then(|| {
+                    let y = CELL_INSET_Y + ((view - ICON) / 2.).trunc();
+                    let arrow = crate::icon("expui/general/chevronDown.svg");
+                    div().absolute().left(px(width - CELL_INSET - ICON)).top(px(y)).child(arrow)
+                });
+                let label = text_at(shown, left, baseline, size, color, cx);
+                div().relative().size_full().children(icon).child(label).children(arrow).into_any_element()
+            });
+            let cell = div().relative().size_full().child(label);
+            match background {
+                Some(background) => cell.bg(background).into_any_element(),
+                None => cell.into_any_element(),
+            }
+        });
+        framed_cell(cell, has_focus)
+    }
+
+    /// The list for a cell with `text`, whose items' ids are their places. It leaves out the values that aren't `applicable`.
+    fn popup(&self, text: &str, applicable: impl Fn(&str) -> bool, cx: &mut App) -> gpui::Entity<ListPopup> {
+        let mut entries = Vec::new();
+        for (index, value) in self.values.iter().enumerate().filter(|(_, value)| applicable(&value.text)) {
+            match &value.separator_above {
+                Some(caption) if caption.is_empty() => entries.push(ListEntry::Separator),
+                Some(caption) => entries.push(ListEntry::Header(caption.clone())),
+                None => {}
+            }
+            let item = ListItem::new(index.to_string(), value.text.clone());
+            entries.push(ListEntry::Item(match &value.icon {
+                Some(icon) => item.icon(icon.clone()),
+                None => item,
+            }));
+        }
+        let selected = self.values.iter().position(|value| *value.text == *text);
+        cx.new(|cx| {
+            let mut popup = ListPopup::new(None, entries, cx).with_speed_search();
+            if let Some(selected) = selected {
+                popup.select_initially(&selected.to_string(), cx);
+            }
+            popup
+        })
+    }
+}
+
+/// The open list of a cell that is edited.
+pub(super) struct OpenList {
+    popup: gpui::Entity<ListPopup>,
+    window: PopupWindow,
+    _left: Subscription,
+    _removed: Subscription,
+}
+
+impl OpenList {
+    /// `showPopup`: shows the list below the cell at `cell` in the window, without the focus. `closed` hears that it closed and what was
+    /// chosen, `leave` that the window lost the focus.
+    pub(super) fn show<T: 'static>(
+        list: &CellList,
+        text: &str,
+        applicable: impl Fn(&str) -> bool,
+        cell: Bounds<Pixels>,
+        closed: impl FnOnce(&mut T, gpui::EntityId, Option<SharedString>, &mut Window, &mut Context<T>) + 'static,
+        leave: impl Fn(&mut T, &mut Context<T>) + Copy + 'static,
+        shown: impl Fn(&T) -> Option<gpui::AnyWindowHandle> + Copy + 'static,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let popup = list.popup(text, applicable, cx);
+        let values: Vec<_> = list.values.iter().map(|value| value.text.clone()).collect();
+        let (this, own, id) = (cx.weak_entity(), window.window_handle(), popup.entity_id());
+        let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
+            let chosen = chosen.and_then(|index| values.get(index.parse::<usize>().ok()?).cloned());
+            // Deferred: the table itself may be closing it.
+            cx.defer(move |cx| {
+                own.update(cx, |_, window, cx| this.update(cx, |this, cx| closed(this, id, chosen, window, cx))).ok();
+            });
+        };
+        let origin = window.bounds().origin + cell.origin + point(px(0.), cell.size.height);
+        let shown_window = PopupWindow::open_unfocused(popup.clone(), origin, window, on_close, cx);
+        let is_shown = move |this: &T, cx: &mut App| cx.active_window().is_some_and(|active| shown(this) == Some(active));
+        let left = crate::popup_window::close_unless_focused(window, cx, is_shown, leave);
+        let closing = popup.downgrade();
+        let removed = cx.on_release(move |_, cx| {
+            closing.update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed)).ok();
+        });
+        Self { popup, window: shown_window, _left: left, _removed: removed }
+    }
+
+    pub(super) fn id(&self) -> gpui::EntityId {
+        self.popup.entity_id()
+    }
+
+    pub(super) fn window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.window.window()
+    }
+
+    /// `hidePopup`.
+    pub(super) fn close(self, cx: &mut App) {
+        self.window.close(cx);
+    }
+}
+
+/// `DefaultTableCellRenderer`'s label.
+pub(super) fn text_cell(text: String, height: f32, color: Hsla) -> CellPainter {
+    Rc::new(move |_, cx| {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let baseline = metrics.label_baseline(0, height as i32);
+        let (text, size) = (text.clone(), theme.ui_font_size);
+        let label = crate::size_aware(move |area, window: &mut Window, cx: &mut App| {
+            let shown = clip_string(&text, f32::from(area.width) - 2. * CELL_INSET, &font, size, window);
+            text_at(shown, CELL_INSET, baseline, size, color, cx).into_any_element()
+        });
+        div().relative().size_full().child(label).into_any_element()
+    })
+}
+
+/// The icon for what is wrong with a cell, or only a warning.
+pub(super) fn validation_icon(warning: bool) -> &'static str {
+    // `AllIcons.General.BalloonWarning` and `BalloonError`.
+    if warning { "expui/status/warning.svg" } else { "expui/status/error.svg" }
+}
+
+/// The room that the icon of a cell with something wrong takes from its content.
+pub(super) const VALIDATION_ROOM: f32 = ICON + VALIDATION_ICON_INSET;
+
+/// `ValidatingTableCellRendererWrapper`: a cell `height` high with an icon after its content.
+pub(super) fn validated_cell(cell: CellPainter, warning: bool, height: f32) -> CellPainter {
+    Rc::new(move |window, cx| {
+        let y = CELL_INSET_Y + centered(height - 2. * CELL_INSET_Y, ICON);
+        let icon = div().absolute().right(px(CELL_INSET + VALIDATION_ICON_INSET)).top(px(y));
+        let content = div().absolute().left_0().top_0().right(px(VALIDATION_ROOM)).h_full().child(cell(window, cx));
+        div().relative().size_full().child(content).child(icon.child(crate::icon(validation_icon(warning)))).into_any_element()
+    })
+}
+
+/// The rows' height with the grid's line where the cells are as tall as the text field that edits them (`bindToEditorSize`): a compact
+/// field's with its border (`DarculaTextBorder.getBorderInsets`).
+pub(super) fn editor_height() -> f32 {
+    COMPACT_HEIGHT + 2. * super::EDITOR_BORDER
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use gpui::{Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext, size};
+
+    use super::super::{CellKind, EditableModel, EditableTable, Wrong};
+    use super::*;
+    use crate::table::TableColumn;
+
+    /// Names that need a text without a blank, each with a letter from a list.
+    struct Rows(Vec<[String; 2]>, usize);
+
+    impl EditableModel for Rows {
+        fn row_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn kind(&self, column: usize) -> CellKind {
+            let list = || CellList::new(["A", "B", "C"].map(CellValue::new)).with_click_count(self.1);
+            if column == 0 { CellKind::Text } else { CellKind::List(Rc::new(list())) }
+        }
+
+        fn text(&self, row: usize, column: usize) -> String {
+            self.0[row][column].clone()
+        }
+
+        fn set_text(&mut self, row: usize, column: usize, text: String) {
+            self.0[row][column] = text;
+        }
+
+        fn validate(&self, _: usize, _: usize, text: &str) -> Option<Wrong> {
+            text.contains(' ').then(|| ("A blank".to_owned(), true))
+        }
+
+        fn is_applicable(&self, row: usize, _: usize, value: &str) -> bool {
+            row != 2 || value != "A"
+        }
+    }
+
+    struct Shown {
+        table: Entity<EditableTable>,
+        rows: Rc<RefCell<Rows>>,
+    }
+
+    fn shown(clicks: usize, cx: &mut TestAppContext) -> (Shown, VisualTestContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        let texts = [["one", "A"], ["t wo", "B"], ["thr ee", "C"]].map(|row| row.map(str::to_owned));
+        let rows = Rc::new(RefCell::new(Rows(texts.to_vec(), clicks)));
+        let model = rows.clone();
+        let (table, mut cx) = cx.add_window_view(|_, cx| {
+            let columns = ["Name", "Letter"].map(|name| TableColumn::new(name, 100.)).to_vec();
+            EditableTable::new(columns, model, EditableTable::editor_row_height(cx), cx)
+        });
+        cx.simulate_resize(size(px(200.), px(200.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        (Shown { table, rows }, cx)
+    }
+
+    impl Shown {
+        fn bounds(&self, row: usize, column: usize, cx: &VisualTestContext) -> Bounds<Pixels> {
+            self.table.read_with(cx, |table, cx| table.table.read(cx).cell_bounds(row, column, cx))
+        }
+
+        fn click(&self, row: usize, column: usize, cx: &mut VisualTestContext) {
+            cx.simulate_click(self.bounds(row, column, cx).center(), Modifiers::none());
+            cx.run_until_parked_with_frame();
+        }
+
+        /// The cell that is edited, and whether its list is open.
+        fn edited(&self, cx: &VisualTestContext) -> Option<(usize, usize, bool)> {
+            self.table.read_with(cx, |table, _| {
+                let is_open = table.open_list(|list| Some(list.window.is_open())).unwrap_or(false);
+                table.editing.borrow().as_ref().map(|editing| (editing.row, editing.column, is_open))
+            })
+        }
+
+        fn list(&self, cx: &VisualTestContext) -> Entity<ListPopup> {
+            self.table.read_with(cx, |table, _| table.open_list(|list| Some(list.popup.clone()))).expect("a list")
+        }
+
+        fn selected(&self, cx: &VisualTestContext) -> Option<usize> {
+            self.table.read_with(cx, |table, cx| table.table.read(cx).selected())
+        }
+    }
+
+    #[gpui::test]
+    fn a_cell_opens_its_list(cx: &mut TestAppContext) {
+        let (shown, mut cx) = shown(1, cx);
+        let cx = &mut cx;
+        shown.click(1, 1, cx);
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (Some((1, 1, true)), Some(1)));
+        assert_eq!(shown.list(cx).read_with(cx, |list, _| list.selected_id()), Some("1".into()));
+        // Another press there only closes it, and the next opens it again.
+        shown.click(1, 1, cx);
+        assert_eq!(shown.edited(cx), None);
+        shown.click(1, 1, cx);
+        assert_eq!(shown.edited(cx), Some((1, 1, true)));
+        shown.list(cx).update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen("2".into())));
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.rows.borrow().text(1, 1)), (None, "C".to_owned()));
+        // A press elsewhere closes it and goes on.
+        shown.click(1, 1, cx);
+        shown.click(0, 0, cx);
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (Some((0, 0, false)), Some(0)));
+        shown.click(2, 1, cx);
+        assert_eq!(shown.edited(cx), Some((2, 1, true)));
+        shown.list(cx).update(cx, |_, cx| cx.emit(ListPopupEvent::Dismissed));
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.rows.borrow().text(2, 1)), (None, "C".to_owned()));
+    }
+
+    #[gpui::test]
+    fn the_keys_stay_the_tables_while_a_list_is_open(cx: &mut TestAppContext) {
+        let (shown, mut cx) = shown(2, cx);
+        let cx = &mut cx;
+        shown.click(1, 1, cx);
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (None, Some(1)), "one click is not enough");
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown.edited(cx), Some((1, 1, true)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (None, Some(1)));
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked_with_frame();
+        assert_eq!((shown.edited(cx), shown.selected(cx)), (None, Some(2)));
+        assert_eq!(shown.rows.borrow().text(1, 1), "B");
+        let windows = cx.update(|_, cx| cx.windows().len());
+        assert_eq!(windows, 1, "its window closed");
+    }
+
+    #[gpui::test]
+    fn what_is_wrong_shows_over_the_cell(cx: &mut TestAppContext) {
+        let (shown, mut cx) = shown(1, cx);
+        let cx = &mut cx;
+        // The popup's bottom left, from the cell's top left.
+        let popup = |row: usize, cx: &mut VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            let cell = shown.bounds(row, 0, cx).origin;
+            let bounds = shown.table.read_with(cx, |table, _| {
+                let editing = table.editing.borrow();
+                table.tooltip.popup_bounds().or(editing.as_ref().and_then(|editing| editing.tooltip.popup_bounds()))
+            })?;
+            let at: Point<Pixels> = bounds.bottom_left() - cell;
+            Some((f32::from(at.x), f32::from(at.y)))
+        };
+        let hover = |row: usize, column: usize, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(shown.bounds(row, column, cx).center(), None, Modifiers::none());
+        };
+        hover(0, 0, cx);
+        assert_eq!(popup(0, cx), None);
+        hover(1, 0, cx);
+        let (x, y) = popup(1, cx).expect("a popup");
+        assert!((x - 40.).abs() <= 1. && (y + 4.).abs() <= 1., "{x}, {y}");
+        // With the same message it moves, and leaves out the cell's inset.
+        hover(2, 0, cx);
+        assert_eq!(popup(2, cx), Some((x, y - CELL_INSET_Y)));
+        hover(2, 1, cx);
+        assert_eq!(popup(2, cx), None);
+        // The editor shows it too, until the text changes.
+        shown.click(2, 0, cx);
+        assert_eq!(shown.edited(cx), Some((2, 0, false)));
+        assert_eq!(popup(2, cx), Some((x, y)));
+        cx.simulate_input("x");
+        assert_eq!(popup(2, cx), None);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(popup(2, cx), None);
+        cx.simulate_keystrokes("escape");
+        assert_eq!((popup(2, cx), shown.edited(cx)), (None, None));
+        cx.simulate_mouse_down(shown.bounds(0, 0, cx).center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(popup(0, cx), None);
+    }
+}
