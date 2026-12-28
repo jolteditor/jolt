@@ -9,7 +9,7 @@ use crate::Workbench;
 use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
 
-/// The open projects, in the order they were opened in: what actions outside a window (the Settings dialog) need to know of the
+/// The open projects, in the order of the list: what actions outside a window (the Settings dialog) need to know of the
 /// project they act on, readable while the window itself is being updated.
 #[derive(Default)]
 pub struct OpenProjects(pub Vec<OpenProject>);
@@ -89,6 +89,12 @@ impl OpenProjects {
         cx.default_global::<Self>().0.retain(|project| !project.is_waiting || project.root != root);
     }
 
+    /// Puts the projects in this order.
+    pub(crate) fn arrange<'a>(order: impl Iterator<Item = &'a Path>, cx: &mut App) {
+        let places: std::collections::HashMap<_, _> = order.enumerate().map(|(place, root)| (root, place)).collect();
+        cx.default_global::<Self>().0.sort_by_key(|project| places.get(project.root.as_path()).copied());
+    }
+
     pub(crate) fn is_waiting(root: &Path, cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.is_waiting && project.root == root))
     }
@@ -166,7 +172,7 @@ pub(crate) fn is_in_front(workbench: EntityId, cx: &App) -> bool {
     projects.is_some_and(|projects| projects.0.iter().any(|project| project.in_front && project.workbench.entity_id() == workbench))
 }
 
-/// The folders of the open projects, those that are waiting too, in the order they were opened in.
+/// The folders of the open projects, those that are waiting too, in the order of the list.
 pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
     let projects = cx.try_global::<OpenProjects>();
     projects.map(|projects| projects.0.iter().map(|project| project.root.clone()).collect()).unwrap_or_default()

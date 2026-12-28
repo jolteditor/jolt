@@ -21,9 +21,10 @@ use jolt_ui::help_tooltip::{Alignment, HelpTooltip, PopupPanel};
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::press::Releases;
+use jolt_ui::row_dragging::{self, RowDragging, RowDrops, RowOwner};
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
-use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
+use jolt_ui::{ActionButton, ActiveTheme, DropPlace, Theme, icon};
 
 use crate::cloning::{CloneState, Cloning};
 use crate::island::{IslandCorners, island};
@@ -301,6 +302,7 @@ pub struct ProjectSidebar {
     frame: Option<SidebarFrame>,
     scroll: ScrollHandle,
     scrollbar: gpui::Entity<Scrollbar>,
+    dragging: RowDragging,
     menu: ContextMenu,
     _projects: Subscription,
 }
@@ -321,6 +323,9 @@ impl ProjectSidebar {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         load(cx);
         let scroll = ScrollHandle::new();
+        let mut dragging = RowDragging::default();
+        // Above or below any other.
+        dragging.set_drops(RowDrops::new(|_, _, _| false, |_, _, _, _| true));
         let mut this = Self {
             rows: Vec::new(),
             clones: Vec::new(),
@@ -331,6 +336,7 @@ impl ProjectSidebar {
             frame: None,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
+            dragging,
             menu: ContextMenu::default(),
             _projects: cx.observe_global::<OpenProjects>(Self::update),
         };
@@ -502,22 +508,24 @@ impl ProjectSidebar {
 
     /// The projects by name.
     fn render_open(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let places = div().flex().flex_col().child(self.render_place(&frame.on_widget, cx)).when(!self.is_shut, |place| {
+        let list = div().id("projects").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(PADDING));
+        let list = list.child(self.render_place(&frame.on_widget, cx)).when(!self.is_shut, |list| {
             let mut rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
             rows.extend(self.clones.iter().enumerate().map(|(index, row)| self.render_clone(index, row, window, cx)));
             // Where their names would be.
             let none = || div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child("No projects yet");
             let none = (rows.is_empty() && self.closed == 0).then(|| none().text_color(window_theme::info_foreground(cx.theme())));
-            place.children(rows).children(none)
+            list.children(rows).children(none)
         });
-        let list = div().id("projects").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(PADDING)).child(places);
+        let list = row_dragging::droppable(self, list, cx);
+        let list = scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).children(row_dragging::drop_mark(self, cx));
         let content = div()
             .size_full()
             .flex()
             .flex_col()
             .pt(px(PADDING))
             .child(self.render_search(&frame.on_widget, cx))
-            .child(scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).flex_1().min_h_0());
+            .child(list.flex_1().min_h_0());
         let theme = cx.theme();
         let top = if frame.has_header { islands::margin(theme) } else { px(0.) };
         div()
@@ -663,6 +671,7 @@ impl ProjectSidebar {
         let line = line(("project", index), &group, row.in_front, theme).child(avatar);
         let line = line.child(line_text(&group).child(StyledText::new(text).with_highlights([muted])));
         let line = self.on_project(line, row, cx).child(line_buttons(group, more, close));
+        let line = row_dragging::draggable(self, index, line, window, cx);
         card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
     }
 
@@ -715,7 +724,6 @@ impl ProjectSidebar {
             }))
             .child(div().opacity(0.7).child(icon(LAPTOP).size(px(16.))));
         let place = HelpTooltip::new(this_computer()).location(Alignment::Right).install_on(place, "place-help", window, cx);
-        let theme = cx.theme();
         let list = div()
             .id("projects")
             .size_full()
@@ -726,6 +734,9 @@ impl ProjectSidebar {
             .items_center()
             .child(place)
             .children(cells);
+        let list = row_dragging::droppable(self, list, cx);
+        let list = div().relative().size_full().child(list).children(row_dragging::drop_mark(self, cx));
+        let theme = cx.theme();
         let button = |id: &'static str, path: &'static str, text: SharedString, widget: ToolbarWidget| {
             let click = frame.on_widget.clone();
             bar_button(id, path, theme, false)
@@ -764,7 +775,8 @@ impl ProjectSidebar {
     fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
         let cell = cell(("project", index), row.in_front, cx.theme()).child(avatar);
-        card(row).install_on(self.on_project(cell, row, cx), ("project-card", index), window, cx).into_any_element()
+        let cell = row_dragging::draggable(self, index, self.on_project(cell, row, cx), window, cx);
+        card(row).install_on(cell, ("project-card", index), window, cx).into_any_element()
     }
 
     fn render_clone_cell(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -772,6 +784,48 @@ impl ProjectSidebar {
         let cell = cell(("clone", index), row.in_front, cx.theme()).child(avatar);
         let cell = self.on_clone(cell, index, row.cloning.entity_id(), cx);
         clone_card(row).install_on(cell, ("clone-card", index), window, cx).into_any_element()
+    }
+}
+
+/// Dragging a project changes its place in the list.
+impl RowOwner for ProjectSidebar {
+    fn row_dragging(&self) -> &RowDragging {
+        &self.dragging
+    }
+
+    fn row_dragging_mut(&mut self) -> &mut RowDragging {
+        &mut self.dragging
+    }
+
+    fn takes_rows(&self) -> bool {
+        !self.is_shut
+    }
+
+    fn rows_view(&self) -> (Bounds<Pixels>, ScrollHandle) {
+        (self.scroll.bounds(), self.scroll.clone())
+    }
+
+    /// The nearest one, as in a `JList`.
+    fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        let y = f32::from(position.y - self.scroll.bounds().top());
+        let last = self.rows.len().checked_sub(1)?;
+        let is_above_end = |&row: &usize| {
+            let (top, height) = self.row_extent(row, cx);
+            y < top + height
+        };
+        Some((0..last).find(is_above_end).unwrap_or(last))
+    }
+
+    fn row_extent(&self, row: usize, _: &App) -> (f32, f32) {
+        // After this computer's own line.
+        let place = self.scroll.bounds_for_item(row + 1).unwrap_or_default();
+        ((place.top() + self.scroll.offset().y - self.scroll.bounds().top()).into(), place.size.height.into())
+    }
+
+    fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
+        if let (Some(moved), Some(other)) = (self.rows.get(row), self.rows.get(other)) {
+            projects_window::move_project(moved.root.clone(), other.root.clone(), place == DropPlace::Below, cx);
+        }
     }
 }
 
@@ -794,7 +848,8 @@ fn line_text(group: &SharedString) -> Div {
 /// The buttons at a line's end, while the mouse is over it.
 fn line_buttons(group: SharedString, more: ActionButton, close: ActionButton) -> Div {
     let buttons = div().absolute().right(px(4.)).top(px(1.)).flex().invisible().group_hover(group, |style| style.visible());
-    buttons.child(more).child(close)
+    // A press on them doesn't drag the line.
+    buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(more).child(close)
 }
 
 /// A project's place in the folded list.

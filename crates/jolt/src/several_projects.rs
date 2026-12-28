@@ -280,6 +280,24 @@ fn restart(cx: &mut TestAppContext) {
     assert_eq!(cx.read(jolt_workbench::describe_sidebar)[1..], ["  a", "* b", "  c", "  d"]);
     assert_eq!(cx.read(jolt_workbench::projects_to_reopen), [1, 0, 2, 3].map(|index| roots[index].clone()));
     assert!(cx.update(jolt_workbench::save_all));
+    // Dragging changes the order, which is kept. The projects go on waiting.
+    let drag = |from: f32, to: f32, cx: &mut TestAppContext| {
+        let place = |row: f32| gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(place(from), gpui::MouseButton::Left, Default::default());
+        for row in [(from + to) / 2., to] {
+            cx.simulate_mouse_move(place(row), gpui::MouseButton::Left, Default::default());
+        }
+        cx.simulate_mouse_up(place(to), gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    let kept = || jolt_workbench::last_open().expect("they are open").folders;
+    drag(3., -0.2, cx);
+    assert_eq!(open(cx), ["(d)", "(a)", "B", "(c)"]);
+    assert_eq!(kept(), [3, 0, 1, 2].map(|index| roots[index].clone()));
+    // Under the last one, which is the nearest.
+    drag(0., 6., cx);
+    assert_eq!((open(cx), kept()), (["(a)", "B", "(c)", "(d)"].map(String::from).to_vec(), roots.to_vec()));
     let click = |row: f32, cx: &mut TestAppContext| {
         let place = gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
         VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());

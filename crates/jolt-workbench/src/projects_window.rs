@@ -26,7 +26,7 @@ pub enum Showing {
 }
 
 pub struct ProjectsWindow {
-    /// In the order they were opened in.
+    /// In the order of the list.
     projects: Vec<Project>,
     front: Option<EntityId>,
     /// The list of them, which the one in front draws beside itself.
@@ -290,6 +290,17 @@ impl ProjectsWindow {
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, cx));
     }
 
+    /// Puts the project at `root` above or `below` another one in the list.
+    fn move_project(&mut self, root: &Path, other: &Path, below: bool, cx: &mut Context<Self>) {
+        let place = |projects: &[Project], root: &Path| projects.iter().position(|project| project.root == root);
+        let Some(from) = place(&self.projects, root) else { return };
+        let moved = self.projects.remove(from);
+        let to = place(&self.projects, other).map_or(from, |other| other + usize::from(below));
+        self.projects.insert(to, moved);
+        OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
+        self.remember();
+    }
+
     /// Keeps which projects are open for the next start.
     fn remember(&self) {
         let keep = |key: &str, value: serde_json::Value| {
@@ -502,6 +513,11 @@ pub fn describe_empty(cx: &App) -> Vec<String> {
 /// The window that the project at `root` is open in.
 pub(crate) fn window_of(root: &Path, cx: &App) -> Option<WindowHandle<ProjectsWindow>> {
     AnyWindowHandle::downcast(&crate::project_window(root, cx)?)
+}
+
+/// Puts the project at `root` above or `below` another one in the list.
+pub(crate) fn move_project(root: PathBuf, other: PathBuf, below: bool, cx: &mut App) {
+    with_window(cx, move |this, _, cx| this.move_project(&root, &other, below, cx));
 }
 
 /// `CloseProjectsActionBase`: closes the projects at `roots`, each once its files are saved.

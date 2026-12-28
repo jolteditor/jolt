@@ -6,6 +6,7 @@
 //! Dragging a row of a table or a list onto another one, whose places they then exchange (`RowsDnDSupport.install`, which a
 //! toolbar with Up and Down buttons brings along), or into, above or below others ([`RowDrops`]). A line shows at the other row, or
 //! an outline around it; nothing follows the pointer. For the rows of a tree see [`crate::tree::Dragging::rows`].
+//! A view that draws its rows by hand can be a [`RowOwner`] too.
 
 use std::rc::Rc;
 
@@ -77,7 +78,7 @@ impl Render for NoImage {
 
 /// How the rows of a table or a list are dragged, and what a drag has come to.
 #[derive(Default)]
-pub(crate) struct RowDragging {
+pub struct RowDragging {
     rules: Option<Rules>,
     /// The row with the line or the outline.
     mark: Option<(usize, DropPlace)>,
@@ -91,7 +92,7 @@ impl RowDragging {
         self.rules = Some(Rules::Exchange(Rc::new(may_exchange)));
     }
 
-    pub(crate) fn set_drops(&mut self, drops: RowDrops<usize>) {
+    pub fn set_drops(&mut self, drops: RowDrops<usize>) {
         self.rules = Some(Rules::Drop(drops));
     }
 
@@ -112,7 +113,7 @@ impl RowDragging {
 }
 
 /// A table or a list with rows to drag.
-pub(crate) trait RowOwner: 'static + Sized {
+pub trait RowOwner: 'static + Sized {
     fn row_dragging(&self) -> &RowDragging;
     fn row_dragging_mut(&mut self) -> &mut RowDragging;
     /// `isEnabled`.
@@ -127,8 +128,8 @@ pub(crate) trait RowOwner: 'static + Sized {
     fn row_id(&self, row: usize) -> usize {
         row
     }
-    /// `exchangeRows` and `setSelectedRow`.
-    fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>);
+    /// `exchangeRows` and `setSelectedRow`. Rows with [`RowDrops`] have no use for it.
+    fn exchange_rows(&mut self, _row: usize, _other: usize, _cx: &mut Context<Self>) {}
     /// `RefinedDropSupport.drop`, for rows as their owner knows them.
     fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>);
 }
@@ -139,7 +140,7 @@ pub(crate) fn drags<T: RowOwner>(owner: &T, window: &Window, cx: &App) -> bool {
 }
 
 /// Lets a row be dragged.
-pub(crate) fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Div>, window: &Window, cx: &mut Context<T>) -> Stateful<Div> {
+pub fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Div>, window: &Window, cx: &mut Context<T>) -> Stateful<Div> {
     if !drags(owner, window, cx) {
         return element;
     }
@@ -155,7 +156,7 @@ pub(crate) fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Di
 }
 
 /// Lets the rows be dropped on the table or the list.
-pub(crate) fn droppable<T: RowOwner>(owner: &T, element: Stateful<Div>, cx: &mut Context<T>) -> Stateful<Div> {
+pub fn droppable<T: RowOwner>(owner: &T, element: Stateful<Div>, cx: &mut Context<T>) -> Stateful<Div> {
     if !owner.row_dragging().is_on() {
         return element;
     }
@@ -247,7 +248,7 @@ fn scroll<T: RowOwner>(this: &mut T, window: &mut Window, cx: &mut Context<T>) -
 }
 
 /// The line at the row under the pointer or the outline around it, in the rows' view and over everything in the frame.
-pub(crate) fn drop_mark<T: RowOwner>(owner: &T, cx: &App) -> Option<AnyElement> {
+pub fn drop_mark<T: RowOwner>(owner: &T, cx: &App) -> Option<AnyElement> {
     let (row, place) = owner.row_dragging().mark.filter(|_| cx.has_active_drag())?;
     let (top, height) = owner.row_extent(row, cx);
     let width = owner.rows_view().0.size.width;

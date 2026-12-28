@@ -1573,15 +1573,16 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - The field at the top lists all projects. "N closed" lists the closed ones. A click on the computer's name folds its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
+  - Dragging a project up or down changes the order, which is kept. A line shows where it goes, Escape ends it, and the list scrolls
+    near its ends.
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
 - **Missing:**
   - The keyboard: its lines can't be reached with Tab or arrows. Its buttons in the toolbar can.
-  - Changing the order by dragging.
   - With the list hidden and no main toolbar, only showing the toolbar brings it back: no menu has it.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
-  Windows header in its three menu modes; every click and menu above. Left out (`sidebar none` on the debug port), the window is
+  Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change.
 - **Not checked:** popups with real focus on the screen; Windows and Linux.
 
