@@ -6,6 +6,7 @@ use gpui::{App, AppContext as _, FontWeight, ParentElement as _, SharedString, S
 use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::html::{self, HtmlStyle};
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::shortcut_text::ShortcutsCell;
@@ -101,6 +102,14 @@ pub fn text(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("With the mouse or the keys. They differ in what happens to the selection once something else has the focus."),
+            section(
+                "Without room",
+                vec![
+                    still("Label", div().w(px(110.)).h(px(17.)).child(CopyableLabel::new("short-label", "The current version"))),
+                    still("Path", div().w(px(160.)).h(px(17.)).child(CopyableLabel::path("short-path", "crates/jolt-ui/src/lib.rs"))),
+                ],
+            )
+            .note("One line, to select and copy as well."),
             section(
                 "Effects",
                 vec![

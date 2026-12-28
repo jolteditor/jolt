@@ -31,6 +31,7 @@ pub mod component_popup;
 pub mod content_tab;
 pub mod content_tab_strip;
 mod copied_rows;
+pub mod copyable_label;
 pub mod current_theme;
 pub mod darcula;
 pub mod date_format;

@@ -54,7 +54,7 @@ fn entity(name: &str) -> Option<char> {
 }
 
 /// `text` with its entities decoded.
-fn decoded(text: &str) -> String {
+pub(crate) fn decoded(text: &str) -> String {
     let mut result = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('&') {

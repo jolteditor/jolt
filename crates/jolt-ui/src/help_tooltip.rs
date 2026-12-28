@@ -804,11 +804,7 @@ fn html_lines(html: &str) -> Vec<String> {
         rest = &rest[open + close + 1..];
     }
     lines.last_mut().unwrap().push_str(rest);
-    lines
-        .into_iter()
-        .map(|line| line.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").trim().to_owned())
-        .filter(|line| !line.is_empty())
-        .collect()
+    lines.into_iter().map(|line| crate::html::decoded(&line).trim().to_owned()).filter(|line| !line.is_empty()).collect()
 }
 
 impl TipLayout {
@@ -941,7 +937,11 @@ impl TipLayout {
                 Some(shortcut) => format!("{title}\u{a0}\u{a0}{shortcut}"),
                 None => title,
             };
-            component(text.split("<br>").map(|line| line.trim().to_owned()).collect(), shortcut, header_size, foreground);
+            let lines = match not_html {
+                true => vec![text.trim().to_owned()],
+                false => text.replace("<br/>", "<br>").split("<br>").map(|line| crate::html::decoded(line).trim().to_owned()).collect(),
+            };
+            component(lines, shortcut, header_size, foreground);
         }
         if let Some(appendix) = appendix {
             component(vec![appendix.to_string()], None, appendix_size(header_size), foreground);
@@ -1203,6 +1203,20 @@ mod tests {
             // The lines, and the list's margins above and under it, in whole pixels.
             let line = crate::FontMetrics::new(&cx.theme().ui_font_family, cx.theme().ui_font_size, gpui::FontWeight::NORMAL, cx).height;
             assert_eq!(label.size.height, (3 * line + 2 * 13) as f32);
+        });
+    }
+
+    #[gpui::test]
+    fn a_titles_lines_and_entities(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let lines = |not_html: bool, window: &mut Window, cx: &mut App| {
+                let layout = TipLayout::new(&"a &lt; b<br/><br>c".into(), not_html, None, None, None, None, window, cx);
+                layout.rows.into_iter().map(|row| row.text.to_string()).collect::<Vec<_>>()
+            };
+            assert_eq!(lines(false, window, cx), ["a < b", "", "c"]);
+            assert_eq!(lines(true, window, cx), ["a &lt; b<br/><br>c"]);
         });
     }
 
