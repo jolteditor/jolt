@@ -207,6 +207,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("name_matcher", "matches names with what is typed"),
     ("owned_window", "keeps a window over its owner"),
     ("random_input", "input for tests"),
+    ("shares", "shares out a row that is too narrow for its parts"),
     ("size_aware", "tells a component its size"),
     ("strings", "text"),
     ("text_drag", "shows only while text is dragged from an editor: drag some into the find bar in Jolt"),

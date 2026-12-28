@@ -5139,6 +5139,8 @@ Apache 2.0.
 - **Checked:** plain text, other case, leading spaces, short and full hashes, regex characters
   with the option off and on, match case, a common letter, a selected commit kept and filtered
   out, no match; rows, highlights, graph, columns, scroll, details and tab name.
+- **Checked** against the reference: the toolbar 626, 577, 528 and 479 wide, where the field and the filters give up the same room, and
+  where the filters' popups open, light and dark.
 
 **Branch, User, Date and Paths filters**
 

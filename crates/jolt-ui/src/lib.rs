@@ -144,6 +144,7 @@ pub mod search_text_area;
 pub mod segmented_button;
 pub mod selectable_text;
 pub mod shadow;
+pub mod shares;
 pub mod shimmer_label;
 pub mod shortcut_text;
 pub mod size_aware;

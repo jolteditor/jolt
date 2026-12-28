@@ -30,6 +30,7 @@ use jolt_git::{Commit, RefKind, Repository};
 use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
+use jolt_ui::shares::Part;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::{ActionButton, ActiveTheme};
 
@@ -1366,9 +1367,7 @@ impl GitLogView {
         // (`AutoLayoutStrategy.calcMinimumSize`, the expand icon).
         let least_text_filter = search_field::least_width(Some(TEXT_FILTER_MIN_WIDTH), jolt_ui::action_toolbar::EXPAND_ICON_SIZE, cx);
         let text_filter = div()
-            .flex_shrink(1. / text_filter_width)
-            .flex_basis(px(text_filter_width))
-            .min_w(px(least_text_filter))
+            .flex_none()
             .h(px(search_field::height(cx)))
             // `textEditor.addActionListener`: Enter applies the text.
             .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
@@ -1483,30 +1482,21 @@ impl GitLogView {
 
         let least_toolbar = jolt_ui::action_toolbar::EXPAND_ICON_SIZE + toolbar_insets.left + toolbar_insets.right;
         let corner_width = corner.preferred_width(cx.theme());
-        let row = div()
-            .flex_none()
-            .h(px(search_field::height(cx)))
-            .flex()
-            .overflow_hidden()
-            // `MigLayout`'s "center": each part centered in the row's height, a half pixel rounded
-            // down the row.
-            .child(text_filter)
-            .child(
-                div()
-                    .mt(px(mig_center(search_field::height(cx), main_height)))
-                    .flex_shrink(1. / main_width)
-                    .flex_basis(px(main_width))
-                    .min_w(px(least_toolbar))
-                    .child(toolbar),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .mt(px(mig_center(search_field::height(cx), jolt_ui::action_toolbar::height(cx.theme()))))
-                    .flex_none()
-                    .w(px(corner_width))
-                    .child(corner),
-            );
+        let parts = [Part::new(text_filter_width, least_text_filter), Part::new(main_width, least_toolbar), Part::fixed(corner_width)];
+        let height = search_field::height(cx);
+        // `MigLayout`'s "center": each part centered in the row's height, a half pixel rounded down the row.
+        let [main_top, corner_top] = [main_height, jolt_ui::action_toolbar::height(cx.theme())].map(|part| px(mig_center(height, part)));
+        let row = div().flex_none().h(px(height)).child(jolt_ui::size_aware::size_aware(move |size, _, _| {
+            let widths = jolt_ui::shares::shares(&parts, size.width.into());
+            div()
+                .size_full()
+                .flex()
+                .overflow_hidden()
+                .child(text_filter.w(px(widths[0])))
+                .child(div().flex_none().mt(main_top).w(px(widths[1])).child(toolbar))
+                .child(div().flex_1())
+                .child(div().flex_none().mt(corner_top).w(px(widths[2])).child(corner))
+        }));
         (row.into_any_element(), least_text_filter + least_toolbar + corner_width)
     }
 
