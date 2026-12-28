@@ -4287,9 +4287,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Shimmering labels** (`shimmer_label.rs` in `jolt-ui`), so far only in the gallery:
   - Works: a light that passes over the text once a second while what it says goes on, beginning anew each time that starts; an icon
     before it; a text cut off; the usual look when it is over.
-  - Missing: standing still in Power Save Mode, which Jolt doesn't have, and in remote sessions; the underlined letter of a shortcut on Windows and Linux.
+  - Missing: the underlined letter of a shortcut on Windows and Linux.
   - Checked against the reference in Islands Light and Dark: 14 pictures with the light at five places without differences but for the
     edges of letters.
+- **The simplified look** (`UiSettings::simplified`, `DrawUtil.isSimplifiedUI`), so far only in the gallery ("Save power"):
+  - Works: labels don't shimmer, balloons have no shadow, Got It tooltips have a border of another color where the theme says so, the
+    caret neither glides nor fades, and the editor scrolls at once.
+  - Missing: what turns it on: Power Save Mode, a session over a remote desktop, and the registry's `ui.simplified`.
+  - Checked against the reference in Islands Light and Dark: 72 pictures of Got It tooltips and labels, no differences. Not checked
+    beside it: the caret and scrolling.
 - **Sliding panels** (`sliding_panel.rs` in `jolt-ui`), so far only in the gallery:
   - Works: cards of which one shows, all as large as the largest; one slides in within 0.2 seconds, from the right, the left or by its
     place among them, and tells when it is there; the next, the previous or another one at once; the focus goes on from a card that hides.

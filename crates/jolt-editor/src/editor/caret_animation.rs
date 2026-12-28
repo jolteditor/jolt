@@ -373,6 +373,15 @@ fn ease_in_out_cubic(progress: f64) -> f64 {
     if progress < 0.5 { 4. * progress.powi(3) } else { 1. - (2. - 2. * progress).powi(3) / 2. }
 }
 
+/// The settings of the caret, which neither glides nor fades in the simplified look (`EditorCaretMutator.shouldDisableAnimations`).
+fn caret_settings(cx: &App) -> EditorSettings {
+    let mut settings = EditorSettings::get(cx);
+    if jolt_ui::UiSettings::get(cx).simplified {
+        (settings.smooth_caret, settings.smooth_blink) = (false, false);
+    }
+    settings
+}
+
 /// Both, for one editor.
 #[derive(Debug)]
 pub(super) struct CaretAnimation {
@@ -417,7 +426,7 @@ impl Editor {
     }
 
     fn step_blink(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let (settings, now) = (EditorSettings::get(cx), cx.background_executor().now());
+        let (settings, now) = (caret_settings(cx), cx.background_executor().now());
         let (changed, next) = self.caret_animation.borrow_mut().step(&settings, now);
         if changed {
             cx.notify();
@@ -511,7 +520,7 @@ impl Frame {
         if !self.caret_visible {
             return;
         }
-        let settings = EditorSettings::get(cx);
+        let settings = caret_settings(cx);
         let line_height = f32::from(self.line_height);
         let in_view: HashMap<Position, DrawnCaret> = drawn.into_iter().map(|caret| (caret.shown, caret)).collect();
         let shown: Vec<(Position, usize, Position)> = match self.block {

@@ -385,7 +385,8 @@ impl IconLook {
 }
 
 impl Colors {
-    fn new(theme: &Theme) -> Self {
+    fn new(cx: &App) -> Self {
+        let (theme, simplified) = (cx.theme(), crate::UiSettings::get(cx).simplified);
         let own = |key: &str, usual: Hsla| theme.color_opt(&format!("GotItTooltip.{key}")).unwrap_or(usual);
         let dark = theme.is_dark();
         let foreground = own("foreground", theme.color_or("ToolTip.foreground", if dark { 0xBFBFBF } else { 0x000000 }));
@@ -394,6 +395,7 @@ impl Colors {
         let shortcut_background =
             own("shortcutBackground", theme.color_or("Lesson.shortcutBackground", if dark { 0x333638 } else { 0xE6EEF7 }));
         let icon_color = |key: &str| theme.color_opt(&format!("GotItTooltip.{key}")).filter(|color| color.a > 0.);
+        let border = own("borderColor", theme.color_or("ToolTip.borderColor", if dark { 0x636569 } else { 0xADADAD }));
         let icon = match (icon_color("iconFillColor"), icon_color("iconBorderColor")) {
             (Some(fill), Some(stroke)) => IconLook::Colors { fill, stroke },
             _ if crate::color_util::is_dark(background) => IconLook::Dark,
@@ -402,7 +404,7 @@ impl Colors {
         Self {
             foreground,
             background,
-            border: own("borderColor", theme.color_or("ToolTip.borderColor", if dark { 0x636569 } else { 0xADADAD })),
+            border: if simplified { own("borderSimplifiedColor", border) } else { border },
             header: opaque(own("Header.foreground", foreground)),
             step: own("stepForeground", foreground),
             link,
@@ -1015,7 +1017,7 @@ impl Render for GotItTooltips {
             cx.defer_in(window, Self::became_visible);
         }
         let (tooltip, handles) = (shown.tooltip.clone(), shown.handles.clone());
-        let colors = Colors::new(cx.theme());
+        let colors = Colors::new(cx);
         let style = tooltip.style(&colors, cx.theme());
         let (content, size) = tooltip.content(&colors, &handles, Self::closing(cx), window, cx);
         let target = target.map(f32::from);
@@ -1222,7 +1224,7 @@ mod tests {
         cx.update(|window, cx| {
             let keys = |id: &str| (id == "GotoAction").then(|| vec!["Ctrl".into(), "A".into()]);
             cx.set_global(ActionTextKeys(Rc::new(keys)));
-            let colors = Colors::new(cx.theme());
+            let colors = Colors::new(cx);
             let text = GotItText::new("Press ").shortcut("GotoAction").text(" or <b>use</b> <code>a &lt; b</code>, ");
             let text = text.link("see", |_, _| {}).text(" ").browser_link("more", "https://example.com");
             let parts = Description::parts(&text, &colors, cx);

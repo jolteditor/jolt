@@ -23,12 +23,14 @@ use std::process::ExitCode;
 use gpui::App;
 use jolt_platform::{JoltPlatform, PlatformOptions};
 
-const USAGE: &str = "usage: jolt-gallery [PAGE] | --list | --capture FOLDER [PAGE...] [--theme THEME|all]... | --inputs [PAGE...]";
+const USAGE: &str =
+    "usage: jolt-gallery [PAGE] | --list | --capture FOLDER [PAGE...] [--theme THEME|all]... [--simplified] | --inputs [PAGE...]";
 
 #[derive(Default)]
 struct Arguments {
     list: bool,
     inputs: bool,
+    simplified: bool,
     capture: Option<PathBuf>,
     themes: Vec<String>,
     pages: Vec<String>,
@@ -41,6 +43,7 @@ fn arguments() -> Result<Arguments, String> {
         match argument.as_str() {
             "--list" => read.list = true,
             "--inputs" => read.inputs = true,
+            "--simplified" => read.simplified = true,
             "--capture" => read.capture = Some(arguments.next().ok_or("--capture needs a folder")?.into()),
             "--theme" => read.themes.push(arguments.next().ok_or("--theme needs a theme's id")?),
             option if option.starts_with('-') => return Err(format!("unknown option {option}")),
@@ -72,6 +75,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let simplified = arguments.simplified;
     let automatic = arguments.capture.is_some() || arguments.inputs;
     let options = PlatformOptions {
         app_id: "com.jolteditor.Gallery",
@@ -87,6 +91,7 @@ fn main() -> ExitCode {
             eprintln!("cannot load theme {theme:?}: {error}");
             jolt_ui::init(jolt_theme::default_theme_id(true), cx).expect("the default theme loads");
         }
+        cx.set_global(jolt_ui::UiSettings { simplified, ..jolt_ui::UiSettings::get(cx) });
         // For the headers of dialogs on Windows and Linux.
         let icons: [&[u8]; 2] =
             [include_bytes!("../../../packaging/icon/jolt-24.png"), include_bytes!("../../../packaging/icon/jolt-48.png")];

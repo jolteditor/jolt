@@ -18,7 +18,7 @@ use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::titled_separator::TitledSeparator;
 use jolt_ui::tree::{self, Tree, TreeEvent, TreeLayout, TreeNode};
-use jolt_ui::{ActiveTheme as _, Theme, current_theme, fonts};
+use jolt_ui::{ActiveTheme as _, Theme, UiSettings, current_theme, fonts};
 
 use crate::pages::{self, PAGES, Page};
 use crate::source::{Function, Module};
@@ -236,6 +236,11 @@ impl Gallery {
             Theme::set_variant(on, false, cx);
             cx.refresh_windows();
         });
+        let settings = UiSettings::get(cx);
+        let simplified = CheckBox::new("simplified", "Save power", settings.simplified).on_toggle(move |simplified, _, cx| {
+            cx.set_global(UiSettings { simplified, ..settings });
+            cx.refresh_windows();
+        });
         div()
             .flex_none()
             .flex()
@@ -248,6 +253,7 @@ impl Gallery {
             .child("Theme:")
             .child(self.themes.clone())
             .child(compact)
+            .child(simplified)
             .child(div().flex_1().text_right().truncate().text_color(current_theme::window::info_foreground(theme)).child(said))
             .into_any_element()
     }

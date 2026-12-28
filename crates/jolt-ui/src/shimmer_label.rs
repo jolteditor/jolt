@@ -14,7 +14,7 @@ use gpui::{
 use crate::color_util::mix;
 use crate::current_theme::window as window_theme;
 use crate::text_metrics::{centered, clip_string, java_string_width};
-use crate::{ActiveTheme as _, FontMetrics, Icon};
+use crate::{ActiveTheme as _, FontMetrics, Icon, UiSettings};
 
 /// `ANIMATION_DURATION_NANOS`: how long the light takes from one end to the other.
 const DURATION: Duration = Duration::from_secs(1);
@@ -129,7 +129,7 @@ impl RenderOnce for ShimmerLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id, cx, |_, _| State::default());
         let progress = state.update(cx, |state, cx| {
-            if !self.shimmers {
+            if !self.shimmers || UiSettings::get(cx).simplified {
                 state.stop();
                 return None;
             }
@@ -260,6 +260,12 @@ mod tests {
         host.update(cx, |host, cx| {
             host.0 = false;
             cx.notify();
+        });
+        assert_eq!(drawn(cx), 0);
+        host.update(cx, |host, _| host.0 = true);
+        cx.update(|window, cx| {
+            cx.set_global(UiSettings { simplified: true, ..Default::default() });
+            window.refresh();
         });
         assert_eq!(drawn(cx), 0);
     }

@@ -624,7 +624,7 @@ pub fn render(
     let paint =
         Paint { fill: Some(style.fill), stroke: Some(Stroke::new(style.border, 1.)), normalize: crate::java2d::StrokeControl::Normalize };
     let scale = window.scale_factor();
-    let shadow = (style.shadow > 0.)
+    let shadow = (style.shadow > 0. && !crate::UiSettings::get(cx).simplified)
         .then(|| {
             java2d::render_path(&segments, paint, cw, ch, scale, cx).and_then(|image| shadow_of(&image, (style.shadow / 2.) as i32, cx))
         })

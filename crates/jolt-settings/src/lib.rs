@@ -104,6 +104,7 @@ pub fn init(cx: &mut App) {
             mnemonics_in_menus: options.mnemonics_in_menu,
             mnemonics_in_controls: options.mnemonics_in_controls,
             drag_with_alt: options.dnd_with_alt,
+            simplified: jolt_ui::UiSettings::get(cx).simplified,
         });
     }
     cx.set_global(jolt_ui::regex_help::RegexHelpPlace(std::rc::Rc::new(|parent, cx| {
