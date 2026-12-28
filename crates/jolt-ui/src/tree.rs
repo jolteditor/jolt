@@ -147,6 +147,28 @@ pub struct TreeNode<T> {
     pub children: Vec<TreeNode<T>>,
 }
 
+/// A tree's nodes from top to bottom, collapsed ones too: each with whether it is a leaf, and where those in it end.
+struct Leaves<T> {
+    nodes: Vec<(T, bool, usize)>,
+}
+
+impl<T: TreeId> Leaves<T> {
+    fn first(&self, range: std::ops::Range<usize>) -> Option<T> {
+        self.nodes[range].iter().find(|(_, leaf, _)| *leaf).map(|(id, ..)| id.clone())
+    }
+
+    fn last(&self, range: std::ops::Range<usize>) -> Option<T> {
+        self.nodes[range].iter().rfind(|(_, leaf, _)| *leaf).map(|(id, ..)| id.clone())
+    }
+
+    /// `findNextLeaf`: the first leaf in a node or else after it, upwards the last one in it or else before it.
+    fn next(&self, from: &T, down: bool) -> Option<T> {
+        let at = self.nodes.iter().position(|(id, ..)| id == from)?;
+        let end = self.nodes[at].2;
+        if down { self.first(at + 1..self.nodes.len()) } else { self.last(at + 1..end).or_else(|| self.last(0..at)) }
+    }
+}
+
 impl<T> TreeNode<T> {
     pub fn leaf(id: T) -> Self {
         Self { id, leaf: true, children: Vec::new() }
@@ -451,6 +473,8 @@ impl gpui::Global for TreeAppearance {}
 pub struct Tree<T: TreeId> {
     appearance: TreeAppearance,
     roots: Vec<TreeNode<T>>,
+    /// Which nodes are leaves for Up, Down, Home and End while those stop at leaves only.
+    stops_at_leaves: Option<Rc<dyn Fn(&T) -> bool>>,
     rows: Vec<TreeRow<T>>,
     expanded: HashSet<T>,
     selected: Option<T>,
@@ -550,7 +574,7 @@ pub struct Tree<T: TreeId> {
     widest: Option<(usize, f32)>,
     measured_view: (Point<Pixels>, gpui::Size<Pixels>),
     /// A popup's tree (`GitBranchesPopupBase`'s): the selection follows the mouse, one click
-    /// expands or opens (`toggleClickCount` 1), and the keys cycle round.
+    /// expands or opens (`toggleClickCount` 1).
     dragging: Option<Rc<Dragging<T>>>,
     drag_over: dragging::DragOver<T>,
     /// The row pressed among several that are selected, which it alone will be once released without a drag
@@ -679,6 +703,7 @@ impl<T: TreeId> Tree<T> {
         Self {
             appearance: TreeAppearance::default(),
             roots: Vec::new(),
+            stops_at_leaves: None,
             rows: Vec::new(),
             expanded: HashSet::new(),
             selected: None,
@@ -1517,6 +1542,80 @@ impl<T: TreeId> Tree<T> {
         self.select_index(next, cx);
     }
 
+    /// Goes a row down or up as the tree's own arrow keys do, which its owner's other components hand on to it.
+    pub fn press_arrow(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.search_navigate(if down { "down" } else { "up" }, cx) && !self.step_to_leaf(down, cx) {
+            self.step(down, false, cx);
+        }
+    }
+
+    /// Makes Up, Down, Home and End stop at rows without children only (`GitBranchesTreeUtil.selectNext` and the others), as they do in
+    /// a popup's tree while it is filtered, or as usual again. Those that `is_leaf` is true for are also found where they don't show,
+    /// and what they are in is opened.
+    pub fn set_stops_at_leaves(&mut self, is_leaf: Option<Rc<dyn Fn(&T) -> bool>>) {
+        self.stops_at_leaves = is_leaf;
+    }
+
+    /// Goes to the next stop below or above the selection. Returns whether there was one; the keys do as usual without one.
+    fn step_to_leaf(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(leaves) = self.leaves() else { return false };
+        let selected = self.selected.as_ref();
+        // `selectRow`.
+        let mut row = self.selected_index();
+        let next = loop {
+            row = match (row, down) {
+                (None, true) => Some(0),
+                (Some(row), true) => Some(row + 1),
+                (Some(row), false) => row.checked_sub(1),
+                (None, false) => None,
+            };
+            let Some(row) = row.and_then(|row| self.rows.get(row)) else { break None };
+            if self.is_separator(&row.id) {
+                continue;
+            }
+            if row.leaf {
+                break Some(row.id.clone());
+            }
+            if leaves.next(&row.id, down).is_some() {
+                // `selectNextLeaf`: from what is selected, not from the row.
+                break selected.and_then(|selected| leaves.next(selected, down));
+            }
+        };
+        self.stop_at(next, cx)
+    }
+
+    /// Goes to the first or the last stop.
+    fn go_to_last_leaf(&mut self, last: bool, cx: &mut Context<Self>) -> bool {
+        let Some(leaves) = self.leaves() else { return false };
+        let row = if last { self.rows.last() } else { self.rows.first() };
+        let row = row.filter(|row| row.leaf && !self.is_separator(&row.id)).map(|row| row.id.clone());
+        let next = row.or_else(|| if last { leaves.last(0..leaves.nodes.len()) } else { leaves.first(0..leaves.nodes.len()) });
+        self.stop_at(next, cx)
+    }
+
+    fn stop_at(&mut self, next: Option<T>, cx: &mut Context<Self>) -> bool {
+        let Some(next) = next else { return false };
+        self.expand_to(&next, cx);
+        self.select(Some(next), cx);
+        true
+    }
+
+    /// The nodes in order, where the keys stop at leaves only.
+    fn leaves(&self) -> Option<Leaves<T>> {
+        fn collect<T: TreeId>(nodes: &[TreeNode<T>], is_leaf: &dyn Fn(&T) -> bool, all: &mut Vec<(T, bool, usize)>) {
+            for node in nodes {
+                let at = all.len();
+                all.push((node.id.clone(), node.leaf && is_leaf(&node.id), 0));
+                collect(&node.children, is_leaf, all);
+                all[at].2 = all.len();
+            }
+        }
+        let is_leaf = self.stops_at_leaves.as_ref()?;
+        let mut nodes = Vec::new();
+        collect(&self.roots, &|id| !self.is_separator(id) && is_leaf(id), &mut nodes);
+        Some(Leaves { nodes })
+    }
+
     /// The scroll pane's range, shared with its scroll bar.
     pub fn scroll_range(&self, cx: &App) -> std::rc::Rc<std::cell::Cell<ScrollRange>> {
         self.scrollbar.read(cx).range()
@@ -2028,8 +2127,8 @@ impl<T: TreeId> Tree<T> {
         self.page(true, false, cx);
     }
 
-    /// The next row that can be selected, down or up from `from`; a popup's tree cycles round
-    /// (`TreeAction` skipping separators, `ScrollingUtil` cycling).
+    /// The next row that can be selected, down or up from `from` (`TreeAction`, skipping separators). Trees don't go round at their
+    /// ends (`ide.tree.ui.cyclic.scrolling.allowed`).
     fn step_from(&self, from: Option<usize>, down: bool) -> Option<usize> {
         let count = self.rows.len();
         if count == 0 {
@@ -2038,13 +2137,9 @@ impl<T: TreeId> Tree<T> {
         let mut index = from;
         for _ in 0..count {
             let next = match (index, down) {
-                (None, true) => 0,
-                (None, false) if self.popup => count - 1,
-                (None, false) => 0,
+                (None, _) => 0,
                 (Some(i), true) if i + 1 < count => i + 1,
-                (Some(_), true) if self.popup => 0,
                 (Some(i), true) => return from.filter(|_| i + 1 >= count),
-                (Some(0), false) if self.popup => count - 1,
                 (Some(0), false) => return from,
                 (Some(i), false) => i - 1,
             };
@@ -2057,31 +2152,23 @@ impl<T: TreeId> Tree<T> {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_navigate("down", cx) {
-            return;
-        }
-        self.step(true, false, cx);
+        self.press_arrow(true, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_navigate("up", cx) {
-            return;
-        }
-        self.step(false, false, cx);
+        self.press_arrow(false, cx);
     }
 
     fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_navigate("home", cx) {
-            return;
+        if !self.search_navigate("home", cx) && !self.go_to_last_leaf(false, cx) {
+            self.select_index(0, cx);
         }
-        self.select_index(0, cx);
     }
 
     fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
-        if self.search_navigate("end", cx) {
-            return;
+        if !self.search_navigate("end", cx) && !self.go_to_last_leaf(true, cx) {
+            self.select_index(self.rows.len().saturating_sub(1), cx);
         }
-        self.select_index(self.rows.len().saturating_sub(1), cx);
     }
 
     /// `BasicTreeUI.Actions.selectAll`: every row, keeping the lead and the anchor where they show
@@ -2177,8 +2264,7 @@ impl<T: TreeId> Tree<T> {
 
     /// `TreeAction.selectParent` without collapsing.
     fn select_parent(&mut self, index: usize, cx: &mut Context<Self>) {
-        let depth = self.rows[index].depth;
-        if let Some(above) = row_above(&self.rows, index).filter(|&above| !self.popup || self.rows[above].depth < depth) {
+        if let Some(above) = row_above(&self.rows, index) {
             self.select_index(above, cx);
         }
     }
@@ -3011,6 +3097,42 @@ pub(crate) fn all_ids<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn arrows_stop_at_leaves_only_where_asked(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let tree = cx.new(|cx| {
+            let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx).popup(true);
+            tree.set_separators(|id| *id == "--");
+            let local = branch("local", vec![leaf("main"), branch("feature", vec![leaf("one"), leaf("two")])]);
+            tree.set_roots(vec![leaf("update"), leaf("--"), local, branch("remote", vec![leaf("origin/main")])], cx);
+            tree.set_expanded("local", true, cx);
+            tree.select(Some("main"), cx);
+            tree
+        });
+        let walk = |steps: &str, cx: &mut gpui::TestAppContext| {
+            tree.update(cx, |tree, cx| {
+                let mut stops = Vec::new();
+                for step in steps.chars() {
+                    match step {
+                        'd' | 'u' => tree.press_arrow(step == 'd', cx),
+                        _ => _ = tree.go_to_last_leaf(step == 'e', cx),
+                    }
+                    stops.push(tree.selected().copied().unwrap_or_default());
+                }
+                stops.join(" ")
+            })
+        };
+        assert_eq!(walk("ddduu", cx), "feature remote remote feature main");
+        // An action isn't a leaf for them.
+        tree.update(cx, |tree, _| tree.set_stops_at_leaves(Some(Rc::new(|id| *id != "update"))));
+        // Collapsed groups open for them.
+        assert_eq!(walk("ddddhde", cx), "one two origin/main origin/main update main origin/main");
+        // Above the first leaf is no other, so up goes on as usual.
+        assert_eq!(walk("uuuuu", cx), "two one main local update");
+        tree.update(cx, |tree, _| assert!(tree.is_expanded(&"feature") && tree.is_expanded(&"remote")));
+    }
 
     /// What the reference's tree did when `src` collapsed and expanded again, by the rows selected before.
     #[gpui::test]

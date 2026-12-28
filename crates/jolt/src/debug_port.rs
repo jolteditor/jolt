@@ -678,6 +678,8 @@ impl State {
                 "bookmarks" => return jolt_workbench::debug_bookmarks(window, line.split_once(' ').map(|(_, rest)| rest), cx),
                 // navbar: the navigation bar's items, the selected one in brackets, and what its popup lists.
                 "navbar" => return jolt_workbench::debug_nav_bar(window, cx),
+                // branchrow: what the branches popup in this window is filtered by, and which of its rows is selected.
+                "branchrow" => return jolt_workbench::debug_branches_popup(window, cx),
                 // toolwindow [ID [hide]]: shows a tool window, or hides it, then names those that show.
                 "toolwindow" => {
                     let rest = line.split_once(' ').map_or("", |(_, rest)| rest);

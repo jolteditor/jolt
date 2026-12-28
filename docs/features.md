@@ -5132,8 +5132,13 @@ Apache 2.0.
     after it, to overwrite them where that can be done, or to stop (`smart_operation.rs`). It rolls files back and compares them.
   - Untracked files in the way: a notification with their list.
   - Tags: Checkout, Merge and Delete. The notification brings a deleted tag back, or deletes it on the remotes too.
+  - The popup's keys: the shortcuts of the actions at its top, also while the filter hides them; Cut, Paste, Undo and Redo for the
+    filter while the tree has the focus; while it is filtered, Up, Down, Home and End go from branch to branch and open what one is in.
+  - The popup remembers for each project which groups were open, and the folders right in them.
 - **Checked** against the reference: the question about local changes, light and dark, at its first size, narrow and at its least.
-  In Jolt only: each answer, and changes that don't fit any more afterward.
+  In Jolt only: each answer, and changes that don't fit any more afterward. What 110 keys do in the popup, one after another, with and
+  without a filter: the rows, the selection, the filter and what is open the next time.
+- **Not checked:** the popup's keys with several repositories.
 - **Differs:**
   - Local changes are always stashed, also where the settings say to shelve them, and the texts say so.
   - A tag brought back is the one that was deleted, with its message. IntelliJ makes a new one without it.

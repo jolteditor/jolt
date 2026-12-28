@@ -3687,3 +3687,11 @@ Where Jolt is meant to differ from IntelliJ today.
   - One that is folded from the start can be dragged, which shows an empty part.
 - **Jolt:** the first two (`crates/jolt-ui/src/folding_splitter.rs`).
 - **Fork:** the title as a button with the focus, a click only where it is let go, and a drag that keeps the mouse where it took the line.
+
+### Up gets stuck in the filtered branches popup
+
+- **IntelliJ** (`GitBranchesTreeUtil.selectPrev`): while the popup is filtered, Up goes from branch to branch. From the first one it goes
+  to the folder that it is in, and from there to the last branch in that folder. So where the first branch is in a folder, Up never gets
+  to the actions above, which only Home does.
+- **Jolt:** the same (`crates/jolt-ui/src/tree.rs`, `step_to_leaf`).
+- **Fork:** go from the first branch to the last action.

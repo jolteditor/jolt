@@ -1113,7 +1113,7 @@ impl TextField {
     /// (one line here), Backspace, Delete Line, Cut Line End, Toggle Case, and Select All, Copy,
     /// Cut and Paste, which take the whole line without a selection (as the editor's handlers do);
     /// and undo and redo. Other actions go on to the field's input map and the owner.
-    fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn perform(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
         let chars: Vec<char> = self.text.chars().collect();
         let len = chars.len();
         let (start, end) = self.selection();

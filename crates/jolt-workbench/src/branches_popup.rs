@@ -285,6 +285,18 @@ impl PopupSettings {
     }
 }
 
+/// The groups that were open as the popup closed, and the folders right in them, by their texts (`GitBranchesPopupTreeStateHolder`).
+const TREE_STATE_KEY: &str = "GitBranchesPopupTreeState";
+
+/// How a group or a folder right in one is kept.
+fn kept_path(node: &Node) -> Option<Vec<&str>> {
+    match node {
+        Node::Group(ty) => Some(vec![ty.text()]),
+        Node::Folder(ty, parts) if parts.len() == 1 => Some(vec![ty.text(), &parts[0]]),
+        _ => None,
+    }
+}
+
 /// The header's Settings menu (`Git.Branches.Popup.Settings`), its toggles for one repository.
 fn settings_entries(settings: PopupSettings) -> Vec<ListEntry> {
     let toggle = |id: &str, text: &str, on: bool| {
@@ -609,8 +621,8 @@ pub(crate) struct BranchesPopup {
     /// The pattern last applied, and the debounce timer of the next.
     applied: String,
     filter_task: Option<Task<()>>,
-    /// The paths the user expanded while the popup shows (`expandedPaths`).
-    user_expanded: HashSet<Node>,
+    /// What was opened while the popup shows and not closed again, also where the filter leaves it out (`expandedPaths`).
+    opened: HashSet<Node>,
     workbench: WeakEntity<Workbench>,
     owner: AnyWindowHandle,
     window: Option<AnyWindowHandle>,
@@ -810,9 +822,9 @@ impl BranchesPopup {
             TreeEvent::Opened(node) => this.choose(node.clone(), false, window, cx),
             TreeEvent::ExpansionChanged(node) => {
                 if this.tree.read(cx).is_expanded(node) {
-                    this.user_expanded.insert(node.clone());
+                    this.opened.insert(node.clone());
                 } else {
-                    this.user_expanded.remove(node);
+                    this.opened.remove(node);
                 }
             }
             TreeEvent::SelectionChanged(_) | TreeEvent::ContextMenu { .. } | TreeEvent::Entered(_) | TreeEvent::Edited { .. } => {}
@@ -847,7 +859,7 @@ impl BranchesPopup {
             search,
             applied: String::new(),
             filter_task: None,
-            user_expanded: HashSet::new(),
+            opened: HashSet::new(),
             workbench,
             owner,
             window: Some(window.window_handle()),
@@ -861,7 +873,32 @@ impl BranchesPopup {
         };
         cx.on_release(|this, cx| drop(this.workbench.update(cx, |workbench, cx| workbench.branches_popup_closed(cx)))).detach();
         popup.show_built(built, cx);
+        popup.restore_tree(cx);
         popup
+    }
+
+    /// `GitBranchesPopupTreeStateHolder.applyStateTo`.
+    fn restore_tree(&mut self, cx: &mut Context<Self>) {
+        let kept = jolt_settings::ProjectProperties::get(self.repository.root(), TREE_STATE_KEY);
+        let Some(kept) = kept.and_then(|kept| serde_json::from_value::<Vec<Vec<String>>>(kept).ok()) else { return };
+        self.tree.update(cx, |tree, cx| {
+            for length in [1, 2] {
+                let is_kept =
+                    |node: &Node| kept_path(node).is_some_and(|path| path.len() == length && kept.iter().any(|kept| *kept == path));
+                let open: Vec<_> = tree.rows().iter().map(|row| row.id.clone()).filter(is_kept).collect();
+                // One by one for `SmartExpander`, which opens the only folder in a group with it.
+                for node in open {
+                    tree.set_expanded(node, true, cx);
+                }
+            }
+        });
+    }
+
+    /// `GitBranchesPopupTreeStateHolder.saveStateFrom`.
+    fn keep_tree(&self, cx: &App) {
+        let tree = self.tree.read(cx);
+        let open: Vec<_> = tree.rows().iter().filter(|row| tree.is_expanded(&row.id)).filter_map(|row| kept_path(&row.id)).collect();
+        jolt_settings::ProjectProperties::set(self.repository.root(), TREE_STATE_KEY, serde_json::json!(open));
     }
 
     /// The widest action row (`JTree.getPreferredSize` over the rows shown before expanding):
@@ -890,13 +927,13 @@ impl BranchesPopup {
     /// `applySearchPattern`).
     fn show_built(&mut self, built: Built, cx: &mut Context<Self>) {
         let filtering = self.shared.borrow().matcher.is_some();
-        let user_expanded = self.user_expanded.clone();
+        // `expandPreviouslyExpandedBranches`.
+        self.opened.extend(self.tree.read(cx).expanded().iter().cloned());
+        let opened = self.opened.clone();
         self.tree.update(cx, |tree, cx| {
             tree.set_roots(built.roots, cx);
             let mut expanded: HashSet<Node> = built.expand.into_iter().collect();
-            if filtering {
-                expanded.extend(user_expanded);
-            }
+            expanded.extend(opened);
             tree.set_expanded_set(expanded, cx);
             // `selectPreferred`: the preferred node, else the first leaf.
             let shown = built.preferred.filter(|node| tree.rows().iter().any(|row| &row.id == node));
@@ -930,6 +967,10 @@ impl BranchesPopup {
         };
         self.close_submenu(cx);
         self.show_built(built, cx);
+        // `overrideBuiltInAction`: while the filter holds.
+        let is_ref: Option<Rc<dyn Fn(&Node) -> bool>> =
+            (!pattern.is_empty()).then(|| Rc::new(|node: &Node| matches!(node, Node::Ref(..))) as _);
+        self.tree.update(cx, |tree, _| tree.set_stops_at_leaves(is_ref));
         cx.notify();
     }
 
@@ -1197,6 +1238,7 @@ impl BranchesPopup {
             return;
         }
         self.closed = true;
+        self.keep_tree(cx);
         self.close_submenu(cx);
         if let Some(handle) = self.settings_menu.take() {
             cx.defer(move |cx| {
@@ -1223,6 +1265,44 @@ impl BranchesPopup {
         run_ref_action(self.repository.clone(), &refs, self.workbench.clone(), self.owner, id, ty.kind(), name, cx);
     }
 
+    /// For the debug port.
+    pub(crate) fn describe(&self, cx: &App) -> String {
+        let tree = self.tree.read(cx);
+        let row = tree.selected().and_then(|id| tree.rows().iter().position(|row| row.id == *id));
+        format!(
+            "'{}' row {} of {}, {:?}",
+            self.search.read(cx).text(),
+            row.map_or(-1, |row| row as i64),
+            tree.rows().len(),
+            tree.selected()
+        )
+    }
+
+    /// The shortcuts registered on the popup, whatever has the focus in it. Returns whether `stroke` is one.
+    fn shortcut(&mut self, stroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use jolt_ui::popup_menu::ActionKeystrokes;
+        let has_it = |id: &str, cx: &App| {
+            ActionKeystrokes::of(id, cx).first().is_some_and(|first| first.modifiers == stroke.modifiers && first.key == stroke.key)
+        };
+        // `closePopupOnTopLevelActionsShortcuts`: also those that the filter hides, and a disabled one closes it too.
+        let top = self.shared.borrow().model.actions.iter().flatten().find(|action| has_it(&action.id, cx)).cloned();
+        if let Some(ActionRow { id, enabled, .. }) = top {
+            self.close(cx);
+            if enabled {
+                self.run_action(id, cx);
+            }
+            return true;
+        }
+        // `installSpeedSearchActions`: Cut, Paste, Undo and Redo work in the filter while the tree has the focus.
+        if self.search.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let Some(id) = ["$Cut", "$Paste", "$Undo", "$Redo"].into_iter().find(|id| has_it(id, cx)) else { return false };
+        let action = jolt_ui::PerformAction { id: id.into() };
+        self.search.update(cx, |search, cx| search.perform(&action, window, cx));
+        true
+    }
+
     /// Typed characters go to the search field while the tree has the focus (`SpeedSearch`).
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let search_focused = self.search.focus_handle(cx).is_focused(window);
@@ -1239,7 +1319,7 @@ impl BranchesPopup {
                             self.choose(node, true, window, cx);
                         }
                     }
-                    _ => self.tree.update(cx, |tree, cx| tree.move_selection(down, cx)),
+                    _ => self.tree.update(cx, |tree, cx| tree.press_arrow(down, cx)),
                 }
                 cx.stop_propagation();
             }
@@ -1483,7 +1563,9 @@ impl Render for BranchesPopup {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // The search field keeps its own keys, but Up, Down, Enter and Escape.
                 let search_focused = this.search.focus_handle(cx).is_focused(window);
-                if !search_focused || matches!(event.keystroke.key.as_str(), "up" | "down" | "enter" | "escape") {
+                if this.shortcut(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                } else if !search_focused || matches!(event.keystroke.key.as_str(), "up" | "down" | "enter" | "escape") {
                     this.key_down(event, window, cx);
                 }
             }))
@@ -1965,6 +2047,15 @@ mod tests {
         // One is left out for one that doesn't fit, and one for the dots.
         assert_eq!(clipped_name("abcdefghijklmnopqrst", 133., |_| 7.), "abcdefghijklmnop\u{2026}");
         assert_eq!(clipped_name("ab", 0., |_| 7.), "ab");
+    }
+
+    #[test]
+    fn keeps_groups_and_the_folders_right_in_them() {
+        let folder = |parts: &[&str]| Node::Folder(RefType::Remote, parts.iter().map(|part| part.to_string()).collect());
+        assert_eq!(kept_path(&Node::Group(RefType::Remote)), Some(vec!["Remote"]));
+        assert_eq!(kept_path(&folder(&["origin"])), Some(vec!["Remote", "origin"]));
+        assert_eq!(kept_path(&folder(&["origin", "feature"])), None);
+        assert_eq!(kept_path(&Node::Ref(RefType::Remote, "origin/main".into())), None);
     }
 
     #[test]

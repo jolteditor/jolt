@@ -779,6 +779,11 @@ pub fn debug_hierarchy(window: &mut gpui::Window, cx: &mut App) -> Result<String
     Ok(serde_json::json!({ "tabs": tabs, "selected": views.selected, "shown": shown }).to_string())
 }
 
+/// For the debug port: what the branches popup in this window is filtered by, and which of its rows is selected.
+pub fn debug_branches_popup(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    Ok(window.root::<branches_popup::BranchesPopup>().flatten().ok_or("no branches popup")?.read(cx).describe(cx))
+}
+
 /// For the debug port: hides the tool window `id` or shows it, then names those that show.
 pub fn debug_tool_window(window: &mut gpui::Window, id: &str, hides: bool, cx: &mut App) -> Result<String, String> {
     let workbench = window.root::<workbench::Workbench>().flatten().ok_or("no workbench")?;
