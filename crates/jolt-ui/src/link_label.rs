@@ -220,13 +220,22 @@ impl WholeLink {
     /// The line under one of its parts, a child as large as that: from the text's left to its right, `width` further, a pixel below
     /// `baseline`.
     pub(crate) fn underline(&self, baseline: f32, width: f32, color: Hsla) -> impl IntoElement + use<> {
+        self.part(Some((baseline, width, color)))
+    }
+
+    /// One of its parts that has no line of its own, such as an icon: a child as large as that.
+    pub(crate) fn without_line(&self) -> impl IntoElement + use<> {
+        self.part(None)
+    }
+
+    fn part(&self, line: Option<(f32, f32, Hsla)>) -> impl IntoElement + use<> {
         let (parts, link) = (self.0.clone(), self.clone());
         let add = move |bounds, window: &mut Window, _: &mut App| {
             parts.borrow_mut().push(window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
         };
         let paint = move |bounds: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
             let was_hovered = link.is_hovered(window);
-            if was_hovered {
+            if let Some((baseline, width, color)) = line.filter(|_| was_hovered) {
                 let (origin, size) = underline_rect(baseline, width, window);
                 window.paint_quad(gpui::fill(gpui::Bounds::new(bounds.origin + origin, size), color));
             }

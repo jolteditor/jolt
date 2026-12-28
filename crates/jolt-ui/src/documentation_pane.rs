@@ -683,7 +683,10 @@ impl Paint {
                 .when_some(*background, |element, color| element.bg(color))
                 .when_some(*border, |element, color| element.border(px(*border_width)).border_color(color))
                 .into_any_element(),
-            Paint::Icon { link } => linked(place(div()).child(crate::icon::icon(LINK_ICON).size(px(area.size.width))), link),
+            Paint::Icon { link } => {
+                let icon = crate::icon::icon(LINK_ICON).size(px(area.size.width));
+                linked(place(div()).child(icon).children(whole.get(index).map(WholeLink::without_line)), link)
+            }
             Paint::Text { text, font, color, size, baseline, strikethrough, link, underlined, piece } => {
                 let colored = selection.zip(*piece).and_then(|(selection, piece)| selection.colored(piece, text));
                 let highlights = colored.map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }));
@@ -2235,6 +2238,35 @@ mod tests {
         assert_eq!(opened, ["https://a", "https://c"]);
         pane.update_in(cx, |this, _, cx| this.state = PaneState::new(cx));
         assert_eq!(key(&pane, "shift-tab", cx).1, Some(2));
+    }
+
+    /// The mouse over a link's icon underlines its text too, on each of its lines (`JBHtmlEditorKit.LinkUnderlineListener`).
+    #[gpui::test]
+    fn the_icon_is_a_part_of_its_link(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane("Some words, then [a link that goes on in the next line](https://a) and more", cx);
+        let cx = &mut cx;
+        let placed = |icon: bool, cx: &VisualTestContext| {
+            pane.read_with(cx, |this, _| {
+                let is_wanted = |paint: &&(Bounds<f32>, Paint)| match &paint.1 {
+                    Paint::Icon { .. } => icon,
+                    Paint::Text { link, .. } => !icon && link.is_some(),
+                    Paint::Box { .. } => false,
+                };
+                this.pane.paints.iter().filter(is_wanted).map(|(area, _)| *area).collect::<Vec<_>>()
+            })
+        };
+        let (icons, texts) = (placed(true, cx), placed(false, cx));
+        let lines: std::collections::BTreeSet<i32> = texts.iter().map(|area| area.top() as i32).collect();
+        assert_eq!((icons.len(), lines.len()), (1, 2));
+        let color = cx.update(|_, cx| cx.theme().color_or("Link.activeForeground", 0x548AF7));
+        let mut underlined = |at: gpui::Point<f32>| {
+            cx.simulate_mouse_move(at.map(px), None, Modifiers::none());
+            cx.run_until_parked_with_frame();
+            cx.update(|window, _| window.painted_quads().iter().filter(|quad| quad.background == color.into()).count())
+        };
+        let below = point(5., 95.);
+        assert_eq!([underlined(below), underlined(icons[0].center()), underlined(below)], [0, texts.len(), 0]);
+        assert_eq!(underlined(texts[0].center()), texts.len());
     }
 
     #[gpui::test]
