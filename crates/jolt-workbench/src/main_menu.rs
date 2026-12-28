@@ -970,7 +970,7 @@ pub fn require_project(entries: &mut [MenuEntry], cx: &App) {
 }
 
 fn works_without_project(id: &str) -> bool {
-    const WITHOUT: [&str; 11] = [
+    const WITHOUT: [&str; 13] = [
         "Exit",
         "About",
         "ShowSettings",
@@ -978,6 +978,8 @@ fn works_without_project(id: &str) -> bool {
         "CreateLauncherScript",
         "ShowLog",
         "OpenFile",
+        "Vcs.VcsClone",
+        "Git.Clone",
         "ToggleFullScreen",
         "MinimizeCurrentWindow",
         "ZoomCurrentWindow",

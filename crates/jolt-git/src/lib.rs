@@ -35,6 +35,7 @@
 pub mod ref_name;
 
 mod checkout;
+mod cloning;
 mod file_history;
 mod hashes;
 mod progress;
@@ -53,6 +54,7 @@ use std::process::{Command, Output};
 use std::sync::{Arc, RwLock};
 
 pub use checkout::{Checkout, Overwritten, ResetMode};
+pub use cloning::{clone, clone_fraction, clone_name, clone_url, is_clone_url};
 pub use file_history::FileRevision;
 pub use progress::Progress;
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
@@ -83,6 +85,23 @@ pub fn set_trust_check(check: fn(&Path) -> bool) {
 /// The git executable commands run (`GitExecutableManager.getPathToGit`).
 pub fn executable() -> PathBuf {
     EXECUTABLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| PathBuf::from("git"))
+}
+
+/// A `git` command run in `folder`, as `GitHandler` sets it up: paths printed as they are, no signatures in logs, and no
+/// optional locks so it does not contend with other git processes.
+fn git_in(folder: &Path) -> Command {
+    let mut command = Command::new(executable());
+    command
+        .current_dir(folder)
+        .args(["-c", "core.quotepath=false", "-c", "log.showSignature=false"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // `VcsLocaleHelper.getDefaultLocaleEnvironmentVars`: git's messages in English, which
+        // the operations read.
+        .env("LANGUAGE", "")
+        .env("LC_ALL", "en_US.UTF-8");
+    jolt_env::without_console(&mut command);
+    command
 }
 
 /// A Git repository: its working tree root and its `.git` directory.
@@ -783,22 +802,9 @@ impl Repository {
         self.git().args(["ls-files", "--error-unmatch", "--"]).arg(literal(path)).output().is_ok_and(|output| output.status.success())
     }
 
-    /// A `git` command run in the root, as `GitHandler` sets it up: paths printed as they are,
-    /// no signatures in logs, and no optional locks so it does not contend with other git
-    /// processes.
+    /// [`git_in`] the root.
     fn git(&self) -> Command {
-        let mut command = Command::new(executable());
-        command
-            .current_dir(&self.root)
-            .args(["-c", "core.quotepath=false", "-c", "log.showSignature=false"])
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            // `VcsLocaleHelper.getDefaultLocaleEnvironmentVars`: git's messages in English, which
-            // the operations read.
-            .env("LANGUAGE", "")
-            .env("LC_ALL", "en_US.UTF-8");
-        jolt_env::without_console(&mut command);
-        command
+        git_in(&self.root)
     }
 
     fn command(&self, args: &[&str]) -> Command {

@@ -541,21 +541,7 @@ pub fn render(
         .flex()
         .items_center()
         // The left toolbar (`MainToolbarLeft`), its widgets side by side.
-        .child(combo(
-            ToolbarCombo::button("project-widget", model.project_name.clone())
-                .left_icon(
-                    project_avatar(&model.project_name, model.color_index(), main_toolbar::icon_size(theme), window, cx),
-                    main_toolbar::icon_size(theme),
-                )
-                // The projects are in the list beside it.
-                .chevron(has_settings(cx)),
-            ToolbarWidget::Project,
-            texts.project,
-            model,
-            &on_click,
-            handle(ToolbarWidget::Project, cx),
-            theme,
-        ))
+        .child(project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project, cx), window, cx))
         .children(branch)
         // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
         // is right of it runs out of the window.
@@ -697,8 +683,11 @@ fn settings_button(
     has_settings(cx).then(|| clickable(cell(main_toolbar::icon_insets(theme), button), ToolbarWidget::Settings, on_click))
 }
 
-/// The toolbar of a window without a project: the main menu, the buttons of the list of projects, and those that need none.
+/// The toolbar of a window without a project: the main menu, the buttons of the list of projects, and those that need none; and
+/// the widget of `project`, one that isn't here yet.
+#[allow(clippy::too_many_arguments, reason = "each is another part of the window")]
 pub(crate) fn render_without_project(
+    project: Option<&MainToolbarModel>,
     popup: Option<ToolbarWidget>,
     row: TopRow,
     menu: Option<&MenuPlace>,
@@ -730,10 +719,15 @@ pub(crate) fn render_without_project(
     let search = cell(main_toolbar::icon_insets(theme), search.disabled(true).unported());
     let (settings, open_settings) = settings_button(false, popup, &handle(ToolbarWidget::Settings), &on_click, cx).unzip();
     let (menu, open_menu) = menu.unzip();
+    let project = project.map(|model| {
+        let texts = compressed_texts(model, window.viewport_size().width - room.right - px(left), window, cx);
+        project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project), window, cx)
+    });
     let presses = open_settings.map(|press| (ToolbarWidget::Settings, press)).into_iter();
     let presses = presses.chain(open_menu.map(|press| (ToolbarWidget::MainMenu, press))).chain(list.presses);
-    let stops = presses.map(|(widget, press)| Stop { focus: handle(widget), is_enabled: true, press: Some(press), has_arrow: false });
-    let stops = stops.collect();
+    let first = project.is_some().then_some((ToolbarWidget::Project, None));
+    let stops = first.into_iter().chain(presses.map(|(widget, press)| (widget, Some(press))));
+    let stops = stops.map(|(widget, press)| Stop { focus: handle(widget), is_enabled: true, press, has_arrow: false }).collect();
     let active = !in_header || jolt_ui::popup_window::is_active(window, cx);
     let content = header
         .relative()
@@ -745,6 +739,7 @@ pub(crate) fn render_without_project(
         .text_color(main_toolbar::foreground(theme))
         .text_size(main_toolbar::font_size(theme))
         .child(div().w(px(left)).flex_none())
+        .children(project)
         .child(window_header::drag_area().flex_1().h_full())
         .children(update)
         .child(search)
@@ -766,6 +761,24 @@ pub(crate) fn render_without_project(
 /// it.
 fn has_settings(cx: &App) -> bool {
     matches!(project_sidebar::state(cx), None | Some(SidebarState::Hidden))
+}
+
+/// `ProjectToolbarWidgetAction`, its text `width` wide.
+fn project_combo(
+    model: &MainToolbarModel,
+    width: i32,
+    on_click: &WidgetClick,
+    focus: FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> ToolbarCombo {
+    let theme = cx.theme();
+    let size = main_toolbar::icon_size(theme);
+    let widget = ToolbarCombo::button("project-widget", model.project_name.clone())
+        .left_icon(project_avatar(&model.project_name, model.color_index(), size, window, cx), size)
+        // The projects are in the list beside it.
+        .chevron(has_settings(cx));
+    combo(widget, ToolbarWidget::Project, width, model, on_click, focus, theme)
 }
 
 /// The toolbar's part without widgets, which moves the window: at both sides of the selected file's.

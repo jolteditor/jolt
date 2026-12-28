@@ -1,0 +1,325 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/dvcs-impl/src/com/intellij/dvcs/ui/DvcsCloneDialogComponent.kt
+// - platform/dvcs-impl/src/com/intellij/dvcs/ui/FilePathDocumentChildPathHandle.kt
+// - platform/dvcs-impl/src/com/intellij/dvcs/ui/CloneDvcsValidationUtils.java (checkDirectory)
+// - platform/dvcs-impl/src/com/intellij/dvcs/repo/ClonePathProvider.java
+
+//! The Clone Repository dialog: the repository's address and the folder to clone it into. It says what is missing while one types,
+//! where IntelliJ's says it after Clone was pressed.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
+    Styled as _, Window, div, px, size,
+};
+use jolt_settings::AppProperties;
+use jolt_ui::ActiveTheme;
+use jolt_ui::browse_field::{self, Browse, BrowseField};
+use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, INSET_X};
+use jolt_ui::form::{BorderedField, Outline};
+use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
+use jolt_ui::text_field::{TextField, TextFieldEvent};
+
+use crate::cloning::CloneRequest;
+use crate::project_sidebar::this_computer;
+use crate::project_widget::path_to_display;
+use crate::projects_window;
+
+/// How wide the dialog opens, and how narrow it can get.
+const WIDTH: f32 = 560.;
+const LEAST_WIDTH: f32 = 360.;
+/// The room for two lines of small text under the fields.
+const NOTE_HEIGHT: f32 = 30.;
+/// A text field's focus room (`Cell::field`).
+const FOCUS: f32 = 3.;
+
+/// `DvcsRememberedInputs.cloneParentDir`: the folder that the last clone went into.
+const PARENT: &str = "git.clone.parent";
+
+struct CloneDialog {
+    url: Entity<TextField>,
+    folder: Entity<TextField>,
+    /// The folder that the clone's own goes into (`defaultParentPath`).
+    parent: PathBuf,
+    /// The folder that was filled in, which goes with the address until another one is typed (`modifiedByUser`).
+    filled_in: String,
+}
+
+/// What keeps a clone from starting.
+#[derive(Debug, PartialEq)]
+enum Problem {
+    /// Nothing is typed yet.
+    NoUrl,
+    Url,
+    Folder(String),
+}
+
+/// Asks what to clone, and clones it. It is filled in with the request of the clone that is `edited`, if one is, which the new
+/// one replaces.
+pub(crate) fn show(edited: Option<(EntityId, CloneRequest)>, window: &mut Window, cx: &mut App) {
+    let (edited, request) = edited.unzip();
+    let dialog = cx.new(|cx| CloneDialog::new(request, usual_parent(), cx));
+    let (enabled, result) = (dialog.downgrade(), dialog.clone());
+    let (_, height) = dialog.update(cx, |dialog, cx| dialog.form(WIDTH, window, cx));
+    let options = DialogOptions {
+        content_min_size: Some(size(LEAST_WIDTH, height)),
+        buttons: vec![
+            DialogButton::new("Cancel"),
+            DialogButton::default("Clone")
+                .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).request(cx).is_ok())),
+        ],
+        focus: Some(dialog.read(cx).url.focus_handle(cx)),
+        ..DialogOptions::new("Clone Repository", dialog.clone(), size(WIDTH - 2. * INSET_X, height))
+    };
+    let answered = move |closed: DialogResult, cx: &mut App| {
+        if closed != DialogResult::Button(1) {
+            return;
+        }
+        let Ok(request) = result.read(cx).request(cx) else { return };
+        if let Some(parent) = request.folder.parent() {
+            AppProperties::set(PARENT, parent.to_string_lossy().into());
+        }
+        projects_window::with_window(cx, move |this, window, cx| {
+            if let Some(edited) = edited {
+                this.remove_clone(edited, window, cx);
+            }
+            this.clone_repository(request, window, cx);
+        });
+    };
+    DialogWrapper::open(options, window, answered, cx);
+}
+
+/// `ClonePathProvider.defaultParentDirectoryPath`: where the last clone went, else beside the project used last
+/// (`ProjectUtil.getBaseDir`).
+fn usual_parent() -> PathBuf {
+    let last = AppProperties::get(PARENT).and_then(|parent| Some(PathBuf::from(parent.as_str()?)));
+    let project = || Some(jolt_settings::recent_projects::recent_projects().first()?.path.parent()?.to_owned());
+    let there = |folder: &PathBuf| folder.is_dir();
+    let home = || std::env::home_dir().unwrap_or_default().join("Projects");
+    last.filter(there).or_else(|| project().filter(there)).unwrap_or_else(home)
+}
+
+impl CloneDialog {
+    fn new(request: Option<CloneRequest>, parent: PathBuf, cx: &mut Context<Self>) -> Self {
+        let field = |cx: &mut Context<Self>, changed: fn(&mut Self, &mut Context<Self>)| {
+            let field = cx.new(TextField::new);
+            cx.subscribe(&field, move |this, _, _: &TextFieldEvent, cx| {
+                changed(this, cx);
+                cx.notify();
+            })
+            .detach();
+            field
+        };
+        let url = field(cx, |this, cx| this.fill_in_folder(cx));
+        let folder = field(cx, |_, _| {});
+        url.update(cx, |url, _| url.set_placeholder("https://\u{2026} or git@\u{2026}"));
+        let mut this = Self { url, folder, parent, filled_in: String::new() };
+        this.fill_in_folder(cx);
+        if let Some(CloneRequest { url, folder }) = request {
+            this.parent = folder.parent().map(Path::to_owned).unwrap_or(this.parent);
+            this.url.update(cx, |field, cx| {
+                field.set_text(&url, cx);
+                field.select_all(cx);
+            });
+            let shown = path_to_display(&folder);
+            if jolt_git::clone_name(&url).is_some_and(|name| folder.ends_with(name)) {
+                this.filled_in = shown.clone();
+            }
+            this.folder.update(cx, |field, cx| field.set_text(&shown, cx));
+        }
+        this
+    }
+
+    fn url<'a>(&self, cx: &'a App) -> &'a str {
+        jolt_git::clone_url(self.url.read(cx).text())
+    }
+
+    /// `trySetChildPath`: names the folder after the repository, unless another one was typed.
+    fn fill_in_folder(&mut self, cx: &mut Context<Self>) {
+        if self.folder.read(cx).text() != self.filled_in {
+            return;
+        }
+        let url = self.url(cx);
+        // An address that is still being typed names the server.
+        let name = jolt_git::is_clone_url(url).then(|| jolt_git::clone_name(url)).flatten().unwrap_or_default();
+        self.filled_in = path_to_display(&self.parent.join(name));
+        let text = self.filled_in.clone();
+        self.folder.update(cx, |folder, cx| {
+            folder.set_text(&text, cx);
+            folder.move_to_end(cx);
+        });
+    }
+
+    /// What it asks for, or why it can't be done.
+    fn request(&self, cx: &App) -> Result<CloneRequest, Problem> {
+        let url = self.url(cx);
+        if url.is_empty() {
+            return Err(Problem::NoUrl);
+        }
+        if !jolt_git::is_clone_url(url) || jolt_git::clone_name(url).is_none() {
+            return Err(Problem::Url);
+        }
+        let folder = PathBuf::from(browse_field::path(&self.folder, cx).trim());
+        if let Some(problem) = folder_problem(&folder) {
+            return Err(Problem::Folder(problem));
+        }
+        // Without a separator at its end.
+        Ok(CloneRequest { url: url.to_owned(), folder: folder.components().collect() })
+    }
+
+    /// Opens the system's chooser for the folder that the clone's goes into.
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = PathBuf::from(browse_field::path(&self.folder, cx).trim());
+        // The clone's own folder isn't there yet, or is another one's.
+        let start = typed.parent().and_then(browse_field::initial_folder).unwrap_or_else(|| self.parent.clone());
+        let this = cx.weak_entity();
+        let chosen = move |folders: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
+            let Some(folder) = folders.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                this.parent = folder;
+                this.filled_in = this.folder.read(cx).text().to_owned();
+                this.fill_in_folder(cx);
+                window.focus(&this.folder.focus_handle(cx), cx);
+            })
+            .ok();
+        };
+        browse_field::choose_paths(Browse::Folder, false, None, Some(start), window, cx, chosen);
+    }
+
+    fn rows(&self, field: f32, cx: &Context<Self>) -> Vec<Row> {
+        let problem = self.request(cx).err();
+        let theme = cx.theme();
+        let muted = theme.color_or("Label.infoForeground", 0x868A91);
+        let (note, color): (SharedString, _) = match &problem {
+            Some(Problem::Url) => ("This is not the address of a repository yet.".into(), muted),
+            Some(Problem::Folder(problem)) => (problem.clone().into(), theme.color_or("Label.errorForeground", 0xF0717A)),
+            _ => (format!("Git uses the keys and sign-ins it has on {}.", this_computer().replacen("This", "this", 1)).into(), muted),
+        };
+        let url = BorderedField::new(self.url.clone(), field).outline((problem == Some(Problem::Url)).then_some(Outline::Warning));
+        let this = cx.weak_entity();
+        let folder = BrowseField::new(self.folder.clone(), field, Browse::Folder)
+            .outline(matches!(problem, Some(Problem::Folder(_))).then_some(Outline::Error))
+            .on_browse(move |window, cx| _ = this.update(cx, |this, cx| this.browse(window, cx)));
+        // As wide as the fields look.
+        let width = (field - 2. * FOCUS).max(0.);
+        let size = jolt_ui::fonts::small_font_size(theme.ui_font_size);
+        let note = div().w(px(width)).h(px(NOTE_HEIGHT)).overflow_hidden().text_color(color).child(note);
+        let note = note.text_size(size).line_height(px(NOTE_HEIGHT / 2.));
+        vec![
+            Row::labeled("URL:", vec![Cell::field(url, field)]),
+            Row::labeled("Folder:", vec![Cell::field(folder, field)]),
+            Row::labeled("", vec![Cell::new(note, width, NOTE_HEIGHT, Padding::default(), None)]),
+        ]
+    }
+
+    /// The rows in a panel `width` wide, and their height.
+    fn form(&self, width: f32, window: &Window, cx: &Context<Self>) -> (gpui::AnyElement, f32) {
+        // What the labels take.
+        let (_, labels, _) = layout(self.rows(2. * FOCUS, cx), None, window, cx);
+        let (form, _, height) = layout_dialog(self.rows((width - labels + FOCUS).max(0.), cx), window, cx);
+        (form, height)
+    }
+}
+
+/// `checkDirectory`: why nothing can be cloned into `folder`.
+fn folder_problem(folder: &Path) -> Option<String> {
+    let name = || path_to_display(folder);
+    if !folder.is_absolute() || folder.file_name().is_none() {
+        return Some("The folder needs a whole path.".to_owned());
+    }
+    if !folder.exists() {
+        return None;
+    }
+    match std::fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().is_some().then(|| format!("The folder {} is there already.", name())),
+        Err(_) if folder.is_dir() => Some(format!("The folder {} cannot be read.", name())),
+        Err(_) => Some(format!("There is a file {} already.", name())),
+    }
+}
+
+impl Render for CloneDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        jolt_ui::size_aware(
+            cx.processor(|this, area: Size<Pixels>, window, cx| div().size_full().child(this.form(f32::from(area.width), window, cx).0)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use jolt_ui::text_field::TextField;
+
+    use super::{CloneDialog, CloneRequest, Problem, folder_problem};
+
+    #[gpui::test]
+    fn names_the_folder_after_the_address(cx: &mut TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let folder = tempfile::tempdir().unwrap();
+        let (one, two) = (folder.path().join("one"), folder.path().join("two"));
+        let parent = one.clone();
+        let (dialog, mut cx) = cx.add_window_view(move |_, cx| CloneDialog::new(None, parent, cx));
+        let (url, field) = dialog.read_with(&cx, |dialog, _| (dialog.url.clone(), dialog.folder.clone()));
+        let set = |field: &Entity<TextField>, text: &str, cx: &mut VisualTestContext| {
+            field.update(cx, |field, cx| field.set_text(text, cx));
+            cx.run_until_parked_with_frame();
+        };
+        let request = |cx: &mut VisualTestContext| dialog.read_with(cx, |dialog, cx| dialog.request(cx));
+        let of = |url: &str, folder: std::path::PathBuf| Ok(CloneRequest { url: url.into(), folder });
+        cx.run_until_parked_with_frame();
+        assert_eq!(request(&mut cx), Err(Problem::NoUrl));
+        set(&url, "https://a.org", &mut cx);
+        assert_eq!(request(&mut cx), Err(Problem::Url));
+        set(&url, "git clone https://a.org/lamp.git", &mut cx);
+        assert_eq!(request(&mut cx), of("https://a.org/lamp.git", one.join("lamp")));
+        // The chooser is for the folder that it goes into.
+        dialog.update_in(&mut cx, |dialog, window, cx| dialog.browse(window, cx));
+        cx.run_until_parked_with_frame();
+        cx.platform().simulate_path_prompt_response(|options| {
+            assert_eq!((options.files, options.directories, options.multiple), (false, true, false));
+            Some(vec![two.clone()])
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(request(&mut cx), of("https://a.org/lamp.git", two.join("lamp")));
+        set(&url, "https://a.org/desk", &mut cx);
+        assert_eq!(request(&mut cx), of("https://a.org/desk", two.join("desk")));
+        // One that was typed stays.
+        set(&field, &one.join("mine/").display().to_string(), &mut cx);
+        set(&url, "https://a.org/lamp", &mut cx);
+        assert_eq!(request(&mut cx), of("https://a.org/lamp", one.join("mine")));
+        set(&field, "mine", &mut cx);
+        assert!(matches!(request(&mut cx), Err(Problem::Folder(_))));
+    }
+
+    #[gpui::test]
+    fn edits_what_was_typed(cx: &mut TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let folder = tempfile::tempdir().unwrap();
+        for (name, after) in [("lamp", "desk"), ("mine", "mine")] {
+            let request = CloneRequest { url: "https://a.org/lamp".into(), folder: folder.path().join(name) };
+            let first = request.clone();
+            let (dialog, mut cx) = cx.add_window_view(move |_, cx| CloneDialog::new(Some(first), "/elsewhere".into(), cx));
+            cx.run_until_parked_with_frame();
+            assert_eq!(dialog.read_with(&cx, |dialog, cx| dialog.request(cx)), Ok(request));
+            let url = dialog.read_with(&cx, |dialog, _| dialog.url.clone());
+            url.update(&mut cx, |url, cx| url.set_text("https://a.org/desk", cx));
+            cx.run_until_parked_with_frame();
+            let folder = folder.path().join(after);
+            assert_eq!(dialog.read_with(&cx, |dialog, cx| dialog.request(cx).map(|request| request.folder)), Ok(folder));
+        }
+    }
+
+    #[test]
+    fn needs_a_folder_that_is_free() {
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(folder_problem(folder.path()), None);
+        assert_eq!(folder_problem(&folder.path().join("a/b")), None);
+        assert!(folder_problem("jolt".as_ref()).is_some());
+        assert!(folder_problem("/".as_ref()).is_some());
+        std::fs::write(folder.path().join("file"), "").unwrap();
+        assert!(folder_problem(folder.path()).unwrap().ends_with(" is there already."));
+        assert!(folder_problem(&folder.path().join("file")).unwrap().starts_with("There is a file "));
+    }
+}

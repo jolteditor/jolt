@@ -1,14 +1,15 @@
-//! What a window shows while no project is open in it: ways to open one, and those used last. A Jolt that never had one lists the
-//! repositories on this computer instead. Jolt's own: IntelliJ has a window of another kind for it, the welcome screen.
+//! What a window shows while it has no project in front: ways to open one, and those used last. A Jolt that never had one lists the
+//! repositories on this computer instead. For a project that is being cloned it says how far that is. Jolt's own: IntelliJ has a
+//! window of another kind for it, the welcome screen.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, img,
-    px, size,
+    AnyElement, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, img, px, size,
 };
 use jolt_ui::button::{self, Button};
 use jolt_ui::current_theme::{islands, tree, window as window_theme};
@@ -23,12 +24,13 @@ use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme, icon};
 
 use crate::bar_focus::{BarFocus, PassesTo};
+use crate::cloning::{CloneState, Cloning};
 use crate::island::IslandCorners;
-use crate::main_toolbar::{self, MenuPlace, ToolbarWidget, WidgetClick};
+use crate::main_toolbar::{self, MainToolbarModel, MenuPlace, ToolbarWidget, WidgetClick};
 use crate::project_sidebar::{self, ProjectSidebar, SidebarFrame, ToolbarPart};
 use crate::repositories::{self, Found};
 use crate::workbench::{TopRow, menu, top_rows};
-use crate::{main_menu, project_widget};
+use crate::{main_menu, project_widget, projects_window};
 
 /// How wide what is in the middle is, and how far below the toolbar it starts.
 const WIDTH: f32 = 560.;
@@ -40,6 +42,10 @@ const BUTTON_GAP: f32 = 8.;
 const LOGO_HEIGHT: f32 = 40.;
 const ROW_HEIGHT: f32 = 28.;
 const ROW_ICON: f32 = 18.;
+/// The bar that tells how far a clone is, and the room between what is said of it.
+const BAR_WIDTH: f32 = 360.;
+const BAR_GAP: f32 = 12.;
+const LINE_GAP: f32 = 6.;
 /// How many of the projects used last to list.
 const LAST_USED: usize = 8;
 
@@ -55,6 +61,8 @@ pub(crate) struct NoProject {
     popup_of: Option<ToolbarWidget>,
     /// Where the window's buttons are for: they are placed again as the header's height changes.
     header_height: Pixels,
+    /// The project on its way here that this is about.
+    clone: Option<(Entity<Cloning>, Subscription)>,
     rows: Rows,
     /// Whether there are projects that the rows leave out.
     has_more: bool,
@@ -107,7 +115,7 @@ impl NoProject {
         // One may be forgotten, or its folder gone.
         cx.observe_global::<crate::OpenProjects>(|this, cx| {
             if matches!(this.rows, Rows::LastUsed(_)) {
-                this.read_rows(cx);
+                this.read_rows(Task::ready(()), cx);
             }
         })
         .detach();
@@ -125,6 +133,7 @@ impl NoProject {
             popup: None,
             popup_of: None,
             header_height: px(0.),
+            clone: None,
             has_more: false,
             rows: Rows::LastUsed(Vec::new()),
             selected: None,
@@ -132,17 +141,23 @@ impl NoProject {
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         };
-        this.read_rows(cx);
+        this.read_rows(Task::ready(()), cx);
         this
     }
 
-    /// Reads the projects used last, or has the repositories looked for if there never was a project.
-    fn read_rows(&mut self, cx: &mut Context<Self>) {
-        let recent = jolt_settings::recent_projects::recent_projects();
+    /// Reads the projects used last, or has the repositories looked for if there never was a project, once something else has
+    /// `ended`.
+    fn read_rows(&mut self, ended: Task<()>, cx: &mut Context<Self>) {
+        let mut recent = jolt_settings::recent_projects::recent_projects();
+        if let Some(clone) = self.clone_shown() {
+            // Its folder may have been one's before.
+            recent.retain(|project| project.path != clone.read(cx).folder());
+        }
         self.has_more = recent.len() > LAST_USED;
         self.selected = None;
-        self.rows = if recent.is_empty() {
-            Rows::Repositories(None, Self::look_for_repositories(cx))
+        // While something is being cloned, there will be a project.
+        self.rows = if recent.is_empty() && self.clone.is_none() {
+            Rows::Repositories(None, Self::look_for_repositories(ended, cx))
         } else {
             let row = |project: jolt_settings::recent_projects::RecentProject| {
                 let branch = jolt_git::Repository::locate(&project.path).and_then(|repository| repository.current_branch());
@@ -154,8 +169,11 @@ impl NoProject {
         cx.notify();
     }
 
-    fn look_for_repositories(cx: &mut Context<Self>) -> Task<()> {
-        let search = cx.background_spawn(async { std::env::home_dir().map(|home| repositories::find(&home)).unwrap_or_default() });
+    fn look_for_repositories(ended: Task<()>, cx: &mut Context<Self>) -> Task<()> {
+        let search = cx.background_spawn(async {
+            ended.await;
+            std::env::home_dir().map(|home| repositories::find(&home)).unwrap_or_default()
+        });
         cx.spawn(async move |this, cx| {
             let found = search.await;
             let rows = found.into_iter().map(|found: Found| Row::new(found.path, found.branch, found.changed, None)).collect();
@@ -167,6 +185,25 @@ impl NoProject {
             })
             .ok();
         })
+    }
+
+    /// The clone that this is about.
+    pub fn clone_shown(&self) -> Option<&Entity<Cloning>> {
+        self.clone.as_ref().map(|(clone, _)| clone)
+    }
+
+    /// Says how far `clone` is, or with none how to open a project.
+    /// Something else has to be `ended` before it looks what there is.
+    pub fn set_clone(&mut self, clone: Option<Entity<Cloning>>, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        let title = clone.as_ref().map_or_else(|| jolt_settings::product_name().to_owned(), |clone| clone.read(cx).name().to_string());
+        window.set_window_title(&title);
+        window.focus(&self.focus, cx);
+        self.clone = clone.map(|clone| {
+            let changes = cx.observe(&clone, |_, _, cx| cx.notify());
+            (clone, changes)
+        });
+        self.scroll.set_offset(Default::default());
+        self.read_rows(ended, cx);
     }
 
     /// The window shows a project from now on.
@@ -247,9 +284,13 @@ impl NoProject {
         match key.key.as_str() {
             "down" => self.selected = last.map(|last| self.selected.map_or(0, |at| (at + 1).min(last))),
             "up" => self.selected = last.map(|last| self.selected.map_or(last, |at| at.saturating_sub(1))),
-            "enter" => match self.selected {
-                Some(index) => self.open_row(index, window, cx),
-                None => crate::open_project_with_chooser(cx),
+            "enter" => match (self.selected, self.clone_shown().cloned()) {
+                (Some(index), _) => self.open_row(index, window, cx),
+                (None, None) => crate::open_project_with_chooser(cx),
+                (None, Some(clone)) if matches!(clone.read(cx).state(), CloneState::Failed(_)) => {
+                    clone.update(cx, |clone, cx| clone.start(cx));
+                }
+                (None, Some(_)) => {}
             },
             _ => return,
         }
@@ -298,7 +339,7 @@ impl NoProject {
     }
 
     /// What it shows, for the debug port.
-    pub fn describe(&self) -> Vec<String> {
+    pub fn describe(&self, cx: &gpui::App) -> Vec<String> {
         let kind = match &self.rows {
             Rows::LastUsed(_) => "last used",
             Rows::Repositories(None, _) => "looking for repositories",
@@ -308,7 +349,63 @@ impl NoProject {
             let mark = if self.selected == Some(index) { "*" } else { " " };
             format!("{mark} {}\t{}\t{}\t{}", row.name, row.folder, row.branch.clone().unwrap_or_default(), row.when)
         };
-        std::iter::once(kind.to_owned()).chain(self.rows().iter().enumerate().map(row)).collect()
+        let clone = self.clone_shown().map(|clone| {
+            let clone = clone.read(cx);
+            let said = match clone.state() {
+                CloneState::Failed(error) => error,
+                _ => clone.line(),
+            };
+            format!("clone {} {}\t{said}", clone.name(), clone.status())
+        });
+        clone.into_iter().chain([kind.to_owned()]).chain(self.rows().iter().enumerate().map(row)).collect()
+    }
+
+    /// How far the clone is, or why there is none.
+    fn render_clone(clone: &Entity<Cloning>, cx: &mut Context<Self>) -> AnyElement {
+        let id = clone.entity_id();
+        let shown = clone.read(cx);
+        let name = shown.name();
+        let (title, text) = match shown.state() {
+            CloneState::Running => (format!("Cloning {name}\u{2026}"), shown.line().clone()),
+            CloneState::Failed(error) => (format!("Cannot clone {name}"), error.clone()),
+            CloneState::Done => (format!("Cloned {name}"), project_widget::path_to_display(shown.folder()).into()),
+        };
+        let has_failed = matches!(shown.state(), CloneState::Failed(_));
+        let below = match shown.state() {
+            CloneState::Running => {
+                let stop = LinkLabel::new("stop-clone", "Stop").action().on_click(move |_, _, cx| projects_window::remove_clone(id, cx));
+                let bar = div().w(px(BAR_WIDTH)).min_w_0().child(shown.bar().clone());
+                Some(div().pt(px(LINE_GAP)).flex().items_center().gap(px(BAR_GAP)).child(bar).child(stop))
+            }
+            CloneState::Failed(_) => {
+                let (again, edited) = (clone.clone(), clone.clone());
+                let again = Button::new("clone-again", "Try Again").default_button(true).on_click(move |_, _, cx| {
+                    again.update(cx, |clone, cx| clone.start(cx));
+                });
+                let edit = Button::new("edit-clone", "Edit\u{2026}").on_click(move |_, _, cx| projects_window::edit_clone(&edited, cx));
+                let buttons = div().pt(px(PADDING - button::INSETS)).ml(px(-button::INSETS)).flex().flex_wrap();
+                Some(buttons.gap(px(BUTTON_GAP - 2. * button::INSETS)).child(again).child(edit))
+            }
+            CloneState::Done => None,
+        };
+        let muted = window_theme::info_foreground(cx.theme());
+        div()
+            .px(px(PADDING))
+            .flex()
+            .flex_col()
+            .gap(px(LINE_GAP))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(PADDING))
+                    .children(has_failed.then(|| icon("expui/status/error.svg").size(px(16.))))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(title)),
+            )
+            // Git's reasons are lines.
+            .child(div().text_color(muted).children(text.lines().map(|line| div().child(line.to_owned()))))
+            .children(below)
+            .into_any_element()
     }
 
     fn render_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -402,17 +499,18 @@ impl NoProject {
             Some(div().px(px(PADDING)).pb(px(PADDING)).child(img(image).w(area.width).h(area.height)))
         });
         // The room that a button has around it for its focus is part of the padding and of the gap.
-        let buttons = div()
-            .px(px(PADDING - button::INSETS))
-            .flex()
-            .flex_wrap()
-            .gap(px(BUTTON_GAP - 2. * button::INSETS))
-            .child(
-                Button::new("open-folder", "Open Folder\u{2026}")
-                    .default_button(true)
-                    .on_click(|_, _, cx| crate::open_project_with_chooser(cx)),
-            )
-            .child(Button::new("clone", "Clone Repository\u{2026}").enabled(false).unported());
+        let buttons = || {
+            let open = Button::new("open-folder", "Open Folder\u{2026}").default_button(true);
+            let buttons = div().px(px(PADDING - button::INSETS)).flex().flex_wrap().gap(px(BUTTON_GAP - 2. * button::INSETS));
+            buttons
+                .child(open.on_click(|_, _, cx| crate::open_project_with_chooser(cx)))
+                .child(Button::new("clone", "Clone Repository\u{2026}").on_click(|_, _, cx| projects_window::clone_repository(cx)))
+                .into_any_element()
+        };
+        let top = match self.clone_shown().cloned() {
+            Some(clone) => Self::render_clone(&clone, cx),
+            None => buttons(),
+        };
         let rows = self.render_rows(window, cx);
         let content = div()
             .w(px(WIDTH))
@@ -423,7 +521,7 @@ impl NoProject {
             .pt(px(TOP))
             .pb(px(GAP))
             .children(logo.flatten())
-            .child(buttons)
+            .child(top)
             .children(rows);
         let page = div()
             .id("no-project-page")
@@ -457,7 +555,20 @@ impl Render for NoProject {
         let on_widget: WidgetClick = Rc::new(move |widget, bounds, window, cx| {
             this.update(cx, |this, cx| this.widget_clicked(widget, bounds, window, cx)).ok();
         });
-        let title = jolt_settings::product_name();
+        // A clone is in the toolbar like any project.
+        let project = self.clone_shown().map(|clone| {
+            let clone = clone.read(cx);
+            MainToolbarModel {
+                project_name: clone.name().clone(),
+                branch: None,
+                stored_color: Some(project_widget::color_of(clone.folder()) - 1),
+                file: None,
+                gradient: false,
+                popup: self.popup_of,
+            }
+        });
+        let title = project.as_ref().map_or_else(|| jolt_settings::product_name().into(), |project| project.project_name.clone());
+        let title = title.as_ref();
         let rows = top_rows(window, cx);
         let menu = rows.first().and_then(|&row| MenuPlace::new(row, None, window, cx));
         let opacity = islands::frame_opacity(cx.theme(), jolt_ui::popup_window::is_active(window, cx));
@@ -469,7 +580,9 @@ impl Render for NoProject {
                 TopRow::Toolbar { .. } => {
                     part = main_toolbar::sidebar_part(row, menu, cx);
                     let focus = &self.toolbar_focus;
-                    main_toolbar::render_without_project(self.popup_of, row, menu, on_widget.clone(), focus, window, cx).into_any_element()
+                    let project = project.as_ref();
+                    main_toolbar::render_without_project(project, self.popup_of, row, menu, on_widget.clone(), focus, window, cx)
+                        .into_any_element()
                 }
                 TopRow::Title => main_toolbar::render_compact(title, menu, on_widget.clone(), window, cx).into_any_element(),
                 TopRow::Menu { .. } | TopRow::MenuBar => main_toolbar::render_menu_row(row, menu, title, window, cx).into_any_element(),

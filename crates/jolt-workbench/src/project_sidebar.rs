@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, EntityId, FontWeight, HighlightStyle, InteractiveElement as _,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, Subscription, Window, div, px,
 };
@@ -24,6 +24,7 @@ use jolt_ui::press::Releases;
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
+use crate::cloning::{CloneState, Cloning};
 use crate::island::{IslandCorners, island};
 use crate::main_toolbar::{ToolbarWidget, WidgetClick, project_avatar};
 use crate::{OpenProject, OpenProjects, context_menus, projects_window};
@@ -172,14 +173,15 @@ pub(crate) fn state_chosen(id: &str, cx: &mut App) {
 
 /// The ways to get another project into the list.
 pub(crate) fn add_menu() -> Vec<MenuEntry> {
-    let mut clone = MenuItem::new("Clone", "Clone Repository\u{2026}");
-    clone.unported = true;
-    vec![MenuEntry::Item(MenuItem::new("OpenFile", "Open Folder\u{2026}")), MenuEntry::Item(clone)]
+    let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
+    vec![item("OpenFile", "Open Folder\u{2026}"), item("Clone", "Clone Repository\u{2026}")]
 }
 
 pub(crate) fn add_chosen(id: &str, cx: &mut App) {
-    if id == "OpenFile" {
-        crate::open_project_with_chooser(cx);
+    match id {
+        "OpenFile" => crate::open_project_with_chooser(cx),
+        "Clone" => projects_window::clone_repository(cx),
+        _ => {}
     }
 }
 
@@ -218,6 +220,18 @@ impl Row {
     }
 }
 
+/// A project in the list that is being cloned.
+#[derive(Clone, PartialEq)]
+struct CloneRow {
+    cloning: Entity<Cloning>,
+    name: SharedString,
+    root: PathBuf,
+    color: usize,
+    status: SharedString,
+    state: CloneState,
+    in_front: bool,
+}
+
 /// Whether a project's branch says more than its name does: most are on the main one.
 fn tells_apart(branch: &str, name: &str) -> bool {
     !matches!(branch, "" | "main" | "master") && branch != name
@@ -225,6 +239,9 @@ fn tells_apart(branch: &str, name: &str) -> bool {
 
 pub struct ProjectSidebar {
     rows: Vec<Row>,
+    /// Those that aren't here yet, after the others.
+    clones: Vec<CloneRow>,
+    watched_clones: Vec<Subscription>,
     /// How many of the recent projects aren't open.
     closed: usize,
     /// What the rows show of the projects.
@@ -256,6 +273,8 @@ impl ProjectSidebar {
         let scroll = ScrollHandle::new();
         let mut this = Self {
             rows: Vec::new(),
+            clones: Vec::new(),
+            watched_clones: Vec::new(),
             closed: 0,
             watched: HashMap::new(),
             is_shut: false,
@@ -271,6 +290,39 @@ impl ProjectSidebar {
 
     pub(crate) fn set_frame(&mut self, frame: SidebarFrame) {
         self.frame = Some(frame);
+    }
+
+    /// The projects that are being cloned, and which of them the window shows.
+    pub(crate) fn set_clones(&mut self, clones: Vec<Entity<Cloning>>, shown: Option<EntityId>, cx: &mut Context<Self>) {
+        let same = clones.iter().eq(self.clones.iter().map(|row| &row.cloning));
+        if !same {
+            self.watched_clones = clones.iter().map(|clone| cx.observe(clone, |this, _, cx| this.update_clones(cx))).collect();
+        }
+        let row = |cloning: Entity<Cloning>| {
+            let clone = cloning.read(cx);
+            CloneRow {
+                name: clone.name().clone(),
+                root: clone.folder().to_owned(),
+                color: crate::project_widget::color_of(clone.folder()),
+                status: clone.status(),
+                state: clone.state().clone(),
+                in_front: shown == Some(cloning.entity_id()),
+                cloning,
+            }
+        };
+        self.clones = clones.into_iter().map(row).collect();
+        cx.notify();
+    }
+
+    fn update_clones(&mut self, cx: &mut Context<Self>) {
+        for row in &mut self.clones {
+            let clone = row.cloning.read(cx);
+            let (status, state) = (clone.status(), clone.state());
+            if (&row.status, &row.state) != (&status, state) {
+                (row.status, row.state) = (status, state.clone());
+                cx.notify();
+            }
+        }
     }
 
     /// Reads the projects again.
@@ -305,7 +357,9 @@ impl ProjectSidebar {
             format!("{} {}{branch}", if row.in_front { "*" } else { " " }, row.name)
         };
         let shut = if self.is_shut { " (shut)" } else { "" };
-        std::iter::once(format!("{}{shut}, {} closed", this_computer(), self.closed)).chain(self.rows.iter().map(line)).collect()
+        let clone = |row: &CloneRow| format!("{} {}\t{}", if row.in_front { "*" } else { " " }, row.name, row.status);
+        let head = format!("{}{shut}, {} closed", this_computer(), self.closed);
+        std::iter::once(head).chain(self.rows.iter().map(line)).chain(self.clones.iter().map(clone)).collect()
     }
 
     fn show_row_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -327,6 +381,28 @@ impl ProjectSidebar {
             }
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
+            _ => {}
+        };
+        ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
+    }
+
+    fn show_clone_menu(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.clones.get(index).cloned() else { return };
+        let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
+        let remove = item("remove", "Remove from List");
+        let mut entries = match row.state {
+            // DvcsBundle.properties: `clone.stop.message.title`.
+            CloneState::Running => vec![item("remove", "Stop Cloning")],
+            CloneState::Failed(_) => vec![item("again", "Try Again"), item("edit", "Edit\u{2026}"), remove],
+            CloneState::Done => vec![item("open", "Open"), remove],
+        };
+        entries.extend([MenuEntry::Separator, item("CopyAbsolutePath", "Copy Path")]);
+        let chosen = move |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            "open" => projects_window::show_clone(row.cloning.entity_id(), cx),
+            "again" => row.cloning.update(cx, |clone, cx| clone.start(cx)),
+            "edit" => projects_window::edit_clone(&row.cloning, cx),
+            "remove" => projects_window::remove_clone(row.cloning.entity_id(), cx),
+            "CopyAbsolutePath" => jolt_ui::clipboard::write(row.root.display().to_string(), cx),
             _ => {}
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
@@ -356,10 +432,29 @@ impl ProjectSidebar {
             .child(Releases::closing("close-clicks", move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx)))
     }
 
+    /// The same for one that is being cloned.
+    fn on_clone(&self, element: gpui::Stateful<Div>, index: usize, id: EntityId, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        element
+            .on_click(move |event: &ClickEvent, _, cx| {
+                if !event.modifiers().shift {
+                    projects_window::show_clone(id, cx);
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_clone_menu(index, event.position, window, cx);
+                }),
+            )
+            .child(Releases::closing("close-clicks", move |_, _, cx| projects_window::remove_clone(id, cx)))
+    }
+
     /// The projects by name.
     fn render_open(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let places = div().flex().flex_col().child(self.render_place(&frame.on_widget, cx)).when(!self.is_shut, |place| {
-            let rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
+            let mut rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
+            rows.extend(self.clones.iter().enumerate().map(|(index, row)| self.render_clone(index, row, window, cx)));
             // Where their names would be.
             let none = || div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child("No projects yet");
             let none = (rows.is_empty() && self.closed == 0).then(|| none().text_color(window_theme::info_foreground(cx.theme())));
@@ -503,11 +598,9 @@ impl ProjectSidebar {
     }
 
     fn render_row(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        const LINE: f32 = 18.;
         let avatar = project_avatar(&row.name, row.color, ROW_ICON, window, cx);
         let theme = cx.theme();
         let group = SharedString::from(format!("project-row-{index}"));
-        let hover = tree::hover_background(theme);
         let muted = HighlightStyle { color: Some(window_theme::info_foreground(theme)), ..Default::default() };
         let text = row.branch.as_ref().map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name));
         let muted = (row.name.len()..text.len(), muted);
@@ -517,43 +610,32 @@ impl ProjectSidebar {
         );
         let close = ActionButton::new(("project-close", index), general::CLOSE)
             .on_click(move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx));
-        let buttons = div()
-            .absolute()
-            .right(px(4.))
-            .top(px(1.))
-            .flex()
-            .invisible()
-            .group_hover(group.clone(), |style| style.visible())
-            .child(more)
-            .child(close);
-        let line = div()
-            .id(ElementId::from(("project", index)))
-            .group(group.clone())
-            .relative()
-            .h(px(ROW_HEIGHT))
-            .px(px(PADDING))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(row_radius(theme))
-            .map(
-                |line| {
-                    if row.in_front { line.bg(tree::selection_background(theme, true)) } else { line.hover(move |style| style.bg(hover)) }
-                },
-            )
-            .child(avatar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_height(px(LINE))
-                    .truncate()
-                    // The buttons are over its end.
-                    .group_hover(group, |style| style.mr(px(2. * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
-                    .child(StyledText::new(text).with_highlights([muted])),
-            );
-        let line = self.on_project(line, row, cx).child(buttons);
+        let line = line(("project", index), &group, row.in_front, theme).child(avatar);
+        let line = line.child(line_text(&group).child(StyledText::new(text).with_highlights([muted])));
+        let line = self.on_project(line, row, cx).child(line_buttons(group, more, close));
         card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
+    }
+
+    /// A project that is being cloned, with how far it is.
+    fn render_clone(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = project_avatar(&row.name, row.color, ROW_ICON, window, cx);
+        let theme = cx.theme();
+        let group = SharedString::from(format!("clone-row-{index}"));
+        let color = match row.state {
+            CloneState::Failed(_) => theme.color_or("Label.errorForeground", 0xF0717A),
+            _ => window_theme::info_foreground(theme),
+        };
+        let id = row.cloning.entity_id();
+        let more = ActionButton::new(("clone-more", index), general::MORE_VERTICAL)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.show_clone_menu(index, event.position(), window, cx)));
+        let close =
+            ActionButton::new(("clone-close", index), general::CLOSE).on_click(move |_, _, cx| projects_window::remove_clone(id, cx));
+        // The buttons are over it.
+        let status = div().flex_none().text_color(color).group_hover(group.clone(), |style| style.invisible()).child(row.status.clone());
+        let line = line(("clone", index), &group, row.in_front, theme).child(avatar);
+        let line = line.child(line_text(&group).child(row.name.clone())).child(status);
+        let line = self.on_clone(line, index, id, cx).child(line_buttons(group, more, close));
+        clone_card(row).install_on(line, ("clone-card", index), window, cx).into_any_element()
     }
 
     /// The projects' icons.
@@ -561,7 +643,9 @@ impl ProjectSidebar {
         let cells: Vec<_> = if self.is_shut {
             Vec::new()
         } else {
-            self.rows.iter().enumerate().map(|(index, row)| self.render_cell(index, row, window, cx)).collect()
+            let mut cells: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_cell(index, row, window, cx)).collect();
+            cells.extend(self.clones.iter().enumerate().map(|(index, row)| self.render_clone_cell(index, row, window, cx)));
+            cells
         };
         let theme = cx.theme();
         let hover = tree::hover_background(theme);
@@ -629,26 +713,46 @@ impl ProjectSidebar {
 
     fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
-        let theme = cx.theme();
-        let hover = tree::hover_background(theme);
-        let cell = div()
-            .id(ElementId::from(("project", index)))
-            .relative()
-            .flex_none()
-            .w(px(CELL.0))
-            .h(px(CELL.1))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(toolbar_theme::button_radius(theme))
-            .map(
-                |cell| {
-                    if row.in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
-                },
-            )
-            .child(avatar);
+        let cell = cell(("project", index), row.in_front, cx.theme()).child(avatar);
         card(row).install_on(self.on_project(cell, row, cx), ("project-card", index), window, cx).into_any_element()
     }
+
+    fn render_clone_cell(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let avatar = project_avatar(&row.name, row.color, CELL_ICON, window, cx);
+        let cell = cell(("clone", index), row.in_front, cx.theme()).child(avatar);
+        let cell = self.on_clone(cell, index, row.cloning.entity_id(), cx);
+        clone_card(row).install_on(cell, ("clone-card", index), window, cx).into_any_element()
+    }
+}
+
+/// A line of the open list.
+fn line(id: (&'static str, usize), group: &SharedString, in_front: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let hover = tree::hover_background(theme);
+    let line = div().id(ElementId::from(id)).group(group.clone()).relative().h(px(ROW_HEIGHT)).px(px(PADDING));
+    let line = line.flex().items_center().gap(px(8.)).rounded(row_radius(theme));
+    if in_front { line.bg(tree::selection_background(theme, true)) } else { line.hover(move |style| style.bg(hover)) }
+}
+
+/// The room for a line's text.
+fn line_text(group: &SharedString) -> Div {
+    const LINE: f32 = 18.;
+    let text = div().flex_1().min_w_0().line_height(px(LINE)).truncate();
+    // The buttons are over its end.
+    text.group_hover(group.clone(), |style| style.mr(px(2. * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
+}
+
+/// The buttons at a line's end, while the mouse is over it.
+fn line_buttons(group: SharedString, more: ActionButton, close: ActionButton) -> Div {
+    let buttons = div().absolute().right(px(4.)).top(px(1.)).flex().invisible().group_hover(group, |style| style.visible());
+    buttons.child(more).child(close)
+}
+
+/// A project's place in the folded list.
+fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let hover = tree::hover_background(theme);
+    let cell = div().id(ElementId::from(id)).relative().flex_none().w(px(CELL.0)).h(px(CELL.1));
+    let cell = cell.flex().items_center().justify_center().rounded(toolbar_theme::button_radius(theme));
+    if in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
 }
 
 impl Render for ProjectSidebar {
@@ -733,22 +837,53 @@ pub(crate) fn popup_origin(bounds: Bounds<Pixels>, window: &Window, cx: &App) ->
 
 /// What shows beside a project under the mouse: its name, its folder, its branch and how much is changed in it.
 fn card(row: &Row) -> HelpTooltip {
-    const WIDTH: f32 = 340.;
-    const PADDING: (f32, f32) = (12., 10.);
-    const LINE: f32 = 22.;
-    const GAP: f32 = 4.;
-    let (root, name) = (row.root.clone(), row.name.clone());
-    let panel = move |_: &mut Window, cx: &mut App| {
+    let root = row.root.clone();
+    card_with(row.name.clone(), row.root.clone(), move |cx| {
         let workbench = OpenProjects::at(&root, cx)?.workbench.upgrade()?;
-        let branch = workbench.read(cx).toolbar().branch.as_ref().map(|branch| branch.text.clone());
-        let changes = workbench.read(cx).changed_files(cx);
-        let changes = match changes {
+        let workbench = workbench.read(cx);
+        let changes = match workbench.changed_files(cx) {
             0 => "No changes".to_owned(),
             1 => "1 changed file".to_owned(),
             count => format!("{count} changed files"),
         };
+        let branch = workbench.toolbar().branch.as_ref().map(|branch| branch.text.clone());
+        Some(branch.map(|branch| CardLine { icon: Some(BRANCH), text: branch, more: changes.into() }))
+    })
+}
+
+/// The same for one that is being cloned, with what git is doing.
+fn clone_card(row: &CloneRow) -> HelpTooltip {
+    let cloning = row.cloning.downgrade();
+    card_with(row.name.clone(), row.root.clone(), move |cx| {
+        let cloning = cloning.upgrade()?;
+        let cloning = cloning.read(cx);
+        let text = match cloning.state() {
+            CloneState::Running => cloning.line().clone(),
+            CloneState::Failed(error) => error.lines().next().unwrap_or_default().to_owned().into(),
+            CloneState::Done => cloning.status(),
+        };
+        Some(Some(CardLine { icon: None, text, more: SharedString::default() }))
+    })
+}
+
+/// The last line of a project's card.
+#[derive(Clone)]
+struct CardLine {
+    icon: Option<&'static str>,
+    text: SharedString,
+    more: SharedString,
+}
+
+/// A project's card. `last` gives its last line, if it has one; there is no card once it gives nothing.
+fn card_with(name: SharedString, root: PathBuf, last: impl Fn(&App) -> Option<Option<CardLine>> + 'static) -> HelpTooltip {
+    const WIDTH: f32 = 340.;
+    const PADDING: (f32, f32) = (12., 10.);
+    const LINE: f32 = 22.;
+    const GAP: f32 = 4.;
+    let panel = move |_: &mut Window, cx: &mut App| {
+        let last = last(cx)?;
         let (name, path) = (name.clone(), SharedString::from(crate::project_widget::path_to_display(&root)));
-        let lines = if branch.is_some() { 3. } else { 2. };
+        let lines = if last.is_some() { 3. } else { 2. };
         let render = move |_: &mut Window, cx: &mut App| {
             let theme = cx.theme();
             let muted = window_theme::info_foreground(theme);
@@ -771,11 +906,11 @@ fn card(row: &Row) -> HelpTooltip {
                         .child(div().flex_none().text_size(small).text_color(muted).child(this_computer())),
                 )
                 .child(line().child(div().min_w_0().truncate().text_color(muted).child(path.clone())))
-                .children(branch.clone().map(|branch| {
+                .children(last.clone().map(|last| {
                     line()
-                        .child(icon(BRANCH).size(px(16.)))
-                        .child(div().min_w_0().truncate().child(branch))
-                        .child(div().flex_none().text_color(muted).child(changes.clone()))
+                        .children(last.icon.map(|path| icon(path).size(px(16.))))
+                        .child(div().min_w_0().truncate().child(last.text))
+                        .child(div().flex_none().text_color(muted).child(last.more))
                 }))
                 .into_any_element()
         };

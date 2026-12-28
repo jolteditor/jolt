@@ -30,6 +30,8 @@ const IMPLEMENTED: &[&str] = &[
     "ShowTrustProjectDialog",
     "ShowProcessWindow",
     "OpenFile",
+    "Vcs.VcsClone",
+    "Git.Clone",
     "SaveAll",
     "Synchronize",
     "ChangeFileEncodingAction",
@@ -456,6 +458,8 @@ fn perform(id: &str, cx: &mut App) {
         }
         // `OpenFileAction`: a folder chosen natively opens as a project.
         "OpenFile" => jolt_workbench::open_project_with_chooser(cx),
+        // `GetFromVersionControlAction`, `GitCloneAction`.
+        "Vcs.VcsClone" | "Git.Clone" => jolt_workbench::clone_repository(cx),
         "ShowSettings" => {
             // The active window's project, or the first one open.
             let project = jolt_workbench::OpenProjects::find(cx.active_window().map(|window| window.window_id()), cx)

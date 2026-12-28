@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, WindowHandle, div,
+    Subscription, Task, Window, WindowHandle, div,
 };
+use jolt_settings::trusted_projects::{self, TrustedState};
 
+use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::no_project::NoProject;
 use crate::project_sidebar::ProjectSidebar;
 use crate::{OpenProjects, Workbench};
@@ -28,7 +30,9 @@ pub struct ProjectsWindow {
     front: Option<EntityId>,
     /// The list of them, which the one in front draws beside itself.
     sidebar: Entity<ProjectSidebar>,
-    /// What shows while there is none.
+    /// Those that aren't here yet.
+    clones: Vec<Clone>,
+    /// What shows while there is no project in front.
     empty: Option<Entity<NoProject>>,
 }
 
@@ -54,6 +58,13 @@ impl Project {
     }
 }
 
+struct Clone {
+    cloning: Entity<Cloning>,
+    /// The project that was in front before it.
+    before: Option<EntityId>,
+    _done: Subscription,
+}
+
 impl ProjectsWindow {
     /// A window with the project at `root`, if there is one to show.
     pub(crate) fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -61,12 +72,19 @@ impl ProjectsWindow {
         jolt_ui::window_header::on_close(window, cx, move |window, cx| {
             this.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true)
         });
-        let mut this = Self { projects: Vec::new(), front: None, sidebar: cx.new(ProjectSidebar::new), empty: None };
+        cx.on_app_quit(|this, cx| {
+            for clone in &this.clones {
+                clone.cloning.update(cx, |clone, _| clone.stop()).detach();
+            }
+            std::future::ready(())
+        })
+        .detach();
+        let mut this = Self { projects: Vec::new(), front: None, sidebar: cx.new(ProjectSidebar::new), clones: Vec::new(), empty: None };
         match root {
             Some(root) => {
                 this.open(root, Showing::InFront, window, cx);
             }
-            None => this.show_none(window, cx),
+            None => this.show_none(Task::ready(()), window, cx),
         }
         this
     }
@@ -91,22 +109,114 @@ impl ProjectsWindow {
         let workbench = open.unwrap_or_else(|| {
             let before = window.focused(cx);
             let workbench = cx.new(|cx| Workbench::new(root.clone(), self.sidebar.clone(), window, cx));
-            self.projects.push(Project { root, workbench: workbench.clone(), focused: None });
+            self.projects.push(Project { root: root.clone(), workbench: workbench.clone(), focused: None });
             self.keep_focus(workbench.entity_id(), before, window, cx);
             workbench
         });
-        if showing != Showing::Behind || self.front.is_none() {
+        let was_cloned = self.shown_clone(cx).is_some_and(|clone| clone.read(cx).folder() == root);
+        if showing != Showing::Behind || was_cloned || self.shows_nothing(cx) {
             self.show(workbench.entity_id(), window, cx);
         }
+        self.clones.retain(|clone| clone.cloning.read(cx).folder() != root);
+        self.list_clones(cx);
         self.remember();
         workbench
     }
 
-    /// Shows ways to open a project, as none is.
-    fn show_none(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.empty = Some(cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx)));
+    /// Shows ways to open a project, as none is in front. What a stopped clone leaves is gone once that has `ended`.
+    fn show_none(&mut self, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.empty.clone() {
+            Some(empty) => empty.update(cx, |empty, cx| empty.set_clone(None, ended, window, cx)),
+            None => self.empty = Some(cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))),
+        }
+        self.list_clones(cx);
         self.remember();
         cx.notify();
+    }
+
+    /// The clone that the window shows.
+    fn shown_clone(&self, cx: &App) -> Option<Entity<Cloning>> {
+        self.empty.as_ref()?.read(cx).clone_shown().cloned()
+    }
+
+    /// Whether the window shows no project, not one that is being cloned either.
+    fn shows_nothing(&self, cx: &App) -> bool {
+        self.front.is_none() && self.shown_clone(cx).is_none()
+    }
+
+    /// Clones a repository, which opens as a project then. One that goes into the same folder already is shown instead.
+    pub(crate) fn clone_repository(&mut self, request: CloneRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let same = self.clones.iter().find(|clone| clone.cloning.read(cx).folder() == request.folder);
+        let same = same.map(|clone| (clone.cloning.entity_id(), matches!(clone.cloning.read(cx).state(), CloneState::Failed(_))));
+        let id = match same {
+            Some((id, false)) => id,
+            _ => {
+                if let Some((failed, _)) = same {
+                    self.remove_clone(failed, window, cx);
+                }
+                let cloning = cx.new(|cx| Cloning::new(request, cx));
+                let done = cx.subscribe_in(&cloning, window, |this, cloning, _: &Cloned, window, cx| {
+                    let shows = this.shows_nothing(cx) || this.shown_clone(cx).as_ref() == Some(cloning);
+                    // The question whether to trust it would come over another project: it waits until this one is looked at.
+                    if shows || trusted_projects::state(cloning.read(cx).folder()) != TrustedState::Unsure {
+                        open_clone(cloning, if shows { Showing::InFront } else { Showing::Behind }, window, cx);
+                    }
+                });
+                let id = cloning.entity_id();
+                self.clones.push(Clone { cloning, before: None, _done: done });
+                id
+            }
+        };
+        self.show_clone(id, window, cx);
+    }
+
+    /// Shows how far a clone is, or opens it once it is there.
+    pub(crate) fn show_clone(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.front;
+        let Some(clone) = self.clones.iter_mut().find(|clone| clone.cloning.entity_id() == id) else { return };
+        let cloning = clone.cloning.clone();
+        if front.is_some() {
+            clone.before = front;
+        }
+        if self.shown_clone(cx).as_ref() != Some(&cloning) {
+            self.leave_front(window, cx);
+            let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
+            empty.update(cx, |empty, cx| empty.set_clone(Some(cloning.clone()), Task::ready(()), window, cx));
+            self.list_clones(cx);
+            cx.notify();
+        }
+        if *cloning.read(cx).state() == CloneState::Done {
+            open_clone(&cloning, Showing::InFront, window, cx);
+        }
+    }
+
+    /// Stops a clone, or takes one off the list that failed. The project that was in front before it is there again.
+    pub(crate) fn remove_clone(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.clones.iter().position(|clone| clone.cloning.entity_id() == id) else { return };
+        let shown = self.shown_clone(cx).is_some_and(|clone| clone.entity_id() == id);
+        let clone = self.clones.remove(index);
+        let ended = clone.cloning.update(cx, |clone, _| clone.stop());
+        self.list_clones(cx);
+        if !shown {
+            ended.detach();
+        } else {
+            let before = clone.before.and_then(|before| self.project(before)).or(self.projects.first()).map(Project::id);
+            match before {
+                Some(before) => {
+                    ended.detach();
+                    self.show(before, window, cx);
+                }
+                None => self.show_none(ended, window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Tells the list of projects which are being cloned.
+    fn list_clones(&self, cx: &mut Context<Self>) {
+        let clones: Vec<_> = self.clones.iter().map(|clone| clone.cloning.clone()).collect();
+        let shown = self.shown_clone(cx).map(|clone| clone.entity_id());
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, cx));
     }
 
     /// Keeps which projects are open for the next start.
@@ -154,13 +264,10 @@ impl ProjectsWindow {
         if self.front == Some(id) || self.project(id).is_none() {
             return;
         }
-        let focused = window.focused(cx);
-        if let Some(last) = self.projects.iter_mut().find(|project| Some(project.id()) == self.front) {
-            last.focused = focused;
-            last.workbench.clone().update(cx, |workbench, cx| workbench.left_front(window, cx));
-        }
+        self.leave_front(window, cx);
         if let Some(empty) = self.empty.take() {
             empty.update(cx, |empty, cx| empty.left(cx));
+            self.list_clones(cx);
         }
         self.front = Some(id);
         OpenProjects::show(id, cx);
@@ -170,6 +277,16 @@ impl ProjectsWindow {
         project.workbench.clone().update(cx, |workbench, cx| workbench.came_to_front(focused, window, cx));
         self.remember();
         cx.notify();
+    }
+
+    /// The project in front isn't there from now on.
+    fn leave_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        let Some(front) = self.front.take() else { return };
+        OpenProjects::hide(front, cx);
+        let Some(last) = self.projects.iter_mut().find(|project| project.id() == front) else { return };
+        last.focused = focused;
+        last.workbench.clone().update(cx, |workbench, cx| workbench.left_front(window, cx));
     }
 
     /// Closes a project once its files are saved. The one after it comes to the front then, or else the one before it. After the
@@ -183,15 +300,12 @@ impl ProjectsWindow {
             let next = self.projects.get(index + 1).or_else(|| self.projects.get(index.checked_sub(1)?));
             match next.map(Project::id) {
                 Some(next) => self.show(next, window, cx),
-                None => {
-                    self.projects[index].workbench.clone().update(cx, |workbench, cx| workbench.left_front(window, cx));
-                    self.front = None;
-                }
+                None => self.leave_front(window, cx),
             }
         }
         self.projects.retain(|project| project.id() != id);
-        match self.projects.is_empty() {
-            true => self.show_none(window, cx),
+        match self.front.is_none() && self.empty.is_none() {
+            true => self.show_none(Task::ready(()), window, cx),
             false => self.remember(),
         }
         cx.notify();
@@ -224,16 +338,72 @@ pub(crate) fn activate(root: &Path, cx: &mut App) -> bool {
     shown.is_ok()
 }
 
+/// Opens the project that `cloning` has brought, unless the user doesn't trust it. It leaves the list of projects then.
+fn open_clone(cloning: &Entity<Cloning>, showing: Showing, window: &Window, cx: &mut App) {
+    let (id, folder) = (cloning.entity_id(), cloning.read(cx).folder().to_owned());
+    let (parent, is_active) = (window.bounds(), window.is_window_active());
+    // Not in the window's update.
+    cx.defer(move |cx| {
+        let path = folder.clone();
+        let answered = move |opens: bool, cx: &mut App| {
+            if opens {
+                return crate::open_project(path, showing, |_, _, _| {}, cx);
+            }
+            remove_clone(id, cx);
+        };
+        crate::trusted_projects::confirm_opening(folder, Some(parent), is_active, answered, cx);
+    });
+}
+
+/// Runs `run` for the window with projects, once it has ended what it is doing.
+pub(crate) fn with_window(cx: &mut App, run: impl FnOnce(&mut ProjectsWindow, &mut Window, &mut Context<ProjectsWindow>) + 'static) {
+    cx.defer(move |cx| {
+        let Some(window) = ProjectsWindow::find(cx) else { return };
+        if let Err(error) = window.update(cx, run) {
+            log::error!("cannot reach the window with projects: {error}");
+        }
+    });
+}
+
+/// Asks what to clone, over the window with projects.
+pub fn clone_repository(cx: &mut App) {
+    with_window(cx, |_, window, cx| {
+        if !jolt_ui::dialog::has_modal(cx) {
+            crate::clone_dialog::show(None, window, cx);
+        }
+    });
+}
+
+/// Shows how far the clone is, or opens it once it is there.
+pub(crate) fn show_clone(id: EntityId, cx: &mut App) {
+    with_window(cx, move |this, window, cx| this.show_clone(id, window, cx));
+}
+
+/// Stops the clone, or takes it off the list if it failed.
+pub(crate) fn remove_clone(id: EntityId, cx: &mut App) {
+    with_window(cx, move |this, window, cx| this.remove_clone(id, window, cx));
+}
+
+/// Asks what to clone instead of the one that failed, which stays in the list until then.
+pub(crate) fn edit_clone(cloning: &Entity<Cloning>, cx: &mut App) {
+    let (id, request) = (cloning.entity_id(), cloning.read(cx).request().clone());
+    with_window(cx, move |_, window, cx| {
+        if !jolt_ui::dialog::has_modal(cx) {
+            crate::clone_dialog::show(Some((id, request)), window, cx);
+        }
+    });
+}
+
 /// The list of projects in the window, for the debug port.
 pub fn describe_sidebar(cx: &App) -> Vec<String> {
     let sidebar = ProjectsWindow::find(cx).and_then(|window| Some(window.read(cx).ok()?.sidebar.clone()));
     sidebar.map(|sidebar| sidebar.read(cx).describe()).unwrap_or_default()
 }
 
-/// What the window shows without a project, for the debug port; nothing with one.
+/// What the window shows without a project in front, for the debug port; nothing with one.
 pub fn describe_empty(cx: &App) -> Vec<String> {
     let empty = ProjectsWindow::find(cx).and_then(|window| window.read(cx).ok()?.empty.clone());
-    empty.map(|empty| empty.read(cx).describe()).unwrap_or_default()
+    empty.map(|empty| empty.read(cx).describe(cx)).unwrap_or_default()
 }
 
 /// The window that the project at `root` is open in.

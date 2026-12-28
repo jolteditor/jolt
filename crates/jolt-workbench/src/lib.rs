@@ -23,6 +23,8 @@ mod changes_tree;
 mod changes_ui;
 mod changes_window;
 mod clipboard_diff;
+mod clone_dialog;
+mod cloning;
 mod code_lens;
 mod command_actions;
 mod commit_changes_browser;
@@ -181,7 +183,7 @@ pub use open_projects::{OpenProject, OpenProjects, open_project_folders};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state};
 pub(crate) use projects_window::close_projects;
-pub use projects_window::{ProjectsWindow, Showing, describe_empty, describe_sidebar, last_open};
+pub use projects_window::{ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 

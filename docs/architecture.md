@@ -76,6 +76,8 @@ and end what they were doing.
   IntelliJ has none: leave it out with the debug port's `sidebar none` before comparing pixels with the reference.
 - Without a project the window shows `NoProject`, which has the same toolbar rows, menu and list. Most actions of the main menu are
   disabled then (`main_menu::require_project`). What must work there can't rely on a workbench.
+- A repository being cloned (`Cloning`) belongs to the root view, and `NoProject` shows it while it is selected. It becomes a
+  project once git is done.
 - What is told after a wait goes to the project it is about (`NotificationTarget`), not to the window.
 
 ## Plugins

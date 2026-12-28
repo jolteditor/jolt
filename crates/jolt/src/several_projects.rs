@@ -147,3 +147,89 @@ fn one_window(cx: &mut TestAppContext) {
     assert!(last_used(cx).is_empty());
     assert_eq!(jolt_workbench::last_open(), Some(vec![folder.path().join(&chosen)]));
 }
+
+#[test]
+fn clone_a_repository() {
+    run_alone("several_projects::cloning");
+}
+
+#[gpui::test]
+#[ignore = "clone_a_repository runs it in a process of its own"]
+fn cloning(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = folder.path();
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
+        let output = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().expect("git runs");
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "-q", "-b", "main", "from/lamp"]);
+    std::fs::write(folder.join("from/lamp/text.txt"), "text\n").expect("a file");
+    git(&["-C", "from/lamp", "add", "."]);
+    git(&["-C", "from/lamp", "commit", "-q", "-m", "one"]);
+    let other = folder.join("to/other");
+    std::fs::create_dir_all(&other).expect("a folder");
+    for (root, trusted) in [(&other, true), (&folder.join("to/lamp"), true)] {
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, trusted, cx));
+    }
+    cx.update(|cx| jolt_workbench::open_project(other.clone(), Showing::InFront, |_, _, _| {}, cx));
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let shown = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_empty).first().cloned().unwrap_or_default();
+    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].to_vec();
+    // The address goes into the dialog, and the folder is beside the project used last.
+    let clone = |url: &Path, cx: &mut TestAppContext| {
+        perform("Git.Clone", window, cx);
+        let dialog = *cx.windows().iter().find(|other| **other != window).expect("the dialog");
+        let mut cx = VisualTestContext::from_window(dialog, cx);
+        cx.simulate_input(&url.display().to_string());
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked_with_frame();
+    };
+    let lamp = folder.join("from/lamp");
+    clone(&lamp, cx);
+    assert_eq!((cx.windows().len(), open(cx)), (1, vec!["other".into(), "LAMP".into()]));
+    assert_eq!(std::fs::read_to_string(folder.join("to/lamp/text.txt")).expect("the file"), "text\n");
+    assert_eq!(shown(cx), "");
+
+    // One that fails says why, while the other projects can be used.
+    let broken = folder.join("from/broken");
+    std::fs::create_dir(&broken).expect("a folder");
+    clone(&broken, cx);
+    assert!(shown(cx).starts_with("clone broken Failed\t"), "{}", shown(cx));
+    assert_eq!(
+        (open(cx), list(cx)),
+        (vec!["other".into(), "lamp".into()], ["  other", "  lamp", "* broken\tFailed"].map(String::from).into())
+    );
+    cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
+    let line = gpui::point(gpui::px(100.), gpui::px(123. + 26. * 2.));
+    let click = |button: gpui::MouseButton, cx: &mut TestAppContext| {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(line, button, Default::default());
+        cx.simulate_mouse_up(line, button, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    click(gpui::MouseButton::Left, cx);
+    assert!(shown(cx).starts_with("clone broken Failed\t"));
+    // Enter tries again: it is one by now.
+    git(&["init", "-q", "-b", "main", "from/broken"]);
+    cx.update(|cx| jolt_settings::trusted_projects::set_trusted(&folder.join("to/broken"), true, cx));
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    assert_eq!(
+        (open(cx), list(cx)),
+        (vec!["other".into(), "lamp".into(), "BROKEN".into()], ["  other", "  lamp", "* broken"].map(String::from).into())
+    );
+
+    // Taking one off the list shows the project before it again.
+    perform("CloseProject", window, cx);
+    assert_eq!(open(cx), ["other", "LAMP"]);
+    clone(&folder.join("from"), cx);
+    assert_eq!(list(cx), ["  other", "  lamp", "* from\tFailed"]);
+    click(gpui::MouseButton::Middle, cx);
+    assert_eq!((open(cx), list(cx)), (vec!["other".into(), "LAMP".into()], ["  other", "* lamp"].map(String::from).into()));
+}

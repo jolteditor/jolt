@@ -1562,10 +1562,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
     right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files.
   - The field at the top lists all projects. "N closed" lists the closed ones. A click on the computer's name folds its projects.
-  - + opens a folder. The gear is there instead of at the toolbar's right end, and the project widget has no arrow.
+  - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no arrow.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
 - **Missing:**
-  - Clone Repository (marked in the + menu).
   - The keyboard: its lines can't be reached with Tab or arrows. Its buttons in the toolbar can.
   - Changing the order by dragging, and the width. In a window under about 600 wide the open list leaves little room.
   - With the list hidden and no main toolbar, only showing the toolbar brings it back: no menu has it.
@@ -1589,11 +1588,35 @@ What the window shows without a project (`no_project.rs`), where IntelliJ has it
   - The list of projects, the toolbar's update button, Settings and the main menu, where what needs a project is disabled.
   - Declining to trust the only project leads there, and so does the next start once all were closed.
 - **Missing:**
-  - Clone Repository. Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
+  - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
 - **Checked:** dark and light, the three ways of the list, compact, windows 340 to 1400 wide, the Windows header in its three menu
   modes; every click, menu and key above, a folder that is gone, and the restarts.
 - **Not checked:** dropping a real folder; popups with real focus on the screen; Windows and Linux.
+
+#### Clone Repository
+
+Jolt's own dialog and screen (`clone_dialog.rs`, `cloning.rs`, `no_project.rs`); the git command and the shares of its steps in the
+progress are IntelliJ's (`jolt-git/src/cloning.rs`).
+
+- **Works:**
+  - From the + menu, the screen without a project, and Clone… in the main menu, with or without a project.
+  - The dialog has the address (a pasted `git clone …` too) and the folder, which is named after the repository until it is typed.
+    It says when the address isn't one or the folder is taken, and Clone is disabled then.
+  - The project is in the list at once with its percentage. Its screen has git's line, a bar and Stop; other projects can be used
+    meanwhile. Submodules are cloned as well.
+  - Stop, ✕, middle click and the row's menu end it, and git takes away what it had made. So does leaving Jolt.
+  - After a failure the screen has git's words, Try Again (also Enter) and Edit…, which is the dialog as it was filled in.
+  - When it is done the project opens, in front only if its screen is shown. The question of trust comes first; behind another
+    project the row says "Cloned" until it is clicked.
+- **Missing:**
+  - Signing in and unknown host keys: git asks nobody, so the clone fails with its message.
+  - IntelliJ's list of addresses used before, shallow clone, and the check of git's version.
+  - The text of a failure can't be selected or copied.
+  - Leaving or restarting Jolt stops a clone without asking, and the list of clones isn't kept for the next start.
+- **Checked:** clones over a slowed-down connection and one that is refused, with every way above to start, stop and repeat them; the
+  trust question accepted and declined; dark and light, the three ways of the list, a 700 wide window, the Windows and Linux headers.
+- **Not checked:** Windows and Linux themselves, where a clone stopped by leaving Jolt may leave its folder on Windows.
 
 #### Compact mode
 

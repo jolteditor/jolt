@@ -892,7 +892,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Reset" => item.set_enabled(true),
         // `GitConfigureRemotesAction`: a project with repositories.
         "Git.Configure.Remotes" => item.set_enabled(true),
-        "Git.Clone" => {}
+        "Git.Clone" => item.set_enabled(true),
         "Git.Fetch" => {}
         // `GitUnstash.update`: disabled while the Stashes tab is hidden, which it is without
         // stashes (`GitStashUIHandler.isStashTabVisible`).

@@ -77,6 +77,13 @@ impl OpenProjects {
         }
     }
 
+    /// The window of this project shows none from now on.
+    pub(crate) fn hide(workbench: EntityId, cx: &mut App) {
+        if let Some(project) = cx.default_global::<Self>().0.iter_mut().find(|project| project.workbench.entity_id() == workbench) {
+            project.in_front = false;
+        }
+    }
+
     /// The windows that this project hid when another one came to the front.
     pub(crate) fn hidden(workbench: EntityId, cx: &mut App) -> Option<&mut Vec<AnyWindowHandle>> {
         let projects = &mut cx.default_global::<Self>().0;
@@ -120,8 +127,9 @@ pub(crate) fn project_windows(cx: &App) -> Vec<AnyWindowHandle> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
     let windows = cx.windows();
     let mut found: Vec<AnyWindowHandle> = Vec::new();
-    for project in projects.iter().filter(|project| project.in_front) {
-        found.extend(windows.iter().find(|window| window.window_id() == project.window));
+    for project in projects {
+        let window = windows.iter().find(|window| window.window_id() == project.window);
+        found.extend(window.filter(|window| !found.contains(window)));
     }
     found
 }
