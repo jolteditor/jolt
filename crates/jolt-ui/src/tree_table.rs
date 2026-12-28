@@ -8,20 +8,21 @@
 //! first cell, and further cells in the columns after it. It is a [`Table`] in everything else: its header, its selection by
 //! rows, its hints for cells cut off at their column's edge and its speed search.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 
+use crate::list_selection::TableKey;
 use crate::speed_search::SpeedSearchHost as _;
-use crate::table::{CellState, Table, TableColumn, TableEvent, TableLook};
+use crate::table::{CellState, SearchedNodes, Table, TableColumn, TableEvent, TableLook};
 use crate::tree::{self, CellPainter, TreeId, TreeLayout, TreeNode, TreeRow, row_path};
 
-/// The column that is the tree.
+/// The column that is the tree, unless another is set.
 pub const TREE_COLUMN: usize = 0;
 
 pub enum TreeTableEvent<T> {
@@ -38,11 +39,53 @@ struct Nodes<T> {
     roots: Vec<TreeNode<T>>,
     expanded: HashSet<T>,
     rows: Vec<TreeRow<T>>,
+    /// Every node, also under collapsed ones.
+    all: Vec<T>,
+}
+
+/// `TreeTableSpeedSearch`.
+struct NodeSearch<T> {
+    nodes: Rc<RefCell<Nodes<T>>>,
+    text: Box<dyn Fn(&T) -> String>,
+    /// Whether nodes under collapsed ones are found too (`setCanExpand`).
+    expands: bool,
+}
+
+impl<T: TreeId> SearchedNodes for NodeSearch<T> {
+    fn count(&self) -> usize {
+        let nodes = self.nodes.borrow();
+        if self.expands { nodes.all.len() } else { nodes.rows.len() }
+    }
+
+    fn text(&self, index: usize, _: &App) -> Option<String> {
+        let nodes = self.nodes.borrow();
+        let id = if self.expands { nodes.all.get(index)? } else { &nodes.rows.get(index)?.id };
+        Some((self.text)(id))
+    }
+
+    fn in_row(&self, row: usize) -> Option<usize> {
+        if !self.expands {
+            return Some(row);
+        }
+        let nodes = self.nodes.borrow();
+        let id = &nodes.rows.get(row)?.id;
+        nodes.all.iter().position(|node| node == id)
+    }
+
+    fn row_of(&self, index: usize) -> Option<usize> {
+        if !self.expands {
+            return Some(index);
+        }
+        let nodes = self.nodes.borrow();
+        let id = nodes.all.get(index)?;
+        nodes.rows.iter().position(|row| &row.id == id)
+    }
 }
 
 pub struct TreeTable<T: TreeId> {
     table: Entity<Table>,
     nodes: Rc<RefCell<Nodes<T>>>,
+    tree_column: Rc<Cell<usize>>,
     /// The press under way is the second of two on an arrow, which toggled the node already.
     on_arrow: bool,
     _subscription: Subscription,
@@ -69,12 +112,13 @@ impl<T: TreeId> TreeTable<T> {
         renderer: impl Fn(&TreeRow<T>, usize, CellState, &mut Window, &mut App) -> CellPainter + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let nodes = Rc::new(RefCell::new(Nodes { roots: Vec::new(), expanded: HashSet::new(), rows: Vec::new() }));
+        let nodes = Rc::new(RefCell::new(Nodes { roots: Vec::new(), expanded: HashSet::new(), rows: Vec::new(), all: Vec::new() }));
+        let tree_column = Rc::new(Cell::new(TREE_COLUMN));
         let this = cx.weak_entity();
-        let shown = nodes.clone();
+        let (shown, painted) = (nodes.clone(), tree_column.clone());
         let paint = move |index: usize, column: usize, mut state: CellState, window: &mut Window, cx: &mut App| -> CellPainter {
             let Some(row) = shown.borrow().rows.get(index).cloned() else { return Rc::new(|_, _| div().into_any_element()) };
-            if column != TREE_COLUMN {
+            if column != painted.get() {
                 return renderer(&row, column, state, window, cx);
             }
             let layout = layout(cx);
@@ -98,13 +142,19 @@ impl<T: TreeId> TreeTable<T> {
         };
         let table = cx.new(|cx| {
             let mut table = Table::new(columns, paint, cx);
-            table.set_look(TableLook { row_height: Some(layout(cx).row_height), arrows_in_cells: false, ..Default::default() });
+            table.set_look(TableLook { row_height: Some(layout(cx).row_height), ..Default::default() });
             // `JTable`'s own selection mode, which a tree table keeps.
             table.set_multiple_selection();
             table
         });
         let _subscription = cx.subscribe(&table, Self::table_event);
-        Self { table, nodes, on_arrow: false, _subscription }
+        Self { table, nodes, tree_column, on_arrow: false, _subscription }
+    }
+
+    /// Which column is the tree (`TreeTable.isTreeColumn`), wherever it is moved.
+    pub fn set_tree_column(&mut self, column: usize, cx: &mut Context<Self>) {
+        self.tree_column.set(column);
+        cx.notify();
     }
 
     /// The table, for what is a table's: its selection, its empty text, its menu, whether it is enabled.
@@ -114,7 +164,7 @@ impl<T: TreeId> TreeTable<T> {
 
     /// `change`s how the table looks; its rows keep the tree's height.
     pub fn change_look(&mut self, change: impl FnOnce(&mut TableLook), cx: &mut Context<Self>) {
-        let mut look = TableLook { row_height: Some(layout(cx).row_height), arrows_in_cells: false, ..Default::default() };
+        let mut look = TableLook { row_height: Some(layout(cx).row_height), ..Default::default() };
         change(&mut look);
         self.table.update(cx, |table, cx| {
             table.set_look(look);
@@ -125,11 +175,11 @@ impl<T: TreeId> TreeTable<T> {
     /// The cells' renderers' preferred widths, by which a cell cut off at its column's edge shows whole in a hint. The tree's
     /// is without its indents.
     pub fn set_cell_width(&mut self, width: impl Fn(&TreeRow<T>, usize, &mut Window, &mut App) -> f32 + 'static, cx: &mut Context<Self>) {
-        let nodes = self.nodes.clone();
+        let (nodes, tree_column) = (self.nodes.clone(), self.tree_column.clone());
         self.table.update(cx, |table, _| {
             table.set_cell_width(move |index, column, window, cx| {
                 let Some(row) = nodes.borrow().rows.get(index).cloned() else { return 0. };
-                let left = if column == TREE_COLUMN { layout(cx).renderer_x(row.depth) } else { 0. };
+                let left = if column == tree_column.get() { layout(cx).renderer_x(row.depth) } else { 0. };
                 left + width(&row, column, window, cx)
             });
         });
@@ -148,14 +198,28 @@ impl<T: TreeId> TreeTable<T> {
 
     /// Typing over the table searches the nodes that show (`TreeTableSpeedSearch`).
     pub fn set_search_text(&mut self, text: impl Fn(&T) -> String + 'static, cx: &mut Context<Self>) {
-        let nodes = self.nodes.clone();
-        self.table.update(cx, |table, _| table.set_search_text(move |index, _| nodes.borrow().rows.get(index).map(|row| text(&row.id))));
+        self.search(text, false, cx);
+    }
+
+    /// Typing over the table searches all nodes, and expands those above the one found (`setCanExpand`).
+    pub fn set_search_text_expanding(&mut self, text: impl Fn(&T) -> String + 'static, cx: &mut Context<Self>) {
+        self.search(text, true, cx);
+    }
+
+    fn search(&mut self, text: impl Fn(&T) -> String + 'static, expands: bool, cx: &mut Context<Self>) {
+        let search = NodeSearch { nodes: self.nodes.clone(), text: Box::new(text), expands };
+        self.table.update(cx, |table, _| table.set_searched_nodes(search));
     }
 
     /// The tree's top nodes, under a root that doesn't show (`setRootVisible(false)`). Nodes that were expanded or selected
     /// stay so.
     pub fn set_roots(&mut self, roots: Vec<TreeNode<T>>, cx: &mut Context<Self>) {
-        self.nodes.borrow_mut().roots = roots;
+        {
+            let mut nodes = self.nodes.borrow_mut();
+            nodes.all.clear();
+            tree::all_ids(&roots, &mut nodes.all);
+            nodes.roots = roots;
+        }
         self.update_rows(None, cx);
     }
 
@@ -245,7 +309,7 @@ impl<T: TreeId> TreeTable<T> {
             TableEvent::DoublePressed(index) => {
                 let node = row(*index);
                 if !std::mem::take(&mut self.on_arrow)
-                    && self.table.read(cx).selected_column() == Some(TREE_COLUMN)
+                    && self.table.read(cx).selected_column() == Some(self.tree_column.get())
                     && let Some(node) = node.filter(|node| !node.leaf)
                 {
                     self.toggle(&node.id, cx);
@@ -256,28 +320,37 @@ impl<T: TreeId> TreeTable<T> {
                     cx.emit(TreeTableEvent::Clicked { id: node.id, column, count: *count });
                 }
             }
+            // `TreeTableSpeedSearch.selectElement`.
+            TableEvent::HiddenNodeFound(index) => {
+                let mut above = Vec::new();
+                let found = {
+                    let nodes = self.nodes.borrow();
+                    nodes.all.get(*index).filter(|id| tree::path_to(&nodes.roots, id, &mut above)).cloned()
+                };
+                if let Some(found) = found {
+                    above.iter().for_each(|id| self.set_expanded(id, true, cx));
+                    self.select(Some(&found), cx);
+                }
+            }
             _ => {}
         }
     }
 
-    /// `TreeTable.TreeAction`: with one row selected, Left and Right are the tree's `selectParent` and `selectChild`, with
-    /// Shift too (`selectParentExtendSelection` and `selectChildExtendSelection`, after which the row that leads is the one
-    /// selected).
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
-        if !matches!(key, "left" | "right") || (modifiers.modified() && modifiers != gpui::Modifiers::shift()) {
-            return;
-        }
-        cx.stop_propagation();
-        let index = self.table.update(cx, |table, cx| {
-            table.hide_search(cx);
-            table.selection().single_row().filter(|_| table.is_enabled())
-        });
+    /// `TreeTable.TreeAction`: with one row selected, Left and Right are the tree's `selectParent` and `selectChild`. Everything else is
+    /// the table's, as they are with Shift, for which the tree has no action.
+    fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+        let is_right = match key.action.as_ref() {
+            "selectPreviousColumn" => false,
+            "selectNextColumn" => true,
+            _ => return,
+        };
+        let index = self.table.read(cx).selection().single_row().filter(|_| self.table.read(cx).is_enabled());
         let Some((index, row)) = index.and_then(|index| Some((index, self.nodes.borrow().rows.get(index)?.clone()))) else { return };
-        let to = match key {
-            "right" if !row.leaf && !row.expanded => return self.set_expanded(&row.id, true, cx),
-            "right" => (index + 1 < self.nodes.borrow().rows.len()).then_some(index + 1),
+        cx.stop_propagation();
+        self.table.update(cx, |table, cx| table.hide_search(cx));
+        let to = match is_right {
+            true if !row.leaf && !row.expanded => return self.set_expanded(&row.id, true, cx),
+            true => (index + 1 < self.nodes.borrow().rows.len()).then_some(index + 1),
             _ if row.expanded => return self.set_expanded(&row.id, false, cx),
             _ => tree::row_above(&self.nodes.borrow().rows, index),
         };
@@ -289,7 +362,7 @@ impl<T: TreeId> TreeTable<T> {
 
 impl<T: TreeId> Render for TreeTable<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().on_key_down(cx.listener(Self::key_down)).child(self.table.clone())
+        div().size_full().capture_action(cx.listener(Self::table_key)).child(self.table.clone())
     }
 }
 
@@ -298,6 +371,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext, point};
 
     use super::*;
+    use crate::list_selection::ListSelection;
 
     fn shown(cx: &mut TestAppContext) -> (Entity<TreeTable<&'static str>>, VisualTestContext) {
         cx.update(|cx| {
@@ -402,6 +476,148 @@ mod tests {
             cx.simulate_keystrokes(key);
             assert_eq!(state(&table, cx), after, "{key}");
         }
+    }
+
+    /// With several rows selected, or none, and with Shift the keys go from column to column.
+    #[gpui::test]
+    fn keys_across_the_columns_as_in_the_reference(cx: &mut TestAppContext) {
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
+        let select = |from: usize, to: usize, column: usize, cx: &mut VisualTestContext| {
+            table.update(cx, |table, cx| {
+                table.table.update(cx, |table, cx| {
+                    let mut rows = ListSelection::single(from);
+                    rows.set_interval(from, to);
+                    table.set_selected_rows(rows, cx);
+                    table.set_selected_column(Some(column));
+                });
+            });
+        };
+        let seen = |cx: &mut VisualTestContext| {
+            let rows = state(&table, cx);
+            table.read_with(cx, |table, cx| {
+                let table = table.table.read(cx);
+                let [row, column] =
+                    [table.selection().lead(), table.selected_column()].map(|at| at.map_or("-".into(), |at| at.to_string()));
+                format!("{rows} {row}.{column}")
+            })
+        };
+        // Each: the rows selected, first the anchor, the column, and what a key makes of them.
+        let one = "src- editor- caret.rs [folding.rs] main.rs docs Cargo.toml";
+        let several = "src- [editor-] [caret.rs] [folding.rs] main.rs docs Cargo.toml";
+        let caret = "src- editor- [caret.rs] folding.rs main.rs docs Cargo.toml";
+        for ((from, to, column), keys) in [
+            ((1, 3, 0), vec![("right", format!("{one} 3.1"))]),
+            ((1, 3, 0), vec![("left", format!("{one} 3.0"))]),
+            (
+                (3, 1, 0),
+                vec![
+                    ("right", "src- [editor-] caret.rs folding.rs main.rs docs Cargo.toml 1.1".to_owned()),
+                    ("right", format!("{caret} 2.1")),
+                ],
+            ),
+            (
+                (1, 3, 0),
+                vec![
+                    ("shift-right", format!("{several} 3.1")),
+                    ("shift-right", format!("{several} 3.1")),
+                    ("shift-left", format!("{several} 3.0")),
+                    ("left", format!("{one} 3.0")),
+                ],
+            ),
+            (
+                (2, 2, 1),
+                vec![
+                    ("shift-right", format!("{caret} 2.1")),
+                    ("shift-left", format!("{caret} 2.0")),
+                    ("shift-left", format!("{caret} 2.0")),
+                    ("end", format!("{caret} 2.1")),
+                    ("home", format!("{caret} 2.0")),
+                ],
+            ),
+        ] {
+            select(from, to, column, cx);
+            for (key, after) in keys {
+                cx.simulate_keystrokes(key);
+                assert_eq!(seen(cx), after, "{key} with {from} to {to} selected");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn any_column_can_be_the_tree(cx: &mut TestAppContext) {
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
+        table.update(cx, |table, cx| {
+            table.set_tree_column(1, cx);
+            table.set_expanded(&"editor", false, cx);
+        });
+        cx.run_until_parked_with_frame();
+        let second = table.read_with(cx, |table, cx| table.table.read(cx).column_width(0));
+        for (x, times, after) in [
+            (10., 1, "[src-] editor main.rs docs Cargo.toml"),
+            (second + 10., 1, "[src] docs Cargo.toml"),
+            (second + 80., 2, "[src-] editor main.rs docs Cargo.toml"),
+            (80., 2, "[src-] editor main.rs docs Cargo.toml"),
+        ] {
+            click(x, 0, times, cx);
+            assert_eq!(state(&table, cx), after);
+        }
+    }
+
+    /// Each text typed anew, and the arrows, as in the reference.
+    #[gpui::test]
+    fn typing_finds_collapsed_nodes(cx: &mut TestAppContext) {
+        let (table, mut cx) = shown(cx);
+        let cx = &mut cx;
+        let mut search = |expands: bool, steps: &[(&str, &str)]| {
+            table.update(cx, |table, cx| {
+                match expands {
+                    true => table.set_search_text_expanding(|id| id.to_string(), cx),
+                    false => table.set_search_text(|id| id.to_string(), cx),
+                }
+                table.select(None, cx);
+                table.set_expanded(&"src", false, cx);
+            });
+            cx.run_until_parked_with_frame();
+            for (keys, after) in steps {
+                if keys.chars().count() <= 2 && *keys != "up" {
+                    table.update(cx, |table, cx| table.table.update(cx, |table, cx| table.hide_search(cx)));
+                    cx.simulate_input(keys);
+                } else {
+                    cx.simulate_keystrokes(keys);
+                }
+                cx.run_until_parked_with_frame();
+                assert_eq!(state(&table, cx), *after, "{keys}");
+            }
+        };
+        search(
+            false,
+            &[
+                ("c", "[src] docs Cargo.toml"),
+                ("down", "src [docs] Cargo.toml"),
+                ("down", "src docs [Cargo.toml]"),
+                ("up", "src [docs] Cargo.toml"),
+                ("ca", "src docs [Cargo.toml]"),
+                ("f", "src docs [Cargo.toml]"),
+            ],
+        );
+        search(
+            true,
+            &[
+                ("c", "[src] docs Cargo.toml"),
+                ("down", "src- editor- [caret.rs] folding.rs main.rs docs Cargo.toml"),
+                ("down", "src- editor- caret.rs folding.rs main.rs [docs] Cargo.toml"),
+                ("up", "src- editor- [caret.rs] folding.rs main.rs docs Cargo.toml"),
+                ("ca", "src- editor- [caret.rs] folding.rs main.rs docs Cargo.toml"),
+                ("down", "src- editor- caret.rs folding.rs main.rs docs [Cargo.toml]"),
+                ("down", "src- editor- [caret.rs] folding.rs main.rs docs Cargo.toml"),
+                ("f", "src- editor- caret.rs [folding.rs] main.rs docs Cargo.toml"),
+                ("down", "src- editor- caret.rs folding.rs main.rs docs- [features.md] Cargo.toml"),
+                ("fo", "src- editor- caret.rs [folding.rs] main.rs docs- features.md Cargo.toml"),
+                ("x", "src- editor- caret.rs [folding.rs] main.rs docs- features.md Cargo.toml"),
+            ],
+        );
     }
 
     /// `JTree.removeDescendantSelectedPaths`.

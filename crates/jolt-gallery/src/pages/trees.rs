@@ -6,7 +6,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
 use jolt_ui::tree::{self, CellState, Tree, TreeLayout, TreeNode, TreeRow};
-use jolt_ui::tree_table::{TREE_COLUMN, TreeTable};
+use jolt_ui::tree_table::TreeTable;
 use jolt_ui::{ActiveTheme as _, current_theme, speed_search};
 
 use crate::gallery::Content;
@@ -132,22 +132,27 @@ const DETAILS: [[&str; 3]; 5] = [
 ];
 
 pub fn tree_table(_: &mut Window, cx: &mut App) -> Content {
-    fn text(name: Path, column: usize) -> &'static str {
+    /// The columns, of which the names' is the tree, by their place in `DETAILS`.
+    const NAMES_FIRST: [usize; 3] = [0, 1, 2];
+    const NAMES_SECOND: [usize; 3] = [1, 0, 2];
+    fn text(name: Path, detail: usize) -> &'static str {
         let details = DETAILS.iter().find(|details| details[0] == name);
-        if column == TREE_COLUMN { name } else { details.map_or("", |details| details[column]) }
+        if detail == 0 { name } else { details.map_or("", |details| details[detail]) }
     }
-    let new = |enabled: bool, cx: &mut App| {
+    let new = |details: [usize; 3], enabled: bool, cx: &mut App| {
         cx.new(|cx| {
-            let columns = vec![TableColumn::new("Name", 180.), TableColumn::new("Size", 70.), TableColumn::new("Kind", 90.)];
-            let cell = |row: &TreeRow<Path>, column: usize, color, cx: &App| {
-                let cell = ColoredCell::new(TreeLayout::from_theme(cx).row_height).append(Fragment::new(text(row.id, column), color));
-                if column == TREE_COLUMN { cell } else { cell.table_border() }
+            let columns = [TableColumn::new("Name", 180.), TableColumn::new("Size", 70.), TableColumn::new("Kind", 90.)];
+            let columns = details.map(|detail| columns[detail].clone()).into();
+            let cell = move |row: &TreeRow<Path>, column: usize, color, cx: &App| {
+                let text = Fragment::new(text(row.id, details[column]), color);
+                let cell = ColoredCell::new(TreeLayout::from_theme(cx).row_height).append(text);
+                if details[column] == 0 { cell } else { cell.table_border() }
             };
             let mut table = TreeTable::new(
                 columns,
                 move |row, column, state, _, cx| {
                     let cell = cell(row, column, state.foreground, cx);
-                    let cell = if column == TREE_COLUMN { speed_search::highlight(cell, 0, state.speed_search.as_deref()) } else { cell };
+                    let cell = if details[column] == 0 { speed_search::highlight(cell, 0, state.speed_search.as_deref()) } else { cell };
                     tree::paint_element(cell)
                 },
                 cx,
@@ -158,7 +163,8 @@ pub fn tree_table(_: &mut Window, cx: &mut App) -> Content {
                 },
                 cx,
             );
-            table.set_search_text(|name| name.to_string(), cx);
+            table.set_tree_column(details.iter().position(|&detail| detail == 0).unwrap_or_default(), cx);
+            table.set_search_text_expanding(|name| name.to_string(), cx);
             let (leaf, branch) = (TreeNode::leaf, TreeNode::branch);
             let source = branch("src", vec![branch("editor", vec![leaf("caret.rs"), leaf("folding.rs")]), leaf("main.rs")]);
             table.set_roots(vec![source, branch("docs", vec![leaf("features.md")]), leaf("Cargo.toml")], cx);
@@ -169,13 +175,17 @@ pub fn tree_table(_: &mut Window, cx: &mut App) -> Content {
             table
         })
     };
-    let (regular, disabled) = (new(true, cx), new(false, cx));
+    let (regular, second, disabled) = (new(NAMES_FIRST, true, cx), new(NAMES_SECOND, true, cx), new(NAMES_FIRST, false, cx));
     Content::new(move |window, cx| {
         let sized = |table: &Entity<TreeTable<Path>>| div().w(px(340.)).h(px(220.)).child(pane_border(table.clone(), window, cx));
-        let specimens = vec![focusable("With a header", sized(&regular)).mouse_at(100., 126.), focusable("Disabled", sized(&disabled))];
+        let specimens = vec![
+            focusable("With a header", sized(&regular)).mouse_at(100., 126.),
+            focusable("In the second column", sized(&second)).mouse_at(100., 126.),
+            focusable("Disabled", sized(&disabled)),
+        ];
         vec![section("Columns beside a tree", specimens).note(
             "An arrow, a double click on a name, and Left and Right expand and collapse. A click with the menu key or Shift selects \
-             several rows, whose names Left and Right then leave as they are.",
+             several rows; Left and Right then go to one of them. Typing finds names in collapsed folders too.",
         )]
     })
 }

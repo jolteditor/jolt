@@ -186,6 +186,8 @@ pub enum TableEvent {
     /// The rows were scrolled, or their number or the view's size changed (an `AdjustmentListener`
     /// on the scroll bar); or they have been laid out after [`Table::report_view`].
     ViewChanged,
+    /// The speed search found a node of a tree table that no row shows.
+    HiddenNodeFound(usize),
 }
 
 /// A cell, from its row, its column and its state: the renderer reads what the cell shows and
@@ -217,6 +219,20 @@ pub fn framed_cell(cell: crate::tree::CellPainter, has_focus: bool) -> crate::tr
 enum SearchText {
     Rows(Rc<dyn Fn(usize, &App) -> Option<String>>),
     Cells(Rc<CellText>),
+    /// The nodes of a tree table.
+    Nodes(Rc<dyn SearchedNodes>),
+}
+
+/// The nodes that the speed search of a tree table looks through, which can be more than the rows.
+pub(crate) trait SearchedNodes {
+    fn count(&self) -> usize;
+
+    fn text(&self, index: usize, cx: &App) -> Option<String>;
+
+    fn in_row(&self, row: usize) -> Option<usize>;
+
+    /// The row of a node, unless it is under a collapsed one.
+    fn row_of(&self, index: usize) -> Option<usize>;
 }
 
 pub struct Table {
@@ -330,10 +346,8 @@ pub struct TableLook {
     pub hover_selects: bool,
     /// Whether rows can be selected (`setRowSelectionAllowed`).
     pub selectable: bool,
-    /// Whether Tab goes from cell to cell, rather than on from the table (`JBTable.resetDefaultFocusTraversalKeys`), and whether Left
-    /// and Right do (not in a tree table).
+    /// Whether Tab goes from cell to cell, rather than on from the table (`JBTable.resetDefaultFocusTraversalKeys`).
     pub tab_in_cells: bool,
-    pub arrows_in_cells: bool,
     /// Whether Home and End go to the first and the last row, rather than along the row (`MultiStateElementsChooser.installActions`).
     pub home_and_end_in_rows: bool,
     /// The lines after the rows and the columns (`setShowGrid`, a `JTable`'s default).
@@ -360,7 +374,6 @@ impl Default for TableLook {
             hover_selects: false,
             selectable: true,
             tab_in_cells: true,
-            arrows_in_cells: true,
             home_and_end_in_rows: false,
             grid: false,
             reorderable: true,
@@ -515,6 +528,11 @@ impl Table {
         let text: Rc<CellText> = Rc::new(text);
         self.cell_text.get_or_insert_with(|| text.clone());
         self.search_text = Some(SearchText::Cells(text));
+    }
+
+    /// Typing finds the nodes of a tree table.
+    pub(crate) fn set_searched_nodes(&mut self, nodes: impl SearchedNodes + 'static) {
+        self.search_text = Some(SearchText::Nodes(Rc::new(nodes)));
     }
 
     /// While something is typed only the rows it is found in show (`TableSpeedSearch.setFilteringMode`).
@@ -1296,7 +1314,7 @@ impl Table {
         if !self.enabled || !self.look.selectable || rows == 0 || columns == 0 {
             return false;
         }
-        if is_tab && !self.look.tab_in_cells || !is_tab && is_arrow && !self.look.arrows_in_cells {
+        if is_tab && !self.look.tab_in_cells {
             return false;
         }
         if !extends && self.speed_search.is_active() {
@@ -1827,6 +1845,7 @@ impl CopiesRows for Table {
             let row = self.row_at_place(place);
             match (&self.copied_text, &self.cell_text, &self.search_text) {
                 (Some(text), ..) | (None, None, Some(SearchText::Rows(text))) => text(row, cx),
+                (None, None, Some(SearchText::Nodes(nodes))) => nodes.text(nodes.in_row(row)?, cx),
                 (None, Some(text), _) => Some(self.order.iter().map(|&column| text(row, column, cx)).collect::<Vec<_>>().join("\t")),
                 (None, None, _) => None,
             }
@@ -1846,7 +1865,10 @@ impl SpeedSearchHost for Table {
     }
 
     fn element_count(&self) -> usize {
-        self.row_count * self.cells_searched()
+        match &self.search_text {
+            Some(SearchText::Nodes(nodes)) => nodes.count(),
+            _ => self.row_count * self.cells_searched(),
+        }
     }
 
     fn element_text(&self, index: usize, cx: &App) -> Option<String> {
@@ -1856,24 +1878,27 @@ impl SpeedSearchHost for Table {
                 let columns = self.columns.len();
                 Some(text(self.row_at_place(index / columns), self.column_at_place(index % columns), cx))
             }
+            SearchText::Nodes(nodes) => nodes.text(index, cx),
         }
     }
 
     /// `TableSpeedSearch.getSelectedIndex`.
     fn selected_element(&self) -> Option<usize> {
         let row = self.selection.min()?;
-        if !matches!(self.search_text, Some(SearchText::Cells(_))) {
-            return Some(row);
+        match &self.search_text {
+            Some(SearchText::Cells(_)) => Some(row * self.columns.len() + self.column_place(self.selected_column?)),
+            Some(SearchText::Nodes(nodes)) => nodes.in_row(row),
+            _ => Some(row),
         }
-        Some(row * self.columns.len() + self.column_place(self.selected_column?))
     }
 
     fn row_of_element(&self, index: usize) -> usize {
         index / self.cells_searched()
     }
 
+    /// `TableSpeedSearch` selects all it found, `TreeTableSpeedSearch` doesn't.
     fn selected_rows(&self) -> Option<&ListSelection> {
-        Some(&self.selection)
+        (!matches!(self.search_text, Some(SearchText::Nodes(_)))).then_some(&self.selection)
     }
 
     fn set_selected_rows(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
@@ -1884,6 +1909,12 @@ impl SpeedSearchHost for Table {
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
         if matches!(self.search_text, Some(SearchText::Cells(_))) {
             self.selected_column = Some(self.column_at_place(index % self.columns.len()));
+        }
+        if let Some(SearchText::Nodes(nodes)) = &self.search_text {
+            return match nodes.row_of(index) {
+                Some(row) => self.select_place(Some(row), cx),
+                None => cx.emit(TableEvent::HiddenNodeFound(index)),
+            };
         }
         self.select_place(Some(self.row_of_element(index)), cx);
     }
@@ -1896,6 +1927,9 @@ impl SpeedSearchHost for Table {
             match text {
                 SearchText::Rows(text) => Rc::new(move |row, cx| text(row, cx).is_some_and(&is_found)),
                 SearchText::Cells(text) => Rc::new(move |row, cx| (0..columns).any(|column| is_found(text(row, column, cx)))),
+                SearchText::Nodes(nodes) => {
+                    Rc::new(move |row, cx| nodes.in_row(row).and_then(|node| nodes.text(node, cx)).is_some_and(&is_found))
+                }
             }
         });
         self.rows_updated(cx);

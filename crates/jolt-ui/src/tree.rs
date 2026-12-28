@@ -2339,7 +2339,7 @@ fn ancestors<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, found: &mut Ve
 }
 
 /// The nodes above `id`, from the top.
-fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T>) -> bool {
+pub(crate) fn path_to<T: Clone + PartialEq>(nodes: &[TreeNode<T>], id: &T, path: &mut Vec<T>) -> bool {
     for node in nodes {
         if &node.id == id {
             return true;
@@ -2684,7 +2684,7 @@ impl<T: TreeId> SpeedSearchHost for Tree<T> {
 }
 
 /// The nodes from the top down, with those that don't show.
-fn all_ids<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
+pub(crate) fn all_ids<T: Clone>(nodes: &[TreeNode<T>], ids: &mut Vec<T>) {
     for node in nodes {
         ids.push(node.id.clone());
         all_ids(&node.children, ids);

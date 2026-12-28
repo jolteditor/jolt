@@ -566,7 +566,8 @@ chooses its viewer with one.
   - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
-- **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML.
+- **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
+  IntelliJ copies the last one that was selected.
 
 #### Lists of elements to mark
 
@@ -907,13 +908,13 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 
 #### Tree tables
 
-`jolt_ui::tree_table` (`TreeTable`): a table whose first column is a tree. The commit message inspections in Settings are one.
+`jolt_ui::tree_table` (`TreeTable`): a table with a tree in one of its columns, usually the first. The commit message inspections in
+Settings are one.
 
 - **Works:** everything a table has (header, moving and resizing columns, hints for cut-off cells, speed search, several rows
   selected); arrows and indents; expanding with a click on the arrow, a double click on the name, and Left and Right with one row
-  selected; a disabled look, which leaves the arrows as they are.
-- **Missing:** a tree in another column than the first; Left and Right with several rows selected, which move IntelliJ's column lead;
-  searching nodes that are collapsed (`TreeTableSpeedSearch` with `canExpand`).
+  selected; with several, and with Shift, those go from column to column; a disabled look, which leaves the arrows as they are. The
+  speed search can also look through collapsed nodes, and expand to what it finds.
 - **Checked:** the gallery's Tree table page against the reference in Islands Light and Dark (usual, hovered, focused, disabled): only
   glyph edges differ. What each press and key does, against the reference's (`tree_table.rs`'s tests).
 

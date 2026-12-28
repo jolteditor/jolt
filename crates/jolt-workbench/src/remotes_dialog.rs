@@ -125,6 +125,7 @@ impl RemotesDialog {
             | TableEvent::DoublePressed(_)
             | TableEvent::CellPressed(..)
             | TableEvent::ViewChanged
+            | TableEvent::HiddenNodeFound(_)
             | TableEvent::ColumnsChanged
             | TableEvent::Sorted(_)
             | TableEvent::RowsExchanged(..)
