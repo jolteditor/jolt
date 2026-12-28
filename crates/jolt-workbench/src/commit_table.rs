@@ -220,9 +220,8 @@ pub(crate) struct CommitTable {
     /// selected cell when the selection changes; and the expanded cell's preferred width.
     expandable: jolt_ui::expandable_items::ExpandableItemsHandler<(usize, usize)>,
     expanded_width: f32,
-    /// The column selection's lead (`JTable.changeSelection` sets it to the clicked column), which
-    /// with one selected row makes the selected cell.
-    selected_column: Option<usize>,
+    /// The columns selected with the rows (`JTable.changeSelection`), of which one alone makes the selected cell with one row.
+    columns_selected: ListSelection,
     /// The row selection changed since the handler last saw it (`ListSelectionListener`).
     selection_unseen: bool,
     /// The table's focus, which colors its selection as focused.
@@ -284,7 +283,7 @@ impl CommitTable {
             moved_over: None,
             expandable: Default::default(),
             expanded_width: 0.,
-            selected_column: None,
+            columns_selected: ListSelection::new(),
             selection_unseen: false,
             table_focus: cx.focus_handle(),
             table_scrollbar,
@@ -309,7 +308,7 @@ impl CommitTable {
     /// Other columns, or another order of them (`onColumnOrderSettingChanged`).
     pub(crate) fn set_columns(&mut self, columns: Vec<LogColumn>, cx: &mut Context<Self>) {
         self.columns = columns;
-        self.selected_column = None;
+        self.columns_selected.reset();
         cx.notify();
     }
 
@@ -561,14 +560,23 @@ impl CommitTable {
         true
     }
 
-    /// The selection as a click on `row` changes it (`JTable.changeSelection`), the row brought
+    /// The selection as a click on the cell at `row` and `column` changes it (`JTable.changeSelection`), the row brought
     /// into view.
-    fn change_selection(&mut self, row: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
+    fn change_selection(&mut self, (row, column): (usize, usize), toggle: bool, extend: bool, cx: &mut Context<Self>) {
         let mut viewport = self.table_viewport(cx);
         let mut selection = self.selection.clone();
-        list_selection::change_selection(&mut selection, &mut viewport, row, toggle, extend);
+        let columns = self.columns_selected.clone();
+        list_selection::change_cell(&mut selection, &mut self.columns_selected, (row, column), (toggle, extend), true);
+        viewport.scroll_row_to_visible(row);
+        self.selection_unseen |= self.columns_selected != columns;
         self.set_table_offset(viewport.offset);
         self.set_selection(selection, cx);
+    }
+
+    /// The column at `position`, by its place.
+    fn column_under(&self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let (specs, _) = self.column_specs(window, cx);
+        jolt_ui::table_header::column_at(&specs, f32::from(position.x - self.columns_origin().x))
     }
 
     fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
@@ -868,13 +876,7 @@ impl CommitTable {
             Some(jolt_ui::table_header::Change::Moved { from, to }) => {
                 let column = self.columns.remove(from);
                 self.columns.insert(to, column);
-                // `DefaultTableColumnModel.moveColumn`: the column selection moves with its column.
-                self.selected_column = self.selected_column.map(|lead| match lead {
-                    lead if lead == from => to,
-                    lead if from < lead && lead <= to => lead - 1,
-                    lead if to <= lead && lead < from => lead + 1,
-                    lead => lead,
-                });
+                self.columns_selected.move_index(from, to);
             }
             None => {}
         }
@@ -940,7 +942,7 @@ impl CommitTable {
         let focused = self.table_focus.is_focused(window) && window.is_window_active();
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         if std::mem::take(&mut self.selection_unseen) {
-            let key = self.selection.single_row().zip(self.selected_column);
+            let key = self.selection.single_row().zip(self.columns_selected.single_row());
             self.expandable.selection_change(key, false, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         }
     }
@@ -1320,24 +1322,19 @@ impl CommitTable {
                         // shortcut key toggles its row, Shift extends from the anchor.
                         let toggle = event.modifiers.secondary(cx);
                         this.selecting = Some(toggle);
-                        // `changeSelection` also selects the pressed column.
-                        let (specs, _) = this.column_specs(window, cx);
-                        let origin = this.columns_origin();
-                        let column = jolt_ui::table_header::column_at(&specs, f32::from(event.position.x - origin.x));
-                        if std::mem::replace(&mut this.selected_column, column) != column {
-                            this.selection_unseen = true;
-                        }
-                        this.change_selection(index, toggle, event.modifiers.shift, cx);
+                        let column = this.column_under(event.position, window, cx).unwrap_or(0);
+                        this.change_selection((index, column), toggle, event.modifiers.shift, cx);
                     }),
                 )
                 // Moving with the button down extends the selection to the row under the pointer
                 // (`mouseDragged`).
-                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
                     if event.pressed_button == Some(gpui::MouseButton::Left)
                         && let Some(toggle) = this.selecting
-                        && this.selection.lead() != Some(index)
+                        && let Some(column) = this.column_under(event.position, window, cx)
+                        && (this.selection.lead(), this.columns_selected.lead()) != (Some(index), Some(column))
                     {
-                        this.change_selection(index, toggle, true, cx);
+                        this.change_selection((index, column), toggle, true, cx);
                     }
                 }))
                 // `VcsLogGraphTable`'s popup (`Vcs.Log.ContextMenu`): a right press selects its row

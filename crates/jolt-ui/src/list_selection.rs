@@ -231,15 +231,19 @@ impl ListSelection {
     /// selects the rows from the anchor, and with both it adds them, or removes them while the
     /// anchor isn't selected. Without an anchor, the first row stands for one, unselected.
     pub fn change(&mut self, row: usize, toggle: bool, extend: bool) {
-        let (anchor, anchor_selected) = match self.anchor {
-            Some(anchor) => (anchor, self.contains(anchor)),
-            None => (0, false),
-        };
+        let anchor_selected = self.anchor.is_some_and(|anchor| self.contains(anchor));
+        self.change_cell(row, toggle, extend, self.contains(row), anchor_selected);
+    }
+
+    /// The same for a cell's row or its column, of which `is_selected` and `anchor_selected` tell whether it and the anchor's cell
+    /// are selected. In a table that selects rows that is up to their rows, for the columns too.
+    fn change_cell(&mut self, row: usize, toggle: bool, extend: bool, is_selected: bool, anchor_selected: bool) {
+        let anchor = self.anchor.unwrap_or(0);
         match (extend, toggle) {
             (true, true) if anchor_selected => self.add_interval(anchor, row),
             (true, true) => self.remove_interval(anchor, row),
             (true, false) => self.set_interval(anchor, row),
-            (false, true) if self.contains(row) => self.remove_interval(row, row),
+            (false, true) if is_selected => self.remove_interval(row, row),
             (false, true) => self.add_interval(row, row),
             (false, false) => self.set_interval(row, row),
         }
@@ -247,11 +251,37 @@ impl ListSelection {
 
     /// The same with a single selection (`SINGLE_SELECTION`), where the one row can only be given up.
     pub fn change_single(&mut self, row: usize, toggle: bool, extend: bool) {
-        match self.anchor.filter(|&anchor| extend && !self.contains(anchor)) {
-            Some(anchor) if toggle => self.remove_interval(anchor, row),
-            None if toggle && !extend && self.contains(row) => self.remove_interval(row, row),
+        let anchor_selected = self.anchor.is_some_and(|anchor| self.contains(anchor));
+        self.change_single_cell(row, toggle, extend, self.contains(row), anchor_selected);
+    }
+
+    /// The same as [`Self::change_cell`] is to [`Self::change`].
+    fn change_single_cell(&mut self, row: usize, toggle: bool, extend: bool, is_selected: bool, anchor_selected: bool) {
+        match (extend, toggle) {
+            (true, true) if !anchor_selected => self.remove_interval(self.anchor.unwrap_or(0), row),
+            (false, true) if is_selected => self.remove_interval(row, row),
             _ => self.set_interval(row, row),
         }
+    }
+
+    /// `DefaultTableColumnModel.moveColumn`, for the columns of a table: what is selected moves along as the column at `from` goes to
+    /// `to`. The moved one's selection is taken away or given again, which both put the anchor and the lead there.
+    pub fn move_index(&mut self, from: usize, to: usize) {
+        self.remap(|at| {
+            Some(match at {
+                at if at == from => to,
+                at if from < at && at <= to => at - 1,
+                at if to <= at && at < from => at + 1,
+                at => at,
+            })
+        });
+        self.move_lead(to);
+    }
+
+    /// The anchor and the lead go to `row`, and what is selected stays.
+    pub fn move_lead(&mut self, row: usize) {
+        self.anchor = Some(row);
+        self.lead = Some(row);
     }
 
     /// The selection carried over to another list of rows: each row where `map` puts it, the rows
@@ -440,6 +470,25 @@ impl Viewport {
     /// `JTable.changeSelection`'s autoscroll: the row's cell brought into view.
     pub fn scroll_row_to_visible(&mut self, row: usize) {
         self.scroll_rows_to_visible(row as isize, row as isize);
+    }
+}
+
+/// `JTable.changeSelection` for the cell at `row` and `column` of a table that selects rows, one or with `multiple` several. Its
+/// columns are selected along with them; they show nowhere, but a cell is the selected one only if its row and column are alone.
+pub fn change_cell(
+    rows: &mut ListSelection,
+    columns: &mut ListSelection,
+    (row, column): (usize, usize),
+    (toggle, extend): (bool, bool),
+    multiple: bool,
+) {
+    let is_selected = rows.contains(row);
+    let anchor_selected = columns.anchor().is_some() && rows.anchor().is_some_and(|anchor| rows.contains(anchor));
+    for (selection, index) in [(columns, column), (rows, row)] {
+        match multiple {
+            true => selection.change_cell(index, toggle, extend, is_selected, anchor_selected),
+            false => selection.change_single_cell(index, toggle, extend, is_selected, anchor_selected),
+        }
     }
 }
 

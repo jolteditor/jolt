@@ -296,10 +296,13 @@ pub struct Table {
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
-    /// The cell under the mouse, and the column selection's lead (`JTable.changeSelection` sets it
-    /// to the clicked column), which with the selected row makes the selected cell.
+    /// The cell under the mouse.
     hovered_cell: Option<(usize, usize)>,
-    selected_column: Option<usize>,
+    /// The places of the selected columns (`JTable.getColumnModel().getSelectionModel()`), which change with the rows
+    /// (`JTable.changeSelection`) but show nowhere: the leads of both make the cell with the focus.
+    columns_selected: ListSelection,
+    /// The column of the cell being pressed, for its row.
+    pressed_column: Option<usize>,
     start_editing: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// The hint showing a cell cut off at its column's edge, keyed by the cell, and the selection
     /// and the rows' count its listeners last saw.
@@ -455,7 +458,8 @@ impl Table {
             scroll_handle,
             scrollbar,
             hovered_cell: None,
-            selected_column: None,
+            columns_selected: ListSelection::new(),
+            pressed_column: None,
             start_editing: None,
             expandable: Default::default(),
             expandable_seen: (None, None, 0),
@@ -589,7 +593,7 @@ impl Table {
 
     /// `prepareRenderer`'s `hasFocus`.
     fn is_focused_cell(&self, row: usize, column: usize, window: &Window) -> bool {
-        self.selected_column == Some(column)
+        self.selected_column() == Some(column)
             && self.selection.lead() == Some(row)
             && self.focus_handle.is_focused(window)
             && window.is_window_active()
@@ -700,10 +704,11 @@ impl Table {
         self.expandable.focus_changed(focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         self.header_expandable.follow_owner(|this| &mut this.header_expandable, Self::header_details, window, cx);
         let selected = self.selection.single_row();
-        let seen = (selected, self.selected_column, self.row_count);
+        let column = self.columns_selected.single_row().map(|place| self.column_at_place(place));
+        let seen = (selected, column, self.row_count);
         if seen != self.expandable_seen {
             self.expandable_seen = seen;
-            let key = selected.zip(self.selected_column);
+            let key = selected.zip(column);
             self.expandable.selection_change(key, false, focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
         }
     }
@@ -717,6 +722,7 @@ impl Table {
             cx.emit(TableEvent::SelectionChanged(None));
         }
         self.selection.reset();
+        self.columns_selected.reset();
         self.model_selection = None;
         self.sort(cx);
         cx.notify();
@@ -995,11 +1001,17 @@ impl Table {
 
     /// The column of the cell that has the lead (`JTable.getColumnModel().getSelectionModel()`'s).
     pub fn selected_column(&self) -> Option<usize> {
-        self.selected_column
+        self.columns_selected.lead().map(|place| self.column_at_place(place))
     }
 
+    /// `setColumnSelectionInterval` with one column, or none.
     pub fn set_selected_column(&mut self, column: Option<usize>) {
-        self.selected_column = column;
+        self.columns_selected = column.map_or_else(ListSelection::new, |column| ListSelection::single(self.column_place(column)));
+    }
+
+    /// The places of the selected columns, with their anchor and lead.
+    pub fn columns_selected(&self) -> &ListSelection {
+        &self.columns_selected
     }
 
     /// Selects one row, or none, and shows it.
@@ -1099,15 +1111,6 @@ impl Table {
         cx.notify();
     }
 
-    /// `JTable.changeSelection`: the selection a click on `row` makes, the row brought into view.
-    fn change_selection(&mut self, row: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
-        let (mut selection, mut viewport) = (self.selection.clone(), self.viewport(cx));
-        list_selection::change_selection(&mut selection, &mut viewport, row, toggle, extend);
-        self.set_view_offset(viewport.offset);
-        self.set_selection(selection, cx);
-        cx.notify();
-    }
-
     /// The row height of a table whose cells are `ColoredTableCellRenderer`s with the border the table gives them.
     pub fn bordered_row_height(cx: &App) -> f32 {
         Self::row_height(cx).max(ColoredCell::preferred_height(cx) + 2. * CELL_INSET_TOP)
@@ -1197,9 +1200,7 @@ impl Table {
             Some(Change::Moved { from, to }) => {
                 let column = self.order.remove(from);
                 self.order.insert(to, column);
-                // `DefaultTableColumnModel.moveColumn` takes the column's selection away or gives
-                // it again, which both put the lead there.
-                self.selected_column = Some(column);
+                self.columns_selected.move_index(from, to);
                 // Until the next layout.
                 let width = self.widths.remove(from);
                 self.widths.insert(to, width);
@@ -1291,16 +1292,31 @@ impl Table {
         if matches!(self.search_text, Some(SearchText::Cells(_))) { self.columns.len().max(1) } else { 1 }
     }
 
-    /// `BasicTableUI.Actions`: the keys take the first cell of a row when no cell has the lead.
-    fn lead_column(&mut self) {
-        self.selected_column = self.selected_column.or_else(|| self.order.first().copied());
+    /// `BasicTableUI.Actions`: a key that goes to another row goes to the cell in the lead's column, or the first, and one that
+    /// `extends` the rows does so from the anchor's.
+    fn key_columns(&mut self, extends: bool) {
+        let lead = self.columns_selected.lead().unwrap_or(0);
+        let anchor = self.columns_selected.anchor().filter(|_| extends && self.multiple).unwrap_or(lead);
+        if !self.columns.is_empty() {
+            self.columns_selected.set_interval(anchor, lead);
+        }
+    }
+
+    /// `JTable.changeSelection` for the cell at these places: its row and its column.
+    fn change_cell(&mut self, row: usize, column: usize, toggle: bool, extend: bool, cx: &mut Context<Self>) {
+        let (mut rows, mut viewport) = (self.selection.clone(), self.viewport(cx));
+        list_selection::change_cell(&mut rows, &mut self.columns_selected, (row, column), (toggle, extend), self.multiple);
+        viewport.scroll_row_to_visible(row);
+        self.set_view_offset(viewport.offset);
+        self.set_selection(rows, cx);
+        cx.notify();
     }
 
     fn select_previous_row(&mut self, _: &SelectPreviousRow, _: &mut Window, cx: &mut Context<Self>) {
         if self.search_navigate("up", cx) {
             return;
         }
-        self.lead_column();
+        self.key_columns(false);
         let row = self.selection.lead().map_or(0, |row| row.saturating_sub(1));
         self.select_place(Some(row), cx);
     }
@@ -1309,7 +1325,7 @@ impl Table {
         if self.search_navigate("down", cx) {
             return;
         }
-        self.lead_column();
+        self.key_columns(false);
         let row = self.selection.lead().map_or(0, |row| (row + 1).min(self.row_count.saturating_sub(1)));
         self.select_place(Some(row), cx);
     }
@@ -1337,11 +1353,11 @@ impl Table {
             }
         }
         if self.look.home_and_end_in_rows && !is_tab && !is_arrow && !action.ends_with("Cell") {
-            self.lead_column();
+            self.key_columns(extends);
             return self.perform_action(&action.replace("Column", "Row"), cx);
         }
         let lead = self.selection.lead().filter(|&row| row < rows);
-        let column = self.selected_column.map(|column| self.column_place(column));
+        let column = self.columns_selected.lead();
         if action.ends_with("Cell") {
             let is_back = action.contains("Previous");
             // The cells' places one after the other along the rows, or down the columns.
@@ -1361,11 +1377,12 @@ impl Table {
             let Some((row, column)) = cells.into_iter().find(|(row, _)| !several || self.selection.contains(*row)) else { return false };
             if several {
                 self.selection.add_interval(row, row);
+                self.columns_selected.move_lead(column);
                 self.scroll_handle.scroll_to_item(row, ScrollStrategy::Nearest);
             } else {
                 self.select_place(Some(row), cx);
+                self.columns_selected.set_interval(column, column);
             }
-            self.selected_column = Some(self.column_at_place(column));
         } else {
             let place = match action.trim_end_matches("ExtendSelection") {
                 "selectPreviousColumn" => column.map_or(0, |column| column.saturating_sub(1)),
@@ -1374,10 +1391,7 @@ impl Table {
                 "selectLastColumn" => columns - 1,
                 _ => return false,
             };
-            self.selected_column = Some(self.column_at_place(place));
-            if !extends || self.selection.is_empty() {
-                self.select_place(Some(lead.unwrap_or(0)), cx);
-            }
+            self.change_cell(lead.unwrap_or(0), place, false, extends, cx);
         }
         cx.notify();
         true
@@ -1407,13 +1421,17 @@ impl Table {
             // `JTable.selectAll` keeps the lead.
             let mut selection = self.selection.clone();
             selection.select_last(self.row_count);
+            self.columns_selected.select_last(self.columns.len());
             self.set_selection(selection, cx);
             return cx.notify();
         }
         if key.action == "selectAll" && self.select_all_found(cx) {
             return;
         }
-        self.lead_column();
+        match key.action == "selectAll" {
+            true => self.columns_selected.select_all(self.columns.len()),
+            false => self.key_columns(key.action.ends_with("ExtendSelection")),
+        }
         self.perform_action(&key.action, cx);
         if let Some(lead) = self.selection.lead().filter(|_| !self.multiple) {
             self.set_selection(ListSelection::single(lead), cx);
@@ -1462,16 +1480,10 @@ impl Table {
         let toggle = event.modifiers.secondary(cx);
         self.selecting = (!self.row_dragging.is_on()).then(|| Selecting { toggle, drag: MouseDrag::new(event.position) });
         self.click.press(event);
-        if self.multiple {
-            self.change_selection(place, toggle, event.modifiers.shift, cx);
-        } else if toggle {
-            let mut selection = self.selection.clone();
-            selection.change_single(place, toggle, event.modifiers.shift);
-            self.set_selection(selection, cx);
-        } else {
-            self.select_place(Some(place), cx);
-        }
-        if let Some(column) = self.selected_column {
+        let column =
+            self.pressed_column.take().map_or_else(|| self.columns_selected.lead().unwrap_or(0), |column| self.column_place(column));
+        self.change_cell(place, column, toggle, event.modifiers.shift, cx);
+        if let Some(column) = self.selected_column() {
             cx.emit(TableEvent::CellPressed(self.row_at_place(place), column));
         }
         if event.click_count == 2 {
@@ -1501,11 +1513,11 @@ impl Table {
         let Some((at, toggle)) = self.selecting.as_ref().map(|selecting| (selecting.drag.at, selecting.toggle)) else { return };
         let bounds = self.rows_bounds.get();
         let Some(place) = self.row_under(at, cx).filter(|_| at.x >= bounds.left() && at.x < bounds.right()) else { return };
-        if self.selection.lead() != Some(place) {
-            if self.multiple {
-                self.change_selection(place, toggle, true, cx);
-            } else {
-                self.change_selection(place, false, false, cx);
+        let Some(column) = table_header::column_at(&self.column_specs(), f32::from(at.x - bounds.left())) else { return };
+        if (self.selection.lead(), self.columns_selected.lead()) != (Some(place), Some(column)) {
+            match self.multiple {
+                true => self.change_cell(place, column, toggle, true, cx),
+                false => self.change_cell(place, column, false, false, cx),
             }
         }
     }
@@ -1737,7 +1749,7 @@ impl Table {
                     this.expandable.mouse_key(Some(key), focused, |this| &mut this.expandable, Self::expanded_details, window, cx);
                 }))
                 // `changeSelection` also selects the pressed column.
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, _| this.selected_column = Some(column)));
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, _, _| this.pressed_column = Some(column)));
             let area = |x: f32, width: f32| div().absolute().top_0().left(px(x)).w(px(width)).h(px(height));
             if distance.is_some() {
                 // `BasicTableUI.paintDraggedArea`: the column's place in the viewport's
@@ -1908,7 +1920,7 @@ impl SpeedSearchHost for Table {
     fn selected_element(&self) -> Option<usize> {
         let row = self.selection.min()?;
         match &self.search_text {
-            Some(SearchText::Cells(_)) => Some(row * self.columns.len() + self.column_place(self.selected_column?)),
+            Some(SearchText::Cells(_)) => Some(row * self.columns.len() + self.columns_selected.min()?),
             Some(SearchText::Nodes(nodes)) => nodes.in_row(row),
             _ => Some(row),
         }
@@ -1930,7 +1942,8 @@ impl SpeedSearchHost for Table {
     /// `setSelectionInterval` and `TableUtil.scrollSelectionToVisible`.
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
         if matches!(self.search_text, Some(SearchText::Cells(_))) {
-            self.selected_column = Some(self.column_at_place(index % self.columns.len()));
+            let place = index % self.columns.len();
+            self.columns_selected.set_interval(place, place);
         }
         if let Some(SearchText::Nodes(nodes)) = &self.search_text {
             return match nodes.row_of(index) {
@@ -2557,7 +2570,7 @@ mod tests {
                     None => cx.simulate_keystrokes(key),
                 }
                 cx.run_until_parked_with_frame();
-                table.read_with(cx, |table, _| match (table.selection.min(), table.selected_column) {
+                table.read_with(cx, |table, _| match (table.selection.min(), table.selected_column()) {
                     (Some(row), column) => {
                         let others = table.selection.rows().count() - 1;
                         let others = if others > 0 { format!("+{others}") } else { String::new() };
@@ -2641,7 +2654,9 @@ mod tests {
             let states = keys.split(' ').map(|key| {
                 if key == "two" {
                     table.update(cx, |table, cx| {
-                        table.select_rows(&[1, 2], cx);
+                        let mut rows = ListSelection::new();
+                        rows.set_interval(1, 2);
+                        table.set_selection(rows, cx);
                         table.set_selected_column(Some(0));
                     });
                 } else {
@@ -2649,11 +2664,102 @@ mod tests {
                 }
                 table.read_with(cx, |table, _| {
                     let rows: String = table.selection.rows().map(|row| row.to_string()).collect();
-                    let cell = [table.selection.lead(), table.selected_column].map(|at| at.map_or("-".into(), |at| at.to_string()));
+                    let cell = [table.selection.lead(), table.selected_column()].map(|at| at.map_or("-".into(), |at| at.to_string()));
                     format!("{rows}:{}", cell.join("."))
                 })
             });
             assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{keys}");
+        }
+    }
+
+    /// Presses (`m` with the menu shortcut key, `s` with Shift) and drags (`d`) at a row and a column, and keys; and after each the
+    /// selected rows, their anchor and lead, and the same of the columns, as IntelliJ's `JBTable` gives them.
+    #[gpui::test]
+    fn columns_are_selected_with_the_rows(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Light", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        for (multiple, inputs, expected) in [
+            (true, "0.0 m2.1 m2.2 m2.1 m0.3 m0.3", "0:00/0:00 02:22/01:11 0:22/01:22 02:22/01:11 2:00/01:33 02:00/013:33"),
+            (false, "0.0 m2.1 m2.2 m2.1 m0.3 m0.3", "0:00/0:00 2:22/1:11 :22/1:22 2:22/1:11 0:00/3:33 :00/:33"),
+            (true, "0.0 s2.2 s1.3 s0.0", "0:00/0:00 012:02/012:02 01:01/0123:03 0:00/0:00"),
+            (false, "0.0 s2.2 s1.3 s0.0", "0:00/0:00 2:22/2:22 1:11/3:33 0:00/0:00"),
+            (true, "1.1 m3.3 ms4.0 ms1.2", "1:11/1:11 13:33/13:33 134:34/0123:30 1234:31/0123:32"),
+            (false, "1.1 m3.3 ms4.0 ms1.2", "1:11/1:11 3:33/3:33 4:44/0:00 1:11/2:22"),
+            (true, "1.1 m1.1 ms3.3 s2.2", "1:11/1:11 :11/:11 :13/:13 12:12/12:12"),
+            (false, "1.1 m1.1 ms3.3 s2.2", "1:11/1:11 :11/:11 :13/:13 2:22/2:22"),
+            (true, "0.1 d0.2 d2.3 d1.0", "0:00/1:11 0:00/12:12 012:02/123:13 01:01/01:10"),
+            (false, "0.1 d0.2 d2.3 d1.0", "0:00/1:11 0:00/2:22 2:22/3:33 1:11/0:00"),
+            (true, "0.1 md1.2 d3.3", "0:00/1:11 01:01/12:12 0123:03/123:13"),
+            (false, "0.1 md1.2 d3.3", "0:00/1:11 1:11/2:22 3:33/3:33"),
+            (true, "0.0 m1.1 m2.2 DOWN sDOWN", "0:00/0:00 01:11/01:11 012:22/012:22 3:33/2:22 34:34/2:22"),
+            (false, "0.0 m1.1 m2.2 DOWN sDOWN", "0:00/0:00 1:11/1:11 2:22/2:22 3:33/2:22 4:44/2:22"),
+            (true, "0.0 m1.1 m2.2 RIGHT", "0:00/0:00 01:11/01:11 012:22/012:22 2:22/3:33"),
+            (false, "0.0 m1.1 m2.2 RIGHT", "0:00/0:00 1:11/1:11 2:22/2:22 2:22/3:33"),
+            (true, "0.0 m1.1 m2.2 sRIGHT", "0:00/0:00 01:11/01:11 012:22/012:22 2:22/23:23"),
+            (false, "0.0 m1.1 m2.2 sRIGHT", "0:00/0:00 1:11/1:11 2:22/2:22 2:22/3:33"),
+            (true, "0.0 m1.1 m2.2 mA", "0:00/0:00 01:11/01:11 012:22/012:22 01234:22/0123:22"),
+            (false, "0.0 m1.1 m2.2 mA", "0:00/0:00 1:11/1:11 2:22/2:22 4:22/3:22"),
+            (true, "0.0 m1.1 m2.2 END", "0:00/0:00 01:11/01:11 012:22/012:22 2:22/3:33"),
+            (false, "0.0 m1.1 m2.2 END", "0:00/0:00 1:11/1:11 2:22/2:22 2:22/3:33"),
+            (true, "0.0 m1.1 m2.2 PGDN", "0:00/0:00 01:11/01:11 012:22/012:22 4:44/2:22"),
+            (false, "0.0 m1.1 m2.2 PGDN", "0:00/0:00 1:11/1:11 2:22/2:22 4:44/2:22"),
+            (true, "mA DOWN", "01234:--/0123:-- 0:00/0:00"),
+            (false, "mA DOWN", "4:--/3:-- 0:00/0:00"),
+            (true, "s2.2", "012:02/012:02"),
+            (false, "s2.2", "2:22/2:22"),
+            (true, "ms2.2", ":02/:02"),
+            (false, "ms2.2", ":02/:02"),
+            (true, "0.0 m1.1 ROWS m2.2", "0:00/0:00 01:11/01:11 :--/:-- 2:22/2:22"),
+            (false, "0.0 m1.1 ROWS m2.2", "0:00/0:00 1:11/1:11 :--/:-- 2:22/2:22"),
+        ] {
+            let (table, mut cx) = cx.add_window_view(|window, cx| {
+                let columns = ["a", "b", "c", "d"].map(|name| TableColumn::new(name, 60.));
+                let mut table = Table::new(columns.into(), |_, _, _, _, _| crate::tree::paint_nothing(), cx);
+                table.multiple = multiple;
+                table.set_row_count(5, cx);
+                window.focus(&table.focus_handle, cx);
+                table
+            });
+            let cx = &mut cx;
+            cx.simulate_resize(gpui::size(px(240.), px(200.)));
+            cx.run_until_parked_with_frame();
+            let states = inputs.split(' ').map(|input| {
+                let place = input.trim_start_matches(['m', 's', 'd']);
+                let held = &input[..input.len() - place.len()];
+                let mut modifiers = if held.contains('m') { cx.update(|_, cx| Modifiers::secondary_key(cx)) } else { Modifiers::none() };
+                modifiers.shift = held.contains('s');
+                if let Some((row, column)) = place.split_once('.') {
+                    let [row, column] = [row, column].map(|at| at.parse::<f32>().expect("a place"));
+                    let position = point(px(column * 60. + 8.), in_row(row, cx).y);
+                    if held.contains('d') {
+                        cx.simulate_mouse_move(position, MouseButton::Left, modifiers);
+                    } else {
+                        let button = MouseButton::Left;
+                        cx.simulate_event(MouseDownEvent { position, button, click_count: 1, modifiers, first_mouse: false });
+                    }
+                } else if place == "ROWS" {
+                    table.update(cx, |table, cx| table.set_row_count(5, cx));
+                } else {
+                    let key = match place {
+                        "A" => "a",
+                        "PGDN" => "pagedown",
+                        key => &key.to_lowercase(),
+                    };
+                    let shift = if modifiers.shift { "shift-" } else { "" };
+                    let menu = if held.contains('m') { if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" } } else { "" };
+                    cx.simulate_keystrokes(&format!("{menu}{shift}{key}"));
+                }
+                table.read_with(cx, |table, _| {
+                    let shown = |selection: &ListSelection| {
+                        let ends = [selection.anchor(), selection.lead()].map(|at| at.map_or("-".into(), |at| at.to_string()));
+                        format!("{}:{}", selection.rows().map(|at| at.to_string()).collect::<String>(), ends.concat())
+                    };
+                    format!("{}/{}", shown(&table.selection), shown(&table.columns_selected))
+                })
+            });
+            assert_eq!(states.collect::<Vec<_>>().join(" "), expected, "{inputs}, several: {multiple}");
         }
     }
 }

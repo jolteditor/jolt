@@ -948,8 +948,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   The first two in Islands Light as well.
 - **None, as in IntelliJ:** Find in Files, the usages popup and Actions on Save, whose tables are as wide as their view. The settings'
   tree and the log's Select Paths to Filter by, which turn it off.
-- **Missing:**
-  - Column selection toggling (a menu-shortcut click in another column selects two).
+- **Selected cell:** the hint shows for it only when one row and one column are selected. Shift, or the menu shortcut key, and a
+  click in another column select two, as does a press that goes on into it. 32 sequences of clicks, drags and keys leave the same
+  rows and columns selected as IntelliJ's table (`table.rs`' tests).
 
 #### Trees
 
