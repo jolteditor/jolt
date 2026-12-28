@@ -319,6 +319,10 @@ mod tests {
             fn read(folder: &Path, files: &mut BTreeMap<PathBuf, (Vec<u8>, bool)>) {
                 for entry in fs::read_dir(folder).unwrap() {
                     let path = entry.unwrap().path();
+                    // Git's maintenance goes on in there after a commit, with files that come and go.
+                    if path.ends_with(".git") {
+                        continue;
+                    }
                     if path.is_dir() && !path.is_symlink() {
                         read(&path, files);
                     } else {
@@ -330,7 +334,6 @@ mod tests {
             }
             let mut files = BTreeMap::new();
             read(&self.root, &mut files);
-            files.retain(|path, _| !path.starts_with(self.root.join(".git")));
             files
         }
 
