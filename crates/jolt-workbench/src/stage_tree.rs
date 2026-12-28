@@ -892,7 +892,8 @@ mod tests {
         let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
         let nodes =
             local_changes(&["rv/sub/deep/new.txt", "rv/a.txt", "rv/in/ren.txt"].map(change), &place("", "app"), Grouping::default());
-        assert_eq!(texts(&nodes), "Changes app rv in ren.txt sub/deep new.txt a.txt");
+        let deep = Path::new("sub").join("deep");
+        assert_eq!(texts(&nodes), format!("Changes app rv in ren.txt {} new.txt a.txt", deep.display()));
     }
 
     #[test]
