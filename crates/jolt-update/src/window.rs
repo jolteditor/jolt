@@ -2,13 +2,14 @@
 //! writes [`News`] to its standard input and reads [`Answer`]s from its output, a line of JSON each. It closes the window by
 //! ending the input. An update goes on without a window, should there be none or should it fail.
 
+use std::cell::Cell;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,8 @@ pub(crate) struct Window {
     child: Child,
     input: ChildStdin,
     answers: Receiver<Answer>,
+    /// Its output has ended, and so has it: its input may still take news for a moment.
+    has_ended: Cell<bool>,
 }
 
 impl Window {
@@ -76,10 +79,11 @@ impl Window {
                 }
             }
         });
-        Ok(Self { child, input, answers })
+        Ok(Self { child, input, answers, has_ended: Cell::new(false) })
     }
 
     pub fn tell(&mut self, news: &News) -> Result<()> {
+        ensure!(!self.has_ended.get(), "it has ended");
         let mut line = serde_json::to_string(news)?;
         line.push('\n');
         Ok(self.input.write_all(line.as_bytes())?)
@@ -90,11 +94,14 @@ impl Window {
         let mut paused = false;
         loop {
             // A window that has ended asks nothing any more.
-            let answer = if paused { self.answers.recv().ok() } else { self.answers.try_recv().ok() };
+            let answer = if paused { self.answers.recv().map_err(TryRecvError::from) } else { self.answers.try_recv() };
             match answer {
-                Some(Answer::Abort) => return true,
-                Some(answer) => paused = answer == Answer::Pause,
-                None => return false,
+                Ok(Answer::Abort) => return true,
+                Ok(answer) => paused = answer == Answer::Pause,
+                Err(error) => {
+                    self.has_ended.set(error == TryRecvError::Disconnected);
+                    return false;
+                }
             }
         }
     }
