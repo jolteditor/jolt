@@ -164,6 +164,8 @@ pub struct Rows {
     /// `TabLayout.showPinnedTabsSeparately`.
     pub pinned_apart: bool,
     pub room: f32,
+    /// The title before the first row, which moves the others as well (`TabsRow.layoutTitleAndEntryPoint`).
+    pub title: f32,
     /// `getActionsInsets` before and after the buttons.
     pub actions: (f32, f32),
     /// Whether the first row ends with the button with the tabs' actions, as an editor's does (`entryPointToolbar`).
@@ -217,7 +219,9 @@ impl Rows {
         let (mut start, mut length) = (end, 0.);
         for index in end..count {
             let label = self.labels[index].length;
-            if length + label > self.row_room(rows.len()) {
+            // Only the first row is split with the title in it, so that the next ones may end beyond the edge.
+            let title = if rows.is_empty() { self.title } else { 0. };
+            if length + label > self.row_room(rows.len()) - title {
                 rows.push(Row { labels: start..index, arrangement: Arrangement::Wrapped });
                 (start, length) = (index, 0.);
             }
@@ -238,10 +242,10 @@ impl Rows {
         let mut layout = RowsLayout { places: vec![], more: None, required: self.room, extent: self.room };
         for (index, row) in self.split().into_iter().enumerate() {
             let labels = &self.labels[row.labels];
-            let room = self.row_room(index);
+            let room = self.row_room(index) - self.title;
             match row.arrangement {
-                Arrangement::Wrapped => layout.add(index, labels.iter().map(|label| (label.length, None))),
-                Arrangement::Squeezed => layout.add(index, squeeze(labels, room).into_iter()),
+                Arrangement::Wrapped => layout.add(index, self.title, labels.iter().map(|label| (label.length, None))),
+                Arrangement::Squeezed => layout.add(index, self.title, squeeze(labels, room).into_iter()),
                 Arrangement::Scrolled => self.lay_out_scrolled(index, labels, room, offset, &mut layout),
             }
         }
@@ -258,9 +262,10 @@ impl Rows {
             extent = more - self.actions.0;
         }
         (layout.required, layout.extent) = (required, extent);
-        let mut start = -offset;
+        let mut start = self.title - offset;
         for label in labels {
-            let length = if start + label.length > extent { (extent - start).max(0.) } else { label.length };
+            let end = self.title + extent;
+            let length = if start + label.length > end { (end - start).max(0.) } else { label.length };
             let shown = if length <= OVERLAP { 0. } else { length };
             layout.places.push(Place { row, along: start..start + shown, insets: None });
             start += length - OVERLAP;
@@ -292,8 +297,8 @@ impl Rows {
 
 impl RowsLayout {
     /// Puts labels into `row`, each with its length and what is left of its insets.
-    fn add(&mut self, row: usize, labels: impl Iterator<Item = (f32, Option<TabInsets>)>) {
-        let mut start = 0.;
+    fn add(&mut self, row: usize, title: f32, labels: impl Iterator<Item = (f32, Option<TabInsets>)>) {
+        let mut start = title;
         for (length, insets) in labels {
             self.places.push(Place { row, along: start..start + length, insets });
             start += length - OVERLAP;
@@ -332,7 +337,7 @@ mod tests {
     fn rows(arrangement: Arrangement, pinned: usize, lengths: &[f32], room: f32) -> Rows {
         let label = |(index, &length): (usize, &f32)| RowLabel { length, insets: INSETS, pinned: index < pinned, is_target: false };
         let labels = lengths.iter().enumerate().map(label).collect();
-        Rows { arrangement, pinned_apart: pinned > 0, room, actions: (5., 8.), has_entry: true, labels }
+        Rows { arrangement, pinned_apart: pinned > 0, room, title: 0., actions: (5., 8.), has_entry: true, labels }
     }
 
     fn places(rows: &Rows, offset: f32) -> Vec<(usize, Range<f32>)> {

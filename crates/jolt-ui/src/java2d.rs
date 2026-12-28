@@ -1,3 +1,6 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: `dotted_rectangle` is ported to Rust from platform/util/ui/src/com/intellij/util/ui/UIUtil.java.
+
 //! Shapes painted as Java2D paints them with antialiasing: each pixel takes the share of its area
 //! the shape covers (Marlin), and unless the stroke control is pure a stroke's points are first
 //! normalized to the center of the device pixel they fall in (Marlin's `NormMode.ON_WITH_AA`);
@@ -437,6 +440,44 @@ fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> Option<Arc<R
     }
     cache.0.insert(svg, image.clone());
     image
+}
+
+/// `UIUtil.drawDottedRectangle`: every other pixel around a rectangle from its first to its last ones, for a frame in `color`.
+pub fn dotted_rectangle(bounds: gpui::Bounds<Pixels>, color: gpui::Hsla, window: &mut Window) {
+    let start = bounds.origin.map(|at| f32::from(at).round() as i32);
+    let end = (start.x + f32::from(bounds.size.width) as i32 - 1, start.y + f32::from(bounds.size.height) as i32 - 1);
+    for (x, y) in dots((start.x, start.y), end) {
+        let dot = gpui::Bounds::new(gpui::point(px(x as f32), px(y as f32)), gpui::size(px(1.), px(1.)));
+        window.paint_quad(gpui::fill(dot, color));
+    }
+}
+
+/// The dots, on from one side to the next as far as each goes.
+fn dots((x, y): (i32, i32), (x1, y1): (i32, i32)) -> Vec<(i32, i32)> {
+    let mut dots = vec![];
+    // Where the next side starts, a pixel nearer if the last dot was right at the corner's neighbor.
+    let step = |at: i32, past: i32| if at == past { 1 } else { 2 };
+    let mut at = x;
+    while at <= x1 {
+        dots.push((at, y));
+        at += 2;
+    }
+    at = y + step(at, x1 + 1);
+    while at <= y1 {
+        dots.push((x1, at));
+        at += 2;
+    }
+    at = x1 - step(at, y1 + 1);
+    while at >= x {
+        dots.push((at, y1));
+        at -= 2;
+    }
+    at = y1 - step(at, x - 1);
+    while at >= y {
+        dots.push((x, at));
+        at -= 2;
+    }
+    dots
 }
 
 #[cfg(test)]

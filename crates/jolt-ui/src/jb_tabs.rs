@@ -14,6 +14,7 @@ mod input;
 mod tab;
 
 pub mod drag;
+pub mod drop;
 pub mod hidden;
 pub mod label;
 pub mod layout;
@@ -32,7 +33,7 @@ use crate::splitter::DividerMove;
 use crate::strings::natural_compare;
 use scroll::TabsScroll;
 use tab::Alert;
-pub use tab::{SideComponent, TabAction, TabInfo};
+pub use tab::{SideComponent, TabAction, TabInfo, TabsTitle};
 
 /// `JBTabsPosition`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -91,6 +92,8 @@ pub struct JbTabsOptions {
     pub empty_text: Option<SharedString>,
     /// `setRequestFocusOnLastFocusedComponent`: the focus goes back to what had it in the tab before.
     pub focus_last: bool,
+    /// Tab gives the focus to the selected tab's label, from where the arrow keys select others. IntelliJ does so for a screen reader.
+    pub focusable_tabs: bool,
     /// `addNavigationGroup`: the menu of a tab ends with those that select the next and the previous one.
     pub navigation_menu: bool,
 }
@@ -110,6 +113,7 @@ impl Default for JbTabsOptions {
             inner_insets: Edges::default(),
             empty_text: None,
             focus_last: false,
+            focusable_tabs: false,
             navigation_menu: true,
         }
     }
@@ -148,10 +152,13 @@ pub struct JbTabs {
     id: SharedString,
     options: JbTabsOptions,
     tabs: Vec<TabInfo>,
+    title: Option<TabsTitle>,
     selected: Option<SharedString>,
     /// `tabbedPane`'s z-order: the tabs from the one on top down.
     stack: Vec<SharedString>,
     focus: FocusHandle,
+    /// The selected tab's label.
+    label_focus: FocusHandle,
     /// Around the content.
     page: FocusHandle,
     menu: Option<(MakeMenu, OnMenu)>,
@@ -167,6 +174,7 @@ pub struct JbTabs {
     /// `tabLabelAtMouse`.
     hovered: Option<SharedString>,
     drag: Option<input::Drag>,
+    dropping: Option<drop::Dropping>,
     /// A press with the middle button or ⇧.
     closing: Option<SharedString>,
     context_menu: ContextMenu,
@@ -192,9 +200,11 @@ impl JbTabs {
             id: id.into(),
             options,
             tabs: vec![],
+            title: None,
             selected: None,
             stack: vec![],
             focus: cx.focus_handle(),
+            label_focus: cx.focus_handle().tab_stop(true),
             page: cx.focus_handle(),
             menu: None,
             before_select: None,
@@ -206,6 +216,7 @@ impl JbTabs {
             laid_out: None,
             hovered: None,
             drag: None,
+            dropping: None,
             closing: None,
             context_menu: ContextMenu::default(),
             menu_tab: None,
@@ -214,12 +225,23 @@ impl JbTabs {
         }
     }
 
+    /// What has the focus while it is on a tab's label ([`JbTabsOptions::focusable_tabs`]).
+    pub fn label_focus(&self) -> &FocusHandle {
+        &self.label_focus
+    }
+
     pub fn options(&self) -> &JbTabsOptions {
         &self.options
     }
 
     pub fn set_options(&mut self, change: impl FnOnce(&mut JbTabsOptions), cx: &mut Context<Self>) {
         change(&mut self.options);
+        cx.notify();
+    }
+
+    /// `setTitleProducer`: an icon and a text before the tabs.
+    pub fn set_title(&mut self, title: Option<TabsTitle>, cx: &mut Context<Self>) {
+        self.title = title;
         cx.notify();
     }
 

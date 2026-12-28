@@ -62,6 +62,20 @@ impl JbTabs {
         }
     }
 
+    /// The arrow keys on a tab's label that has the focus, which goes along to the next one.
+    pub(super) fn label_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let forward = match event.keystroke.key.as_str() {
+            _ if event.keystroke.modifiers.modified() => return,
+            "left" => false,
+            "right" => true,
+            _ => return,
+        };
+        cx.stop_propagation();
+        if let Some(next) = self.next_from(forward) {
+            self.select(&next, false, window, cx);
+        }
+    }
+
     /// `TabLabel.mousePressed` with the left button.
     pub(super) fn press(&mut self, id: &SharedString, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
         let Modifiers { control, alt, platform, shift, .. } = event.modifiers;

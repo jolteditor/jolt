@@ -1,13 +1,18 @@
 //! Tabs with buttons, toolbars and other components around them.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, WeakEntity, Window, div, px, size,
+    App, AppContext as _, Bounds, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
+    Render, SharedString, Styled as _, WeakEntity, Window, div, point, px, size,
 };
 use jolt_ui::ActionButton;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::badge::Badge;
-use jolt_ui::jb_tabs::{DragOutStage, JbTabs, JbTabsEvent, JbTabsOptions, SideComponent, SidePlacement, TabAction, TabInfo, TabsPosition};
+use jolt_ui::drag_image::{DIALOG_OPACITY, DragLook, DragWindow};
+use jolt_ui::jb_tabs::{
+    DragOutStage, JbTabs, JbTabsEvent, JbTabsOptions, SideComponent, SidePlacement, TabAction, TabInfo, TabsPosition, TabsTitle,
+};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use crate::gallery::{Content, say};
@@ -31,8 +36,10 @@ impl Render for Text {
 /// Changes a tab, told its place and what it is in.
 type Change = fn(TabInfo, usize, &WeakEntity<JbTabs>, &App) -> TabInfo;
 
+const ICONS: [&str; 3] = ["expui/general/settings.svg", "expui/general/filter.svg", "expui/general/add.svg"];
+
 fn with_icon(tab: TabInfo, index: usize, _: &WeakEntity<JbTabs>, _: &App) -> TabInfo {
-    tab.icon(["expui/general/settings.svg", "expui/general/filter.svg", "expui/general/add.svg"][index % 3])
+    tab.icon(ICONS[index % 3])
 }
 
 /// One that can't be chosen, and one with a color.
@@ -87,6 +94,10 @@ fn with_some_icons(tab: TabInfo, index: usize, tabs: &WeakEntity<JbTabs>, cx: &A
     if index == 2 { tab } else { with_icon(tab, index, tabs, cx) }
 }
 
+fn with_second_disabled(tab: TabInfo, index: usize, tabs: &WeakEntity<JbTabs>, cx: &App) -> TabInfo {
+    with_icon(tab, index, tabs, cx).enabled(index != 1)
+}
+
 fn detachable(tab: TabInfo, index: usize, tabs: &WeakEntity<JbTabs>, cx: &App) -> TabInfo {
     with_icon(tab, index, tabs, cx).detachable()
 }
@@ -102,6 +113,11 @@ fn component(text: &'static str, width: f32) -> SideComponent {
 
 /// So many tabs, and what the first one's content is focused by.
 fn make(count: usize, options: JbTabsOptions, change: Change, cx: &mut App) -> (Entity<JbTabs>, FocusHandle) {
+    make_named("", count, options, change, cx)
+}
+
+/// The same with ids that start with `group`, for tabs that go to others.
+fn make_named(group: &str, count: usize, options: JbTabsOptions, change: Change, cx: &mut App) -> (Entity<JbTabs>, FocusHandle) {
     let tabs = cx.new(|cx| JbTabs::new("jb-tabs", options, cx));
     let mut focus = cx.focus_handle();
     for index in 0..count {
@@ -111,7 +127,7 @@ fn make(count: usize, options: JbTabsOptions, change: Change, cx: &mut App) -> (
         if index == 0 {
             focus = inside.clone();
         }
-        let tab = TabInfo::new(index.to_string(), name).content(content).focus(inside);
+        let tab = TabInfo::new(format!("{group}{index}"), name).content(content).focus(inside);
         let tab = change(tab, index, &tabs.downgrade(), cx);
         tabs.update(cx, |tabs, cx| tabs.add(tab, cx));
     }
@@ -123,6 +139,99 @@ fn make(count: usize, options: JbTabsOptions, change: Change, cx: &mut App) -> (
     })
     .detach();
     (tabs, focus)
+}
+
+/// Two groups of tabs, from one of which a tab goes into the other.
+struct Across {
+    groups: [Entity<JbTabs>; 2],
+    image: Option<(Entity<DraggedLabel>, Rc<DragWindow>)>,
+}
+
+/// The picture of a tab on its way.
+struct DraggedLabel {
+    tabs: Entity<JbTabs>,
+    tab: TabInfo,
+}
+
+impl Render for DraggedLabel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tabs.update(cx, |tabs, cx| tabs.dragged_label(&self.tab, window, cx).1)
+    }
+}
+
+impl Across {
+    fn new(groups: [Entity<JbTabs>; 2], window: &mut Window, cx: &mut Context<Self>) -> Self {
+        for tabs in &groups {
+            cx.subscribe_in(tabs, window, |this, tabs, event, window, cx| {
+                if let JbTabsEvent::DraggedOut { id, at, stage } = event {
+                    this.drag(tabs, id, *at, *stage, window, cx);
+                }
+            })
+            .detach();
+        }
+        Self { groups, image: None }
+    }
+
+    fn drag(
+        &mut self,
+        from: &Entity<JbTabs>,
+        id: &str,
+        at: Point<Pixels>,
+        stage: DragOutStage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = from.read(cx).tab(id).cloned() else { return };
+        let over = self.groups.iter().find(|tabs| tabs.read(cx).bounds().is_some_and(|bounds| bounds.contains(&at))).cloned();
+        match stage {
+            DragOutStage::Started | DragOutStage::Moved => {
+                let (size, _) = from.update(cx, |tabs, cx| tabs.dragged_label(&tab, window, cx));
+                let origin = at - point((size.width / 2.).floor(), (size.height / 2.).floor());
+                if stage == DragOutStage::Started {
+                    let label = cx.new(|_| DraggedLabel { tabs: from.clone(), tab: tab.clone() });
+                    let look = DragLook { opacity: DIALOG_OPACITY, shadow: false, radius: None };
+                    let image = DragWindow::open_at(label.clone(), Bounds::new(origin, size), look, window, cx);
+                    self.image = image.map(|image| (label, image));
+                    from.update(cx, |tabs, cx| tabs.update_tab(id, |tab| tab.hidden(true), window, cx));
+                } else if let Some((_, image)) = &self.image {
+                    image.place(window, Bounds::new(origin, size), cx);
+                }
+                for tabs in &self.groups {
+                    tabs.update(cx, |tabs, cx| {
+                        if Some(cx.entity_id()) == over.as_ref().map(|over| over.entity_id()) {
+                            tabs.drop_over(&tab, at, cx);
+                        } else {
+                            tabs.reset_drop_over(cx);
+                        }
+                    });
+                }
+            }
+            DragOutStage::Finished | DragOutStage::Cancelled => {
+                self.image = None;
+                let place = over.as_ref().filter(|_| stage == DragOutStage::Finished).map(|over| over.read(cx).drop_index());
+                for tabs in &self.groups {
+                    tabs.update(cx, |tabs, cx| tabs.reset_drop_over(cx));
+                }
+                from.update(cx, |tabs, cx| tabs.update_tab(id, |tab| tab.hidden(false), window, cx));
+                if let Some((over, place)) = over.zip(place) {
+                    from.update(cx, |tabs, cx| tabs.remove(id, window, cx));
+                    over.update(cx, |tabs, cx| {
+                        tabs.insert(place.unwrap_or(tabs.tabs().len()), tab, cx);
+                        tabs.select(id, true, window, cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for Across {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let [first, second] = self.groups.clone();
+        let group = |top: f32, tabs| div().absolute().top(px(top)).left_0().w_full().h(px(75.)).child(tabs);
+        div().size_full().relative().child(group(0., first)).child(group(85., second))
+    }
 }
 
 pub fn jb_tabs(window: &mut Window, cx: &mut App) -> Content {
@@ -151,11 +260,27 @@ pub fn jb_tabs(window: &mut Window, cx: &mut App) -> Content {
     let [dragged, far] = [0; 2].map(|_| made(4, JbTabsOptions { draggable: true, ..Default::default() }, with_icon));
     let detached = made(4, JbTabsOptions { draggable: true, ..Default::default() }, detachable);
     let hidden = made(3, JbTabsOptions { hide_tabs: true, ..Default::default() }, with_icon);
+    let titles = [
+        (3, at(TabsPosition::Top)),
+        (9, at(TabsPosition::Top)),
+        (3, at(TabsPosition::Bottom)),
+        (3, at(TabsPosition::Left)),
+        (3, at(TabsPosition::Right)),
+        (9, in_rows(TabsPosition::Top)),
+    ]
+    .map(|(count, options)| made(count, options, with_icon));
+    let focusable_tabs = made(3, JbTabsOptions { focusable_tabs: true, ..Default::default() }, with_second_disabled);
     let none = made(0, JbTabsOptions { empty_text: Some("Nothing here".into()), ..Default::default() }, plain);
     let alerts = made(3, Default::default(), with_some_icons);
     for (tabs, index) in [(&last, "8"), (&column_right, "8"), (&crowded, "5")] {
         tabs.update(cx, |tabs, cx| tabs.select(index, false, window, cx));
     }
+    for tabs in &titles {
+        tabs.update(cx, |tabs, cx| tabs.set_title(Some(TabsTitle::new("expui/general/settings.svg", "Title")), cx));
+    }
+    let groups = ["first", "second"].map(|group| make_named(group, 3, Default::default(), detachable, cx).0);
+    let across = cx.new(|cx| Across::new(groups, window, cx));
+    let label_focus = focusable_tabs.read(cx).label_focus().clone();
     alerts.update(cx, |tabs, cx| ["1", "2"].map(|id| tabs.fire_alert(id, cx)));
     Content::new(move |_, _| {
         let sized = |tabs: &Entity<JbTabs>, height: f32| div().w(px(400.)).h(px(height)).child(tabs.clone());
@@ -206,6 +331,28 @@ pub fn jb_tabs(window: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("The wheel scrolls the tabs. The button after them lists those that don't fit."),
+            section(
+                "A title",
+                vec![
+                    still("Before the tabs", low(&titles[0])),
+                    still("Before too many", low(&titles[1])),
+                    still("Below", low(&titles[2])),
+                    still("Above a column", high(&titles[3])),
+                    still("Above a column at the right", high(&titles[4])),
+                    still("Before rows", high(&titles[5])),
+                ],
+            ),
+            section("With the focus", vec![focusable("A tab", low(&focusable_tabs)).focused_by(label_focus.clone())])
+                .note("With an option Tab goes to the selected tab, and the left and right arrow keys select others."),
+            section(
+                "Dropping",
+                vec![
+                    draggable("Into others", div().w(px(400.)).h(px(160.)).child(across.clone()))
+                        .mouse_at(110., 14.)
+                        .then_mouse_at(120., 99.),
+                ],
+            )
+            .note("Tabs dragged from one group into the other, which makes room for them."),
             section(
                 "Others",
                 vec![

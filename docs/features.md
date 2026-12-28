@@ -489,18 +489,20 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 
 - **Works:** tabs at any side of the content, in one row that scrolls or in several; icons, badges, colors, tooltips, texts of several
   pieces, disabled, hidden and pinned ones. Buttons on a tab, always or with the pointer over it; a toolbar after the tabs, above the
-  content or beside it; components before and after them. The button that lists the tabs out of view, whose rows have the tab's button.
-  A tab is chosen as the button goes up over it; the middle button and Shift ask the owner to close it. Tabs are dragged to other places,
-  or out of the row; Escape gives up. A menu of the owner's with "Select Next Tab" and "Select Previous Tab", whose shortcuts work inside,
-  also from tabs in tabs. The divider that makes a column of tabs narrower or wider. Marks that blink for an alert. The focus goes to what
-  a tab prefers, or to what had it last.
-- **Missing:** a title before the tabs (`setTitleProducer`, which nobody uses); making room for a tab dragged in from elsewhere
-  (`startDropOver`), which the editor area has in its own code; a shorter label for a pinned tab whose name is very long
-  (`getMaxPinnedTabWidth`); the arrow keys on a tab with the focus, which only a screen reader gives it.
-- **Differs:** over content without a scroll pane of its own the wheel scrolls the tabs in IntelliJ, as nothing else takes it.
-- **Checked:** the gallery's Tabs with actions page against the reference in Islands Light and Dark, 76 pictures, hovered, dragged and
-  with the list open: only glyph edges and single pixels differ. What each button and modifier does, the places of dragged tabs, and what
-  is selected after a removed, hidden or disabled one. The editor's tabs before and after sharing the code: the same pixels in 13 states.
+  content or beside it; components before and after them. The button that lists the tabs out of view, whose rows have the tab's button. A
+  tab is chosen as the button goes up over it; the middle button and Shift ask the owner to close it. Tabs are dragged to other places, or
+  out of the row; Escape gives up. One dragged over them from elsewhere gets a place among them where it would go (`JbTabs::drop_over`); the
+  rules for that are the editor's too. A title with an icon before the tabs. A pinned tab's label gets at most 2000 pixels long. With an
+  option Tab goes to the selected tab, and the left and right arrow keys select others. A menu of the owner's with "Select Next Tab" and
+  "Select Previous Tab", whose shortcuts work inside, also from tabs in tabs. The divider that makes a column of tabs narrower or wider.
+  Marks that blink for an alert. The focus goes to what a tab prefers, or to what had it last.
+- **Differs:** the arrow keys work on a tab with the focus, unlike in IntelliJ (see `docs/fork-candidates.md`), and its dotted frame is in
+  the focus color in Islands Dark, where IntelliJ takes the system's. Over content without a scroll pane of its own the wheel scrolls the
+  tabs in IntelliJ, as nothing else takes it.
+- **Checked:** the gallery's Tabs with actions page against the reference in Islands Light and Dark, 94 pictures, hovered, dragged, dropping
+  into others and with the list open: only glyph edges and single pixels differ. Where a tab dropped at 60 points goes. What each button and
+  modifier does, the places of dragged tabs, and what is selected after a removed, hidden or disabled one. The editor's tabs before and
+  after sharing the code: the same pixels in 13 states.
 - **Not checked:** the tab menu's pixels, tooltips, and the divider's cursor on screen.
 
 #### Breadcrumbs
@@ -866,9 +868,9 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   dialogs, and the question marks in Settings | Appearance. The reset dialog's tooltips, one with a list in it, and that of
   the scope, light and dark: size and pixels.
 - **Not checked** against the reference: when the paths, filters and commits to push show theirs; the tooltips of Stash, Unstash and Tag.
+  - A component's tooltip stays away while a Got It tip points at it (`setMasterPopupOpenCondition`); by a test only, as no tip in
+    Jolt points at something with a tooltip yet.
 - **Missing:**
-  - A component's tooltip stays away while a Got It tip points at it (`setMasterPopupOpenCondition`). No tip in Jolt points at
-    something with a tooltip yet.
   - Unchecked: staying up while the pointer is over a link (the debug port can't hover there).
 
 #### IDE tooltips

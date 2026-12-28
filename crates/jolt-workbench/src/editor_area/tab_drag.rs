@@ -20,6 +20,7 @@ use std::ops::Range;
 use gpui::{MouseMoveEvent, MouseUpEvent, Point, WeakEntity};
 use jolt_ui::UiSettings;
 use jolt_ui::jb_tabs::drag::{Dragged, MetLabel, START_DISTANCE, most_overlapping};
+use jolt_ui::jb_tabs::drop::{DROP_TOLERANCE, DropSide, drop_area_background, label_place};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
 use jolt_ui::popup_menu::ActionTexts;
 
@@ -27,9 +28,6 @@ use super::groups::DragImage;
 use super::tab_rows::Place;
 use super::tab_strip::{Strip, TabButton};
 use super::*;
-
-/// `TabsUtil.UNSCALED_DROP_TOLERANCE`: how far beside a row a tab still drops into it.
-pub(super) const DROP_TOLERANCE: f32 = 15.;
 
 /// A tab that was pressed, and may be dragged since (`DragHelper`).
 pub(super) struct TabDrag {
@@ -97,7 +95,7 @@ impl TabDrag {
 pub(super) struct DropPlace {
     pub side: usize,
     pub index: Option<usize>,
-    pub zone: Option<Zone>,
+    pub zone: Option<DropSide>,
     /// Whether the pointer is in the row that only pinned tabs are in (`dropInPinnedRow`).
     pub in_pinned_row: bool,
 }
@@ -112,57 +110,14 @@ impl DropPlace {
     /// editors, or on its own place unless that says whether it is pinned.
     fn keeps(self, start: usize, from: usize, options: &TabOptions) -> bool {
         let is_own_place = || !options.pinned_apart && self.place_without(start, from).is_none_or(|place| place == start);
-        self.side == from && (self.zone == Some(Zone::Center) || self.zone.is_none() && is_own_place())
+        self.side == from && (self.zone == Some(DropSide::Center) || self.zone.is_none() && is_own_place())
     }
 
     /// `JBTabsImpl.doLayout`: where the label for the dragged tab shows among a group's `count` labels, of which the one at
     /// `same` is the same file's.
     pub fn label(self, count: usize, same: Option<usize>) -> Option<usize> {
-        match self.index.filter(|&index| index < count) {
-            Some(index) => same.is_none_or(|same| index != same && index != same + 1).then_some(index),
-            None => same.is_none_or(|same| self.index.is_some() && same + 1 != count).then_some(count),
-        }
+        label_place(self.index, count, same)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Zone {
-    Center,
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-impl Zone {
-    /// `TabsUtil.getDropSideFor`: `bounds` is cut into four trapezoids along its sides and a center. The registry key
-    /// `ide.tabbedPane.dragToSplitRatio` is 0.2.
-    fn at(position: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<Self> {
-        let by = position - bounds.origin;
-        let (x, y) = (by.x / bounds.size.width, by.y / bounds.size.height);
-        let sides = [(1. - x, Self::Right), (x, Self::Left), (1. - y, Self::Bottom), (y, Self::Top)];
-        let nearest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
-        bounds.contains(&position).then(|| nearest.filter(|(distance, _)| *distance < 0.2).map_or(Self::Center, |(_, zone)| zone))
-    }
-
-    /// `TabsUtil.updateBoundsWithDropSide`.
-    fn part(self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-        let mut part = bounds;
-        let half = bounds.size.map(|length| (length / 2.).floor());
-        match self {
-            Self::Center => {}
-            Self::Left => part.size.width = half.width,
-            Self::Top => part.size.height = half.height,
-            Self::Right => (part.origin.x, part.size.width) = (bounds.origin.x + half.width, bounds.size.width - half.width),
-            Self::Bottom => (part.origin.y, part.size.height) = (bounds.origin.y + half.height, bounds.size.height - half.height),
-        }
-        part
-    }
-}
-
-/// `JBUI.CurrentTheme.DragAndDrop.Area.BACKGROUND`.
-pub(crate) fn drop_area_background(theme: &jolt_ui::Theme) -> Hsla {
-    theme.color_or("DragAndDrop.areaBackground", if theme.is_dark() { 0x404A57 } else { 0x3D7DCC })
 }
 
 /// `createDropAreaShape`: a corner of `part` is round where it is a corner of `area`.
@@ -412,9 +367,9 @@ impl EditorArea {
         let index = strip.drop_index(position, self.column_width(side, &strip.labels));
         let has_others = self.tabs.iter().any(|tab| tab.in_side(side) && tab.path != drag.path);
         let zone = match index {
-            _ if !has_others => Some(Zone::Center),
+            _ if !has_others => Some(DropSide::Center),
             Some(_) => None,
-            None => Zone::at(position, bounds),
+            None => DropSide::at(position, bounds),
         };
         // A row of theirs at the bottom doesn't count.
         let in_pinned_row = options.pinned_apart && options.placement == 0 && (0. ..strip.row_height()).contains(&strip.across(position));
@@ -457,7 +412,7 @@ impl EditorArea {
         let start = self.members(drag.side, cx).iter().position(|&member| Some(member) == index).unwrap_or_default();
         // `MyDragSession.process`: not for a window of its own, nor over the middle of an editor. Nor for a tab that stays
         // (`dragOutFinished`).
-        let is_kept = |target: DropPlace| target.zone == Some(Zone::Center) || target.keeps(start, drag.side, &TabOptions::get(cx));
+        let is_kept = |target: DropPlace| target.zone == Some(DropSide::Center) || target.keeps(start, drag.side, &TabOptions::get(cx));
         let keeps_order = matches!(drag.stage, Stage::Out) && target.is_none_or(is_kept);
         if !matches!(drag.stage, Stage::Cancelled) && !keeps_order {
             self.stop_sorting(window, cx);
@@ -524,10 +479,10 @@ impl EditorArea {
         let joins_pinned = target.in_pinned_row && after_pinned;
         // `isDroppedToOriginalPlace`.
         let keeps_pin = pinned && stays && place == Some(start);
-        let (dest, pin) = match target.zone.filter(|zone| *zone != Zone::Center) {
+        let (dest, pin) = match target.zone.filter(|zone| *zone != DropSide::Center) {
             // `splitOnDrop`.
             Some(zone) => {
-                let (down, before) = (matches!(zone, Zone::Top | Zone::Bottom), matches!(zone, Zone::Left | Zone::Top));
+                let (down, before) = (matches!(zone, DropSide::Top | DropSide::Bottom), matches!(zone, DropSide::Left | DropSide::Top));
                 (self.groups.add(target.side, down, before), pinned)
             }
             None => (target.side, joins_pinned || keeps_pin || is_pinned_at(place, &others, pinned)),
@@ -586,7 +541,7 @@ impl EditorArea {
     pub(super) fn drop_area(&self, side: usize, cx: &App) -> Option<AnyElement> {
         let target = self.groups.target.filter(|target| target.side == side)?;
         let is_own = self.groups.dragged.as_ref().is_some_and(|drag| drag.side == side);
-        let zone = target.zone.filter(|&zone| !is_own || zone != Zone::Center)?;
+        let zone = target.zone.filter(|&zone| !is_own || zone != DropSide::Center)?;
         let theme = cx.theme();
         let radius = if theme.is_islands() { px(theme.int("Island.arc", 16) as f32 / 2.) } else { px(0.) };
         let (area, color) = (self.groups.area.get(), drop_area_background(theme));
@@ -654,13 +609,13 @@ mod tests {
     #[test]
     fn a_side_takes_half_of_the_editor_and_its_round_corners() {
         let bounds = Bounds::new(point(px(40.), px(42.)), gpui::size(px(1121.), px(727.)));
-        assert_eq!(Zone::at(point(px(100.), px(400.)), bounds), Some(Zone::Left));
-        assert_eq!(Zone::at(point(px(400.), px(60.)), bounds), Some(Zone::Top));
-        assert_eq!(Zone::at(point(px(400.), px(400.)), bounds), Some(Zone::Center));
-        assert_eq!(Zone::at(point(px(400.), px(760.)), bounds), Some(Zone::Bottom));
-        assert_eq!(Zone::at(point(px(1150.), px(400.)), bounds), Some(Zone::Right));
-        assert_eq!(Zone::at(point(px(400.), px(41.)), bounds), None);
-        let right = Zone::Right.part(bounds);
+        assert_eq!(DropSide::at(point(px(100.), px(400.)), bounds), Some(DropSide::Left));
+        assert_eq!(DropSide::at(point(px(400.), px(60.)), bounds), Some(DropSide::Top));
+        assert_eq!(DropSide::at(point(px(400.), px(400.)), bounds), Some(DropSide::Center));
+        assert_eq!(DropSide::at(point(px(400.), px(760.)), bounds), Some(DropSide::Bottom));
+        assert_eq!(DropSide::at(point(px(1150.), px(400.)), bounds), Some(DropSide::Right));
+        assert_eq!(DropSide::at(point(px(400.), px(41.)), bounds), None);
+        let right = DropSide::Right.part(bounds);
         assert_eq!((right.origin.x, right.size.width), (px(600.), px(561.)));
         let radii = corner_radii(right, bounds, px(8.));
         assert_eq!((radii.top_left, radii.top_right, radii.bottom_right), (px(0.), px(8.), px(8.)));
@@ -686,7 +641,7 @@ mod tests {
         let drop = |index, cx: &mut gpui::TestAppContext| {
             let dropped = area(cx).update(cx, |area, window, cx| {
                 let side = area.side();
-                let target = DropPlace { side, index: None, zone: Some(Zone::Right), in_pinned_row: false };
+                let target = DropPlace { side, index: None, zone: Some(DropSide::Right), in_pinned_row: false };
                 area.drop_tab((index, index), side, target, window, cx);
                 let name = |index: usize| area.tabs[index].name.to_string();
                 let new = area.side();

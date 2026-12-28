@@ -33,6 +33,8 @@ pub struct SingleRow {
     pub room: f32,
     /// Before the first label, with what is on the tabs before it (`TabInfo.foreSideComponent`).
     pub start: f32,
+    /// The title before the tabs (`layoutTitle`). It moves the labels, but isn't counted in what they need.
+    pub title: f32,
     /// `getActionsInsets` before and after the buttons.
     pub actions: (f32, f32),
     /// The labels' preferred lengths.
@@ -142,7 +144,7 @@ impl SingleRow {
     /// `layoutLabels`: where each label starts and ends; none after the first that doesn't fit.
     pub fn places(&self, offset: f32) -> Vec<Option<Range<f32>>> {
         let (overflows, end) = (self.overflows(), self.end());
-        let mut position = self.start - offset;
+        let mut position = self.start + self.title - offset;
         let mut stopped = false;
         let place = |length: &f32| {
             if stopped {
@@ -327,7 +329,7 @@ mod tests {
     /// Eleven tabs in a frame 800 wide, as IntelliJ lays them out.
     fn row() -> SingleRow {
         let labels = [98., 91., 96., 86., 90., 86., 98., 96., 100., 98., 93.].to_vec();
-        SingleRow { vertical: false, room: 720., start: 3., actions: (5., 8.), labels, buttons: RowButtons::Editor }
+        SingleRow { vertical: false, room: 720., start: 3., title: 0., actions: (5., 8.), labels, buttons: RowButtons::Editor }
     }
 
     #[test]
@@ -380,8 +382,15 @@ mod tests {
 
     #[test]
     fn a_column_keeps_the_label_at_its_end_whole() {
-        let column =
-            SingleRow { vertical: true, room: 390., start: 0., actions: (4., 4.), labels: vec![39.; 12], buttons: RowButtons::Editor };
+        let column = SingleRow {
+            vertical: true,
+            room: 390.,
+            start: 0.,
+            title: 0.,
+            actions: (4., 4.),
+            labels: vec![39.; 12],
+            buttons: RowButtons::Editor,
+        };
         assert!(column.overflows());
         assert_eq!(column.most(), 12. * 38. + 32. - 390.);
         let places = column.places(0.);

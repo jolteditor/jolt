@@ -142,7 +142,7 @@ impl StatusBar {
         let theme = cx.theme();
         let radius = jolt_ui::current_theme::main_toolbar::button_radius(theme);
         let (inset, radius) = if theme.is_islands() { (px(PLACEHOLDER_INSET), radius) } else { (px(0.), px(0.)) };
-        let area = div().size_full().rounded(radius).bg(crate::editor_area::tab_drag::drop_area_background(theme));
+        let area = div().size_full().rounded(radius).bg(jolt_ui::jb_tabs::drop::drop_area_background(theme));
         div().flex_none().w(size.width).h(size.height).py(inset).child(area).into_any_element()
     }
 

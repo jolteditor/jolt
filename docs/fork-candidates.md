@@ -1315,6 +1315,22 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `TabInsets` in `crates/jolt-ui/src/jb_tabs/rows.rs`.
 - **Fork:** leave the gap out then.
 
+### The arrow keys on a tab do nothing
+
+- **IntelliJ:** with a screen reader the selected tab of `JBTabsImpl` can have the focus, and Left and Right on it are meant to select
+  the tabs beside it (`TabLabel`'s key listener). The listener is only added if the label can have the focus while it is made, which
+  only that of a selected tab can, so it never is. Without a screen reader no tab can have the focus.
+- **Jolt:** the keys work, on tabs whose owner lets them have the focus (`JbTabsOptions::focusable_tabs`). No tabs in the app do.
+- **Fork:** let the tabs of dialogs and tool windows have the focus, with the frame of other components instead of a dotted one.
+
+### The rows below a title may end beyond the edge
+
+- **IntelliJ:** tabs in several rows with a title before them all start after it, but only the first row is broken as if it did
+  (`WrapMultiRowLayout`), so the others go on past the edge by up to the title's width. In a single row the title isn't counted in what the
+  tabs need, so the last one is cut off without the button that lists the hidden ones.
+- **Jolt:** the same (`jb_tabs/rows.rs`, `jb_tabs/layout.rs`). Nothing sets a title there or here.
+- **Fork:** count the title in both.
+
 ### A tab longer than the first row leaves that empty
 
 - **IntelliJ:** `WrapMultiRowLayout.doSplitToRows` starts a new row before a tab that doesn't fit, also if none is in the row yet.

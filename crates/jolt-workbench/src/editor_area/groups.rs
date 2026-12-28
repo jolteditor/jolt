@@ -347,7 +347,7 @@ impl DragImage {
             return true;
         }
         if !opts.vertical() {
-            let tolerance = px(tab_drag::DROP_TOLERANCE);
+            let tolerance = px(jolt_ui::jb_tabs::drop::DROP_TOLERANCE);
             if !opts.after() {
                 area.origin.y -= tolerance
             }

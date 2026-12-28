@@ -16,7 +16,9 @@
 
 use gpui::{Point, StatefulInteractiveElement as _};
 use jolt_ui::colored_text::Fragment;
+use jolt_ui::jb_tabs::drop::{DropLabels, DropLayout, drop_label};
 use jolt_ui::jb_tabs::hidden::HiddenTab;
+use jolt_ui::jb_tabs::label::MAX_PINNED_WIDTH;
 use jolt_ui::jb_tabs::scroll::TabsScroll;
 use jolt_ui::jb_tabs::side_divider::side_divider;
 use jolt_ui::list_popup::{ListEntry, ListPopup, ListStyle, PopupWindow};
@@ -24,7 +26,6 @@ use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::scrollbar::{ScrollRange, TabsScrollBar};
 use jolt_ui::size_aware::{height_for_width, with_allocation};
 
-use super::tab_drag::{self, DROP_TOLERANCE};
 use super::tab_layout::{self, RowButtons, SingleRow, TabsLayout};
 use super::tab_rows::{Arrangement, Place, RowLabel, Rows};
 use super::*;
@@ -275,90 +276,37 @@ impl Strip {
 
     /// `JBTabsImpl.getDropIndexFor`: before which tab, not counting the label for the dragged one, a drop at a point goes.
     pub fn drop_index(&self, position: Point<Pixels>, column_width: Pixels) -> Option<usize> {
-        let tabs = self.labels.iter().filter(|label| label.tab.is_some()).count();
+        let (along, by) = (self.along(position), (position - self.bounds.origin).map(f32::from));
+        let (height, room) = (self.row_height(), self.layout.room());
+        let rect = |x: f32, y: f32, width: f32, height: f32| Bounds::new(point(x, y), gpui::size(width, height));
+        let (button_width, button_height) = (f32::from(BUTTON_WIDTH), f32::from(BUTTON_HEIGHT));
+        let end = room - self.layout.actions().1;
         let target = self.labels.iter().position(|label| label.tab.is_none());
-        if matches!(self.layout, TabsLayout::Rows(_)) {
-            let (at, across) = (self.along(position), self.across(position));
-            // `MultiRowLayout.getDropIndexFor`: beside the rows, but not far, is in them.
-            let label = [0., DROP_TOLERANCE, -DROP_TOLERANCE].into_iter().find_map(|by| self.label_in_rows(at, across + by));
-            return match label {
-                Some(label) => Some(if target.is_some_and(|target| target < label) { label - 1 } else { label }),
-                None => self.is_after_last(at, across).then_some(tabs),
-            };
-        }
-        let at = self.along(position);
-        let by = position - self.bounds.origin;
-        // `adjustDropPoint`: beside the row, but not far, is in it.
-        let height = px(self.row_height());
-        let (across, size) = if self.layout.vertical() { (by.x, column_width) } else { (by.y, height) };
-        let tolerance = px(DROP_TOLERANCE);
-        if across >= -tolerance && across <= size + tolerance {
-            let is_there = |place: &Option<Place>| place.as_ref().is_some_and(|place| place.along.contains(&at));
-            if let Some(label) = self.places.iter().position(is_there) {
-                return Some(if target.is_some_and(|target| target < label) { label - 1 } else { label });
-            }
-        }
-        // `isAfterLastTab`: in the rest of the row, but not over its buttons.
-        let last = self.labels.iter().rposition(|label| label.tab.is_some())?;
-        let end = self.places[last].as_ref()?.along.end;
-        let room = self.layout.room();
-        let buttons = if self.layout.more().is_some() { 2. * f32::from(BUTTON_WIDTH) } else { BUTTON_WIDTH.into() };
-        let over_buttons = if self.layout.vertical() {
-            let bottom = room - self.layout.actions().1;
-            at >= bottom - f32::from(BUTTON_HEIGHT) && at < bottom && f32::from(column_width - by.x) <= buttons
+        let places = self.places.iter();
+        let (layout, labels, header, size) = if self.layout.vertical() {
+            let width = f32::from(column_width);
+            let label = |place: &Place| rect(0., place.along.start, width, place.along.end - place.along.start);
+            let labels: Vec<_> = places.map(|place| place.as_ref().map(label)).collect();
+            (DropLayout::Column, labels, rect(0., 0., width, room), gpui::size(width, room))
         } else {
-            let right = room - self.layout.actions().1;
-            at >= right - buttons && at < right && across >= px(0.) && across < size
+            let label = |place: &Place| rect(place.along.start, self.row_y(place.row), place.along.end - place.along.start, height);
+            let is_rows = matches!(self.layout, TabsLayout::Rows(_));
+            let header = rect(0., 0., room, self.layout.row_count() as f32 * height);
+            let layout = if is_rows { DropLayout::Rows } else { DropLayout::Row };
+            (layout, places.map(|place| place.as_ref().map(label)).collect(), header, gpui::size(room, f32::from(self.bounds.size.height)))
         };
-        let is_beside = across >= -tolerance && across < size + tolerance;
-        (!over_buttons && at >= end && at < room && is_beside).then_some(tabs)
-    }
-
-    /// `MultiRowLayout.doGetDropIndexFor`: the label at a point, or the one that a tab dropped between two or behind a row goes
-    /// before.
-    fn label_in_rows(&self, at: f32, across: f32) -> Option<usize> {
-        let height = self.row_height();
-        let places: Vec<_> = self.places.iter().flatten().collect();
-        let top = |place: &Place| self.row_y(place.row);
-        let is_there = |place: &&Place| place.along.contains(&at) && (top(place)..top(place) + height).contains(&across);
-        if let Some(label) = places.iter().position(is_there) {
-            return Some(label);
-        }
-        if self.is_over_button(at, across) {
-            return None;
-        }
-        let next = |(label, pair): (usize, &[&Place])| {
-            let [first, second] = pair else { return None };
-            let is_between = first.along.end < at && second.along.start > at && top(first) < across && top(second) + height > across;
-            let is_behind = first.row != second.row && (top(first)..=top(first) + height).contains(&across) && first.along.end <= at;
-            if is_between { Some(label) } else { is_behind.then_some(label + 1) }
+        // `entryPointRect`, and `moreRect` beside it or at the end of another row.
+        let button = |row: usize, place: f32| {
+            if layout == DropLayout::Column {
+                rect(f32::from(column_width) - place * button_width, end - button_height, button_width, button_height)
+            } else {
+                rect(end - place * button_width, self.row_y(row), button_width, height)
+            }
         };
-        let is_inside = (0. ..self.layout.row_count() as f32 * height).contains(&across);
-        places.windows(2).enumerate().filter(|_| is_inside).find_map(next)
-    }
-
-    /// Whether a point is where a button of the rows is (`entryPointRect`, `moreRect`).
-    fn is_over_button(&self, at: f32, across: f32) -> bool {
-        let (height, right) = (self.row_height(), self.layout.room() - self.layout.actions().1);
-        let is_in = |row: usize, buttons: std::ops::Range<f32>| {
-            let top = self.row_y(row);
-            (top..top + height).contains(&across) && buttons.contains(&at)
-        };
-        let width = f32::from(BUTTON_WIDTH);
-        let more = self.layout.more().is_some_and(|row| {
-            let right = if row == 0 { right - width } else { right };
-            is_in(row, right - width..right)
-        });
-        more || is_in(0, right - width..right)
-    }
-
-    /// `JBTabsImpl.isAfterLastTab`, in rows.
-    fn is_after_last(&self, at: f32, across: f32) -> bool {
-        let last = self.labels.iter().rposition(|label| label.tab.is_some()).and_then(|last| self.places[last].as_ref());
-        let Some(last) = last.filter(|last| !last.along.is_empty()) else { return false };
-        let top = self.row_y(last.row);
-        let rows = top - DROP_TOLERANCE..top + self.row_height() + DROP_TOLERANCE;
-        !self.is_over_button(at, across) && at >= last.along.end && at < self.layout.room() && rows.contains(&across)
+        let more = self.layout.more().map(|row| button(row, if row == 0 { 2. } else { 1. }));
+        let buttons = more.into_iter().chain([button(0, 1.)]).collect();
+        let at = if layout == DropLayout::Column { point(by.x, along) } else { by };
+        DropLabels { layout, labels, target, header, buttons, size }.index(at)
     }
 }
 
@@ -556,13 +504,17 @@ impl EditorArea {
         let insets = ButtonInsets::new(&options, theme).insets;
         let vertical = options.vertical();
         let border = f32::from(editor_tabs::TOP_BORDER);
-        let length = |tab: &TabGeometry| f32::from(if vertical { tab.height } else { tab.width });
+        let is_pinned = |label: &StripLabel| label.tab.is_some_and(|tab| self.tabs[tab].pinned);
+        let length = |label: &StripLabel| {
+            let most = if is_pinned(label) { MAX_PINNED_WIDTH } else { Pixels::MAX };
+            f32::from(if vertical { label.geometry.height } else { label.geometry.width.min(most) })
+        };
         // `EditorTabs.createRowLayout`.
         if !vertical && (!options.one_row || options.pinned_apart || !options.scroll) {
             let label = |label: &StripLabel| RowLabel {
-                length: length(&label.geometry),
+                length: length(label),
                 insets: label.geometry.tab_insets(),
-                pinned: label.tab.is_some_and(|tab| self.tabs[tab].pinned),
+                pinned: is_pinned(label),
                 is_target: label.tab.is_none(),
             };
             let arrangement = match (options.one_row, options.scroll) {
@@ -575,20 +527,30 @@ impl EditorArea {
                 arrangement,
                 pinned_apart: options.pinned_apart,
                 room: size.width.into(),
+                title: 0.,
                 actions: (insets.left.into(), insets.right.into()),
                 labels: labels.iter().map(label).collect(),
             });
         }
-        let labels = labels.iter().map(|label| length(&label.geometry)).collect();
+        let labels = labels.iter().map(length).collect();
+        let title = 0.;
         let buttons = RowButtons::Editor;
         if vertical {
             let start = border + f32::from(editor_tabs::side_tabs_top_inset(theme));
             let actions = (insets.top.into(), insets.bottom.into());
-            return TabsLayout::Single(SingleRow { vertical, room: f32::from(size.height) + border, start, actions, labels, buttons });
+            return TabsLayout::Single(SingleRow {
+                vertical,
+                room: f32::from(size.height) + border,
+                start,
+                title,
+                actions,
+                labels,
+                buttons,
+            });
         }
         let start = editor_tabs::FIRST_TAB_OFFSET.into();
         let actions = (insets.left.into(), insets.right.into());
-        TabsLayout::Single(SingleRow { vertical, room: size.width.into(), start, actions, labels, buttons })
+        TabsLayout::Single(SingleRow { vertical, room: size.width.into(), start, title, actions, labels, buttons })
     }
 
     /// The tabs of a group: the labels, the buttons and the border lines of `JBEditorTabsBorder`.
@@ -815,22 +777,10 @@ impl EditorArea {
 
     /// The label that shows where a dragged tab would go (`TabLabel.paint`); beside an editor it goes to no place in the row.
     fn render_drop_label(&self, size: gpui::Size<Pixels>, cx: &App) -> AnyElement {
-        /// `getDropTargetTopOffset`, `getDropTargetBottomOffset`.
-        const TOP: Pixels = px(6.);
-        const BOTTOM: Pixels = px(6. * 2. + 1.);
-        let theme = cx.theme();
-        let label = div().w(size.width).h(size.height);
         if self.groups.target.is_none_or(|target| target.zone.is_some()) {
-            return label.into_any_element();
+            return div().w(size.width).h(size.height).into_any_element();
         }
-        let area = div().size_full().bg(tab_drag::drop_area_background(theme));
-        // `IslandsUICustomization.isRoundedTabDuringDrag`.
-        let area = if theme.is_islands() {
-            area.mt(TOP).h(size.height - BOTTOM).rounded(jolt_ui::current_theme::main_toolbar::button_radius(theme))
-        } else {
-            area
-        };
-        label.child(area).into_any_element()
+        drop_label(size, cx.theme()).into_any_element()
     }
 
     /// The button with recent files and the tabs' actions (`JBTabsImpl.entryPointToolbar`).

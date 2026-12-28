@@ -43,6 +43,10 @@ pub(super) struct Arrangements {
     pub side_limit: f32,
     /// What each label prefers.
     pub labels: Vec<Size<f32>>,
+    /// The one among them for a tab that is dragged over the tabs.
+    pub target: Option<usize>,
+    /// The title before the tabs (`titleWrapper`).
+    pub title: Option<Size<f32>>,
     /// What is before the tabs and after them, with the size it prefers.
     pub before: Option<Size<f32>>,
     pub after: Option<Size<f32>>,
@@ -54,6 +58,7 @@ pub(super) struct Arrangements {
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Places {
     pub labels: Vec<Option<Rect>>,
+    pub title: Option<Rect>,
     /// `LayoutPassInfo.getHeaderRectangle`: the part that counts as the tabs'.
     pub header: Rect,
     /// The line under the tabs.
@@ -77,11 +82,13 @@ impl Arrangements {
 
     /// `computeHeaderFitSize`: how high a row of labels is, or how wide a column.
     pub fn header(&self) -> f32 {
+        // One that is dragged over them doesn't count (`getVisibleInfos`).
+        let labels = self.labels.iter().enumerate().filter(|(label, _)| Some(*label) != self.target).map(|(_, label)| label);
         if self.is_side() {
-            return self.labels.iter().map(|label| label.width).fold(0., f32::max).min(self.side_limit);
+            return labels.map(|label| label.width).fold(0., f32::max).min(self.side_limit);
         }
         // `JBTabsImpl.Toolbar.getPreferredSize`: a toolbar on the tabs is as high as they are.
-        self.labels.iter().map(|label| label.height).fold(0., f32::max)
+        labels.map(|label| label.height).fold(0., f32::max)
     }
 
     /// What is above the content or on the tabs, or only beside it.
@@ -96,6 +103,7 @@ impl Arrangements {
                 arrangement: Arrangement::Wrapped,
                 pinned_apart: false,
                 room: self.size.width,
+                title: self.title.map_or(0., |title| title.width),
                 actions: ROW_BUTTONS,
                 has_entry: false,
                 labels: self.labels.iter().map(label).collect(),
@@ -108,6 +116,7 @@ impl Arrangements {
             room: if side { self.size.height } else { self.size.width },
             // Only a row is moved by what is before it.
             start: if side { 0. } else { self.first_tab + before.map_or(0., |before| before.width) },
+            title: self.title.map_or(0., |title| if side { title.height } else { title.width }),
             actions: if side { (COLUMN_BUTTONS.top, COLUMN_BUTTONS.bottom) } else { ROW_BUTTONS },
             labels: self.labels.iter().map(|label| if side { label.height } else { label.width }).collect(),
             buttons: RowButtons::List {
@@ -148,22 +157,36 @@ impl Arrangements {
                 }
             }
         }
+        places.title = self.title.map(|title| self.place_title(title, header));
         // `JBDefaultTabsBorder`: at the first label's end, over all of the width; the content covers it.
         // A first label without any width left still has its height.
         places.line = match self.position {
             _ if self.labels.is_empty() => None,
             TabsPosition::Top => Some(rect(0., header - 1., width, 1.)),
             TabsPosition::Bottom => Some(rect(0., height - 1., width, 1.)),
-            _ => places.labels[0].map(|first| rect(first.origin.x, first.origin.y + first.size.height - 1., first.size.width, 1.)),
+            _ => places.labels[usize::from(self.target == Some(0) && self.labels.len() > 1)]
+                .map(|first| rect(first.origin.x, first.origin.y + first.size.height - 1., first.size.width, 1.)),
         };
         places
+    }
+
+    /// `getTitleRect`, and the title in the middle of it (`JBTabsImpl.updateLayout`).
+    fn place_title(&self, title: Size<f32>, header: f32) -> Rect {
+        let (width, height) = (self.size.width, self.size.height);
+        match self.position {
+            TabsPosition::Top => rect(0., 0., title.width, header),
+            // In rows it goes with the first one, which is the lowest.
+            TabsPosition::Bottom => rect(0., height - header, title.width, header),
+            TabsPosition::Left => rect(((header - title.width) / 2.).trunc(), 0., title.width, title.height),
+            TabsPosition::Right => rect(width - header + ((header - title.width) / 2.).trunc(), 0., title.width, title.height),
+        }
     }
 
     /// `SingleRowLayout.layoutLabels` in a row. Returns where the next one would go.
     fn put_row(&self, layout: &TabsLayout, offset: f32, row: Rect, places: &mut Places) -> f32 {
         let start = self.first_tab + self.beside().0.map_or(0., |before| before.width);
         let along = layout.places(offset);
-        let mut end = start;
+        let mut end = start + self.title.map_or(0., |title| title.width);
         for place in along {
             let Some(place) = place else {
                 places.labels.push(None);
@@ -290,6 +313,8 @@ mod tests {
             first_tab: 3.,
             side_limit: 300.,
             labels: labels.iter().map(|&width| size(width, 29.)).collect(),
+            target: None,
+            title: None,
             before: None,
             after: None,
             after_least: 0.,
@@ -304,6 +329,50 @@ mod tests {
     fn placed(tabs: &Arrangements, offset: f32) -> (Vec<String>, Places) {
         let places = tabs.places(&tabs.layout(), offset);
         (places.labels.iter().flatten().map(|&label| written(label)).collect(), places)
+    }
+
+    /// As `RJbTabs4` recorded them, with icons: "Title", "Tab 1", "Tab 2 longer" and so on.
+    #[test]
+    fn a_title_moves_the_tabs() {
+        let few = Arrangements { title: Some(size(58., 28.)), ..tabs(&[80., 124., 82.]) };
+        let (labels, places) = placed(&few, 0.);
+        assert_eq!(
+            (labels, written(places.title.unwrap())),
+            (vec!["61,0 80x29".into(), "140,0 124x29".into(), "263,0 82x29".into()], "0,0 58x29".into())
+        );
+        // It isn't counted in what the tabs need, so the last one may end beyond the edge.
+        let (labels, places) = placed(
+            &Arrangements {
+                size: size(380., 120.),
+                ..Arrangements { labels: vec![size(80., 29.), size(124., 29.), size(82., 29.), size(82., 29.)], ..few.clone() }
+            },
+            0.,
+        );
+        assert_eq!((&*labels[3], places.more), ("344,0 82x29", None));
+        let many = Arrangements { title: few.title, ..tabs(&MANY) };
+        let (labels, places) = placed(&many, 0.);
+        assert_eq!((labels.len(), &*labels[3], written(places.more.unwrap())), (4, "344,0 17x29", "362,3 26x24".into()));
+        // All rows start after it, but only the first is split with it.
+        let (labels, _) = placed(&Arrangements { single_row: false, size: size(400., 160.), ..many }, 0.);
+        assert_eq!((&*labels[0], &*labels[3], &*labels[6], &*labels[7]), ("58,0 80x29", "58,29 82x29", "343,29 81x29", "58,58 124x29"));
+        for (position, title, label) in
+            [(TabsPosition::Left, "33,0 58x28", "0,28 124x29"), (TabsPosition::Right, "309,0 58x28", "276,28 124x29")]
+        {
+            let (labels, places) = placed(&Arrangements { position, size: size(400., 160.), ..few.clone() }, 0.);
+            assert_eq!((&*labels[0], written(places.title.unwrap()).as_str()), (label, title));
+        }
+    }
+
+    /// The label for a tab that is dragged in moves the others, but the column is no wider for it.
+    #[test]
+    fn a_tab_dragged_in_has_a_label_among_them() {
+        let row = Arrangements { target: Some(1), ..tabs(&[80., 114., 124., 82.]) };
+        let (labels, places) = placed(&row, 0.);
+        assert_eq!((&*labels[1], &*labels[2], &*labels[3]), ("82,0 114x29", "195,0 124x29", "318,0 43x29"));
+        assert!(places.more.is_some());
+        let column = Arrangements { position: TabsPosition::Left, target: Some(0), ..tabs(&[150., 80., 124.]) };
+        let (labels, places) = placed(&column, 0.);
+        assert_eq!((&*labels[0], written(places.line.unwrap())), ("0,0 124x29", "0,56 124x1".into()));
     }
 
     const FEW: [f32; 3] = [60., 104., 62.];

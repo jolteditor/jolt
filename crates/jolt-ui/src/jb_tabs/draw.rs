@@ -19,9 +19,10 @@ use gpui::{
 };
 
 use super::arrange::{Arrangements, Places};
+use super::drop::{DropLabels, DropLayout, drop_label};
 use super::hidden::HiddenTab;
 use super::input::Stage;
-use super::label::{ActionsPosition, LabelFade, LabelGeometry, LabelParts, LabelRules, LabelState, fadeout};
+use super::label::{ActionsPosition, LabelFade, LabelGeometry, LabelParts, LabelRules, LabelState, MAX_PINNED_WIDTH, fadeout};
 use super::layout::TabsLayout;
 use super::rows::Place;
 use super::side_divider::side_divider;
@@ -35,7 +36,7 @@ use crate::help_tooltip::HelpTooltip;
 use crate::hover::Hover;
 use crate::list_popup::ListEntry;
 use crate::size_aware::with_allocation;
-use crate::{ActiveTheme as _, Theme, islands_tab};
+use crate::{ActiveTheme as _, Theme, islands_tab, java2d};
 
 /// `JBTabsImpl.createDefaultDecoration`: around a label, around what is in it, and between its icon and text.
 const LABEL_INSETS: Edges<Pixels> = Edges { top: px(5.), right: px(8.), bottom: px(5.), left: px(8.) };
@@ -72,6 +73,8 @@ pub(super) struct LaidOut {
     pub position: TabsPosition,
     /// The labels' tabs.
     pub ids: Vec<SharedString>,
+    /// The label among them for a tab that is dragged over them.
+    pub target: Option<usize>,
     pub layout: TabsLayout,
     pub places: Places,
     /// Each label's own places.
@@ -99,7 +102,24 @@ impl LaidOut {
 
     /// The labels out of view, or cut off by more than a little.
     pub fn hidden(&self) -> Vec<usize> {
-        (0..self.ids.len()).filter(|&label| self.layout.is_hidden(label, self.along[label].as_ref())).collect()
+        let labels = (0..self.ids.len()).filter(|&label| Some(label) != self.target);
+        labels.filter(|&label| self.layout.is_hidden(label, self.along[label].as_ref())).collect()
+    }
+
+    /// The labels for something that is dropped on them.
+    pub fn drop_labels(&self) -> DropLabels {
+        DropLabels {
+            layout: match self.layout {
+                TabsLayout::Rows(_) => DropLayout::Rows,
+                TabsLayout::Single(_) if self.is_side() => DropLayout::Column,
+                TabsLayout::Single(_) => DropLayout::Row,
+            },
+            labels: self.places.labels.clone(),
+            target: self.target,
+            header: self.places.header,
+            buttons: self.places.more.into_iter().collect(),
+            size: self.bounds.size.map(f32::from),
+        }
     }
 }
 
@@ -115,7 +135,7 @@ impl TabInfo {
 }
 
 impl JbTabs {
-    fn geometry(tab: &TabInfo, window: &Window, cx: &App) -> LabelGeometry {
+    pub(super) fn geometry(tab: &TabInfo, window: &Window, cx: &App) -> LabelGeometry {
         let metrics = CellFont::label(cx.theme().ui_font_size, cx).metrics(FontWeight::NORMAL, cx);
         let icon = tab.icon.as_ref().map(|icon| icon.size(window, cx));
         let content = (metrics.height + 2 * TEXT_BORDER).max(icon.map_or(0, |icon| icon.height as i32));
@@ -161,8 +181,17 @@ impl JbTabs {
     /// Finds everything's place.
     pub(super) fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shown();
-        let geometries: Vec<_> = shown.iter().map(|&index| Self::geometry(&self.tabs[index], window, cx)).collect();
-        let ids: Vec<_> = shown.iter().map(|&index| self.tabs[index].id.clone()).collect();
+        let mut geometries: Vec<_> = shown.iter().map(|&index| Self::geometry(&self.tabs[index], window, cx)).collect();
+        let mut ids: Vec<_> = shown.iter().map(|&index| self.tabs[index].id.clone()).collect();
+        let mut pinned: Vec<_> = shown.iter().map(|&index| self.tabs[index].pinned).collect();
+        let target = self.dropping.as_ref().filter(|_| !ids.is_empty()).and_then(|dropping| Some((dropping, dropping.place(&ids)?)));
+        let target = target.map(|(dropping, target)| {
+            geometries.insert(target, Self::geometry(&dropping.tab, window, cx));
+            // It may be one of the tabs, which have their own.
+            ids.insert(target, SharedString::from(format!("{} dragged over", dropping.tab.id)));
+            pinned.insert(target, dropping.tab.pinned);
+            target
+        });
         let (before, after, after_least) = self.beside(window, cx);
         let arrangements = Arrangements {
             size: bounds.size.map(f32::from),
@@ -172,7 +201,15 @@ impl JbTabs {
             side: self.options.side,
             first_tab: self.options.first_tab_offset,
             side_limit: self.side_limit,
-            labels: geometries.iter().map(|label| size(label.width.into(), label.height.into())).collect(),
+            labels: geometries
+                .iter()
+                .zip(pinned)
+                .map(|(label, pinned)| {
+                    size(if pinned { label.width.min(MAX_PINNED_WIDTH) } else { label.width }.into(), label.height.into())
+                })
+                .collect(),
+            target,
+            title: self.title.as_ref().map(|title| title.size(window, cx)),
             before,
             after,
             after_least,
@@ -197,9 +234,15 @@ impl JbTabs {
             places: arrangements.places(&layout, offset),
             buttons: buttons.collect(),
             ids,
+            target,
             layout,
             geometries,
         });
+    }
+
+    /// Where the tabs and their content are in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.laid_out.as_ref().map(|laid_out| laid_out.bounds)
     }
 
     /// Where a tab's label is in the window.
@@ -230,6 +273,12 @@ impl JbTabs {
         });
         let mut labels = vec![];
         for (label, rect) in places.labels.iter().enumerate() {
+            if laid_out.target == Some(label) {
+                // `TabLabel.paint`: over the content it only takes the room. It was added last (`startDropOver`).
+                let shows = rect.filter(|_| self.dropping.as_ref().is_some_and(|dropping| dropping.side.is_none()));
+                labels.extend(shows.map(|rect| (None, place(rect).child(drop_label(rect.size.map(px), theme)).into_any_element())));
+                continue;
+            }
             let (Some(rect), Some(tab)) = (rect, self.tab(&laid_out.ids[label])) else { continue };
             let mut rect = *rect;
             if let Some((_, start)) = dragged.filter(|(id, _)| **id == tab.id) {
@@ -246,6 +295,7 @@ impl JbTabs {
             let show = cx.listener(|tabs, _, window, cx| tabs.show_hidden_tabs(None, window, cx));
             place(more).child(ActionButton::new("tabs-list", "expui/general/chevronDownLarge.svg").action("TabList", None).on_click(show))
         });
+        let title = places.title.zip(self.title.as_ref()).map(|(rect, title)| place(rect).child(title.draw(window, cx)));
         let (before, after, content) = (places.before, places.after, places.content);
         let (header, is_single) = (self.header_area(laid_out), matches!(laid_out.layout, TabsLayout::Single(_)));
         // The wheel over the tabs scrolls them.
@@ -291,6 +341,7 @@ impl JbTabs {
             .children(line)
             .children((!self.options.hide_tabs).then_some(labels))
             .children(more)
+            .children(title)
             .children(before)
             .children(after)
             .children(separator)
@@ -336,7 +387,7 @@ impl JbTabs {
 
     /// `TabLabel`.
     #[allow(clippy::too_many_arguments)]
-    fn draw_label(
+    pub(super) fn draw_label(
         &self,
         tab: &TabInfo,
         geometry: &LabelGeometry,
@@ -417,6 +468,17 @@ impl JbTabs {
                 hovered,
             )
         });
+        // `TabLabel.paintChildren`: around the icon and the text.
+        let is_focusable = self.options.focusable_tabs && selected;
+        let frame = (is_focusable && self.label_focus.is_focused(window) && window.is_window_active()).then(|| {
+            // Islands Dark has no color for it, and IntelliJ takes the selection's of the system.
+            let color = theme.color_chain(&["Tree.selectionBorderColor", "Component.focusColor"], 0x3574F0);
+            let start = LABEL_INSETS.left + CONTENT_INSETS.0;
+            let frame = gpui::canvas(|_, _, _| (), move |bounds, _, window, _| java2d::dotted_rectangle(bounds, color, window));
+            let width = layout.text_end.min(geometry.close_x - geometry.content.1) - start;
+            let (top, height) = (geometry.component_y - px(TEXT_BORDER as f32), geometry.component_height + px(2. * TEXT_BORDER as f32));
+            frame.absolute().left(start - shift).top(top).w(width).h(height)
+        });
         let label = div()
             .id(part("tab"))
             .absolute()
@@ -431,6 +493,8 @@ impl JbTabs {
             .children(overlaid)
             .children(start_fade)
             .children(fade)
+            .children(frame)
+            .when(is_focusable, |label| label.track_focus(&self.label_focus).on_key_down(cx.listener(Self::label_key)))
             .on_hover({
                 let id = id.clone();
                 cx.listener(move |tabs, over: &bool, _, cx| {

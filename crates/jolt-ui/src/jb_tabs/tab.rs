@@ -1,17 +1,24 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/tabs/TabInfo.kt
+// - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (TitleAction)
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/TabLabel.kt (repaintAttraction)
 
 //! A tab and what comes with it.
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, AnyView, App, ClickEvent, FocusHandle, Hsla, SharedString, Size, WeakFocusHandle, Window};
+use gpui::{
+    AnyElement, AnyView, App, ClickEvent, FocusHandle, FontWeight, Hsla, ParentElement as _, Pixels, SharedString, Size, Styled as _,
+    WeakFocusHandle, Window, div, px,
+};
 
+use crate::ActiveTheme as _;
 use crate::action_toolbar::ActionToolbar;
 use crate::badge::AnyIcon;
-use crate::colored_text::Fragment;
+use crate::colored_text::{CellFont, Fragment};
+use crate::current_theme::window as window_theme;
+use crate::text_metrics::{FontMetrics, centered, java_string_width};
 
 pub(super) type MakeToolbar = Rc<dyn Fn(&mut Window, &mut App) -> ActionToolbar>;
 pub(super) type OnPress = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -51,6 +58,52 @@ pub struct SideComponent {
 impl SideComponent {
     pub fn new(size: Size<f32>, draw: impl Fn(Size<f32>, &mut Window, &mut App) -> AnyElement + 'static) -> Self {
         Self { size, draw: Rc::new(draw) }
+    }
+}
+
+/// What stands before the tabs (`JBTabs.setTitleProducer`).
+#[derive(Clone)]
+pub struct TabsTitle {
+    icon: AnyIcon,
+    text: SharedString,
+}
+
+impl TabsTitle {
+    /// `SingleHeightTabs.UNSCALED_PREF_HEIGHT`.
+    const HEIGHT: f32 = 28.;
+    /// `TitleAction.label`: left and right of it, and `JLabel.getIconTextGap`.
+    const BORDER: (f32, f32) = (5., 6.);
+    const ICON_GAP: f32 = 4.;
+
+    pub fn new(icon: impl Into<AnyIcon>, text: impl Into<SharedString>) -> Self {
+        Self { icon: icon.into(), text: text.into() }
+    }
+
+    fn metrics(cx: &App) -> FontMetrics {
+        CellFont::label(cx.theme().ui_font_size, cx).metrics(FontWeight::NORMAL, cx)
+    }
+
+    pub(super) fn size(&self, window: &Window, cx: &App) -> Size<f32> {
+        let theme = cx.theme();
+        let text = java_string_width(&self.text, &crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window);
+        let width = Self::BORDER.0 + self.icon.size(window, cx).width + Self::ICON_GAP + f32::from(text) + Self::BORDER.1;
+        gpui::size(width, Self::HEIGHT)
+    }
+
+    /// `SwingUtilities.layoutCompoundLabel`: the icon and the text, each in the middle.
+    pub(super) fn draw(&self, window: &Window, cx: &App) -> gpui::Div {
+        let (theme, metrics, icon) = (cx.theme(), Self::metrics(cx), self.icon.size(window, cx));
+        let tallest = icon.height.max(metrics.height as f32);
+        let top = centered(Self::HEIGHT, tallest);
+        let baseline = metrics.label_baseline(top as i32, tallest as i32);
+        let part = |left: f32, top: Pixels| div().absolute().left(px(left)).top(top);
+        let text = part(Self::BORDER.0 + icon.width + Self::ICON_GAP, metrics.top_for_baseline(baseline)).h(metrics.line_height());
+        let text = text.line_height(metrics.line_height()).text_size(theme.ui_font_size).text_color(window_theme::foreground(theme));
+        div()
+            .relative()
+            .h(px(Self::HEIGHT))
+            .child(part(Self::BORDER.0, px(top + centered(tallest, icon.height))).child(self.icon.draw(false)))
+            .child(text.whitespace_nowrap().child(self.text.clone()))
     }
 }
 

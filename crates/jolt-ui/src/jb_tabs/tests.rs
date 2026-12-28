@@ -229,3 +229,50 @@ fn an_alert_blinks_and_stays(cx: &mut TestAppContext) {
     tabs.update(cx, |tabs, cx| tabs.stop_alert("2", cx));
     assert_eq!(shown(cx), None);
 }
+
+/// The arrow keys on a label with the focus select the next tab that can be, around the ends, and the focus goes along.
+#[gpui::test]
+fn the_arrow_keys_select_from_a_label(cx: &mut TestAppContext) {
+    let (tabs, host, mut cx) = tabs(4, JbTabsOptions { focusable_tabs: true, ..Default::default() }, cx);
+    let cx = &mut cx;
+    tabs.update_in(cx, |tabs, window, cx| {
+        tabs.update_tab("2", |tab| tab.enabled(false), window, cx);
+        let focus = tabs.label_focus().clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked_with_frame();
+    for (key, order) in
+        [("right", "1 2 [3] 4"), ("right", "1 2 3 [4]"), ("right", "[1] 2 3 4"), ("left", "1 2 3 [4]"), ("left", "1 2 [3] 4")]
+    {
+        cx.simulate_keystrokes(key);
+        assert_eq!(state(&tabs, &host, cx).0, order);
+        assert!(tabs.update_in(cx, |tabs, window, _| tabs.label_focus().is_focused(window)));
+    }
+}
+
+/// As IntelliJ makes room for one from elsewhere (`startDropOver`), which it isn't one of yet.
+#[gpui::test]
+fn they_make_room_for_a_tab_dragged_over_them(cx: &mut TestAppContext) {
+    let (tabs, host, mut cx) = tabs(3, Default::default(), cx);
+    let cx = &mut cx;
+    let places = |cx: &mut VisualTestContext| {
+        cx.run_until_parked_with_frame();
+        tabs.read_with(cx, |tabs, _| ["1", "2", "3"].map(|id| f32::from(tabs.label_bounds(id).unwrap().left())))
+    };
+    let before = places(cx);
+    let tab = TabInfo::new("new", "Tab 9");
+    let over = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        tabs.update(cx, |tabs, cx| tabs.drop_over(&tab, point(px(x), px(y)), cx));
+        (tabs.read_with(cx, |tabs, _| (tabs.drop_index(), tabs.drop_side())), places(cx))
+    };
+    let second = before[1] + 5.;
+    let ((index, side), moved) = over(second, 14., cx);
+    assert_eq!((index, side, moved[0]), (Some(1), None, before[0]));
+    assert!(moved[1] > before[1] && moved[2] - before[2] == moved[1] - before[1]);
+    // Over the content they don't.
+    assert_eq!(over(200., 70., cx), ((None, Some(drop::DropSide::Center)), before));
+    assert_eq!(over(5., 70., cx).0, (None, Some(drop::DropSide::Left)));
+    over(second, 14., cx);
+    tabs.update(cx, |tabs, cx| tabs.reset_drop_over(cx));
+    assert_eq!((places(cx), state(&tabs, &host, cx).0.as_str()), (before, "[1] 2 3"));
+}

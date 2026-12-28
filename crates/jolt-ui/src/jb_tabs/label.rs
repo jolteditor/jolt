@@ -20,6 +20,9 @@ pub enum ActionsPosition {
     None,
 }
 
+/// `TabLayout.getMaxPinnedTabWidth`: how long a pinned tab's label gets (the registry key `ide.editor.max.pinned.tab.width`).
+pub const MAX_PINNED_WIDTH: Pixels = px(2000.);
+
 /// What a label is laid out from.
 pub struct LabelParts {
     pub height: Pixels,
