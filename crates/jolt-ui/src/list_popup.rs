@@ -483,6 +483,8 @@ pub struct ListStyle {
     pub initial: Option<&'static str>,
     /// The item selected at first, by its place among the items (`getDefaultOptionIndex`).
     pub initial_index: Option<usize>,
+    /// No item is selected at first.
+    pub nothing_chosen: bool,
     /// Only a row with an icon keeps room for it (a plain `BaseListPopupStep`'s rows, which have no
     /// `EmptyIcon`s, unlike an action group's).
     pub own_icon_room: bool,
@@ -791,6 +793,9 @@ impl ListPopup {
         }
         if let Some(id) = style.initial_index.and_then(|index| self.item_id(index)) {
             self = self.with_selected(&id)
+        }
+        if style.nothing_chosen {
+            self.select_nothing();
         }
         self
     }

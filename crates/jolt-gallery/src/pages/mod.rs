@@ -12,6 +12,7 @@ mod got_it;
 mod jb_tabs;
 mod lists;
 mod panels;
+mod plugins;
 mod popups;
 mod text;
 mod theme;
@@ -59,6 +60,7 @@ pub const PAGES: &[Page] = &[
     page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
     page!("toolbar-combos", "Main toolbar buttons", BUTTONS, ["toolbar_combo"], buttons::toolbar_combos),
     page!("other-buttons", "Other buttons", BUTTONS, ["segmented_button", "pill_button", "on_off_button"], buttons::other_buttons),
+    page!("plugin-parts", "Parts of plugin pages", BUTTONS, ["plugin_button", "tag", "rating", "count"], plugins::plugins),
     page!("links", "Links", BUTTONS, ["link_label", "browser_link", "hyperlink_label", "drop_down_link", "linked_label"], buttons::links),
     page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),
     page!("combo-boxes", "Combo boxes", INPUTS, ["combo_box", "combo_box_button"], choices::combo_boxes),

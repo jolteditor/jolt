@@ -766,6 +766,19 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
 - **Not Tab stops:** links in notifications and banners (`LinkLabel`, which takes the focus only with a screen reader), and those of
   the search bar and Search Everywhere, whose Tab has its own order.
 
+#### Parts of plugin pages
+
+What a page of plugins needs beside its texts, for now only in the gallery. The page itself isn't there yet.
+
+- **Works:**
+  - "Install" outlined, filled or plain, "Update", and what an installed one says (`plugin_button.rs`), all as wide in a list.
+  - "Install" with other ways to do it behind its arrow, whose list is closer to the button, has no lines and starts with nothing chosen
+    (`OptionList`).
+  - Tags (`tag.rs`), links that get fainter under the mouse, as large as a text, tiny, or as a badge; ratings in stars (`rating.rs`);
+    numbers in a pill (`count.rs`).
+- **Checked** against the reference in Islands Light and Dark: 55 pictures each, with the focus, hovered and pressed, and the list.
+  Not checked: the list's place on screen, only by a test.
+
 #### Presses
 
 `press.rs`: which presses count on buttons and links.

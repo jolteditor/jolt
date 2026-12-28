@@ -687,6 +687,54 @@ pub struct OptionButton {
     tooltip: Option<SharedString>,
     /// Where the arrow is, told as it draws.
     arrow_place: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// See [`Self::main_width`].
+    main_width: Option<f32>,
+}
+
+/// How an option button's list looks and where it is, as far as the button's owner can change that.
+#[derive(Clone, Copy, Debug)]
+pub struct OptionList {
+    /// How far below the button it is (`showPopupYOffset`), or above it.
+    pub below: f32,
+    /// `popupBackgroundColor`, in place of the button's.
+    pub background: Option<gpui::Hsla>,
+    /// Lines between the options (`addSeparator`).
+    pub separators: bool,
+    /// Whether the first option is chosen as it opens (`selectFirstItem`).
+    pub chooses_first: bool,
+}
+
+impl Default for OptionList {
+    fn default() -> Self {
+        Self { below: 6., background: None, separators: true, chooses_first: true }
+    }
+}
+
+impl OptionList {
+    /// Where it shows (`BasicOptionButtonUI.showPopup`) for a button `width` wide, given its arrow's bounds, and the list's look: under
+    /// the button, from its left plus the popup's offset (`showPopupXOffset`: 3 and the popup border's width), at least as wide as the
+    /// button less its insets, or above it where it doesn't fit below (`showPopupAboveLocation`).
+    pub fn place(
+        &self,
+        width: f32,
+        arrow: gpui::Bounds<gpui::Pixels>,
+        cx: &App,
+    ) -> (gpui::Point<gpui::Pixels>, crate::list_popup::ListStyle) {
+        const SHOW_POPUP_X_OFFSET: f32 = 3. + 1.;
+        let left = arrow.right() - px(width);
+        let mut style = crate::list_popup::ListStyle::option_button(width - 2. * INSETS, cx);
+        style.above = Some(f32::from(arrow.top()) - self.below);
+        style.background = self.background.or(style.background);
+        style.nothing_chosen = !self.chooses_first;
+        (gpui::point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(self.below)), style)
+    }
+
+    /// The options as the list's entries (`createActionMapping`).
+    pub fn entries(&self, options: impl IntoIterator<Item = crate::list_popup::ListItem>) -> Vec<crate::list_popup::ListEntry> {
+        use crate::list_popup::ListEntry;
+        let line = |index: usize| (index > 0 && self.separators).then_some(ListEntry::Separator);
+        options.into_iter().enumerate().flat_map(|(index, item)| line(index).into_iter().chain([ListEntry::Item(item)])).collect()
+    }
 }
 
 impl OptionButton {
@@ -703,7 +751,14 @@ impl OptionButton {
             focus: None,
             tooltip: None,
             arrow_place: Default::default(),
+            main_width: None,
         }
+    }
+
+    /// The part left of the arrow is `width` wide, whatever its text is (`setPreferredSize`); one that doesn't fit is shortened.
+    pub fn main_width(mut self, width: f32) -> Self {
+        self.main_width = Some(width);
+        self
     }
 
     pub fn tooltip(mut self, tooltip: Option<SharedString>) -> Self {
@@ -756,35 +811,29 @@ impl OptionButton {
         cx.theme().int("Component.arrowAreaWidth", 28) as f32 + INSETS
     }
 
+    /// The width around a part left of the arrow that is `main` wide ([`Self::main_width`]).
+    pub fn width_around_main(main: f32, cx: &App) -> f32 {
+        main + Self::arrow_width(cx)
+    }
+
     /// The preferred width: the main button's and the arrow's.
     pub fn width(label: &str, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
         Button::width(label, window, cx) + Self::arrow_width(cx)
     }
 
-    /// Where its options show (`BasicOptionButtonUI.showPopup`), given the arrow's bounds, and the list's look: under the
-    /// button, from its left plus the popup's offset (`showPopupXOffset`: 3 and the popup border's width) and below it by
-    /// `showPopupYOffset` (6), at least as wide as the button less its insets, or above it where it doesn't fit below
-    /// (`showPopupAboveLocation`): its bottom the offset above the button.
+    /// Where its options show, given the arrow's bounds, and the list's look ([`OptionList::place`]).
     pub fn list_place(
         label: &str,
         arrow: gpui::Bounds<gpui::Pixels>,
         window: &Window,
         cx: &App,
     ) -> (gpui::Point<gpui::Pixels>, crate::list_popup::ListStyle) {
-        const SHOW_POPUP_X_OFFSET: f32 = 3. + 1.;
-        const SHOW_POPUP_Y_OFFSET: f32 = 6.;
-        let width = Self::width(label, window, cx);
-        let left = arrow.right() - px(width);
-        let mut style = crate::list_popup::ListStyle::option_button(width - 2. * INSETS, cx);
-        style.above = Some(f32::from(arrow.top()) - SHOW_POPUP_Y_OFFSET);
-        (gpui::point(left + px(SHOW_POPUP_X_OFFSET), arrow.bottom() + px(SHOW_POPUP_Y_OFFSET)), style)
+        OptionList::default().place(Self::width(label, window, cx), arrow, cx)
     }
 
-    /// The options as the list's entries, with a separator between them (`createActionMapping`).
+    /// The options as the list's entries, with a separator between them.
     pub fn list_entries(options: impl IntoIterator<Item = crate::list_popup::ListItem>) -> Vec<crate::list_popup::ListEntry> {
-        use crate::list_popup::ListEntry;
-        let entries = options.into_iter().enumerate();
-        entries.flat_map(|(index, item)| (index > 0).then_some(ListEntry::Separator).into_iter().chain([ListEntry::Item(item)])).collect()
+        OptionList::default().entries(options)
     }
 }
 
@@ -795,7 +844,7 @@ const LINE_WIDTH: f32 = 1.;
 impl RenderOnce for OptionButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
-        let main_width = Button::width(&self.label, window, cx);
+        let main_width = self.main_width.unwrap_or_else(|| Button::width(&self.label, window, cx));
         let arrow_width = Self::arrow_width(cx);
         let width = main_width + arrow_width;
         let theme = cx.theme();
@@ -803,7 +852,11 @@ impl RenderOnce for OptionButton {
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let size = theme.ui_font_size;
         let metrics = FontMetrics::new(&theme.ui_font_family, size, gpui::FontWeight::NORMAL, cx);
-        let text_width = f32::from(java_string_width(&self.label, &font, size, window));
+        let label: SharedString = match self.main_width {
+            Some(width) => clip_string(&self.label, width - 2. * INSETS, &font, size, window).into(),
+            None => self.label.clone(),
+        };
+        let text_width = f32::from(java_string_width(&label, &font, size, window));
         // The main part lays its text out as a button of its own.
         let text_x = INSETS + (((main_width - 2. * INSETS) as i32) / 2 - (text_width as i32) / 2) as f32;
         let baseline = metrics.label_baseline(INSETS as i32, (height(cx) - 2. * INSETS) as i32);
@@ -912,7 +965,7 @@ impl RenderOnce for OptionButton {
                     .text_size(size)
                     .text_color(colors.text)
                     .whitespace_nowrap()
-                    .child(self.label),
+                    .child(label),
             )
             .child(
                 div()

@@ -3407,3 +3407,15 @@ Where Jolt is meant to differ from IntelliJ today.
   row under the names stays empty, as the border takes its room but isn't painted (`IdeJMenuBar.getBorder`).
 - **Jolt:** the same (`crates/jolt-ui/src/floating_menu_bar.rs`).
 - **Fork:** keep the menu's button in the toolbar in full screen too, and show the time in the UI's font if at all.
+
+### Small oddities on the plugin pages
+
+- **IntelliJ:**
+  - `InstallButton` sets colors for a button with the focus (`JButton.focusedBackgroundColor` and others), and the theme has a key for
+    one of them, but `DarculaButtonUI` never reads them.
+  - The pill of a `CountComponent` has room for two digits. Three touch its sides and four stick out of it. An opaque one, for a selected
+    row, paints its background over the pill.
+  - The stars of a rating (`RatesPanel`) show quarters: 0.9 is a whole star, and a rating below 0.1 more than a whole number has
+    none. They keep the blue of an older theme.
+- **Jolt:** the same (`plugin_button.rs`, `count.rs`, `rating.rs` in `crates/jolt-ui/src`), without the opaque count.
+- **Fork:** let the pill grow with its number, fill the last star by its exact part, in a color of the theme.

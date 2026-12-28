@@ -333,3 +333,10 @@ platform/icons/src/expui/windows/closeActive.svg
 # The spinner at rest, small and big (AsyncProcessIcon)
 platform/icons/src/process/step_passive.svg
 platform/icons/src/process/big/step_passive.svg
+
+# The stars of a rating (RatesPanel)
+platform/icons/src/ide/rating.svg
+platform/icons/src/ide/rating1.svg
+platform/icons/src/ide/rating2.svg
+platform/icons/src/ide/rating3.svg
+platform/icons/src/ide/rating4.svg
