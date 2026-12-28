@@ -627,11 +627,12 @@ chooses its viewer with one.
   - Tooltips of a list's rows (`JbList::set_tooltips`), a menu for a right click (`set_popup_menu`), which selects nothing, and the icon
     that turns in the corner of a list or table while its rows are worked out (`set_busy`).
   - While the hint of a cut-off row shows, the row is laid out at its full width, so that what is at its end is only in the hint.
-- **Missing:** other components than a text field to edit a tree's node with.
+  - Any component can edit a node instead (`Tree::set_editor`). Where rows have heights of their own, the row gets the component's.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
   gallery prints Jolt's with `--inputs`); what is copied, in unit tests; the line of a dragged row in both Islands themes, its place at each
   row, and that such a press selects no others; rows dropped into and between others in a list, a table and a tree, in both themes;
-  names edited in a tree, short, long and done, in both themes, and what ends the editing.
+  names edited in a tree, short, long and done, in both themes, and what ends the editing; a node edited with a combo box, in rows of one
+  height and of their own.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
 
@@ -649,9 +650,9 @@ Jolt uses it yet; in IntelliJ plugins do.
   - The items may take a while: meanwhile an icon turns in the list's corner. When they are asked for anew (`update`) what is chosen
     stays so, in the lists after it too; for an item that is gone the one in its place is chosen.
   - A list is 200 wide at first, then a part of the width; the dividers' places can be remembered (`Proportions`).
-- **Missing:** rows of another height than 20.
+- **Missing:** rows of several heights in one list; all have the height that the owner says (`FinderSource::row_height`).
 - **Checked** against the reference in Islands Light and Dark: nothing chosen, a folder and a file, in the first and the second list, with
-  and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference. That row and its hint under the
+  and without the focus, an empty folder and a name too long for its list, 16 pictures: no difference; nor in 4 with higher rows. That row and its hint under the
   mouse, the menu's entries, what a right click selects, tooltips, where the turning icon is. The keys and updates in unit tests.
 - **Not checked:** the menu's pixels.
 
@@ -4427,9 +4428,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Works: any range, horizontal and vertical; small and large ticks; numbers at the large ticks, or texts of its own; dragging, a press on
     the track, held too; arrows, Page Up/Down, Home and End; only the values at the ticks; the focus ring; disabled. The wheel does
     nothing, as in IntelliJ.
-  - Missing: turned around (`setInverted`), which nothing in the platform asks for.
-  - Checked against the reference in Islands Light and Dark: 56 pictures, of which only glyph edges differ; the Diff & Merge page before
-    and after. Not checked: the numbers' font on Linux and Windows.
+  - The other way round (`Slider::inverted`), with the least value at the right or at the top; the keys turn around with it.
+  - Checked against the reference in Islands Light and Dark: 72 pictures, of which only glyph edges differ; the Diff & Merge page before
+    and after; which value belongs to a place, a key and a press beside the thumb, both ways round. Not checked: the numbers' font on Linux and Windows.
 - **Font page** (`pages/font.rs`, `font_sample.rs` in jolt-editor):
   - Works: the numbers step with ↑ and ↓; an invalid letter spacing has an outline and a tooltip; Restore defaults; each family
     keeps the variants chosen for it; the two links go to their pages.

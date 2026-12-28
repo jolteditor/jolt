@@ -294,6 +294,20 @@ pub fn slider(_: &mut Window, cx: &mut App) -> Content {
             if vertical { slider.vertical() } else { slider }
         })
     });
+    let turned = [
+        ("Horizontal", false, false),
+        ("Horizontal with ticks", false, true),
+        ("Vertical", true, false),
+        ("Vertical with ticks", true, true),
+    ]
+    .map(|(name, vertical, with_ticks)| {
+        let slider = cx.new(|cx| {
+            let slider = Slider::new(0, 100, 60, cx).inverted();
+            let slider = if with_ticks { both(slider) } else { slider };
+            if vertical { slider.vertical() } else { slider }
+        });
+        (name, slider)
+    });
     for (_, slider, enabled) in horizontal.iter().chain(&vertical) {
         slider.update(cx, |slider, cx| slider.set_enabled(*enabled, cx));
     }
@@ -302,6 +316,11 @@ pub fn slider(_: &mut Window, cx: &mut App) -> Content {
             let kinds = kinds.iter().map(|(name, slider, _)| focusable(*name, slider.clone()));
             kinds.chain([focusable("A few choices", choices.clone())]).collect()
         };
-        vec![section("Horizontal", shown(&horizontal, &choices[0])), section("Vertical", shown(&vertical, &choices[1]))]
+        let turned = turned.iter().map(|(name, slider)| focusable(*name, slider.clone())).collect();
+        vec![
+            section("Horizontal", shown(&horizontal, &choices[0])),
+            section("Vertical", shown(&vertical, &choices[1])),
+            section("The other way", turned).note("The least value is at the right or at the top."),
+        ]
     })
 }

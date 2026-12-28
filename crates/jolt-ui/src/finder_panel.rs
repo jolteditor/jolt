@@ -105,6 +105,12 @@ pub trait FinderSource: 'static {
         cell
     }
 
+    /// How high the rows are where they aren't the usual 20 (`hasFixedSizeListElements`): at least as high as a list's.
+    fn row_height(&self, cx: &App) -> Option<f32> {
+        let _ = cx;
+        None
+    }
+
     /// The list's width till the user moves its divider.
     fn preferred_width(&self) -> f32 {
         PREFERRED_LIST_WIDTH
@@ -149,11 +155,17 @@ impl Focusable for FinderPanel {
     }
 }
 
+/// `UIUtil.updateListRowHeight`: rows that aren't of the usual height are at least as high as a list's.
+fn row_height(source: &dyn FinderSource, cx: &App) -> f32 {
+    let least = crate::current_theme::list::row_height(cx.theme()).into();
+    source.row_height(cx).map_or(FIXED_CELL_HEIGHT, |height| height.max(least))
+}
+
 /// `MyListCellRenderer`'s cell, without the arrow.
 fn cell(source: &dyn FinderSource, item: &FinderItem, row: &ListRow, cx: &App) -> ColoredCell {
     let color = tree::foreground(cx.theme());
     let color = if row.is_selected && row.is_focused { crate::jb_list::list_selection_foreground(cx.theme()) } else { color };
-    let cell = ColoredCell::new(FIXED_CELL_HEIGHT).ipad(CELL_PADDING, CELL_PADDING);
+    let cell = ColoredCell::new(row_height(source, cx)).ipad(CELL_PADDING, CELL_PADDING);
     let cell = item.icon.clone().into_iter().fold(cell, ColoredCell::icon);
     source.customize(cell.append(Fragment::new(item.text.clone(), color)), item, row, cx)
 }
@@ -208,8 +220,9 @@ impl FinderPanel {
                 let Some(item) = drawn.borrow().get(row.item).cloned() else { return crate::tree::paint_nothing() };
                 let cell = cell(&*shown, &item, row, cx);
                 let icon = if cx.theme().is_dark() { "icons/ide/nextStepInverted.svg" } else { "icons/ide/nextStep.svg" };
+                let height = px(row_height(&*shown, cx));
                 let painter: crate::tree::CellPainter = Rc::new(move |_, _| {
-                    let cell = div().flex_1().min_w_0().h(px(FIXED_CELL_HEIGHT)).overflow_hidden().child(cell.clone());
+                    let cell = div().flex_1().min_w_0().h(height).overflow_hidden().child(cell.clone());
                     let row = div().size_full().flex().items_center().child(cell);
                     let arrow = item.has_children.then(|| div().flex_none().child(crate::icon(icon).size(px(NEXT_STEP_SIZE))));
                     row.children(arrow).into_any_element()
@@ -217,8 +230,9 @@ impl FinderPanel {
                 painter
             };
             let named = items.clone();
-            let mut list = JbList::new(0, FIXED_CELL_HEIGHT, renderer, cx)
-                .with_fixed_height()
+            let own_height = source.row_height(cx);
+            let list = JbList::new(0, own_height.unwrap_or(FIXED_CELL_HEIGHT), renderer, cx);
+            let mut list = if own_height.is_none() { list.with_fixed_height() } else { list }
                 .with_default_border()
                 .with_scrolling_actions(false, cx)
                 .with_filter(move |item| named.borrow().get(item).map(|item| item.text.to_string()).unwrap_or_default(), cx)

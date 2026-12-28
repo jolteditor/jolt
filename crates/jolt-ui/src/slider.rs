@@ -3,7 +3,8 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaSliderUI.kt
 // - platform/platform-impl/src/com/intellij/ui/dsl/builder/impl/RowImpl.kt (slider)
 
-//! A slider (`JSlider` with `DarculaSliderUI`) over whole numbers, horizontal or vertical with the least at the bottom. It can
+//! A slider (`JSlider` with `DarculaSliderUI`) over whole numbers, horizontal or vertical with the least at the bottom, or the
+//! other way round ([`Slider::inverted`]). It can
 //! have small and large ticks, and labels: numbers at the large ticks, or texts of its own. [`Slider::of_choices`] has a tick and
 //! a text for each of a few choices.
 //!
@@ -67,6 +68,7 @@ pub struct Slider {
     maximum: i32,
     value: i32,
     vertical: bool,
+    inverted: bool,
     length: f32,
     /// The small and the large ticks' distances, 0 for none.
     ticks: (i32, i32),
@@ -102,6 +104,7 @@ struct Track {
     maximum: i32,
     /// The greatest value comes first.
     vertical: bool,
+    inverted: bool,
 }
 
 impl Track {
@@ -111,9 +114,14 @@ impl Track {
 
     /// `xPositionForValue` and `yPositionForValue`.
     fn position(self, value: i32) -> f32 {
-        let steps = if self.vertical { self.maximum - value } else { value - self.minimum };
-        let at = self.start + (steps as f32 * self.length / self.range()).round();
-        at.min(self.start + self.length - 1.)
+        let steps = if self.vertical != self.inverted { self.maximum - value } else { value - self.minimum };
+        let end = self.start + self.length - 1.;
+        if self.inverted && !self.vertical {
+            // From the track's right, not its left.
+            let steps = value - self.minimum;
+            return (end - (steps as f32 * self.length / self.range()).round()).max(self.start);
+        }
+        (self.start + (steps as f32 * self.length / self.range()).round()).min(end)
     }
 
     /// `valueForXPosition` and `valueForYPosition`.
@@ -125,7 +133,7 @@ impl Track {
         } else {
             ((at - self.start) * self.range() / self.length).round() as i32
         };
-        if self.vertical { self.maximum - steps } else { self.minimum + steps }
+        if self.vertical != self.inverted { self.maximum - steps } else { self.minimum + steps }
     }
 }
 
@@ -172,6 +180,7 @@ impl Slider {
             maximum,
             value: value.clamp(minimum, maximum),
             vertical: false,
+            inverted: false,
             length: LENGTH,
             ticks: (0, 0),
             snaps: false,
@@ -190,6 +199,12 @@ impl Slider {
         let last = texts.len().saturating_sub(1) as i32;
         let texts = texts.into_iter().enumerate().map(|(value, text)| (value as i32, text)).collect();
         Self::new(0, last, chosen as i32, cx).with_ticks(0, 1).with_labels(texts)
+    }
+
+    /// With its values the other way round: the least at the right, or at the top (`setInverted`).
+    pub fn inverted(mut self) -> Self {
+        self.inverted = true;
+        self
     }
 
     /// Stands it up (`SwingConstants.VERTICAL`).
@@ -317,8 +332,8 @@ impl Slider {
         } else {
             buffer.max(FOCUSED_THUMB_HALF_WIDTH)
         };
-        let (minimum, maximum, vertical) = (self.minimum, self.maximum, self.vertical);
-        Track { start, length: self.length - 2. * start, minimum, maximum, vertical }
+        let (minimum, maximum) = (self.minimum, self.maximum);
+        Track { start, length: self.length - 2. * start, minimum, maximum, vertical: self.vertical, inverted: self.inverted }
     }
 
     /// The thumb's left or upper edge.
@@ -370,7 +385,7 @@ impl Slider {
         } else {
             return false;
         };
-        let up = to_end != self.vertical;
+        let up = to_end != (self.vertical != self.inverted);
         if self.value == if up { self.maximum } else { self.minimum } {
             return false;
         }
@@ -424,13 +439,15 @@ impl Slider {
         if !self.enabled || event.keystroke.modifiers.modified() {
             return;
         }
+        // `BasicSliderUI.Actions`: the other way round, whichever way the slider lies.
+        let (way, first, last) = if self.inverted { (-1, self.maximum, self.minimum) } else { (1, self.minimum, self.maximum) };
         let value = match event.keystroke.key.as_str() {
-            "left" | "down" => self.value.saturating_sub(self.unit()),
-            "right" | "up" => self.value.saturating_add(self.unit()),
-            "pagedown" => self.value.saturating_sub(self.block()),
-            "pageup" => self.value.saturating_add(self.block()),
-            "home" => self.minimum,
-            "end" => self.maximum,
+            "left" | "down" => self.value.saturating_sub(way * self.unit()),
+            "right" | "up" => self.value.saturating_add(way * self.unit()),
+            "pagedown" => self.value.saturating_sub(way * self.block()),
+            "pageup" => self.value.saturating_add(way * self.block()),
+            "home" => first,
+            "end" => last,
             _ => return,
         };
         cx.stop_propagation();
@@ -568,15 +585,48 @@ mod tests {
     #[test]
     fn values_and_places() {
         // The Diff & Merge page's: "Disable" is 45 wide.
-        let track = Track { start: 22., length: 156., minimum: 0, maximum: 4, vertical: false };
+        let track = Track { start: 22., length: 156., minimum: 0, maximum: 4, vertical: false, inverted: false };
         assert_eq!([0, 1, 2, 3, 4].map(|value| track.position(value)), [22., 61., 100., 139., 177.]);
         assert_eq!([0., 41., 42., 125., 300.].map(|x| track.value(x)), [0, 0, 1, 3, 4]);
         // From 0 to 100 without labels, as in the reference.
-        let track = Track { start: 11., length: 178., minimum: 0, maximum: 100, vertical: false };
+        let track = Track { start: 11., length: 178., minimum: 0, maximum: 100, vertical: false, inverted: false };
         assert_eq!([5., 11., 100., 187., 188., 195.].map(|x| track.value(x)), [0, 0, 50, 99, 100, 100]);
         let track = Track { vertical: true, ..track };
         assert_eq!([5., 11., 100., 187., 188., 195.].map(|y| track.value(y)), [100, 100, 50, 1, 0, 0]);
         assert_eq!([100, 60, 0].map(|value| track.position(value)), [11., 82., 188.]);
+        // The other way round, 10 less where the reference says where the thumb starts.
+        let track = Track { inverted: true, ..track };
+        assert_eq!([5., 11., 60., 100., 187., 188.].map(|y| track.value(y)), [0, 0, 28, 50, 99, 100]);
+        assert_eq!([0, 1, 33, 60, 99, 100].map(|value| track.position(value) - 10.), [1., 3., 60., 108., 177., 178.]);
+        let track = Track { vertical: false, ..track };
+        assert_eq!([5., 11., 60., 100., 187., 188.].map(|x| track.value(x)), [100, 100, 72, 50, 1, 0]);
+        assert_eq!([0, 1, 33, 60, 99, 100].map(|value| track.position(value) - 10.), [178., 176., 119., 71., 2., 1.]);
+    }
+
+    /// The reference's own, from 60.
+    #[gpui::test]
+    fn the_other_way_round(cx: &mut TestAppContext) {
+        for vertical in [false, true] {
+            cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+            let (slider, mut cx) = cx.add_window_view(|_, cx| {
+                let slider = Slider::new(0, 100, 60, cx).inverted();
+                if vertical { slider.vertical() } else { slider }
+            });
+            let cx = &mut cx;
+            let at = |along: f32| if vertical { point(px(10.), px(along)) } else { point(px(along), px(10.)) };
+            let pressed = [20., 180.].map(|along| {
+                slider.update(cx, |slider, cx| slider.set_value(60, cx));
+                cx.simulate_click(at(along), Modifiers::default());
+                slider.read_with(cx, |slider, _| slider.value())
+            });
+            assert_eq!(pressed, if vertical { [50, 70] } else { [70, 50] });
+            let keyed = ["up", "right", "down", "left", "pageup", "pagedown", "home", "end"].map(|key| {
+                slider.update(cx, |slider, cx| slider.set_value(60, cx));
+                cx.simulate_keystrokes(key);
+                slider.read_with(cx, |slider, _| slider.value())
+            });
+            assert_eq!(keyed, [59, 59, 61, 61, 50, 70, 100, 0]);
+        }
     }
 
     fn slider(vertical: bool, cx: &mut TestAppContext) -> (gpui::Entity<Slider>, VisualTestContext) {

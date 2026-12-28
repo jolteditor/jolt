@@ -4,13 +4,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px,
+};
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::combo_box::{self, ComboBox};
 use jolt_ui::multiline_cell::{self, MultilineCell};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
-use jolt_ui::tree::{self, CellState, Dragging, Tree, TreeDrop, TreeEvent, TreeLayout, TreeNode, TreeRow};
+use jolt_ui::tree::{self, CellState, Dragging, NodeEditor, Tree, TreeDrop, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::tree_table::TreeTable;
 use jolt_ui::{ActiveTheme as _, DropPlace, RowDrops, current_theme, speed_search};
 
@@ -218,6 +221,27 @@ fn messages(icon_in_middle: bool, selected: usize, cx: &mut App) -> Entity<Tree<
     })
 }
 
+/// Has a combo box to edit the nodes with.
+fn with_combo_box<T: jolt_ui::tree::TreeId>(tree: Entity<Tree<T>>, cx: &mut App) -> Entity<Tree<T>> {
+    tree.update(cx, |tree, _| {
+        tree.set_editor(|_, window, cx| {
+            let combo = cx.new(|cx| {
+                let mut combo = ComboBox::new(["Merge", "Rebase"].map(SharedString::from).to_vec(), 0, cx);
+                combo.set_default_renderer();
+                combo
+            });
+            let size = gpui::size(combo.read(cx).preferred_width(window, cx), combo_box::height(cx));
+            let focus = combo.focus_handle(cx);
+            let draw = Rc::new(move |size: gpui::Size<f32>, _: &mut Window, cx: &mut App| {
+                combo.update(cx, |combo, _| combo.set_height(size.height));
+                div().size_full().bg(current_theme::tree::background(cx.theme())).child(combo.clone()).into_any_element()
+            });
+            Some(NodeEditor { draw, focus, size, on_stop: Box::new(|_| {}) })
+        });
+    });
+    tree
+}
+
 pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let regular = file_tree(|_, _| {}, cx);
     let several = file_tree(|tree, cx| tree.select_many(vec!["jolt/src", "jolt/Cargo.toml", "jolt/README.md"], cx), cx);
@@ -231,6 +255,8 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     );
     let dragged = [0; 2].map(|_| dragged_tree(cx));
     let edited = ["notes.txt", "main.rs", "editor"].map(|selected| edited_tree(selected, cx));
+    let in_rows = with_combo_box(edited_tree("main.rs", cx), cx);
+    let in_messages = with_combo_box(messages(false, 2, cx), cx);
     let built = [(false, 3), (false, 2), (true, 3)].map(|(icon_in_middle, selected)| messages(icon_in_middle, selected, cx));
     Content::new(move |window, cx| {
         let built_in = |index: usize, width: f32, height: f32| div().w(px(width)).h(px(height)).child(built[index].clone());
@@ -265,6 +291,14 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("F2 edits the selected name. Enter keeps the new one; Escape or a press on a row doesn't."),
+            section(
+                "Another component to edit with",
+                vec![
+                    focusable("Rows of one height", bordered(&in_rows)).typed_keys(&["f2"]),
+                    focusable("Rows of their own", div().w(px(300.)).h(px(260.)).child(in_messages.clone())).typed_keys(&["f2"]),
+                ],
+            )
+            .note("F2 shows a combo box in place of the row. Where rows have heights of their own, the row gets the combo box's."),
             section(
                 "Cells with several lines",
                 vec![

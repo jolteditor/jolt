@@ -30,6 +30,8 @@ mod editing;
 
 pub use dragging::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop, takes_rows};
 
+pub use editing::NodeEditor;
+
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
@@ -572,6 +574,7 @@ pub struct Tree<T: TreeId> {
     rows_generation: u64,
     /// See [`Tree::set_editable`], and the node being edited.
     edited_text: Option<editing::EditedText<T>>,
+    make_editor: Option<editing::MakeEditor<T>>,
     editing: Option<editing::Editing<T>>,
 }
 
@@ -748,6 +751,7 @@ impl<T: TreeId> Tree<T> {
             selection_always_focused: false,
             edited_text: None,
             editing: None,
+            make_editor: None,
         }
     }
 
@@ -848,7 +852,7 @@ impl<T: TreeId> Tree<T> {
             .enumerate()
             .map(|(index, row)| {
                 let width = match &self.editing {
-                    Some(editing) if editing.id == row.id => editing.width,
+                    Some(editing) if editing.id == row.id => editing.size.width,
                     _ => width(row, window, cx),
                 };
                 // The rows' right edges (their renderer's x counts the left inset) and the right inset.
@@ -1047,7 +1051,9 @@ impl<T: TreeId> Tree<T> {
         let measured = heights.measured.borrow();
         let mut end = 0.;
         let ends = self.rows.iter().map(|row| {
-            end += measured.get(&row.id).map_or(self.layout.row_height, |size| size.height);
+            // `BasicTreeUI.NodeDimensionsHandler`: the row that is edited is as high as its editor.
+            let edited = self.editing.as_ref().filter(|editing| editing.id == row.id).map(|editing| editing.size);
+            end += edited.or(measured.get(&row.id).copied()).map_or(self.layout.row_height, |size| size.height);
             end
         });
         heights.ends = ends.collect();
@@ -2422,13 +2428,13 @@ impl<T: TreeId> Tree<T> {
         let editing = self.editing.as_ref().filter(|editing| editing.id == row.id);
         let reaches = background.is_some() && (has_hint || !self.shrinks_selection);
         let renderer_right = self.cell_width.as_ref().filter(|_| reaches).map_or(0., |width| {
-            let width = editing.map_or_else(|| width(&row, window, cx), |editing| editing.width);
+            let width = editing.map_or_else(|| width(&row, window, cx), |editing| editing.size.width);
             layout.renderer_x(row.depth) + width + RENDERER_SELECTION_GAP
         });
         let cell_width = self.cell_width.as_ref().filter(|_| unshrunk).map(|width| width(&row, window, cx));
         let renderer = self.renderer.clone();
         let cell = match editing {
-            Some(editing) => self.render_editor(editing, height, cx),
+            Some(editing) => self.render_editor(editing, height, window, cx),
             None => renderer(&row, state, window, cx)(window, cx),
         };
         let row_element = self.draggable(&row.id, false, div().id(("tree-row", index)), window, cx);
@@ -3139,7 +3145,46 @@ mod tests {
         gpui::point(px(80.), px(layout.inset_top + (row as f32 + 0.5) * layout.row_height))
     }
 
-    /// Where the reference's tree with a hidden root went from each row, and with Shift from one to the next.
+    #[gpui::test]
+    fn a_node_is_edited_with_another_component(cx: &mut gpui::TestAppContext) {
+        let (tree, mut cx) = rows(true, cx);
+        let cx = &mut cx;
+        let kept = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = kept.clone();
+        tree.update(cx, |tree, _| {
+            tree.set_renderer_size(|_, _, _, _| gpui::size(50., 24.));
+            tree.set_editor(move |_, _, cx| {
+                let (focus, count) = (cx.focus_handle(), count.clone());
+                let handle = focus.clone();
+                let draw = Rc::new(move |_, _: &mut Window, _: &mut App| div().size_full().track_focus(&handle).into_any_element());
+                let on_stop = Box::new(move |_: &mut App| count.set(count.get() + 1));
+                Some(NodeEditor { draw, focus, size: gpui::size(90., 34.), on_stop })
+            });
+        });
+        cx.run_until_parked_with_frame();
+        cx.simulate_click(row_at(&tree, 1, cx), Default::default());
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked_with_frame();
+            let tree = tree.clone();
+            cx.update(|window, cx| {
+                let tree = tree.read(cx);
+                (tree.editing().copied(), tree.row_place(1).1, tree.row_place(2).0, tree.is_editor_focused(window, cx))
+            })
+        };
+        assert_eq!(state(cx), (None, 24., 52., false));
+        // The row is as high as the component, which has the keys but for Escape.
+        cx.simulate_keystrokes("f2");
+        assert_eq!(state(cx), (Some(1), 34., 62., true));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(state(cx), (Some(1), 34., 62., true));
+        cx.simulate_keystrokes("escape");
+        assert_eq!((state(cx), kept.get()), ((None, 24., 52., false), 0));
+        // Its owner says when it is done.
+        cx.simulate_keystrokes("f2");
+        tree.update(cx, |tree, cx| tree.stop_editing(cx));
+        assert_eq!((state(cx), kept.get()), ((None, 24., 52., false), 1));
+    }
+
     #[gpui::test]
     fn a_nodes_text_is_edited_in_place(cx: &mut gpui::TestAppContext) {
         let (tree, mut cx) = rows(true, cx);
@@ -3154,7 +3199,7 @@ mod tests {
             })
             .detach()
         });
-        let editing = |cx: &gpui::VisualTestContext| tree.read_with(cx, |tree, _| tree.editing().map(|(id, _)| *id));
+        let editing = |cx: &gpui::VisualTestContext| tree.read_with(cx, |tree, _| tree.editing().copied());
         let tree_has_focus = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| tree.read(cx).focus_handle.is_focused(window) && !tree.read(cx).is_editor_focused(window, cx))
         };
@@ -3189,6 +3234,7 @@ mod tests {
         assert!(edited.take().is_empty());
     }
 
+    /// Where the reference's tree with a hidden root went from each row, and with Shift from one to the next.
     #[gpui::test]
     fn actions_go_to_parents_and_siblings(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

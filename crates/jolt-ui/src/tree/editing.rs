@@ -4,13 +4,14 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/shelf/ShelvedChangesViewManager.java (ShelveRenameTreeCellEditor)
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaTextFieldUI.java (margins)
 
-//! A node's text edited in its row (`JTree.setEditable` with a `DefaultTreeCellEditor`), in place of the row's icon and text.
+//! A node's text edited in its row (`JTree.setEditable` with a `DefaultTreeCellEditor`), in place of the row's icon and text; or any
+//! other component to edit a node with there (`TreeCellEditor`).
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    KeystrokeEvent, MouseButton, ParentElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement as _, KeystrokeEvent, MouseButton, ParentElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use super::{Tree, TreeEvent, TreeId};
@@ -32,11 +33,31 @@ const LEAST_WIDTH: f32 = 100.;
 /// The text a node's editor starts with, none for one that can't be edited.
 pub(super) type EditedText<T> = Rc<dyn Fn(&T, &App) -> Option<String>>;
 
+/// Makes what a node is edited with, none for one that can't be edited.
+pub(super) type MakeEditor<T> = Rc<dyn Fn(&T, &mut Window, &mut App) -> Option<NodeEditor>>;
+
+/// A component to edit a node with, over its icon and text (`getTreeCellEditorComponent`).
+pub struct NodeEditor {
+    /// It in the size that it gets.
+    pub draw: Rc<dyn Fn(gpui::Size<f32>, &mut Window, &mut App) -> AnyElement>,
+    /// Takes the focus as the editing starts. The keys go to it, but for Escape, which cancels the editing.
+    pub focus: FocusHandle,
+    /// As large as it wants to be. It gets the row's height, unless the rows have heights of their own: then the row gets its.
+    pub size: gpui::Size<f32>,
+    /// Keeps what was edited, as [`Tree::stop_editing`] ends the editing (`editingStopped`).
+    pub on_stop: Box<dyn FnOnce(&mut App)>,
+}
+
+enum Editor {
+    Field(Entity<TextField>),
+    Component(NodeEditor),
+}
+
 pub(super) struct Editing<T> {
     pub id: T,
-    /// It stays as wide as it starts.
-    pub width: f32,
-    pub field: Entity<TextField>,
+    /// It stays as large as it starts.
+    pub size: gpui::Size<f32>,
+    editor: Editor,
     window: AnyWindowHandle,
     _keys: Subscription,
 }
@@ -48,18 +69,55 @@ impl<T: TreeId> Tree<T> {
         self.edited_text = Some(Rc::new(text));
     }
 
-    /// The node being edited, and its field (`getEditingPath`).
-    pub fn editing(&self) -> Option<(&T, &Entity<TextField>)> {
-        self.editing.as_ref().map(|editing| (&editing.id, &editing.field))
+    /// The same with a component of the owner's in place of a field (`setCellEditor`).
+    pub fn set_editor(&mut self, editor: impl Fn(&T, &mut Window, &mut App) -> Option<NodeEditor> + 'static) {
+        self.make_editor = Some(Rc::new(editor));
+    }
+
+    /// The node being edited (`getEditingPath`).
+    pub fn editing(&self) -> Option<&T> {
+        self.editing.as_ref().map(|editing| &editing.id)
+    }
+
+    /// The field it is edited in, if it isn't a component of the owner's.
+    pub fn editing_field(&self) -> Option<&Entity<TextField>> {
+        match &self.editing.as_ref()?.editor {
+            Editor::Field(field) => Some(field),
+            Editor::Component(_) => None,
+        }
     }
 
     /// `startEditingAtPath`: selects the node and shows its text in a field that takes the focus. Whether the node can be edited.
     pub fn start_editing(&mut self, id: &T, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.cancel_editing(cx);
-        let Some(text) = self.edited_text.clone().filter(|_| self.enabled && self.contains(id)).and_then(|text| text(id, cx)) else {
+        if !self.enabled || !self.contains(id) {
             return false;
-        };
+        }
+        let Some((editor, size)) = self.new_editor(id, window, cx) else { return false };
         self.select_visible_path(id.clone(), cx);
+        match &editor {
+            Editor::Field(field) => TextField::focus(field, window, cx),
+            Editor::Component(editor) => window.focus(&editor.focus, cx),
+        }
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if this.update(cx, |this, cx| this.editor_key(event, window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        self.editing = Some(Editing { id: id.clone(), size, editor, window: window.window_handle(), _keys: keys });
+        cx.notify();
+        true
+    }
+
+    /// What to edit a node with, and its size.
+    fn new_editor(&self, id: &T, window: &mut Window, cx: &mut Context<Self>) -> Option<(Editor, gpui::Size<f32>)> {
+        if let Some(make) = self.make_editor.clone() {
+            let editor = make(id, window, cx)?;
+            let size = editor.size;
+            return Some((Editor::Component(editor), size));
+        }
+        let text = self.edited_text.clone()?(id, cx)?;
         let theme = cx.theme();
         let text_width = java_string_width(&text, &crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size, window);
         let field = cx.new(|cx| {
@@ -67,22 +125,11 @@ impl<T: TreeId> Tree<T> {
             field.set_text(&text, cx);
             field
         });
-        TextField::focus(&field, window, cx);
-        let this = cx.weak_entity();
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            if this.update(cx, |this, cx| this.editor_key(event, window, cx)).unwrap_or(false) {
-                cx.stop_propagation();
-            }
-        });
-        self.editing = Some(Editing {
-            id: id.clone(),
-            width: (f32::from(text_width) + 2. * (BORDER + MARGIN.1) + CARET + ROOM).max(LEAST_WIDTH),
-            field,
-            window: window.window_handle(),
-            _keys: keys,
-        });
-        cx.notify();
-        true
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let width = (f32::from(text_width) + 2. * (BORDER + MARGIN.1) + CARET + ROOM).max(LEAST_WIDTH);
+        let height = metrics.height as f32 + 2. * (BORDER + MARGIN.0);
+        Some((Editor::Field(field), gpui::size(width, height)))
     }
 
     /// F2 (`StartEditingAction`): the lead, if it can be edited.
@@ -94,9 +141,14 @@ impl<T: TreeId> Tree<T> {
 
     /// Ends the editing with what was typed (`stopEditing`).
     pub fn stop_editing(&mut self, cx: &mut Context<Self>) {
-        if let Some(editing) = self.end_editing(cx) {
-            let text = editing.field.read(cx).text().to_owned();
-            cx.emit(TreeEvent::Edited { id: editing.id, text });
+        let Some(editing) = self.end_editing(cx) else { return };
+        match editing.editor {
+            Editor::Field(field) => {
+                let text = field.read(cx).text().to_owned();
+                cx.emit(TreeEvent::Edited { id: editing.id, text });
+            }
+            // It may ask the tree something.
+            Editor::Component(editor) => cx.defer(move |cx| (editor.on_stop)(cx)),
         }
     }
 
@@ -105,13 +157,17 @@ impl<T: TreeId> Tree<T> {
         self.end_editing(cx);
     }
 
-    /// `completeEditing`: the tree takes the focus from the field.
+    /// `completeEditing`: the tree takes the focus from the editor.
     fn end_editing(&mut self, cx: &mut Context<Self>) -> Option<Editing<T>> {
         let editing = self.editing.take()?;
-        let (window, field, tree) = (editing.window, editing.field.read(cx).focus_handle(cx), self.focus_handle.clone());
+        let editor = match &editing.editor {
+            Editor::Field(field) => field.focus_handle(cx),
+            Editor::Component(editor) => editor.focus.clone(),
+        };
+        let (window, tree) = (editing.window, self.focus_handle.clone());
         cx.defer(move |cx| {
             let hand_on = |_, window: &mut Window, cx: &mut App| {
-                if field.is_focused(window) {
+                if editor.contains_focused(window, cx) {
                     window.focus(&tree, cx);
                 }
             };
@@ -121,9 +177,12 @@ impl<T: TreeId> Tree<T> {
         Some(editing)
     }
 
-    /// Whether the field has the focus: the tree doesn't then, and its keys are the field's.
+    /// Whether the editor has the focus: the tree doesn't then, and its keys are the editor's.
     pub(super) fn is_editor_focused(&self, window: &Window, cx: &App) -> bool {
-        self.editing.as_ref().is_some_and(|editing| editing.field.read(cx).is_focused(window))
+        self.editing.as_ref().is_some_and(|editing| match &editing.editor {
+            Editor::Field(field) => field.read(cx).is_focused(window),
+            Editor::Component(editor) => editor.focus.contains_focused(window, cx),
+        })
     }
 
     fn editor_key(&mut self, event: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -131,15 +190,26 @@ impl<T: TreeId> Tree<T> {
             return false;
         }
         match event.keystroke.key.as_str() {
-            "enter" => self.stop_editing(cx),
+            "enter" if self.editing_field().is_some() => self.stop_editing(cx),
             "escape" => self.cancel_editing(cx),
             _ => return false,
         }
         true
     }
 
-    /// The field of the node being edited, `height` high.
-    pub(super) fn render_editor(&self, editing: &Editing<T>, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// What the node is being edited with, `height` high.
+    pub(super) fn render_editor(&self, editing: &Editing<T>, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
+        let field = match &editing.editor {
+            Editor::Field(field) => field,
+            Editor::Component(editor) => {
+                let width = editing.size.width;
+                let editor = div().relative().w(px(width)).h(px(height)).child((editor.draw)(gpui::size(width, height), window, cx));
+                let editor =
+                    buttons.into_iter().fold(editor, |editor, button| editor.on_mouse_down(button, |_, _, cx| cx.stop_propagation()));
+                return editor.block_mouse_except_scroll().into_any_element();
+            }
+        };
         let style = field_style(cx);
         let theme = cx.theme();
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -147,14 +217,14 @@ impl<T: TreeId> Tree<T> {
         // `FieldView.adjustAllocation`: the line in the middle of what the border and the margin leave.
         let top = (BORDER + MARGIN.0) as i32;
         let line = top + (height as i32 - 2 * top - metrics.height) / 2;
-        editing.field.update(cx, |field, _| {
+        field.update(cx, |field, _| {
             field.set_style(style);
             field.set_baseline(Some(line + metrics.ascent));
         });
         let side = BORDER + MARGIN.1;
-        let text = div().absolute().left(px(side)).right(px(side)).top_0().h(px(height)).child(editing.field.clone());
-        let editor = div().relative().w(px(editing.width)).h(px(height)).bg(background).child(text);
-        [MouseButton::Left, MouseButton::Middle, MouseButton::Right]
+        let text = div().absolute().left(px(side)).right(px(side)).top_0().h(px(height)).child(field.clone());
+        let editor = div().relative().w(px(editing.size.width)).h(px(height)).bg(background).child(text);
+        buttons
             .into_iter()
             .fold(editor, |editor, button| editor.on_mouse_down(button, |_, _, cx| cx.stop_propagation()))
             .child(div().absolute().inset_0().border(px(BORDER)).border_color(gpui::black()))

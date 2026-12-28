@@ -27,8 +27,8 @@ fn names(folder: &str) -> &'static [&'static str] {
     }
 }
 
-/// The folder at a path.
-struct Folder(SharedString);
+/// The folder at a path, and how high its rows are.
+struct Folder(SharedString, Option<f32>);
 
 /// A file's name in the middle.
 struct File(SharedString);
@@ -64,9 +64,13 @@ impl FinderSource for Folder {
 
     fn right_component(&self, item: &FinderItem, _: &mut Window, cx: &mut App) -> FinderPart {
         if item.has_children {
-            return FinderPart::List(Rc::new(Folder(format!("{}{}", self.0, item.id).into())));
+            return FinderPart::List(Rc::new(Folder(format!("{}{}", self.0, item.id).into(), self.1)));
         }
         FinderPart::Component(cx.new(|_| File(item.text.clone())).into(), 0.)
+    }
+
+    fn row_height(&self, _: &App) -> Option<f32> {
+        self.1
     }
 
     fn edit(&self, item: &FinderItem, _: &mut Window, cx: &mut App) {
@@ -75,8 +79,8 @@ impl FinderSource for Folder {
 }
 
 /// A panel with an item chosen in each of its first lists.
-fn panel(path: &'static [usize], window: &mut Window, cx: &mut App) -> Entity<FinderPanel> {
-    let panel = cx.new(|cx| FinderPanel::new(Rc::new(Folder("".into())), window, cx));
+fn panel(path: &'static [usize], row_height: Option<f32>, window: &mut Window, cx: &mut App) -> Entity<FinderPanel> {
+    let panel = cx.new(|cx| FinderPanel::new(Rc::new(Folder("".into(), row_height)), window, cx));
     let first = panel.downgrade();
     cx.spawn(async move |cx| {
         let mut next = first.upgrade()?;
@@ -97,15 +101,17 @@ fn panel(path: &'static [usize], window: &mut Window, cx: &mut App) -> Entity<Fi
 }
 
 pub fn finder(window: &mut Window, cx: &mut App) -> Content {
-    let shown: [(&str, &'static [usize]); 6] = [
-        ("Nothing chosen", &[]),
-        ("A folder", &[0]),
-        ("A folder in it", &[0, 0]),
-        ("A file in it", &[0, 1]),
-        ("An empty folder", &[2]),
-        ("A long name", &[3]),
+    let shown: [(&str, &'static [usize], Option<f32>); 8] = [
+        ("Nothing chosen", &[], None),
+        ("A folder", &[0], None),
+        ("A folder in it", &[0, 0], None),
+        ("A file in it", &[0, 1], None),
+        ("An empty folder", &[2], None),
+        ("A long name", &[3], None),
+        ("Rows as high as a list's", &[0], Some(0.)),
+        ("Higher rows", &[0], Some(31.)),
     ];
-    let panels = shown.map(|(name, path)| (name, panel(path, window, cx)));
+    let panels = shown.map(|(name, path, row_height)| (name, panel(path, row_height, window, cx)));
     Content::new(move |_, cx| {
         let specimen = |(name, panel): &(&'static str, Entity<FinderPanel>), cx: &App| -> Specimen {
             let element = div().w(px(SIZE.width)).h(px(SIZE.height)).child(panel.clone());
