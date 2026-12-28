@@ -164,13 +164,14 @@ impl CommitView {
         let task = cx.background_spawn({
             let text = text.clone();
             async move {
-                match what {
+                let result = match what {
                     What::Staged { add } => repository.add(&add).and_then(|()| repository.commit_staged(&text, amend)),
                     What::Files { paths, unversioned, parts } => repository.add(&unversioned).and_then(|()| match &*parts {
                         [] => repository.commit(&text, &paths, amend),
                         parts => repository.commit_parts(&text, &paths, parts, amend),
                     }),
-                }
+                };
+                result.map(|()| repository.head())
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -185,7 +186,7 @@ impl CommitView {
                     }
                 }
                 if staging {
-                    this.notify_staged_result(&text, result, window, cx);
+                    this.notify_staged_result(&text, result.map(|_| ()), window, cx);
                 } else {
                     notify_commit_result(window, included.len(), &text, result, cx);
                 }

@@ -85,7 +85,7 @@ impl Toggle {
 
     /// Whether Jolt has nothing yet that asks for the option.
     fn is_unported(self) -> bool {
-        matches!(self, Self::DropCommits | Self::Server | Self::RecentlyChanged | Self::Workspace | Self::HistoryLimit)
+        matches!(self, Self::Server | Self::RecentlyChanged | Self::Workspace | Self::HistoryLimit)
     }
 
     fn option(self) -> Option<VcsOption> {

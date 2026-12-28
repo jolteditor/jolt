@@ -74,6 +74,7 @@ mod applying;
 mod bookmarks;
 mod changes;
 mod commit_actions;
+mod commit_editing;
 mod compared_changes;
 mod comparing_branches;
 mod content_tabs;
@@ -209,6 +210,8 @@ pub struct Workbench {
     docked_sizes: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Size<Pixels>>>>,
     /// The window's notification balloons.
     notifications: Entity<NotificationBalloons>,
+    /// Those that offer something for as long as the current branch stays where it is.
+    while_head: Vec<commit_editing::WhileHead>,
     process_balloons: Entity<process_balloons::ProcessBalloons>,
     /// What the window waits for.
     modal_progress: Option<Entity<jolt_ui::progress_dialog::ProgressDialog>>,
@@ -357,9 +360,11 @@ impl Workbench {
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
         let stripe_bounds = StripeBounds::default();
         let stripe_buttons = StripeButtons::default();
+        let workbench = cx.weak_entity();
         cx.default_global::<WindowBalloons>().0.insert(
             window_id,
             WindowNotifications {
+                workbench,
                 balloons: notifications.downgrade(),
                 root: root.clone(),
                 tool_window_balloon: tool_window_balloon.downgrade(),
@@ -574,6 +579,10 @@ impl Workbench {
             crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
                 let (chain, index) = (chain.clone(), *index);
                 this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Chain, window, cx));
+            }
+            crate::log_view::LogRequest::Reword => {
+                let commits = this.log_view.read(cx).table().read(cx).action_commits();
+                this.perform_on_commits(crate::commit_table::REWORD, commits, window, cx);
             }
             crate::log_view::LogRequest::CherryPick => {
                 let commits = this.log_view.read(cx).table().read(cx).action_commits();
@@ -827,6 +836,7 @@ impl Workbench {
             main_window: window.window_handle(),
             docked_sizes: Default::default(),
             notifications,
+            while_head: Vec::new(),
             process_balloons,
             modal_progress: None,
             has_saved: false,
@@ -2214,7 +2224,7 @@ impl Workbench {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
                     let step = crate::rebase_process::RebaseStep::Start { args: request.args, base: request.base, branch: request.branch };
-                    crate::rebase_process::run(repository, step, handle, workbench, cx);
+                    crate::rebase_process::run(repository, step, handle, workbench, cx).detach();
                 }
             },
             cx,
@@ -2249,6 +2259,7 @@ impl Workbench {
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
         crate::main_menu::refresh(self.root.clone(), cx);
+        self.expire_notifications(cx);
     }
 
     /// After a branch operation: the toolbar's branch, the log and the changes.
@@ -2768,7 +2779,7 @@ impl Workbench {
                 } else {
                     crate::rebase_process::RebaseStep::Continue
                 };
-                crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx);
+                crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx).detach();
             }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
             "Git.Tag" => self.tag(window, cx),
@@ -4809,6 +4820,7 @@ type StripeButtons = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Stripe
 /// What a project window shows notifications in.
 #[derive(Clone)]
 struct WindowNotifications {
+    workbench: gpui::WeakEntity<Workbench>,
     balloons: gpui::WeakEntity<NotificationBalloons>,
     root: PathBuf,
     tool_window_balloon: gpui::WeakEntity<ToolWindowBalloon>,
@@ -5151,13 +5163,14 @@ pub(crate) fn notify_error(window: &Window, display_id: &str, title: &str, messa
 }
 
 /// `ShowNotificationCommitResultHandler.reportResult`: in the important group's balloon, how many
-/// files the commit took and its message, or that it failed and why.
-pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str, result: Result<(), String>, cx: &mut App) {
+/// files the commit took and its message, or that it failed and why. A commit that was made has a hash.
+pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str, result: Result<Option<String>, String>, cx: &mut App) {
     let vcs = |key: &str, args: &[&str]| {
         jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
     };
+    let commit = result.as_ref().ok().cloned().flatten();
     let (title, content, kind, display_id) = match result {
-        Ok(()) => (
+        Ok(_) => (
             vcs("vcs.commit.files.committed", &[&files.to_string()]),
             jolt_ui::notification_balloon::escape_html(message),
             jolt_ui::notification_balloon::NotificationType::Information,
@@ -5179,12 +5192,8 @@ pub(crate) fn notify_commit_result(window: &Window, files: usize, message: &str,
     notification.display_id = Some(display_id.into());
     // The group's `STICKY_BALLOON`.
     notification.sticky = true;
-    // `GitCommitSuccessNotificationRewordProvider`: Edit Commit Message for the new head, which
-    // isn't ported (no reword).
-    if kind == jolt_ui::notification_balloon::NotificationType::Information {
-        let reword = jolt_ui::popup_menu::ActionTexts::message("messages.GitBundle", "action.Git.Reword.Commit.text", &[], cx)
-            .unwrap_or_else(|| "Edit Commit Message…".into());
-        notification.actions.push(jolt_ui::notification_balloon::NotificationAction::unported(reword));
+    if let (Some(commit), Some(target)) = (commit, window_notifications(window, cx)) {
+        commit_editing::offer_reword(&mut notification, commit, target.workbench, cx);
     }
     notify(window, notification, cx);
 }

@@ -2417,6 +2417,12 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, `Message` in `crates/jolt-ui/src/alert_dialog.rs`.
 - **Fork:** wrap first, then scroll only what is taller than the pane.
 
+### A message's height is taken for more room than it has
+
+- **IntelliJ:** `AlertDialog` takes the message's height for the width that the layout gives it, but its lines then have less: the room of
+  the caret, and with a "Don't ask again" box 4 points more. Where that makes one line more, the last one is cut off.
+- **Jolt:** not copied: `Message` in `crates/jolt-ui/src/alert_dialog.rs` takes the height of the lines it shows.
+
 ### A menu item with a submenu is measured by other rules
 
 - **IntelliJ:** `IdeaMenuUI` measures with whole-pixel glyph advances, other items with fractional ones, so

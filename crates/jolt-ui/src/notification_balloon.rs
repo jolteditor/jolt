@@ -83,9 +83,27 @@ impl NotificationAction {
     }
 }
 
+/// Which notification it is, to expire it later (`Notification.expire`).
+#[derive(Clone, Default)]
+pub struct NotificationHandle(Rc<()>);
+
+impl PartialEq for NotificationHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl NotificationHandle {
+    /// Whether nothing but this handle knows it any more.
+    pub fn is_gone(&self) -> bool {
+        Rc::strong_count(&self.0) == 1
+    }
+}
+
 /// A notification (`Notification`) as its balloon shows it.
 #[derive(Clone)]
 pub struct Notification {
+    pub handle: NotificationHandle,
     /// The group it belongs to (`getGroupId`), and the id that identifies it (`getDisplayId`):
     /// "Don't Show Again" suppresses this id, or the group's without one.
     pub group_id: SharedString,
@@ -110,6 +128,7 @@ impl Notification {
         kind: NotificationType,
     ) -> Self {
         Self {
+            handle: NotificationHandle::default(),
             group_id: group_id.into(),
             display_id: None,
             kind,
@@ -574,6 +593,12 @@ impl NotificationBalloons {
         }
         self.balloons.push(balloon);
         cx.notify();
+    }
+
+    /// Hides the notification's balloon (`Notification.expire`).
+    pub fn expire(&mut self, notification: &NotificationHandle, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.balloons.iter().filter(|it| it.notification.handle == *notification).map(|balloon| balloon.id).collect();
+        ids.into_iter().for_each(|id| self.remove(id, cx));
     }
 
     /// Shows the whole text of each balloon, as the arrow does, or shortens it again.

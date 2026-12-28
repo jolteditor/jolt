@@ -238,6 +238,24 @@ pub fn save_commit_message(root: &Path, message: &str) {
     }
 }
 
+/// `replaceMessage`: a commit has another message now.
+pub fn replace_commit_message(root: &Path, old: &str, new: &str) {
+    if last_commit_message(root).as_deref() == Some(old) {
+        set_last_commit_message(root, new);
+    }
+    write(root, MESSAGES, json!(replaced(recent_messages(root), old, new)));
+}
+
+fn replaced(mut messages: Vec<String>, old: &str, new: &str) -> Vec<String> {
+    if !messages.iter().any(|message| message == old) {
+        return with(messages, new);
+    }
+    // The new one may be there already.
+    messages.retain(|message| message != new);
+    messages.iter_mut().filter(|message| *message == old).for_each(|message| *message = new.to_owned());
+    messages
+}
+
 fn with(mut messages: Vec<String>, message: &str) -> Vec<String> {
     messages.retain(|old| old != message);
     if messages.len() >= MAX_STORED_MESSAGES {
@@ -282,6 +300,10 @@ mod tests {
         assert_eq!(with(numbered(0..3), "1"), ["0", "2", "1"]);
         let full = with(numbered(0..25), "new");
         assert_eq!((full.len(), full[0].as_str(), full[24].as_str()), (25, "1", "new"));
+        let old = ["a", "b", "c"].map(str::to_owned).to_vec();
+        assert_eq!(replaced(old.clone(), "b", "new"), ["a", "new", "c"]);
+        assert_eq!(replaced(old.clone(), "b", "c"), ["a", "c"]);
+        assert_eq!(replaced(old, "x", "a"), ["b", "c", "a"]);
         // One that is there already pushes none out.
         assert_eq!(with(numbered(0..25), "3").len(), 25);
     }

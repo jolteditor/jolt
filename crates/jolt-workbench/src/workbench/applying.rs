@@ -86,7 +86,7 @@ async fn tell(
 }
 
 /// Whether the first answer is chosen.
-async fn ask(this: &WeakEntity<Workbench>, options: AlertOptions, cx: &mut AsyncWindowContext) -> bool {
+pub(super) async fn ask(this: &WeakEntity<Workbench>, options: AlertOptions, cx: &mut AsyncWindowContext) -> bool {
     let (answer, answered) = oneshot::channel();
     let done = move |chosen, _: &mut App| _ = answer.send(chosen == Some(0));
     this.update_in(cx, |_, window, cx| AlertDialog::show(options, window, done, cx)).ok();

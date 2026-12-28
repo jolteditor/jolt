@@ -66,6 +66,13 @@ impl Excerpt {
         (width, document.line_count() as f32 * Self::line_height(cx))
     }
 
+    /// The size of an editor with an error stripe that shows all of `document` and wraps its lines, as a commit message's field
+    /// (`EditorSizeManager.getPreferredSize`, which leaves out the columns after the text where lines are wrapped).
+    pub fn wrapped_field_size(document: &Document, cx: &App) -> (f32, f32) {
+        let width = Self::text_width(document, 0., cx) + f32::from(crate::error_stripe::width(cx));
+        (width, document.line_count() as f32 * Self::line_height(cx))
+    }
+
     /// A text field of several lines that can only be read (`EditorTextField` with `setRendererMode`).
     pub fn field(document: Arc<Document>, marks: Vec<RangeHighlighter>, window: &mut Window, cx: &mut Context<Editor>) -> Editor {
         let mut editor = Self { first_line: None, largest_number: 0 }.editor(document, marks, window, cx);

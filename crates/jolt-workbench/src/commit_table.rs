@@ -79,8 +79,9 @@ pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
 
 /// The keymap actions the commits table performs while it has the focus
 /// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s. Show Diff's owner performs it
-/// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`).
-pub const TABLE_ACTIONS: [&str; 4] = [GO_TO_PARENT, GO_TO_CHILD, "Diff.ShowDiff", "Diff.ShowStandaloneDiff"];
+/// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`), and that of [`REWORD`].
+pub const TABLE_ACTIONS: [&str; 5] = [GO_TO_PARENT, GO_TO_CHILD, "Diff.ShowDiff", "Diff.ShowStandaloneDiff", REWORD];
+pub(crate) const REWORD: &str = "Git.Reword.Commit";
 pub(crate) const GO_TO_PARENT: &str = "Vcs.Log.GoToParent";
 pub(crate) const GO_TO_CHILD: &str = "Vcs.Log.GoToChild";
 
@@ -1735,7 +1736,7 @@ impl CommitTable {
                         this.go_to_relative(action.id == GO_TO_PARENT, window, cx);
                         true
                     }
-                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" => {
+                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" | REWORD => {
                         cx.emit(CommitTableEvent::Perform(action.id.clone()));
                         true
                     }

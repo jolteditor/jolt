@@ -22,6 +22,7 @@ use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuEntry, MenuItem, present};
 
+use super::commit_editing::{Editing, why_not_rewritable};
 use super::{Workbench, notify, notify_error, notify_success};
 use crate::branch_actions::{self, BranchAction};
 use crate::branches_popup::{RefsState, parse_ref_action, quoted, ref_action_id, ref_menu, run_ref_action, truncate_branch_name};
@@ -170,7 +171,8 @@ impl Workbench {
         let log = self.log_view.read(cx);
         let commits = log.table().read(cx).action_commits();
         let Some(commit) = commits.first() else { return };
-        let (single, editable) = (commits.len() == 1, log.why_not_editable(cx).is_none());
+        let single = commits.len() == 1;
+        let can_edit = self.can_edit(&commits, cx);
         let is_head = log.refs().head.as_ref() == Some(&commit.hash);
         let count = commits.len();
         let entries = present(ActionGroups::entries_at(LOG_MENU, LOG_MENU, cx), &|item| {
@@ -192,20 +194,36 @@ impl Workbench {
                     return false;
                 }
                 // The first commit has nothing to go back to: IntelliJ fails there.
-                "Git.Uncommit" => item.set_enabled(editable && is_head && !commit.parents.is_empty()),
+                "Git.Uncommit" => {
+                    let can_edit = commit.parents.len() == 1 && why_not_rewritable(log.whole_log(), &[&commit.hash], cx).is_none();
+                    item.set_enabled(can_edit && is_head);
+                }
+                "Git.Reword.Commit" => item.set_enabled(can_edit(Editing::Reword)),
+                "Git.Fixup.To.Commit" => item.set_enabled(can_edit(Editing::Fixup)),
+                "Git.Squash.Into.Commit" => item.set_enabled(can_edit(Editing::SquashInto)),
                 // `CompareRevisionsFromLogAction`: two commits.
                 COMPARE_REVISIONS if count != 2 => return false,
                 COMPARE_REVISIONS | COMPARE_WITH_LOCAL => item.set_enabled(true),
                 // `GitSquashLogAction`: hidden for one commit once the commits can be edited.
-                "Git.Squash.Commits" => return !(editable && single),
-                // `GitDropLogAction`: `rebase.log.drop.action.custom.text` once the commits can be edited, else the
-                // action's own text.
-                "Git.Drop.Commits" if editable && single => item.text = "Drop Commit".into(),
+                "Git.Squash.Commits" => {
+                    let can_edit = can_edit(Editing::Squash);
+                    item.set_enabled(can_edit);
+                    return !(can_edit && single);
+                }
+                // `GitDropLogAction`, once the commits can be edited, else the action's own text.
+                "Git.Drop.Commits" => {
+                    let can_edit = can_edit(Editing::Drop);
+                    item.set_enabled(can_edit);
+                    if can_edit {
+                        item.text = message(GIT, "rebase.log.drop.action.custom.text", &[&count.to_string()], cx).into();
+                    }
+                }
                 GO_TO_PARENT | GO_TO_CHILD => item.set_enabled(!log.table().read(cx).relatives(item.id == GO_TO_PARENT).is_empty()),
                 _ => present_commit_action(item, &commits),
             }
             true
         });
+        drop(can_edit);
         // `Git.BranchOperationGroup`, before New Branch.
         let mut entries = entries;
         if single {
@@ -254,6 +272,13 @@ impl Workbench {
             context_menus::CREATE_PATCH => return self.create_patch_of_commits(commits, window, cx),
             COMPARE_REVISIONS | COMPARE_WITH_LOCAL => return self.compare_commits(&commits, cx),
             _ => {}
+        }
+        if let Some(editing) = Editing::of_action(id) {
+            // By its key it comes for any commits.
+            if self.can_edit(&commits, cx)(editing) {
+                self.edit_commits(editing, commits, window, cx);
+            }
+            return;
         }
         let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root)) else { return };
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
@@ -347,7 +372,7 @@ impl Workbench {
     /// `GitUncommitAction`: takes the last commit back, leaving its changes staged and its message for the next one.
     fn undo_commit(&mut self, repository: Repository, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
         // `actionPerformedAfterChecks`: it may have been pushed since, or another be the last one now.
-        let problem = self.log_view.read(cx).why_not_editable(cx).or_else(|| {
+        let problem = why_not_rewritable(self.log_view.read(cx).whole_log(), &[&commit.hash], cx).or_else(|| {
             let is_last = repository.head().as_ref() == Some(&commit.hash);
             (!is_last).then(|| message(GIT, "git.undo.action.description", &[], cx))
         });

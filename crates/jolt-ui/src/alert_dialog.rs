@@ -284,8 +284,11 @@ struct Message {
 const MAX_MESSAGE_WIDTH: f32 = 450.;
 
 impl Message {
-    /// `width` is `configureMessageWidth`'s. The message is HTML if it says so.
+    /// `width` is the text pane's. The message is HTML if it says so.
     fn new(message: &str, width: f32, cx: &mut App) -> Self {
+        // IntelliJ takes the text's height for the whole width, and cuts its last line off where the lines need more
+        // (`AlertDialog`'s `getPreferredSize`).
+        let width = width - crate::text_metrics::TEXT_PANE_CARET_WIDTH;
         let theme = cx.theme();
         let (family, size) = (&theme.ui_font_family, theme.ui_font_size);
         let font = crate::fonts::ui_font(family);

@@ -108,6 +108,8 @@ pub enum LogRequest {
         head: bool,
     },
     CherryPick,
+    /// Another message for the selected commit (`GitRewordAction`).
+    Reword,
     /// A right click on a ref in the branches tree.
     BranchMenu {
         kind: RefKind,
@@ -517,6 +519,10 @@ impl GitLogView {
         &self.log.refs
     }
 
+    pub(crate) fn whole_log(&self) -> &WholeLog {
+        &self.log
+    }
+
     /// The branches with a commit among theirs, `HEAD` with them.
     pub(crate) fn containing_branches(&self, hash: &str) -> Vec<String> {
         self.log.containing_branches(&[hash]).pop().unwrap_or_default()
@@ -742,29 +748,6 @@ impl GitLogView {
             self.applied_filter = text;
             self.apply_filters(cx);
         }
-    }
-
-    /// `GitCommitEditingActionBase.checkCommitsEditingAvailability`: what keeps the history of the selected commits from being
-    /// changed, if anything does.
-    pub(crate) fn why_not_editable(&self, cx: &App) -> Option<String> {
-        let commits = self.table.read(cx).action_commits();
-        let (first, last) = (commits.first()?, commits.last()?);
-        if self.log.refs.head.is_none() {
-            let count = commits.len().to_string();
-            return Some(message(GIT, "rebase.log.multiple.commit.editing.action.cant.find.head", &[&count], cx));
-        }
-        if let Some(merge) = commits.iter().find(|commit| commit.parents.len() > 1) {
-            let count = merge.parents.len().to_string();
-            return Some(message(GIT, "rebase.log.commit.editing.action.disabled.parents.description", &[&count], cx));
-        }
-        // `checkCommitsCanBeEdited`.
-        let containing = self.log.containing_branches(&[&first.hash, &last.hash]);
-        if containing.iter().any(|branches| !branches.iter().any(|name| name == "HEAD")) {
-            return Some(message(GIT, "rebase.log.commit.editing.action.commit.not.in.head.error.text", &[], cx));
-        }
-        let patterns = crate::update_process::git_options(cx).protected_branches;
-        let protected = self.log.refs.protected_remote_branch(&containing.concat(), &patterns)?;
-        Some(message(GIT, "rebase.log.commit.editing.action.commit.pushed.to.protected.branch.error.text", &[protected], cx))
     }
 
     /// Selects a commit and centers it (`VcsLogUiEx.jumpTo`), once it is read, and one of its files (`selectFilePath`).
@@ -1820,6 +1803,7 @@ impl GitLogView {
     /// An action of the changes browser, from its popup menu or the keyboard.
     pub(crate) fn perform_on_changes(&mut self, id: &str, cx: &mut Context<Self>) {
         match id {
+            crate::commit_table::REWORD => cx.emit(LogRequest::Reword),
             "Diff.ShowDiff" => self.show_diff(cx),
             "Diff.ShowStandaloneDiff" => {
                 if let Some((chain, index)) = self.diff_chain(cx) {

@@ -4269,7 +4269,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
-  - Marked: Show All Affected Files, Fixup, Squash Into and New Tag.
+  - Marked: Show All Affected Files and New Tag.
   - The Console tab.
   - Branches filtered by lately aren't kept.
 
@@ -4333,7 +4333,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   file with other line separators or encodings; the popup in detached windows.
 - **Missing:**
   - Rollback Lines and Show Diff for Lines in the sides of a comparison that can be edited.
-  - The changelists group does nothing (no changelists); the balloon's Edit Commit Message link.
+  - The changelists group does nothing (no changelists).
   - The outline of changes left out of the commit.
   - Show Diff with the staging area compares two texts, `HEAD` and the file; IntelliJ shows three, with the index between them. There
     is no viewer for three texts yet, so Compare HEAD, Staged and Local Versions is missing too.
@@ -4887,6 +4887,7 @@ Apache 2.0.
   - New Branch, with a name suggested from a remote branch there; New Tag, signed where the settings of Git say so.
   - Go to Parent or Child Commit. With several a numbered popup asks which one.
   - Compare Versions of two commits, and Compare with Local: see [Comparing commits](#comparing-commits).
+  - Edit Commit Message, Fixup, Squash Into, Drop and Squash Commits: see [Editing commits](#editing-commits).
 - **Checked** against the reference: the entries for plain commits, the newest, ones with a long, a local, a remote and seven
   branches and with tags; the dialogs of Reset, New Branch, New Tag and Push, light and dark; the parents' popup; the question about
   local changes, also narrow. In Jolt only, in a repository made for it: each action, each kind of reset with changes in the way,
@@ -4894,7 +4895,7 @@ Apache 2.0.
 - **Differs:**
   - Undo Commit is disabled for a branch's first commit, where IntelliJ fails, and brings the message back only when it worked.
 - **Missing:**
-  - Disabled: Show Repository at Revision, Edit Commit Message, Fixup, Squash, Drop, Interactive Rebase.
+  - Disabled: Show Repository at Revision, Interactively Rebase from Here.
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
   - Go to Ref and graph options do nothing.
@@ -5168,6 +5169,34 @@ Apache 2.0.
 - **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); the interactive
   rebase editor and `--interactive`.
 
+#### Editing commits
+
+`rewriting.rs` in `jolt-git`; `workbench/commit_editing.rs` and `new_commit_message_dialog.rs` in `jolt-workbench`.
+
+- **Works:**
+  - Edit Commit Message (F2 in the log, also from the notification of a commit), for any commit of the current branch, below merges
+    too. No file is touched. The old message is replaced among the last messages.
+  - Drop one or several commits, after a question that "Don't ask again" turns off; the page "Confirmation" turns it on again.
+  - Squash Commits: the others go into the oldest one, whose new message a dialog asks for. The log then goes to it.
+  - Fixup and Squash Into, also in a file's history: the Commit window gets the message `fixup! …` or `squash! …`, and takes all
+    changes if none is ticked. What was written there before goes into the message history.
+  - The commits after the edited ones are made anew without touching the files, keeping authors, dates and signing. Where that
+    doesn't work (conflicts, local changes in the way) git's own rebase does it, with local changes put aside; at a conflict it can be
+    continued or aborted.
+  - The notification offers "Undo", and "Edit again" for the last commit. It goes once the branch moves or the commits are in a
+    protected remote branch.
+  - Refused with a reason: commits of other branches or in a protected remote one, merges, and merges between the commits and the
+    newest one. The first commit of a branch is changed after a question.
+- **Checked** against the reference: the dialogs for a message, for dropping one and two commits and for squashing, the error for a merge
+  in between, light and dark; the question for a first commit, light. In Jolt only, in a repository made for it: each action with its
+  undo; a drop with local changes in the same file and with a conflict; Undo refused for local changes; the notification that goes
+  after a commit from outside; another message for the first commit; dropping without being asked again.
+- **Not checked** on screen: the message dialog's error after the branch has moved, against the reference; signing.
+- **Differs:**
+  - Drop and Squash are disabled during a merge, a rebase, a cherry-pick or a revert. IntelliJ starts, and git then refuses.
+  - Fixup and Squash Into use the Commit window; IntelliJ opens a dialog for that commit.
+- **Missing:** "Commit and Rebase…"; the interactive rebase dialog.
+
 #### Stash
 
 - **Works:**
@@ -5265,7 +5294,7 @@ Apache 2.0.
 - **Not checked:** projects with several repositories; Windows and Linux.
 - **Differs:** with the staging area, IntelliJ also asks whether to delete a folder from git that git doesn't know.
 - **Missing:**
-  - The page's options that are marked: asking before commits are dropped, checking for conflicts with the server, highlighting files
+  - The page's options that are marked: checking for conflicts with the server, highlighting files
     changed lately, restoring the workspace of a branch, limiting the history.
   - The notification that offers to add files of `.idea`.
   - What git says when it fails is only in the log file; IntelliJ has it in the Git window's Console.

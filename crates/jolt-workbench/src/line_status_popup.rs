@@ -519,7 +519,10 @@ impl LineStatusPopup {
         let task = cx.background_spawn({
             let message = message.clone();
             let part = jolt_git::PartialFile { path: path.clone(), old_path: None, content };
-            async move { repository.commit_parts(&message, &[], &[part], amend).map_err(|error| error.to_string()) }
+            async move {
+                let result = repository.commit_parts(&message, &[], &[part], amend);
+                result.map(|()| repository.head()).map_err(|error| error.to_string())
+            }
         });
         cx.spawn(async move |_, cx| {
             let result = task.await;

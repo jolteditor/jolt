@@ -13,8 +13,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use gpui::{AnyWindowHandle, App, AppContext as _, Global, WeakEntity, Window};
-use jolt_git::{Repository, UpdateFailure};
+use gpui::{AnyWindowHandle, App, AppContext as _, Global, Task, WeakEntity, Window};
+use jolt_git::{RebaseEntry, Repository, Rewritten, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
 use crate::workbench::{Workbench, notify};
@@ -28,6 +28,12 @@ pub(crate) enum RebaseStep {
         /// The new base or the upstream, and the branch checked out first, for the message.
         base: Option<String>,
         branch: Option<String>,
+    },
+    /// Makes the commits after `base` anew, or all without one (`GitCommitEditingOperation`), whose caller tells of it once it is
+    /// done.
+    Edit {
+        base: Option<String>,
+        entries: Vec<RebaseEntry>,
     },
     Continue,
     Skip,
@@ -47,16 +53,32 @@ enum Outcome {
     Failed(String),
 }
 
-/// Runs the step in the background, then reports it in the window and refreshes the views.
-pub(crate) fn run(repository: Repository, step: RebaseStep, window: AnyWindowHandle, workbench: WeakEntity<Workbench>, cx: &mut App) {
+/// Runs the step in the background, then reports it in the window and refreshes the views. What became of the branch, if the rebase
+/// is done.
+pub(crate) fn run(
+    repository: Repository,
+    step: RebaseStep,
+    window: AnyWindowHandle,
+    workbench: WeakEntity<Workbench>,
+    cx: &mut App,
+) -> Task<Option<Rewritten>> {
     let root = repository.root().to_path_buf();
     let already_saved = cx.try_global::<SavedChanges>().is_some_and(|saved| saved.0.contains(&root));
     let task = {
         let (repository, step) = (repository.clone(), step.clone());
-        cx.background_spawn(async move { execute(&repository, &step, already_saved) })
+        cx.background_spawn(async move {
+            let old_head = repository.head();
+            let (outcome, saved) = execute(&repository, &step, already_saved);
+            let base = if let RebaseStep::Edit { base, .. } = &step { base.as_deref() } else { None };
+            let rewritten = matches!(outcome, Outcome::Done).then(|| {
+                let first_new = repository.commits_after(base).ok().and_then(|commits| commits.into_iter().next());
+                Some(Rewritten { old_head: old_head?, new_head: repository.head()?, first_new, commits: Default::default() })
+            });
+            (outcome, saved, rewritten.flatten())
+        })
     };
     cx.spawn(async move |cx| {
-        let (outcome, saved) = task.await;
+        let (outcome, saved, rewritten) = task.await;
         cx.update(|cx| {
             let changes = cx.default_global::<SavedChanges>();
             match (&outcome, saved) {
@@ -71,8 +93,8 @@ pub(crate) fn run(repository: Repository, step: RebaseStep, window: AnyWindowHan
             cx.update_window(window, |_, window, cx| report(&repository, &step, outcome, saved, workbench.clone(), window, cx)).ok();
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });
+        rewritten
     })
-    .detach();
 }
 
 /// The step, with the local changes saved before a new rebase (`newSaver`: "Uncommitted
@@ -81,14 +103,18 @@ pub(crate) fn run(repository: Repository, step: RebaseStep, window: AnyWindowHan
 fn execute(repository: &Repository, step: &RebaseStep, already_saved: bool) -> (Outcome, bool) {
     let mut saved = already_saved;
     let result = match step {
-        RebaseStep::Start { args, .. } => {
+        RebaseStep::Start { .. } | RebaseStep::Edit { .. } => {
             if repository.has_tracked_changes() {
                 match repository.stash_save("Uncommitted changes before rebase") {
                     Ok(stashed) => saved = stashed,
                     Err(error) => return (Outcome::Failed(error.to_string()), false),
                 }
             }
-            repository.rebase_with(args)
+            match step {
+                RebaseStep::Edit { base, entries } => repository.rebase_by(base.as_deref(), entries),
+                RebaseStep::Start { args, .. } => repository.rebase_with(args),
+                RebaseStep::Continue | RebaseStep::Skip => Ok(()),
+            }
         }
         RebaseStep::Continue => repository.rebase_continue(),
         RebaseStep::Skip => repository.rebase_skip(),
@@ -129,7 +155,9 @@ fn report(
     let handle = window.window_handle();
     let continue_action = {
         let (repository, workbench) = (repository.clone(), workbench.clone());
-        NotificationAction::expiring("Continue", move |_, cx| run(repository.clone(), RebaseStep::Continue, handle, workbench.clone(), cx))
+        NotificationAction::expiring("Continue", move |_, cx| {
+            run(repository.clone(), RebaseStep::Continue, handle, workbench.clone(), cx).detach()
+        })
     };
     // The action runs inside the window's update: it gets the window, which it can't update again.
     let abort_action = {
@@ -139,6 +167,7 @@ fn report(
         })
     };
     match outcome {
+        Outcome::Done if matches!(step, RebaseStep::Edit { .. }) => {}
         // `notifySuccess`: `GitSuccessfulRebase.formatMessage`, a minor notification.
         Outcome::Done => {
             let current = repository.current_branch();
@@ -176,7 +205,8 @@ fn report(
         }
         // `showFatalError`.
         Outcome::Failed(error) => {
-            let title = if matches!(step, RebaseStep::Start { .. }) { "Rebase failed" } else { "Continue rebase failed" };
+            let title =
+                if matches!(step, RebaseStep::Start { .. } | RebaseStep::Edit { .. }) { "Rebase failed" } else { "Continue rebase failed" };
             let content = format!("{}<br/>{}", escape_html(&error), stash_mention(saved));
             let mut notification = Notification::new(crate::update_process::IMPORTANT, title, content, NotificationType::Error);
             notification.display_id = Some("git.rebase.failed".into());

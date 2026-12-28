@@ -38,6 +38,7 @@ mod checkout;
 mod file_history;
 mod hashes;
 mod progress;
+mod rewriting;
 mod signatures;
 mod tags;
 
@@ -50,6 +51,7 @@ use std::sync::{Arc, RwLock};
 pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use file_history::FileRevision;
 pub use progress::Progress;
+pub use rewriting::{RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
 
@@ -1099,6 +1101,11 @@ impl Repository {
         }
     }
 
+    /// The commit that `HEAD` is at.
+    pub fn head_commit(&self) -> Result<Option<Commit>> {
+        Ok(self.log_with(&["--max-count=1", "HEAD"])?.pop())
+    }
+
     /// The commits that `to` reaches and `from` doesn't.
     pub fn commits_between(&self, from: &str, to: &str) -> Result<Vec<Commit>> {
         self.log_with(&[&format!("{from}..{to}")])
@@ -1474,8 +1481,13 @@ impl Repository {
     /// Whether a commit is published (`GitCherryPicker.shouldAddSuffix`'s check): a remote branch
     /// contains it.
     pub fn is_published(&self, hash: &str) -> bool {
-        self.run(self.git().args(["branch", "-r", "--contains", hash]))
-            .is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+        !self.remote_branches_with(hash).is_empty()
+    }
+
+    /// The remote branches that have a commit (`GitBranchUtil.getBranches`), as "origin/main".
+    pub fn remote_branches_with(&self, hash: &str) -> Vec<String> {
+        let output = self.run(self.git().args(["for-each-ref", "--format=%(refname:lstrip=2)", "--contains", hash, "refs/remotes"]));
+        output.map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect()).unwrap_or_default()
     }
 
     /// `GitRevertOperation` through `GitImpl.revert`: `git revert --no-edit`, committing the
@@ -1593,8 +1605,9 @@ impl Repository {
     /// `GitImpl.rebase`: `git rebase` with the arguments (`GitRebaseParams.asCommandLineArguments`),
     /// its comment char one no message starts with, and no editor to wait for.
     pub fn rebase_with(&self, args: &[String]) -> std::result::Result<(), UpdateFailure> {
-        let output = self.git().args(["-c", "core.commentChar=\u{1}", "rebase"]).args(args).env("GIT_EDITOR", "true").output();
-        rebase_outcome(output)
+        let result = rebase_outcome(self.rebase_command(args).output());
+        self.forget_finished_plan();
+        result
     }
 
     /// `GitImpl.rebaseContinue`: `git rebase --continue`.

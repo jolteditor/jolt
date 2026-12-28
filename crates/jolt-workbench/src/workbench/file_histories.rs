@@ -11,6 +11,7 @@ use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
 use jolt_ui::tool_window_balloon::BalloonLink;
 
 use super::commit_actions::present_commit_action;
+use super::commit_editing::Editing;
 use super::content_tabs::HeaderTab;
 use super::*;
 use crate::contents::ContentManager;
@@ -258,6 +259,7 @@ impl Workbench {
             return;
         }
         let history = view.read(cx);
+        let can_edit = self.can_edit(&commits, cx);
         let entries = present(ActionGroups::entries_at(CONTEXT_MENU, CONTEXT_MENU, cx), &|item| {
             match item.id.as_ref() {
                 "Diff.ShowDiff" => item.text = history.compare_text(cx).unwrap_or_else(|| item.text.clone()),
@@ -274,11 +276,15 @@ impl Workbench {
                 | "Vcs.Log.AnnotateRevisionAction"
                 | "Vcs.Log.SelectInLog" => item.set_enabled(history.can_perform(&item.id, cx)),
                 "Vcs.Log.ShowAllAffected" if !history.can_perform(&item.id, cx) => item.set_enabled(false),
-                "Git.Fixup.To.Commit" | "Git.Squash.Into.Commit" => return commits.len() == 1,
+                "Git.Fixup.To.Commit" | "Git.Squash.Into.Commit" => {
+                    item.set_enabled(Editing::of_action(&item.id).is_some_and(&can_edit));
+                    return commits.len() == 1;
+                }
                 _ => present_commit_action(item, &commits),
             }
             true
         });
+        drop(can_edit);
         let view = view.clone();
         ContextMenu::show(
             self,

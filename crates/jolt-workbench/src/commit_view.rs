@@ -863,6 +863,31 @@ impl CommitView {
         crate::commit_message::set_message(&self.message, text, cx);
     }
 
+    /// Starts a message for the local changes, all of them where none is ticked (IntelliJ's dialog includes all), and keeps what was
+    /// written before among the last ones.
+    pub(crate) fn start_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let written = message_text(&self.message, cx);
+        if !written.trim().is_empty() && written != text {
+            jolt_settings::vcs_configuration::save_commit_message(&self.root, &written);
+        }
+        crate::commit_message::set_message(&self.message, text, cx);
+        window.focus(&self.message.focus_handle(cx), cx);
+        if !self.staging && self.included.borrow().is_empty() {
+            let mut included = self.included.borrow_mut();
+            self.status.changes.iter().for_each(|change| included.set(&change.path, true));
+            drop(included);
+            self.changes_tree.update(cx, |_, cx| {
+                cx.emit(ChangesTreeEvent::InclusionChanged);
+                cx.notify();
+            });
+        }
+    }
+
+    /// Whether git knows files that have changed.
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.status.changes.is_empty()
+    }
+
     /// Whether the caret is in the commit message.
     pub(crate) fn is_message_focused(&self, window: &Window, cx: &App) -> bool {
         self.message.focus_handle(cx).contains_focused(window, cx)
