@@ -260,6 +260,12 @@ impl Syntax {
     }
 }
 
+/// `range` without `sides` bytes at either side; empty if it's shorter, as a token of a tree from before the last edits can be.
+fn inside(range: &Range<usize>, sides: usize) -> Range<usize> {
+    let start = range.start + sides;
+    start..range.end.saturating_sub(sides).max(start)
+}
+
 /// Sets the keys of `tree`'s captures in `painted`, the bytes `range`: an inner node's over an
 /// outer one's, and for the same node a later rule's over an earlier one's.
 fn paint(
@@ -272,9 +278,11 @@ fn paint(
     depth: usize,
 ) {
     let Some(config) = language.config() else { return };
+    // A tree from before the last edits can cut into the characters written since.
+    let whole = |at: usize| if parsed.is_none() { rope.char_to_byte(rope.byte_to_char(at)) } else { at };
     let mut fill = |node: Range<usize>, keys: CaptureKeys| {
-        let start = node.start.clamp(range.start, range.end) - range.start;
-        let end = node.end.clamp(range.start, range.end) - range.start;
+        let start = whole(node.start.clamp(range.start, range.end)) - range.start;
+        let end = whole(node.end.clamp(range.start, range.end)) - range.start;
         painted.fill(start..end.max(start), keys);
     };
     if language.name == "json" {
@@ -302,7 +310,7 @@ fn paint(
                 let mut range = capture.node.byte_range();
                 // Markdown's `<address>`: the brackets aren't part of the token (`MarkdownTokenTypes.AUTOLINK`).
                 if matches!(capture.node.kind(), "uri_autolink" | "email_autolink") {
-                    range = range.start + 1..range.end - 1;
+                    range = inside(&range, 1);
                 }
                 // The grammar leaves out the white space it starts with.
                 if capture.node.kind() == "heredoc_body" {
@@ -314,7 +322,7 @@ fn paint(
                 }
                 // The grammar has `$(` and the like in one, and in strings the white space before them in it too.
                 if language.name == "bash" && capture.node.kind().starts_with('$') {
-                    range.start = range.end - capture.node.kind().len();
+                    range.start = range.end.saturating_sub(capture.node.kind().len());
                 }
                 if language.name == "bash" && matches!(capture.node.kind(), "${" | "$(" | "$((") {
                     let dollar = range.start..range.start + 1;
@@ -324,7 +332,7 @@ fn paint(
                 let lines = if capture.node.kind() == "indented_code_block" { lines(rope, &range, shown) } else { vec![range] };
                 found.extend(lines.into_iter().map(|range| (range, found_match.pattern_index, of_capture)));
                 if language.name == "bash" && is_argument_of_let(rope, capture.node) {
-                    let inside = capture.node.start_byte() + 1..capture.node.end_byte() - 1;
+                    let inside = inside(&capture.node.byte_range(), 1);
                     let numbers = numbers(rope, inside.clone());
                     found.push((inside, found_match.pattern_index, CaptureKeys::plain(&[])));
                     found.extend(numbers.map(|number| (number, found_match.pattern_index, CaptureKeys::plain(keys::SHELL_NUMBER))));
@@ -460,6 +468,9 @@ fn for_each_tree_in(syntax: &Syntax, rope: &Rope, range: &Range<usize>, mut show
         }
     }
 }
+
+#[cfg(test)]
+mod random_text;
 
 #[cfg(test)]
 mod tests {

@@ -100,10 +100,10 @@ pub(crate) fn on_tag(rope: &Rope, node: Node, shown: &Range<usize>) -> Option<Ve
     let mut parts = Vec::new();
     match node.kind() {
         // `<?` and `?>` aren't on it.
-        "XMLDecl" => parts.push((node.start_byte() + 2..node.end_byte() - 2, "tag.whole")),
+        "XMLDecl" => parts.push((crate::inside(&node.byte_range(), 2), "tag.whole")),
         "PI" | "StyleSheetPI" | "XmlModelPI" => {
             let target = node.child(1)?.byte_range();
-            let text = rope.byte_slice(target.end..(node.end_byte() - 2).max(target.end)).to_string();
+            let text = rope.byte_slice(target.end..node.end_byte().saturating_sub(2).max(target.end)).to_string();
             let content = target.end + text.len() - text.trim_start().len()..target.end + text.trim_end().len();
             parts.push((target, "tag.whole"));
             if content.is_empty() {

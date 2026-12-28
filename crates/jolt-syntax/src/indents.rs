@@ -180,7 +180,7 @@ impl Syntax {
             match literal(around) {
                 Some(Literal::Comment) => {
                     let starred = typing.doc_comments && rope.get_byte(at) == Some(b'*');
-                    let row = rope.byte_to_line(at) - 1;
+                    let row = rope.byte_to_line(at).checked_sub(1)?;
                     let before = first_of(rope, row);
                     // Not only its end.
                     let all = before == around.start_byte() || rope.get_byte(before) == Some(b'*');

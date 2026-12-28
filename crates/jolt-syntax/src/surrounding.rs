@@ -166,7 +166,9 @@ pub(crate) fn ancestors(node: Node) -> impl Iterator<Item = Node> {
 
 /// Whether there is a line break between two nodes, or at the end of the first.
 fn is_broken(before: Node, after: Node, rope: &Rope) -> bool {
-    rope.byte_slice(before.end_byte().saturating_sub(1)..after.start_byte()).chars().any(|char| char == '\n')
+    // Bytes: the last one may be a part of a character.
+    let from = before.end_byte().saturating_sub(1);
+    rope.bytes_at(from).take(after.start_byte().saturating_sub(from)).any(|byte| byte == b'\n')
 }
 
 /// The statements and comments of a list of them.

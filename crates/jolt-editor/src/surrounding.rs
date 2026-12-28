@@ -662,6 +662,9 @@ mod tests {
     #[test]
     fn regions() {
         let text = "a:\n  b: 1\n";
+        // The line before ends in a character of two bytes.
+        let (_, after) = around("a.py", "a = é\nb|()\n", "region...endregion Comments");
+        assert_eq!(after, "a = é\n# region ‹Description›\nb()\n# endregion\n");
         assert_eq!(around("a.css", "|a {\n}|\n", "region...endregion Comments").1, "/*region ‹Description›*/\na {\n}\n/*endregion*/\n");
         assert_eq!(around("a.yaml", &format!("|{text}|"), "<editor-fold...> Comments").1.lines().count(), 4);
     }

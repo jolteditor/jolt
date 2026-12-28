@@ -4429,6 +4429,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   down and up.
 - **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
   the path above the page. Pasted into the tree it goes to the filter, which finds the page.
+- **Checked** against the reference in Islands Dark: 39 pages, as they open. They differ in the product's name, in the rows and languages
+  of plugins that Jolt doesn't have, and in glyph edges.
 - **Missing:**
   - Copy Settings Link in that menu, as Jolt has no links of its own; the path of an option on a page, by a shortcut given to Copy Settings
     Path.

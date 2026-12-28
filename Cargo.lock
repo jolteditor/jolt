@@ -3610,6 +3610,7 @@ name = "jolt-syntax"
 version = "0.1.0"
 dependencies = [
  "log",
+ "rand 0.9.5",
  "ropey",
  "tree-sitter",
  "tree-sitter-bash",

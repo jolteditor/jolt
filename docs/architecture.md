@@ -179,6 +179,9 @@ after a bigger change of the editor or of a component run more: `ITERATIONS=500 
 `SEED=12 ITERATIONS=1` does one of them again. For another window, `jolt_ui::random_input` does the input (feature `test-support`); see
 that it can't write to anything of the user's, as the test in `jolt` does with a process of its own.
 
+`random_text` in `jolt-syntax` asks every question about code at places of randomly edited texts, also with the tree from before the
+edits. Add new questions to it. `RUNS=500 cargo test -p jolt-syntax random_text` tries more, `SEED=12` one of them again.
+
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.
 

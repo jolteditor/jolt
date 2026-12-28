@@ -171,7 +171,11 @@ impl<'a> Finder<'a> {
             }
             // The widest of them.
             let widest = ["double", "float", "long", "int"].iter().find(|wide| sorts.contains(&Some((**wide).to_owned())));
-            return sorts.iter().all(Option::is_some).then(|| widest.map(|wide| (*wide).to_owned()).or_else(|| sorts[0].clone())).flatten();
+            return sorts
+                .iter()
+                .all(Option::is_some)
+                .then(|| widest.map(|wide| (*wide).to_owned()).or_else(|| sorts.first().cloned().flatten()))
+                .flatten();
         }
         if is_call(node) {
             let called = field(node, "name").or_else(|| field(node, "function"))?;

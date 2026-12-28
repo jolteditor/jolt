@@ -192,7 +192,29 @@ fn leaves_a_sound_editor(cx: &mut TestAppContext, mut random: StdRng) {
                 steps.0.push(format!("resizes to {size:?}"));
                 cx.simulate_resize(size);
             }
-            96..98 => {
+            // What the popups of the main window do.
+            96 => {
+                let number = random.random_range(0..usize::MAX);
+                steps.0.push(format!("surrounds or unwraps by {number}"));
+                editor.update_in(cx, |editor, _, cx| {
+                    let (surroundings, unwrappings) = (editor.surroundings(cx), editor.unwrappings());
+                    let templates = editor.templates_around(cx);
+                    editor.template_of_selection();
+                    let of_all = number % (surroundings.len() + unwrappings.len() + templates.len() + 1);
+                    if let Some(with) = surroundings.get(of_all) {
+                        editor.surrounded(with);
+                        editor.surround(with, cx);
+                    } else if let Some(of) = unwrappings.get(of_all - surroundings.len()) {
+                        editor.show_unwrapping(Some(of), cx);
+                        editor.unwrap(of, cx);
+                    } else if let Some(template) = templates.get(of_all - surroundings.len() - unwrappings.len()) {
+                        editor.surround_with_template(template, cx);
+                    } else {
+                        editor.forget_surroundings(cx);
+                    }
+                });
+            }
+            97 => {
                 let seed = random.random();
                 steps.0.push(format!("decorates by {seed}"));
                 decorated.set(Some(seed));
