@@ -27,9 +27,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, BorderStyle, Bounds, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement as _,
-    Styled, Window, canvas, div, point, px, quad, size,
+    AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, DispatchPhase, Entity, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled, Window, canvas, div, point, px, quad, size,
 };
 use jolt_theme::Color;
 
@@ -949,6 +949,21 @@ pub fn scroll_pane(
     horizontal: &Entity<Scrollbar>,
     cx: &App,
 ) -> gpui::Div {
+    scroll_pane_under(id, content, None, handle, vertical, horizontal, cx)
+}
+
+/// [`scroll_pane`] with something between its content and its bars, such as [`GradientEdges`].
+///
+/// [`GradientEdges`]: crate::gradient_viewport::GradientEdges
+pub fn scroll_pane_under(
+    id: impl Into<gpui::ElementId>,
+    content: impl IntoElement,
+    over: Option<AnyElement>,
+    handle: &ScrollHandle,
+    vertical: &Entity<Scrollbar>,
+    horizontal: &Entity<Scrollbar>,
+    cx: &App,
+) -> gpui::Div {
     let (vertical_range, horizontal_range) = (vertical.read(cx).range(), horizontal.read(cx).range());
     let shows = |range: &Rc<Cell<ScrollRange>>| {
         let range = range.get();
@@ -979,6 +994,7 @@ pub fn scroll_pane(
                 .track_scroll(&handle)
                 .child(content),
         )
+        .children(over)
         .child(
             canvas(
                 |_, _, _| {},
@@ -1047,37 +1063,6 @@ pub fn vertical_pane_over_corner(
             .size_full(),
         )
         .child(overlay(scrollbar, Axis::Vertical, false).bottom(corner))
-}
-
-/// `GradientViewport.paintGradient` for a view as wide as its viewport: over the top and the bottom
-/// `inset` pixels, where there is more to scroll to, the background fading in towards the edge. Goes
-/// over a pane's content, under its bar; scrolled by `handle`.
-pub fn gradient_edges(handle: &ScrollHandle, inset: f32, background: gpui::Hsla) -> impl IntoElement {
-    let handle = handle.clone();
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (offset, max) = (handle.offset().y, handle.max_offset().y);
-            let strip = |top: Pixels| Bounds::new(point(bounds.left(), top), gpui::size(bounds.size.width, px(inset)));
-            let fade = |angle: f32| {
-                gpui::linear_gradient(
-                    angle,
-                    gpui::linear_color_stop(background, 0.),
-                    gpui::linear_color_stop(gpui::Hsla { a: 0., ..background }, 1.),
-                )
-            };
-            if offset < px(0.) {
-                window.paint_quad(gpui::fill(strip(bounds.top()), fade(180.)));
-            }
-            if -offset < max {
-                window.paint_quad(gpui::fill(strip(bounds.bottom() - px(inset)), fade(0.)));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
 }
 
 /// Lays `scrollbar` over the right edge (vertical) or bottom edge (horizontal) of a relatively

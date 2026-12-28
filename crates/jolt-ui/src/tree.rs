@@ -43,6 +43,7 @@ use gpui::{
 
 use crate::copied_rows::CopiesRows;
 use crate::current_theme::tree;
+use crate::gradient_viewport::GradientEdges;
 use crate::icons::general;
 use crate::list_selection::position_adjustment;
 use crate::popup_menu::ActionTexts;
@@ -301,6 +302,8 @@ pub(crate) fn row_above<T>(rows: &[TreeRow<T>], index: usize) -> Option<usize> {
     parent.or_else(|| (index > 0).then(|| above.iter().rposition(|row| row.expanded).unwrap_or(0)))
 }
 
+/// The header over a tree's rows: its height and what it shows, where there is one.
+type TreeHeader<T> = Rc<dyn Fn(&Tree<T>, &mut Window, &mut App) -> Option<(f32, AnyElement)>>;
 type RendererSize<T> = Rc<dyn Fn(&TreeRow<T>, f32, &Window, &App) -> gpui::Size<f32>>;
 type MeasuredRenderers<T> = Rc<std::cell::RefCell<std::collections::HashMap<T, gpui::Size<f32>>>>;
 
@@ -488,6 +491,12 @@ pub struct Tree<T: TreeId> {
     view_height: f32,
     /// The row to bring to the middle once the view's height is known (`showRowCentered`).
     center_row: Option<usize>,
+    /// How its edges fade, in the theme's colors.
+    edges: Option<Rc<dyn Fn(&App) -> GradientEdges>>,
+    header: Option<TreeHeader<T>>,
+    /// How far down the header covers the rows.
+    covered_top: f32,
+    keeps_rows_around: bool,
     /// The row to scroll to once the rows are laid out, and whether to the middle (`TreeUtil.scrollToVisible`).
     visible_row: Option<(usize, bool)>,
     /// Whether the last frame has scrolled to `visible_row` already.
@@ -691,6 +700,10 @@ impl<T: TreeId> Tree<T> {
             speed_search: SpeedSearch::new(Comparator::TREE),
             view_height: 0.,
             center_row: None,
+            edges: None,
+            header: None,
+            covered_top: 0.,
+            keeps_rows_around: false,
             visible_row: None,
             scrolled_again: false,
             scrolls_sideways: true,
@@ -1482,6 +1495,30 @@ impl<T: TreeId> Tree<T> {
         self.scrollbar.read(cx).range()
     }
 
+    /// Rows fade towards the view's edges (`GradientViewport`).
+    pub fn set_edges(&mut self, edges: impl Fn(&App) -> GradientEdges + 'static) {
+        self.edges = Some(Rc::new(edges));
+    }
+
+    /// A header at the top of a tree whose edges fade (`GradientViewport.getHeader`): its height and what it shows, or none
+    /// where the tree is scrolled to now. The rows under it still take the mouse.
+    pub fn set_header(&mut self, header: impl Fn(&Self, &mut Window, &mut App) -> Option<(f32, AnyElement)> + 'static) {
+        self.header = Some(Rc::new(header));
+    }
+
+    /// The top node that the row `y` below the view's top is in, or the row closest to there (`getClosestPathForLocation`).
+    pub fn top_node_at(&self, y: f32) -> Option<&T> {
+        let scrolled = -f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+        let closest = self.row_at(scrolled + y).min(self.rows.len().checked_sub(1)?);
+        let top = self.rows.first()?.depth;
+        self.rows[..=closest].iter().rev().find(|row| row.depth <= top).map(|row| &row.id)
+    }
+
+    /// Whether it is scrolled down.
+    pub fn is_scrolled_down(&self) -> bool {
+        self.scroll_handle.0.borrow().base_handle.offset().y < px(0.)
+    }
+
     /// Every node collapsed (`CollapseAllAction`).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.cancel_editing(cx);
@@ -1637,9 +1674,16 @@ impl<T: TreeId> Tree<T> {
         bottom += bar_room;
 
         let offset = base.offset();
+        top = self.below_header(top, f32::from(offset.y));
         let x = f32::from(offset.x) + position_adjustment(width, shown, left + f32::from(offset.x));
         let y = f32::from(offset.y) + position_adjustment(height, bottom - top, top + f32::from(offset.y));
         base.set_offset(point(px(x).clamp(-base.max_offset().x, px(0.)), px(y).clamp(-base.max_offset().y, px(0.))));
+    }
+
+    /// Where to scroll to for what starts at `top`: a header leaves it its height if it is under it
+    /// (`GradientViewport.scrollRectToVisible`).
+    fn below_header(&self, top: f32, offset: f32) -> f32 {
+        if top + offset < self.covered_top { top - self.covered_top } else { top }
     }
 
     /// The same in a view that has no size yet: the row goes to its top and the renderer's control to its left.
@@ -1663,6 +1707,7 @@ impl<T: TreeId> Tree<T> {
         let bottom = (index + visible - 1).saturating_sub((visible - 1) / 2).min(last);
         let (top, (bottom, last_height)) = (self.row_place(top).0, self.row_place(bottom));
         let bottom = bottom + last_height;
+        let top = self.below_header(top, -scroll);
         let target = if top < scroll { top } else { scroll.max(bottom - self.view_height).min(top.max(scroll)) };
         base.set_offset(gpui::point(base.offset().x, px(-target)));
     }
@@ -1867,6 +1912,9 @@ impl<T: TreeId> Tree<T> {
 
     /// `TreeAction.lineDown` and `lineUp`.
     fn step(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.keeps_rows_around && !extend {
+            return self.step_with_rows_around(down, cx);
+        }
         if let Some(next) = self.step_from(self.lead_index(), down) {
             self.go_to(next, extend, cx);
         }
@@ -1874,6 +1922,9 @@ impl<T: TreeId> Tree<T> {
 
     /// `TreeAction.pageDown` and `pageUp`: a view's rows further, less four.
     fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        if self.keeps_rows_around && !extend {
+            return self.page_with_rows_around(down, cx);
+        }
         let last = self.rows.len().saturating_sub(1);
         let Some(lead) = self.lead_index() else { return self.go_to(if down { last } else { 0 }, extend, cx) };
         let (top, row_height) = self.row_place(lead);
@@ -1883,6 +1934,61 @@ impl<T: TreeId> Tree<T> {
         if next != lead {
             self.go_to(next, extend, cx);
         }
+    }
+
+    /// The arrows keep [`ROW_PADDING`] rows past the chosen one in view, and Page Up and Page Down turn whole pages, as in a
+    /// `SimpleTree` with a look of its own (`TreeUtil.installActions`).
+    pub fn keeps_rows_around(mut self) -> Self {
+        self.keeps_rows_around = true;
+        self
+    }
+
+    /// `TreeUtil.moveDown` and `moveUp`.
+    fn step_with_rows_around(&mut self, down: bool, cx: &mut Context<Self>) {
+        let last = self.rows.len() as isize - 1;
+        let lead = self.lead_index().map_or(-1, |lead| lead as isize);
+        let padding = ROW_PADDING as isize;
+        if down && lead < last {
+            self.show_and_select(lead + 1, lead + 1 + padding, lead + 1, cx);
+        } else if !down && lead > 0 {
+            self.show_and_select(lead - 1 - padding, lead - 1, lead - 1, cx);
+        }
+    }
+
+    /// `TreeUtil.movePageDown` and `movePageUp`.
+    fn page_with_rows_around(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(last) = self.rows.len().checked_sub(1) else { return };
+        let scroll = -f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+        let row_at = |y: f32| self.row_at(y).min(last);
+        let visible = (row_at(scroll + self.view_height) - row_at(scroll) + 1) as isize;
+        // `getFirstVisibleRow`: the first that shows whole.
+        let first = (0..=last).find(|&row| {
+            let (top, height) = self.row_place(row);
+            scroll <= top && top + height <= scroll + self.view_height
+        });
+        let first = first.map_or(-1, |row| row as isize);
+        let selected = self.selected_index().map_or(-1, |row| row as isize);
+        let by = if down { visible - 1 } else { 1 - visible };
+        let row = (selected + by).clamp(0, last as isize);
+        self.show_and_select(first + by, first + by + visible - 1, row, cx);
+    }
+
+    /// `TreeUtil.showAndSelect`: selects a row, scrolled so that the rows from `top` to `bottom` show, unless they do.
+    fn show_and_select(&mut self, top: isize, bottom: isize, row: isize, cx: &mut Context<Self>) {
+        let Some(id) = usize::try_from(row).ok().and_then(|row| self.rows.get(row)).map(|row| row.id.clone()) else { return };
+        let last = self.rows.len() - 1;
+        let place = |at: isize| self.row_place(if at > last as isize { row as usize } else { at.max(0) as usize });
+        let (top, (bottom, height)) = (place(top).0, place(bottom.min(last as isize)));
+        let bottom = bottom + height;
+        let base = self.scroll_handle.0.borrow().base_handle.clone();
+        let offset = base.offset();
+        let scroll = -f32::from(offset.y);
+        if top < scroll || bottom > scroll + self.view_height {
+            let top = self.below_header(top, -scroll);
+            let by = position_adjustment(self.view_height, bottom - top, top - scroll);
+            base.set_offset(point(offset.x, px((by - scroll).min(0.))));
+        }
+        self.set_selected(Some(id), false, cx);
     }
 
     fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -2590,6 +2696,16 @@ impl<T: TreeId> Tree<T> {
         let handle = self.scroll_handle.clone();
         let scrollbar = self.scrollbar.clone();
         let horizontal_scrollbar = self.horizontal_scrollbar.clone();
+        let header = self.header.clone();
+        self.covered_top = header.as_ref().and_then(|header| header(self, window, cx)).map_or(0., |(height, _)| height);
+        let edges = self.edges.as_ref().map(|edges| {
+            let tree = cx.weak_entity();
+            let header = move |window: &mut Window, cx: &mut App| {
+                let header = header?;
+                tree.update(cx, |tree, cx| header(tree, window, cx)).ok()?
+            };
+            edges(cx).with_header(&handle.0.borrow().base_handle, header)
+        });
         let horizontal_room = if self.horizontal_scrollbar.read(cx).takes_space(cx) { scrollbar::THICKNESS } else { px(0.) };
         let shows = |bar: &Entity<Scrollbar>| {
             let range = bar.read(cx).range().get();
@@ -2661,6 +2777,7 @@ impl<T: TreeId> Tree<T> {
                 )
                 .with_ends(self.row_heights.as_ref().map(|heights| heights.ends.clone()))
                 .track_scroll(&self.scroll_handle)
+                .with_covered_top(px(self.covered_top))
                 .when_some(widest, |list, (index, _)| {
                     list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
                         .with_width_from_item(Some(index))
@@ -2739,6 +2856,7 @@ impl<T: TreeId> Tree<T> {
                 .left_0()
                 .size_full(),
             )
+            .children(edges)
             // `StatusText`, over the empty tree.
             .children(status)
             .children(
@@ -2974,6 +3092,46 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         (tree, cx)
+    }
+
+    /// Where the reference's Settings tree scrolls by Up and Down: two more rows stay in view, and the group's name at the top
+    /// takes its room.
+    #[gpui::test]
+    fn moving_keeps_rows_around_below_a_header(cx: &mut gpui::TestAppContext) {
+        const ROW: f32 = 25.;
+        let (tree, mut cx) = rows(false, cx);
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(240.), px(573.)));
+        cx.update(|_, cx| {
+            tree.update(cx, |tree, cx| {
+                tree.keeps_rows_around = true;
+                let layout = TreeLayout { inset_top: 0., inset_bottom: 0., row_height: ROW, ..tree.layout() };
+                tree.set_layout(layout, cx);
+                tree.set_header(|tree, _, _| tree.is_scrolled_down().then(|| (19., gpui::Empty.into_any_element())));
+                tree.set_edges(|_| GradientEdges::top(5., gpui::black()));
+                tree.set_roots((0..60).map(TreeNode::leaf).collect(), cx);
+                tree.select(Some(0), cx);
+            })
+        });
+        cx.run_until_parked_with_frame();
+        let mut walk = |key: &str, count: usize| -> Vec<(usize, i32)> {
+            let steps = (0..count).map(|_| {
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked_with_frame();
+                tree.read_with(cx, |tree, _| {
+                    let offset = tree.scroll_handle.0.borrow().base_handle.offset().y;
+                    (*tree.selected().expect("a row"), -f32::from(offset) as i32)
+                })
+            });
+            steps.collect()
+        };
+        let down = walk("down", 34);
+        assert_eq!(down[18..23], [(19, 0), (20, 2), (21, 27), (22, 52), (23, 77)]);
+        assert_eq!(down[33], (34, 352));
+        let up = walk("up", 34);
+        assert_eq!(up[16..18], [(17, 352), (16, 331)]);
+        assert_eq!(up[20..23], [(13, 256), (12, 231), (11, 206)]);
+        assert_eq!(up[29..], [(4, 31), (3, 6), (2, 0), (1, 0), (0, 0)]);
     }
 
     fn row_at(tree: &Entity<Tree<usize>>, row: usize, cx: &gpui::VisualTestContext) -> Point<Pixels> {

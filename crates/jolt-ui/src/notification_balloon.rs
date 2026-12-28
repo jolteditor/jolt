@@ -26,13 +26,14 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::gradient_viewport::GradientEdges;
 use crate::help_tooltip::HelpTooltip;
 use crate::html::{self, HtmlStyle};
 use crate::link_label::LinkLabel;
 use crate::list_popup::{ListEntry, ListItem, ListPopup};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use crate::press::is_close_press;
-use crate::scrollbar::{Scrollbar, gradient_edges, vertical_pane};
+use crate::scrollbar::{Scrollbar, vertical_pane};
 use crate::selectable_text::{Selectable, SelectableKind};
 use crate::shadow::{HiddenSide, Shadow, gradient_rect};
 use crate::text_metrics::{centered, clip_string, java_string_width};
@@ -926,7 +927,9 @@ impl NotificationBalloons {
             card = card.child(if scrolls {
                 // `VERTICAL_SCROLLBAR_AS_NEEDED`, in a `GradientViewport`.
                 let text = div().id(("balloon-text", id)).size_full().overflow_y_scroll().track_scroll(&balloon.scroll).child(text);
-                let pane = div().relative().size_full().child(text).child(gradient_edges(&balloon.scroll, GRADIENT, fill));
+                let insets = gpui::Edges { top: GRADIENT, bottom: GRADIENT, ..Default::default() };
+                let edges = GradientEdges::new(insets, fill).for_scroll_bars();
+                let pane = div().relative().size_full().child(text).child(edges.over(&balloon.scroll));
                 place.child(vertical_pane(pane, &balloon.scroll, &balloon.scrollbar, cx).size_full())
             } else {
                 place.overflow_hidden().child(text)

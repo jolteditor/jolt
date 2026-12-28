@@ -63,6 +63,7 @@ pub mod fonts;
 pub mod form;
 pub mod form_layout;
 pub mod got_it_tooltip;
+pub mod gradient_viewport;
 pub mod grid_layout_manager;
 pub mod gui_form;
 pub mod help_tooltip;

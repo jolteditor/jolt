@@ -18,6 +18,7 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, Follow};
 use jolt_ui::form::field_height;
+use jolt_ui::gradient_viewport::GradientEdges;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme as _, FontMetrics, icon};
@@ -237,11 +238,8 @@ impl ShortcutContent {
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .children(self.conflicts.iter().map(|action| div().flex_none().h(px(row)).overflow_hidden().child(action.cell(row, cx))));
-        let content = div().relative().size_full().child(rows).child(scrollbar::gradient_edges(
-            &self.scroll,
-            GRADIENT,
-            theme.color_or("Panel.background", 0x191A1C),
-        ));
+        let edges = GradientEdges::new(gpui::Edges::all(GRADIENT), theme.color_or("Panel.background", 0x191A1C));
+        let content = div().relative().size_full().child(rows).child(edges.over(&self.scroll));
         let pane = scrollbar::vertical_pane(content, &self.scroll, &self.scrollbar, cx);
         div()
             .flex_1()

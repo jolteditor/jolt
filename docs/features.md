@@ -1123,6 +1123,8 @@ Settings are one.
   Page Up, Page Down, Home, End and the arrows scroll the pane around what has the focus, but for the keys that it has itself: a
   settings page scrolls by Page Down while the focus is in a field or on a check box.
   A slanted swipe scrolls an editor or a text area one way only, the one it went further in the last 200 ms (`latching_scroll`).
+  Where a pane has more to scroll to, its background can fade in at the edge, and a header can stay at its top (`gradient_viewport`):
+  notifications, the conflicts of a shortcut, the settings' pages and their tree.
 - **Checked:** which of these keys a button, check box, switch and field leave to the pane, and how far each one goes; the wheel over a list in a scrolled settings page: in it, at both ends, and where everything fits; the Select
   Paths to Filter by dialog; a tree with both bars (the vertical one goes down to the corner, except
   where bars take room from the content).
@@ -1130,6 +1132,7 @@ Settings are one.
 - **Differs:**
   - Trees, lists, tables and pages keep a swipe to one way by gpui's rule: the way it starts in, until it turns clearly.
   - Editors and text areas do so on Linux and Windows too, where IntelliJ doesn't while smooth scrolling is on.
+- **Checked** too: fading edges on one side and on all, with bars at them, at the end and under a header, in Islands Light and Dark.
 - **Not checked:** Linux and Windows; the jump and the wheel over a bar that takes room only by tests.
 
 #### Dividers and collapsible groups
@@ -4298,6 +4301,9 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
   [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), Default Exclusions, Actions on Save, Diff & Merge); the rest are
   empty.
+- **The tree:** scrolled, the name of the group at the top stays there, and what goes under it fades. The arrows keep two more rows in
+  view past the chosen one, below that name. Checked against the reference: seven places while it scrolls, and 34 steps of the arrows
+  down and up.
 - **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
   the path above the page. Pasted into the tree it goes to the filter, which finds the page.
 - **Missing:**

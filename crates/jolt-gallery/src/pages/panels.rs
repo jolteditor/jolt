@@ -2,7 +2,7 @@
 
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, size,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, px, size,
 };
 use jolt_ui::badge::Badge;
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb, CrumbEffect, CrumbLook};
@@ -11,10 +11,12 @@ use jolt_ui::content_tab::ContentTab;
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 use jolt_ui::expand_stripe_button::ExpandStripeButton;
+use jolt_ui::form::text_at;
+use jolt_ui::gradient_viewport::GradientEdges;
 use jolt_ui::hover::Hover;
 use jolt_ui::inline_banner::InlineBanner;
 use jolt_ui::list_popup::{ListEntry, ListItem};
-use jolt_ui::scrollbar;
+use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::sliding_panel::{SlidingPanel, SwipeDirection};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
@@ -240,6 +242,7 @@ pub fn scroll_bars(_: &mut Window, cx: &mut App) -> Content {
     let (vertical, both) = (ScrollHandle::new(), ScrollHandle::new());
     let vertical_bar = scrollbar::for_handle(&vertical, cx);
     let bars = (scrollbar::for_handle(&both, cx), scrollbar::for_handle_horizontal(&both, cx));
+    let fading = fading_panes(cx);
     Content::new(move |_, cx| {
         let line = current_theme::window::separator(cx.theme());
         let lines =
@@ -256,8 +259,70 @@ pub fn scroll_bars(_: &mut Window, cx: &mut App) -> Content {
         vec![
             section("Scroll panes", vec![still("Vertical", framed(down)), still("Both ways", framed(around))])
                 .note(format!("{style} JOLT_SCROLLBAR_STYLE=overlay or legacy asks for one of them.")),
+            section("Fading edges", fading.iter().map(|pane| still(pane.name, pane.render(cx))).collect())
+                .note("Where a pane has more to scroll to, its background can fade in. A header can stay at the top."),
         ]
     })
+}
+
+/// A pane whose edges fade.
+struct FadingPane {
+    name: &'static str,
+    width: f32,
+    /// How far the top, the right, the bottom and the left fade.
+    insets: [f32; 4],
+    for_scroll_bars: bool,
+    has_header: bool,
+    handle: ScrollHandle,
+    bars: [Entity<Scrollbar>; 2],
+}
+
+fn fading_panes(cx: &mut App) -> Vec<FadingPane> {
+    let mut pane = |name, width, insets, for_scroll_bars, has_header, (x, y): (f32, f32)| {
+        let handle = ScrollHandle::new();
+        handle.set_offset(point(px(-x), px(-y)));
+        let bars = [scrollbar::for_handle(&handle, cx), scrollbar::for_handle_horizontal(&handle, cx)];
+        FadingPane { name, width, insets, for_scroll_bars, has_header, handle, bars }
+    };
+    vec![
+        pane("Above and below", 240., [10., 0., 10., 0.], true, false, (0., 35.)),
+        pane("At the end", 240., [10., 0., 10., 0.], true, false, (0., 660.)),
+        pane("Every edge", 400., [10.; 4], true, false, (30., 35.)),
+        pane("Not at the bars", 400., [10.; 4], false, false, (30., 35.)),
+        pane("Under a header", 240., [5., 0., 0., 0.], true, true, (0., 35.)),
+    ]
+}
+
+impl FadingPane {
+    fn render(&self, cx: &App) -> gpui::Div {
+        const LINE: f32 = 20.;
+        const LINES: i32 = 40;
+        const MARGIN: f32 = 8.;
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let color = theme.color_or("Label.foreground", 0xD1D3D9);
+        let text = move |text: String, baseline: i32, cx: &App| text_at(text, MARGIN, baseline, cx.theme().ui_font_size, color, cx);
+        let lines = (0..LINES).map(|line| {
+            text(format!("Line {} of a long text that goes on", line + 1), metrics.label_baseline(line * LINE as i32, LINE as i32), cx)
+        });
+        let content = div().relative().w(px(self.width)).h(px(LINES as f32 * LINE)).children(lines);
+        let [top, right, bottom, left] = self.insets;
+        let edges = GradientEdges::new(gpui::Edges { top, right, bottom, left }, theme.color_or("Panel.background", 0x191A1C));
+        let edges = if self.for_scroll_bars { edges.for_scroll_bars() } else { edges };
+        let handle = self.handle.clone();
+        let header = self.has_header.then_some(move |_: &mut Window, cx: &mut App| {
+            let baseline = metrics.label_baseline(2, metrics.height);
+            let header = (2 + metrics.height) as f32;
+            (handle.offset().y < px(0.)).then(|| (header, text("A header".to_owned(), baseline, cx).into_any_element()))
+        });
+        let edges = match header {
+            Some(header) => edges.with_header(&self.handle, header).into_any_element(),
+            None => edges.over(&self.handle).into_any_element(),
+        };
+        let [vertical, horizontal] = &self.bars;
+        let pane = scrollbar::scroll_pane_under(self.name, content, Some(edges), &self.handle, vertical, horizontal, cx);
+        div().w(px(240.)).h(px(140.)).child(pane.size_full())
+    }
 }
 
 pub fn banners(_: &mut Window, _: &mut App) -> Content {

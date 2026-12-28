@@ -45,6 +45,7 @@ where
     UniformList {
         item_count,
         ends: Ends::default(),
+        covered_top: Pixels::ZERO,
         item_to_measure_index: 0,
         render_items: Box::new(render_range),
         decorations: Vec::new(),
@@ -64,6 +65,7 @@ where
 pub struct UniformList {
     item_count: usize,
     ends: Ends,
+    covered_top: Pixels,
     item_to_measure_index: usize,
     render_items: Box<dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>>,
     decorations: Vec<Box<dyn UniformListDecoration>>,
@@ -319,6 +321,7 @@ impl Element for UniformList {
         });
 
         let ends = self.ends.clone();
+        let covered_top = self.covered_top;
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -361,7 +364,8 @@ impl Element for UniformList {
                         let (mut item_top, item_height) = ends.place(item_index, item_height);
                         let item_bottom = item_top + item_height;
                         let scroll_top = -updated_scroll_offset.y;
-                        let offset_pixels = item_height * offset;
+                        let covered = if strategy == ScrollStrategy::Nearest { covered_top } else { Pixels::ZERO };
+                        let offset_pixels = item_height * offset + covered;
 
                         // Jolt: an item shows down to the bottom of the bounds, its place being past the top
                         // padding (`scrollRectToVisible`).
@@ -586,6 +590,12 @@ impl UniformList {
     /// Adds a decoration element to the list.
     pub fn with_decoration(mut self, decoration: impl UniformListDecoration + 'static) -> Self {
         self.decorations.push(Box::new(decoration));
+        self
+    }
+
+    /// A header covers the list this far down: an item scrolled to goes below it (`GradientViewport.scrollRectToVisible`).
+    pub fn with_covered_top(mut self, covered: Pixels) -> Self {
+        self.covered_top = covered;
         self
     }
 

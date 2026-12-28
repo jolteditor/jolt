@@ -3513,3 +3513,17 @@ Where Jolt is meant to differ from IntelliJ today.
   different: the kinds are round in the popup's color, the suggested folders square in the color of lists.
 - **Jolt:** the same (`input_popup.rs` in `crates/jolt-ui/src`).
 - **Fork:** scroll to the chosen kind, and draw both lists as other popups draw theirs.
+
+### The group's name over the Settings tree can't be pressed
+
+- **IntelliJ:** the name of the group that stays at the top of the scrolled Settings tree is only painted there (`SettingsTreeView`'s
+  `GradientViewport.getHeader`): the mouse reaches the rows behind it, which can't be seen. A press on it chooses one of those.
+- **Jolt:** the same (`group_header` in `crates/jolt-settings/src/dialog.rs`, `Tree::set_header`).
+- **Fork:** let a press on the name go to the group, as the editor's sticky lines do.
+
+### A pane under a header also ends early
+
+- **IntelliJ:** below a header of its own a pane's fading bottom starts as far above the pane's end as the header is high
+  (`GradientViewport.paintGradient` takes `y1` from the bottom too). Nothing in IntelliJ has both.
+- **Jolt:** the same (`GradientEdges::paint` in `crates/jolt-ui/src/gradient_viewport.rs`).
+- **Fork:** let the bottom fade at the bottom.

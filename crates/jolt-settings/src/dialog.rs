@@ -22,6 +22,7 @@ use jolt_ui::button::Button;
 use jolt_ui::dialog::{ConfirmDialog, DialogPlace, FocusNextComponent, FocusPreviousComponent};
 use jolt_ui::field_extensions::Extension;
 use jolt_ui::form::BorderedField;
+use jolt_ui::gradient_viewport::GradientEdges;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::help_topics::HelpTopics;
 use jolt_ui::link_label::{ACTION_FOCUS_INSET, LinkLabel};
@@ -53,6 +54,8 @@ pub(crate) const DIMENSION_KEY: &str = "SettingsEditor";
 /// empty 16 pixel icon) then a 4 pixel gap and the text, whose label has its own 1 pixel border.
 const ROW_HEIGHT: f32 = 25.;
 const LABEL_HEIGHT: i32 = 21;
+/// How far the tree and a page fade below their top (`GradientViewport`'s insets).
+const FADING: f32 = 5.;
 const MARGIN: f32 = 3.;
 const INDENT: f32 = 16.;
 const RENDERER_INSET: f32 = 10.;
@@ -204,7 +207,10 @@ impl SettingsDialog {
                 row_height: ROW_HEIGHT,
                 ..TreeLayout::from_theme(cx)
             };
-            Tree::new(layout, |_, _, _, _| jolt_ui::tree::paint_nothing(), cx).style(TreeStyle::Wide).always_focused(true)
+            Tree::new(layout, |_, _, _, _| jolt_ui::tree::paint_nothing(), cx)
+                .style(TreeStyle::Wide)
+                .always_focused(true)
+                .keeps_rows_around()
         });
         let page_scrollbar = scrollbar::for_handle(&page_scroll, cx);
         let page_horizontal_scrollbar = scrollbar::for_handle_horizontal(&page_scroll, cx);
@@ -245,6 +251,9 @@ impl SettingsDialog {
                 let page = path.last().zip(paths.upgrade());
                 page.map_or_else(String::new, |(id, dialog)| dialog.read(cx).settings_path(id))
             });
+            let dialog = dialog_handle.clone();
+            tree.set_header(move |tree, _, cx| group_header(&dialog, tree, cx));
+            tree.set_edges(|cx| GradientEdges::top(FADING, cx.theme().color_or("Panel.background", 0x191A1C)));
             tree.set_renderer(
                 // The wide style shows no hint: the row's draw takes the element.
                 move |row, state, window, cx| jolt_ui::tree::paint_once(render_row(&dialog_handle, row, state, window, cx)),
@@ -716,6 +725,24 @@ impl Hits<'_> {
     }
 }
 
+/// The name of the group that the tree's top rows are in, once it is scrolled (`GradientViewport.getHeader`), with its height;
+/// none where another group starts right below it.
+fn group_header(dialog: &WeakEntity<SettingsDialog>, tree: &Tree<&'static str>, cx: &App) -> Option<(f32, AnyElement)> {
+    if !tree.is_scrolled_down() {
+        return None;
+    }
+    let theme = cx.theme();
+    let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::SEMIBOLD, cx);
+    // A label with an icon as large as the expand control's and its border (`JBUI.Borders.empty(2, 10 + getLeftMargin(0), 0, 0)`).
+    let label = metrics.height.max(16);
+    let height = 2 + label;
+    let group = tree.top_node_at((height + 3) as f32).filter(|group| tree.top_node_at(0.) == Some(*group))?;
+    let name = dialog.upgrade()?.read(cx).node(group)?.name.clone();
+    let x = RENDERER_INSET + MARGIN + 16. + ICON_GAP + 1.;
+    let text = theme.color_or("Tree.foreground", 0xD1D3D9);
+    Some((height as f32, text_at(x, metrics.label_baseline(2, label), name, FontWeight::SEMIBOLD, text, &metrics, cx).into_any_element()))
+}
+
 /// A row of the tree (`SettingsTreeView.MyRenderer`), which spans the row: the expand control
 /// and the name after the margin and the depth's indent, the top level in bold, and the project
 /// level's icon at the right end.
@@ -954,9 +981,10 @@ impl Render for SettingsDialog {
                                     // `Configurable.NoScroll`: the page supplies its own scrolling list.
                                     div().flex_1().min_h_0().child(page.h_full()).into_any_element()
                                 } else {
-                                    scrollbar::scroll_pane(
+                                    scrollbar::scroll_pane_under(
                                         "settings-page",
                                         page,
+                                        Some(GradientEdges::top(FADING, background).over(&self.page_scroll).into_any_element()),
                                         &self.page_scroll,
                                         &self.page_scrollbar,
                                         &self.page_horizontal_scrollbar,
