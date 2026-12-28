@@ -489,7 +489,7 @@ impl State {
 
 /// `requestFocusForVisibleComponent`: the page's first component is the next to get the focus, and without one the tabs keep it. A
 /// page that had the focus hands it on like this when another is shown.
-fn pass_focus_to_page(tabs: &FocusHandle, page: &FocusHandle, window: &mut Window, cx: &mut App) {
+pub(crate) fn pass_focus_to_page(tabs: &FocusHandle, page: &FocusHandle, window: &mut Window, cx: &mut App) {
     window.focus(page, cx);
     window.focus_next(cx);
     if page.is_focused(window) || !page.contains_focused(window, cx) {

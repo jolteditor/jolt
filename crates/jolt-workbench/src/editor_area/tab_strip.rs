@@ -15,13 +15,17 @@
 //! and the list of the tabs that don't fit.
 
 use gpui::{Point, StatefulInteractiveElement as _};
-use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListPopup, ListStyle, PopupWindow};
+use jolt_ui::colored_text::Fragment;
+use jolt_ui::jb_tabs::hidden::HiddenTab;
+use jolt_ui::jb_tabs::scroll::TabsScroll;
+use jolt_ui::jb_tabs::side_divider::side_divider;
+use jolt_ui::list_popup::{ListEntry, ListPopup, ListStyle, PopupWindow};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::scrollbar::{ScrollRange, TabsScrollBar};
 use jolt_ui::size_aware::{height_for_width, with_allocation};
 
 use super::tab_drag::{self, DROP_TOLERANCE};
-use super::tab_layout::{self, SingleRow, TabsLayout};
+use super::tab_layout::{self, RowButtons, SingleRow, TabsLayout};
 use super::tab_rows::{Arrangement, Place, RowLabel, Rows};
 use super::*;
 
@@ -31,17 +35,7 @@ const ENTRY_POINT: &str = "EditorTabsEntryPoint";
 /// What `JBTabsImpl` keeps of the pointer and the scroll bar for a group's tabs.
 #[derive(Default)]
 pub(super) struct TabsActivity {
-    /// `isMouseInsideTabsArea`.
-    inside: bool,
-    /// `ScrollBarActivityTracker.isRecentlyActive`, until its alarm.
-    recent: bool,
-    alarm: Option<gpui::Task<()>>,
-    /// `EditorTabs.isActive`.
-    active: bool,
-    /// How far the last layout was scrolled, and whether the bar's thumb was being dragged then.
-    offset: f32,
-    adjusting: bool,
-    model: tab_layout::ScrollModel,
+    scroll: TabsScroll,
     /// The rows' or the column's bounds in the window, and whether the tabs don't fit there.
     bounds: Bounds<Pixels>,
     overflows: bool,
@@ -54,7 +48,7 @@ pub(super) struct TabsActivity {
 impl TabsActivity {
     /// `doSetSelected`: the pointer doesn't keep a tab that was just selected out of view.
     pub fn selected(&mut self) {
-        self.inside = false;
+        self.scroll.inside = false;
     }
 
     /// `toggleScrollBar`.
@@ -73,20 +67,11 @@ impl TabsActivity {
             (true, true) => position.x >= self.bounds.left(),
         }
     }
+}
 
-    /// `setRecentlyActive`: the labels stay where they were scrolled to for a while.
-    fn set_recently_active(&mut self, side: usize, cx: &mut Context<EditorArea>) {
-        self.recent = true;
-        self.alarm = Some(cx.spawn(async move |area, cx| {
-            cx.background_executor().timer(tab_layout::RELAYOUT_DELAY).await;
-            let _ = area.update(cx, |area, cx| {
-                if let Some(activity) = area.groups.activity.get_mut(&side) {
-                    activity.recent = false;
-                    cx.notify();
-                }
-            });
-        }));
-    }
+/// A group's in the area.
+fn scroll_of(side: usize) -> impl Fn(&mut EditorArea) -> Option<&mut TabsScroll> {
+    move |area| area.groups.activity.get_mut(&side).map(|activity| &mut activity.scroll)
 }
 
 /// `JBTabsImpl.getActionsInsets`, off the right side and off the ends.
@@ -278,14 +263,14 @@ impl Strip {
     pub fn is_drag_out(&self, end: f32, by: Point<Pixels>, width: Pixels) -> bool {
         if let TabsLayout::Rows(rows) = &self.layout {
             // `MultiRowLayout.isDragOut`.
-            return f32::from(by.y.abs()) > rows.count() as f32 * self.row_height() * tab_drag::OUT_RATIO;
+            return f32::from(by.y.abs()) > rows.count() as f32 * self.row_height() * jolt_ui::jb_tabs::drag::OUT_RATIO;
         }
         // `Vertical.isDragOut` looks at the motion across the column here as well.
         if end + f32::from(by.x) < 0. || end > self.layout.room() {
             return true;
         }
         let (aside, size) = if self.layout.vertical() { (by.x, width) } else { (by.y, px(self.row_height())) };
-        aside.abs() > size * tab_drag::OUT_RATIO
+        aside.abs() > size * jolt_ui::jb_tabs::drag::OUT_RATIO
     }
 
     /// `JBTabsImpl.getDropIndexFor`: before which tab, not counting the label for the dragged one, a drop at a point goes.
@@ -415,11 +400,11 @@ impl EditorArea {
             let Some(bar) = self.groups.bars.get(&side) else { continue };
             let activity = self.groups.activity.entry(side).or_default();
             let inside = activity.bounds.contains(&position);
-            if activity.inside != inside {
-                (activity.inside, activity.alarm) = (inside, None);
-                if !inside {
-                    activity.set_recently_active(side, cx);
-                }
+            if inside {
+                activity.scroll.enter();
+            } else if activity.scroll.inside {
+                activity.scroll.inside = false;
+                activity.scroll.set_recently_active(scroll_of(side), cx);
             }
             activity.toggle_bar(bar, inside, cx);
         }
@@ -448,7 +433,7 @@ impl EditorArea {
         let path = Some(path).filter(|_| options.tooltips);
         // `SimpleColoredComponent.findFragmentAt`: the icon with its gap, and all before the name's component. Not where little
         // more than the icon shows.
-        let icon_width = TabGeometry::ICON_SIZE;
+        let icon_width = LabelGeometry::ICON_SIZE;
         let shows_icon = options.icons && (!options.tooltips || text_end - geometry.icon_x >= icon_width * 2.);
         let icon_end = geometry.icon_x + icon_width + editor_tabs::ICON_TEXT_GAP;
         let icon_text = icon_description(tab.icon, cx).filter(|_| shows_icon);
@@ -507,7 +492,7 @@ impl EditorArea {
         let activity = self.groups.activity.get(&side)?;
         let mut labels = self.labels(side, window, cx);
         let layout = self.tabs_layout(&labels, activity.bounds.size, cx);
-        let places = layout.places(activity.offset);
+        let places = layout.places(activity.scroll.offset);
         squeeze_labels(&mut labels, &places);
         Some(Strip { layout, labels, places, bounds: activity.bounds, after: TabOptions::get(cx).after() })
     }
@@ -586,6 +571,7 @@ impl EditorArea {
                 (true, false) => Arrangement::Squeezed,
             };
             return TabsLayout::Rows(Rows {
+                has_entry: true,
                 arrangement,
                 pinned_apart: options.pinned_apart,
                 room: size.width.into(),
@@ -594,14 +580,15 @@ impl EditorArea {
             });
         }
         let labels = labels.iter().map(|label| length(&label.geometry)).collect();
+        let buttons = RowButtons::Editor;
         if vertical {
             let start = border + f32::from(editor_tabs::side_tabs_top_inset(theme));
             let actions = (insets.top.into(), insets.bottom.into());
-            return TabsLayout::Single(SingleRow { vertical, room: f32::from(size.height) + border, start, actions, labels });
+            return TabsLayout::Single(SingleRow { vertical, room: f32::from(size.height) + border, start, actions, labels, buttons });
         }
         let start = editor_tabs::FIRST_TAB_OFFSET.into();
         let actions = (insets.left.into(), insets.right.into());
-        TabsLayout::Single(SingleRow { vertical, room: size.width.into(), start, actions, labels })
+        TabsLayout::Single(SingleRow { vertical, room: size.width.into(), start, actions, labels, buttons })
     }
 
     /// The tabs of a group: the labels, the buttons and the border lines of `JBEditorTabsBorder`.
@@ -682,8 +669,8 @@ impl EditorArea {
             // `addMouseMotionAwtListener`: a motion tells that the pointer is over the tabs, but not one of a drag.
             .on_mouse_move(cx.listener(move |area, event: &gpui::MouseMoveEvent, _, _| {
                 let activity = area.groups.activity.entry(side).or_default();
-                if !activity.inside && !event.dragging() {
-                    (activity.inside, activity.alarm) = (true, None);
+                if !event.dragging() {
+                    activity.scroll.enter();
                 }
             }))
             .on_hover(cx.listener(move |area, over: &bool, _, cx| {
@@ -695,8 +682,8 @@ impl EditorArea {
                 let activity = area.groups.activity.entry(side).or_default();
                 activity.toggle_bar(bar, *over, cx);
                 if !over {
-                    activity.inside = false;
-                    activity.set_recently_active(side, cx);
+                    activity.scroll.inside = false;
+                    activity.scroll.set_recently_active(scroll_of(side), cx);
                 }
             }))
     }
@@ -708,41 +695,13 @@ impl EditorArea {
         let is_adjusting = self.groups.bars.get(&side).is_some_and(|bar| bar.bar().read(cx).is_adjusting());
         let handle = self.groups.scroll.entry(side).or_default().clone();
         let activity = self.groups.activity.entry(side).or_default();
-        let current = -f32::from(if layout.vertical() { handle.offset().y } else { handle.offset().x });
-        // `EditorTabs.checkActive`.
-        if activity.active != active {
-            (activity.active, activity.recent, activity.alarm) = (active, false, None);
-        }
-        // `updateTabsOffsetFromScrollBar`.
-        if !is_adjusting && (current != activity.offset || activity.adjusting) {
-            activity.set_recently_active(side, cx);
-        }
-        activity.adjusting = is_adjusting;
-        let mut offset = current.clamp(0., if is_adjusting { layout.most() } else { layout.layout_most() });
-        if !activity.inside
-            && !activity.recent
-            && !is_adjusting
-            && let Some(selected) = selected
-        {
-            offset = layout.scrolled_to(selected, offset);
-        }
-        if is_adjusting {
-            activity.model.value = offset;
-        } else {
-            offset = activity.model.update(layout, offset);
-        }
-        activity.offset = offset;
-        if offset != current {
-            let along = px(-offset);
-            handle.set_offset(if layout.vertical() { point(px(0.), along) } else { point(along, px(0.)) });
-        }
-        offset
+        activity.scroll.update(layout, selected, (active, is_adjusting), &handle, scroll_of(side), cx)
     }
 
     /// Lays a group's labels out as they are now, between two changes of them: that limits how far they are scrolled.
     pub(super) fn settle_labels(&mut self, side: usize, window: &Window, cx: &mut Context<Self>) {
         let Some(strip) = self.strip(side, window, cx) else { return };
-        let active = self.groups.activity.get(&side).is_some_and(|activity| activity.active);
+        let active = self.groups.activity.get(&side).is_some_and(|activity| activity.scroll.active);
         self.scroll_tabs(side, &strip.layout, &strip.labels, active, cx);
     }
 
@@ -766,12 +725,12 @@ impl EditorArea {
         let activity = self.groups.activity.entry(side).or_default();
         (activity.bounds, activity.overflows) = (bounds, overflows);
         if let Some(bar) = self.groups.bars.get(&side) {
-            let tab_layout::ScrollModel { maximum, value, extent } = activity.model;
+            let tab_layout::ScrollModel { maximum, value, extent } = activity.scroll.model;
             let range = ScrollRange { content: px(maximum), viewport: px(extent), offset: px(value) };
             let is_changed = bar.bar().read(cx).range().replace(range) != range;
             // `updateTabsOffsetFromScrollBar`.
-            if is_changed && !activity.adjusting {
-                activity.toggle_bar(bar, activity.inside, cx);
+            if is_changed && !activity.scroll.is_adjusting() {
+                activity.toggle_bar(bar, activity.scroll.inside, cx);
             }
         }
         self.tab_bounds.borrow_mut().retain(|(_, group), _| *group != side);
@@ -918,7 +877,8 @@ impl EditorArea {
     /// `JBTabsImpl.showListPopup`: the tabs out of view, those after the ones in view under a line; `at` selects a row.
     pub(super) fn show_hidden_tabs(&mut self, side: usize, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let labels = self.labels(side, window, cx);
-        let (bounds, active) = self.groups.activity.get(&side).map(|activity| (activity.bounds, activity.active)).unwrap_or_default();
+        let (bounds, active) =
+            self.groups.activity.get(&side).map(|activity| (activity.bounds, activity.scroll.active)).unwrap_or_default();
         let layout = self.tabs_layout(&labels, bounds.size, cx);
         let Some(row) = layout.more().filter(|_| !TabOptions::hides_tabs(cx)) else { return };
         let offset = self.scroll_tabs(side, &layout, &labels, active, cx);
@@ -975,86 +935,40 @@ impl EditorArea {
         self.tabs.iter().position(|tab| tab.in_side(side) && tab.path.to_string_lossy() == path)
     }
 
-    /// A row of the hidden tabs' popup (`showListPopup`'s renderer): the tab's icon, name and close button.
+    /// A row of the hidden tabs' popup.
     fn hidden_tab_row(&self, index: usize, side: usize, position: usize, window: &Window, cx: &Context<Self>) -> ListEntry {
-        /// The panel's `Borders.empty(0, 5)`, its selection's the same, and its content's insets (0, 9, 0, 3).
-        const PANEL_INSET: Pixels = px(5.);
-        const CONTENT_LEFT: Pixels = px(9.);
-        const CONTENT_RIGHT: Pixels = px(3.);
-        /// `ActionsList.elementIconGap() - 2`.
-        const GAP: Pixels = px(4.);
-        /// Between the name and the button.
-        const BUTTON_GAP: Pixels = px(30.);
-        const HEIGHT: Pixels = px(26.);
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
         let tab = &self.tabs[index];
-        let name = self.tab_title(index, cx);
-        let icon_size = px(16.);
-        let mut font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
-        if tab.preview {
-            font.style = gpui::FontStyle::Italic;
-        }
-        let text_width = px(jolt_ui::text_metrics::java_text_width(&name, &font, theme.ui_font_size, window).ceil());
-        // `closeTabButtonOnTheRight`, which stays set without buttons.
-        let at_left = options.close == 1;
-        let button = if options.close != 2 || tab.pinned || tab.is_marked(&options) { icon_size } else { px(0.) };
-        let start = PANEL_INSET + CONTENT_LEFT;
-        let icon_x = start + if at_left { button + GAP } else { px(0.) };
-        let text_x = icon_x + if options.icons { icon_size } else { px(0.) } + GAP;
-        let text_end = text_x + text_width;
-        let content_end = if at_left { text_end } else { text_end + BUTTON_GAP + button };
-        let width = content_end + CONTENT_RIGHT + PANEL_INSET;
-        let is_selected = self.selected(side) == Some(index);
         let color = status_color(tab, cx).unwrap_or_else(|| theme.color_or("Label.foreground", 0xD1D3D9));
-        let (file, opacity) = (tab.icon, if is_selected { 1. } else { editor_tabs::unselected_alpha(theme) });
-        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
-        // `BoxLayout`: the middles of the icons and the name (`SimpleColoredComponent` without borders) are on a line that parts the
-        // row as it parts the highest of them, whose middle is rounded.
-        let (icon_middle, name_middle) = (f32::from(icon_size) as i32 / 2, metrics.height / 2);
-        let (above, below) = (icon_middle.max(name_middle), icon_middle.max(metrics.height - name_middle));
-        let middle = f32::from(HEIGHT) as i32 * above / (above + below);
-        let (icon_top, component_top) = (px((middle - icon_middle) as f32), middle - name_middle);
-        let text_top = metrics.top_for_baseline(component_top + metrics.colored_component_baseline(metrics.height));
-        let line_height = metrics.line_height();
-        let button = TabButton::of(tab, &options);
         let path = SharedString::from(tab.path.to_string_lossy().into_owned());
         let (owner, main, id) = (cx.weak_entity(), window.window_handle(), path.clone());
-        let (text, size) = (name.clone(), theme.ui_font_size);
-        let render = move |_: bool, _: &mut Window, cx: &mut App| {
-            let group = SharedString::from(format!("hidden-tab-button-{position}"));
-            let (owner, id) = (owner.clone(), id.clone());
-            let press = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                let (owner, id, others) = (owner.clone(), id.clone(), event.modifiers().alt);
-                // Not from within the popup, which closes.
-                cx.defer(move |cx| {
-                    let _ = main.update(cx, |_, window, cx| {
-                        owner.update(cx, |area, cx| area.press_hidden_tab_button(side, &id, position, others, window, cx))
-                    });
+        let press = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let (owner, id, others) = (owner.clone(), id.clone(), event.modifiers().alt);
+            // Not from within the popup, which closes.
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    owner.update(cx, |area, cx| area.press_hidden_tab_button(side, &id, position, others, window, cx))
                 });
-            };
-            let button = button.map(|button| {
-                let place = div().id(("hidden-tab-button", position)).group(group.clone()).absolute().top(icon_top);
-                let place = if at_left { place.left(start) } else { place.right(PANEL_INSET + CONTENT_RIGHT) };
-                place.child(button.render(group, cx)).on_click(press)
             });
-            let icon = options.icons.then(|| div().absolute().left(icon_x).top(icon_top).opacity(opacity).child(icon(file)));
-            let name = div().absolute().left(text_x).top(text_top).font(font.clone()).text_size(size).line_height(line_height);
-            let name = name.whitespace_nowrap().text_color(color);
-            div().relative().size_full().children(icon).child(name.child(text.clone())).children(button).into_any_element()
         };
-        let background = self.is_non_project(tab).then(|| crate::project_view::non_project_color(cx));
-        ListEntry::Item(ListItem {
-            custom: Some(CustomRow {
-                height: HEIGHT.into(),
-                width: width.into(),
-                selection: None,
-                inset: Some(PANEL_INSET.into()),
-                background,
-                render: std::rc::Rc::new(render),
-            }),
-            ..ListItem::new(path, name)
-        })
+        let button = TabButton::of(tab, &options).map(|button| {
+            let draw = move |group: SharedString, cx: &mut App| button.render(group, cx).into_any_element();
+            (std::rc::Rc::new(draw) as _, std::rc::Rc::new(press) as _)
+        });
+        let row = HiddenTab {
+            id: path,
+            text: vec![Fragment::new(self.tab_title(index, cx), color).italic(tab.preview)],
+            icon: options.icons.then(|| tab.icon.into()),
+            is_selected: self.selected(side) == Some(index),
+            // `IslandsTabTheme.underlineHeight`.
+            mark: None,
+            color: self.is_non_project(tab).then(|| crate::project_view::non_project_color(cx)),
+            has_button_room: options.close != 2 || tab.pinned || tab.is_marked(&options),
+            // `closeTabButtonOnTheRight`, which stays set without buttons.
+            button_at_start: options.close == 1,
+            button,
+        };
+        row.row(position, window, cx)
     }
 
     /// A press of a row's button (`performTabActionInHiddenTabsList`): closes or unpins the tab, and lists the others again.
@@ -1099,13 +1013,8 @@ impl EditorArea {
         }
         let width = self.column_width(side, &self.labels(side, window, cx));
         let at_right = options.after();
-        // `JBTabsImpl.doLayout`: where the labels' rectangle ends, a pixel before the left ones do.
-        let x = if at_right { room - width } else { width - editor_tabs::TOP_BORDER };
-        let minimum = editor_tabs::SIDE_TABS_MINIMUM.min(f32::from(room) / 2.);
         let owner = cx.weak_entity();
-        Some(jolt_ui::splitter::DividerZone::beside(("tabs-divider", side), x, minimum, move |proportion, by, cx| {
-            let first = (proportion * f32::from(room)).floor().max(editor_tabs::SIDE_TABS_MINIMUM);
-            let limit = if at_right { f32::from(room) - first } else { first };
+        Some(side_divider(("tabs-divider", side), width.into(), room.into(), at_right, move |limit, by, cx| {
             let _ = owner.update(cx, |area, cx| {
                 area.groups.tab_limits.insert(side, limit);
                 if by != jolt_ui::splitter::DividerMove::Dragged {

@@ -6,15 +6,15 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/SingleRowPassInfo.java
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/JBTabsImpl.kt (ScrollBarActivityTracker, updateScrollBarModel)
 
-//! Where the labels of a group's tabs go along their row or column: how far it scrolls, which labels are cut off, and which
+//! Where the labels of tabs go along their row or column: how far it scrolls, which labels are cut off, and which
 //! count as hidden.
 
 use std::ops::Range;
 use std::time::Duration;
 
-use jolt_ui::action_toolbar::BUTTON_WIDTH;
+use crate::action_toolbar::BUTTON_WIDTH;
 
-use super::tab_rows::{Place, Rows};
+use super::rows::{Place, Rows};
 
 /// `DEADZONE_FOR_DECLARE_TAB_HIDDEN`: a tab cut off by no more than this isn't hidden.
 const HIDDEN_DEADZONE: f32 = 10.;
@@ -23,31 +23,57 @@ const OVERLAP: f32 = 1.;
 /// `Vertical.getAdditionalLength`: the room below the last tab in a column, for the buttons there.
 const SIDE_ADDITIONAL_LENGTH: f32 = 32.;
 /// `ScrollBarActivityTracker.RELAYOUT_DELAY`.
-pub(super) const RELAYOUT_DELAY: Duration = Duration::from_millis(2000);
+pub const RELAYOUT_DELAY: Duration = Duration::from_millis(2000);
 
-/// Tabs in a row above or below the editor, or in a column beside it.
-pub(super) struct SingleRow {
+/// Tabs in a row above or below their content, or in a column beside it.
+#[derive(Clone, Debug)]
+pub struct SingleRow {
     pub vertical: bool,
     /// The room for the row or column.
     pub room: f32,
-    /// Before the first label.
+    /// Before the first label, with what is on the tabs before it (`TabInfo.foreSideComponent`).
     pub start: f32,
     /// `getActionsInsets` before and after the buttons.
     pub actions: (f32, f32),
     /// The labels' preferred lengths.
     pub labels: Vec<f32>,
+    pub buttons: RowButtons,
+}
+
+/// The buttons of a row or column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowButtons {
+    /// Those of an editor's tabs: one with the tabs' actions at its end (`JBTabsImpl.entryPointToolbar`), and before it the one that
+    /// lists the hidden tabs.
+    Editor,
+    /// Only the list's, right after the last label.
+    List {
+        /// `getActionsInsets` on both sides of the buttons.
+        across: f32,
+        /// The least length of what is on the tabs after the labels (`SingleRowPassInfo.hToolbar`).
+        beside: f32,
+    },
 }
 
 impl SingleRow {
     /// `SingleRowLayoutStrategy.getToFitLength`: the buttons beside a row take their room; those below a column don't.
     fn to_fit(&self) -> f32 {
-        if self.vertical { self.room - self.start } else { self.room - BUTTON_WIDTH - self.actions.0 - self.actions.1 }
+        match self.buttons {
+            _ if self.vertical => self.room - self.start,
+            RowButtons::Editor => self.room - BUTTON_WIDTH - self.actions.0 - self.actions.1,
+            RowButtons::List { beside, .. } => self.room - beside,
+        }
     }
 
     /// `calculateRequiredLength`.
     pub fn required(&self) -> f32 {
-        let labels: f32 = self.labels.iter().map(|length| length - OVERLAP).sum();
+        let labels: f32 = self.labels.iter().map(|&length| self.counted(length)).sum();
         self.start + labels + if self.vertical { SIDE_ADDITIONAL_LENGTH } else { 0. }
+    }
+
+    /// `getRequiredLength`: how much of a label counts. Only an editor's tabs leave out what covers the label before.
+    fn counted(&self, length: f32) -> f32 {
+        if self.buttons == RowButtons::Editor { length - OVERLAP } else { length }
     }
 
     /// Whether the labels don't fit, which shows the button that lists the hidden ones (`layoutMoreButton`).
@@ -62,7 +88,11 @@ impl SingleRow {
 
     /// Where the labels end (`applyTabLayout`).
     pub fn end(&self) -> f32 {
-        self.to_fit() - if self.overflows() { self.more() } else { 0. }
+        let beside = match self.buttons {
+            RowButtons::Editor => 0.,
+            RowButtons::List { across, .. } => across,
+        };
+        self.to_fit() - if self.overflows() { self.more() + beside } else { 0. }
     }
 
     /// `SingleRowPassInfo.getScrollExtent`: how much of the length the scroll bar shows.
@@ -70,12 +100,20 @@ impl SingleRow {
         if self.vertical {
             return self.room;
         }
+        if self.buttons != RowButtons::Editor {
+            // The list's button comes right after the labels.
+            return if self.overflows() { self.end() - OVERLAP - self.actions.0 } else { self.room };
+        }
         let buttons = if self.overflows() { 2. * BUTTON_WIDTH } else { BUTTON_WIDTH };
         self.room - self.actions.1 - buttons - self.actions.0
     }
 
     /// How far the scroll bar scrolls it.
     pub fn most(&self) -> f32 {
+        if self.buttons != RowButtons::Editor {
+            // The bar lets it go further than the layout does.
+            return self.layout_most();
+        }
         if self.overflows() { (self.required() - self.extent()).max(0.) } else { 0. }
     }
 
@@ -86,9 +124,10 @@ impl SingleRow {
 
     /// `doScrollToSelectedTab`. It leaves out what is before the first label, so a tab scrolled to at the end is cut off by it.
     pub fn scrolled_to(&self, selected: usize, offset: f32) -> f32 {
-        let before: f32 = self.labels[..selected].iter().map(|length| length - OVERLAP).sum();
-        let length = self.labels[selected] - OVERLAP;
-        let most = self.to_fit() - self.more();
+        let before: f32 = self.labels[..selected].iter().map(|&length| self.counted(length)).sum();
+        let length = self.counted(self.labels[selected]);
+        let beside = if self.buttons == RowButtons::Editor { 0. } else { self.actions.0 + self.actions.1 };
+        let most = self.to_fit() - self.more() - beside;
         let position = before - offset;
         let offset = if position < 0. || (position + length > most && length >= most) {
             before
@@ -125,7 +164,7 @@ impl SingleRow {
 }
 
 /// `JBTabsImpl.effectiveLayout`.
-pub(super) enum TabsLayout {
+pub enum TabsLayout {
     Single(SingleRow),
     Rows(Rows),
 }
@@ -236,7 +275,7 @@ impl TabsLayout {
 /// `JBTabsImpl.scrollBarModel`, a `BoundedRangeModel`: the value and the extent stay within the maximum, and each is set as far as
 /// the others let it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct ScrollModel {
+pub struct ScrollModel {
     pub maximum: f32,
     pub value: f32,
     pub extent: f32,
@@ -258,7 +297,7 @@ impl ScrollModel {
 
 /// `JBTabsImpl.groupPinnedFirst` (the advanced setting `editor.keep.pinned.tabs.on.left`, on by default): which tabs change
 /// places. A pinned one doesn't go before the others: it takes the place of the first that isn't pinned, which takes its.
-pub(super) fn pinned_first(pinned: &[bool]) -> Vec<(usize, usize)> {
+pub fn pinned_first(pinned: &[bool]) -> Vec<(usize, usize)> {
     let mut swaps = vec![];
     let mut first_other = None;
     for (place, &pinned) in pinned.iter().enumerate() {
@@ -288,7 +327,7 @@ mod tests {
     /// Eleven tabs in a frame 800 wide, as IntelliJ lays them out.
     fn row() -> SingleRow {
         let labels = [98., 91., 96., 86., 90., 86., 98., 96., 100., 98., 93.].to_vec();
-        SingleRow { vertical: false, room: 720., start: 3., actions: (5., 8.), labels }
+        SingleRow { vertical: false, room: 720., start: 3., actions: (5., 8.), labels, buttons: RowButtons::Editor }
     }
 
     #[test]
@@ -341,7 +380,8 @@ mod tests {
 
     #[test]
     fn a_column_keeps_the_label_at_its_end_whole() {
-        let column = SingleRow { vertical: true, room: 390., start: 0., actions: (4., 4.), labels: vec![39.; 12] };
+        let column =
+            SingleRow { vertical: true, room: 390., start: 0., actions: (4., 4.), labels: vec![39.; 12], buttons: RowButtons::Editor };
         assert!(column.overflows());
         assert_eq!(column.most(), 12. * 38. + 32. - 390.);
         let places = column.places(0.);

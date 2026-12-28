@@ -53,8 +53,6 @@ mod sticky_lines;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges};
 pub(crate) mod storage;
 pub(crate) mod tab_drag;
-mod tab_layout;
-mod tab_rows;
 mod tab_strip;
 mod workspace;
 mod zoom_indicator;
@@ -74,6 +72,8 @@ use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::editor_notification_panel::EditorNotificationPanel;
 use jolt_ui::hover::Hover;
 use jolt_ui::icons::general;
+use jolt_ui::jb_tabs::label::{ActionsPosition, LabelFade, LabelGeometry, LabelLayout, LabelParts, LabelRules, LabelState, fadeout};
+use jolt_ui::jb_tabs::{layout as tab_layout, rows as tab_rows};
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
@@ -1842,7 +1842,7 @@ impl EditorArea {
         let pinned = tab.is_some_and(|t| t.pinned);
         let is_hovered = self.groups.hovered.as_ref().is_some_and(|(hovered, group)| *hovered == path && *group == side);
         let hovered = matches!(hover, Hover::Shown) || matches!(hover, Hover::Of(_)) && is_hovered;
-        let layout = geometry.layout(given, &options, TabState { pinned, hovered, selected });
+        let layout = geometry.layout(given, &options, LabelState { pinned, hovered, selected });
         let geometry = geometry.fitted(&layout);
         let color = tab.filter(|tab| self.is_non_project(tab)).map(|_| crate::project_view::non_project_color(cx));
         // `paintFadeout`: over the start of a tab that is cut off there, over the end of a name that is cut off before its
@@ -1850,20 +1850,19 @@ impl EditorArea {
         let border = editor_tabs::TOP_BORDER;
         let lines = border * if selected { 1. } else { 2. };
         let whole = |color: Hsla| (color, border, geometry.height - lines - border * 2.);
-        let fade_at = |left: Pixels, angle: f32, (color, top, height): (Hsla, Pixels, Pixels)| {
-            let stops = (gpui::linear_color_stop(color.opacity(0.), 0.), gpui::linear_color_stop(color, 1.));
-            let place = div().absolute().left(left).w(editor_tabs::FADEOUT_WIDTH).top(top).h(height);
-            place.bg(gpui::linear_gradient(angle, stops.0, stops.1))
-        };
-        let start_fade = (options.single_row() && before > px(0.) && before < layout.width)
-            .then(|| fade_at(before, 270., whole(editor_tabs::background(theme))));
+        let start_fade = (options.single_row() && before > px(0.) && before < layout.width).then(|| {
+            let (color, top, height) = whole(editor_tabs::background(theme));
+            fadeout(before, true, color, top, height)
+        });
         let fade = layout.fade.map(|end| match end {
-            TabFade::Name => {
+            LabelFade::Text => {
                 let color = jolt_ui::islands_tab::composed_background(active, hovered, selected, color, theme);
-                let place = (color, geometry.component_y, geometry.component_height);
-                fade_at(layout.text_end - editor_tabs::FADEOUT_WIDTH, 90., place)
+                fadeout(layout.text_end - editor_tabs::FADEOUT_WIDTH, false, color, geometry.component_y, geometry.component_height)
             }
-            TabFade::Tab => fade_at(layout.width - editor_tabs::FADEOUT_WIDTH, 90., whole(editor_tabs::background(theme))),
+            LabelFade::Label => {
+                let (color, top, height) = whole(editor_tabs::background(theme));
+                fadeout(layout.width - editor_tabs::FADEOUT_WIDTH, false, color, top, height)
+            }
         });
         let label = geometry.content(name.clone(), file, text, (!selected).then_some(hover.clone()), cx);
         let label = div().absolute().left_0().top_0().bottom_0().w(layout.text_end).overflow_hidden().child(label);
@@ -1871,7 +1870,7 @@ impl EditorArea {
         let pill = div().absolute().left_0().top_0().bottom_0().w(layout.pill_width).child(pill);
         // CloseTab.getIcon checks the action button's hover state independently
         // of the hover that reveals the button on an unselected tab.
-        let button_place = layout.close_x.map(|start| start..start + TabGeometry::ICON_SIZE);
+        let button_place = layout.close_x.map(|start| start..start + LabelGeometry::ICON_SIZE);
         let button = tab.and_then(|tab| TabButton::of(tab, &options)).zip(layout.close_x).map(|(button, close_x)| {
             let tooltip = button.tooltip(options.close, cx).map(jolt_ui::help_tooltip::HelpTooltip::new);
             // The button is as tall as the tab (`TabLabel.actionPanel`).
@@ -2271,168 +2270,42 @@ enum TabKind {
     Drop,
 }
 
-/// `TabLabel.ActionsPosition`: where the button is beside the content, if there is room for one.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum ActionsPosition {
-    Left,
-    Right,
-    None,
-}
-
-/// Where the parts of a tab label go, from its top-left corner.
+/// Where the parts of an editor tab's label go.
 #[derive(Clone)]
 struct TabGeometry {
     kind: TabKind,
-    insets: gpui::Edges<Pixels>,
-    /// `UiDecoration`: what is free before and after the content, and between its icon and the name.
-    content: (Pixels, Pixels),
-    icon_gap: Pixels,
-    actions: ActionsPosition,
-    /// How wide what follows the content is: a button, or just the dot of a changed file.
-    trailing: Pixels,
-    text_width: Pixels,
-    icon_width: Pixels,
-    /// `TabLabel.isCompressionEnabled`.
-    is_squeezed: bool,
-    /// The name's component (`SimpleColoredComponent`).
-    component_y: Pixels,
-    component_height: Pixels,
-    height: Pixels,
-    width: Pixels,
-    icon_x: Pixels,
-    icon_y: Pixels,
-    text_x: Pixels,
-    text_top: Pixels,
-    text_line_height: Pixels,
-    close_x: Pixels,
+    label: LabelGeometry,
 }
 
-/// What the places of a tab's parts depend on.
-#[derive(Clone, Copy, Default)]
-struct TabState {
-    pinned: bool,
-    hovered: bool,
-    selected: bool,
-}
+impl std::ops::Deref for TabGeometry {
+    type Target = LabelGeometry;
 
-/// Where a tab puts its parts in the width it is given (`TabLabel.TabLabelLayout`).
-struct TabLayout {
-    width: Pixels,
-    pill_width: Pixels,
-    /// Where the room for the name ends.
-    text_end: Pixels,
-    /// None if there is no room for the button.
-    close_x: Option<Pixels>,
-    is_cut: bool,
-    /// How far the content goes to the left into the button's room.
-    shift: Pixels,
-    /// How much of the icon is cut off.
-    icon_cut: Pixels,
-    fade: Option<TabFade>,
-}
-
-/// What fades out at the end of a cut off tab.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum TabFade {
-    Name,
-    Tab,
+    fn deref(&self) -> &LabelGeometry {
+        &self.label
+    }
 }
 
 impl TabGeometry {
-    fn layout(&self, given: Option<Pixels>, options: &TabOptions, state: TabState) -> TabLayout {
-        /// `TabLabel.MIN_WIDTH_TO_CROP_ICON`.
-        const MIN_WIDTH_TO_CROP_ICON: Pixels = px(39.);
-        let TabState { pinned, hovered, selected } = state;
-        let width = given.unwrap_or(self.width);
-        // `TabLabel.createLayeredIcon`.
-        let icon_cut =
-            if self.is_squeezed && options.icons { (MIN_WIDTH_TO_CROP_ICON - width).clamp(px(0.), Self::ICON_SIZE / 2.) } else { px(0.) };
-        let preferred = self.width - icon_cut;
-        let is_cut = width < preferred;
-        let is_faded = options.single_row() && width < preferred - editor_tabs::TOP_BORDER;
-        let shift = px(0.);
-        let button = if pinned || options.close != 2 { px(16.) } else { px(0.) };
-        let at_left = options.close == 1;
-        // A tab that isn't hovered keeps its parts where they go with enough room, cut off at its end (`layoutScrollable`).
-        // Else the button stays inside, and the name gives way (`BorderLayout`).
-        let may_scroll = options.scrolls() && (!hovered || !options.vertical()) && !pinned && options.close == 0;
-        if given.is_none() || is_cut && may_scroll {
-            let fade = is_faded.then_some(TabFade::Tab);
-            let (text_end, close_x) = (self.width, Some(self.close_x));
-            return TabLayout { width, pill_width: self.width, text_end, close_x, is_cut, shift, icon_cut, fade };
-        }
-        // `layoutCompressible`: the content takes the button's room.
-        if is_cut && self.is_squeezed && !pinned && !hovered && !selected {
-            let before = if at_left { Self::ICON_SIZE } else { px(0.) };
-            let shift = before.min(preferred - width);
-            let start = self.insets.left + before - shift;
-            let content = preferred - self.insets.left - before - self.trailing - self.insets.right;
-            let shown = content.min(width - self.insets.right - start);
-            let fade = (options.single_row() && shown < content - editor_tabs::TOP_BORDER).then_some(TabFade::Name);
-            // `IslandsTabPainterAdapter.calcTabLabelWidth`: up to the end of the content, which may not need all of the width.
-            let (text_end, pill_width) = (start + shown, start + shown + self.insets.right);
-            return TabLayout { width, pill_width, text_end, close_x: None, is_cut, shift, icon_cut, fade };
-        }
-        let text_end = width - self.insets.right - if at_left { px(0.) } else { button };
-        let close_x = Some(if at_left { self.close_x } else { text_end });
-        let fade = is_faded.then_some(TabFade::Name);
-        TabLayout { width, pill_width: width, text_end, close_x, is_cut, shift, icon_cut, fade }
+    fn layout(&self, given: Option<Pixels>, options: &TabOptions, state: LabelState) -> LabelLayout {
+        let LabelState { pinned, hovered, .. } = state;
+        let rules = LabelRules {
+            single_row: options.single_row(),
+            // A tab that isn't hovered keeps its parts where they go with enough room, cut off at its end.
+            keeps_places: options.scrolls() && (!hovered || !options.vertical()) && !pinned && options.close == 0,
+            button: if pinned || options.close != 2 { LabelGeometry::ICON_SIZE } else { px(0.) },
+        };
+        self.label.layout(given, rules, state)
     }
 
     /// With the content where a layout puts it.
-    fn fitted(mut self, layout: &TabLayout) -> Self {
-        self.icon_x -= layout.shift;
-        self.text_x -= layout.shift + layout.icon_cut;
-        self.icon_width -= layout.icon_cut;
-        self
+    fn fitted(self, layout: &LabelLayout) -> Self {
+        Self { label: self.label.fitted(layout), ..self }
     }
 
-    /// `CompressibleTabsRow.createTabInsets`.
-    fn tab_insets(&self) -> tab_rows::TabInsets {
-        let (left, right) = (self.insets.left, self.insets.right);
-        let (before, after) = self.content;
-        let (corner_to_text, corner_to_actions, actions) = match self.actions {
-            ActionsPosition::Right => (left + before, right, after),
-            ActionsPosition::Left => (right + after, left, before),
-            ActionsPosition::None => (right + after, left + before, px(0.)),
-        };
-        tab_rows::TabInsets {
-            corner_to_text: corner_to_text.into(),
-            icon: self.icon_gap.into(),
-            actions: actions.into(),
-            corner_to_actions: corner_to_actions.into(),
-        }
+    /// With less around the parts.
+    fn squeezed(self, insets: tab_rows::TabInsets) -> Self {
+        Self { label: self.label.squeezed(insets), ..self }
     }
-
-    /// `CompressibleTabsRow.createUiDecoration`: with less around the parts.
-    fn squeezed(mut self, insets: tab_rows::TabInsets) -> Self {
-        let (text, actions, corner) = (px(insets.corner_to_text), px(insets.actions), px(insets.corner_to_actions));
-        (self.insets.left, self.insets.right, self.content) = match self.actions {
-            ActionsPosition::Right => (text, corner, (px(0.), actions)),
-            ActionsPosition::Left => (corner, text, (actions, px(0.))),
-            ActionsPosition::None => (corner, text, (px(0.), px(0.))),
-        };
-        (self.icon_gap, self.is_squeezed) = (px(insets.icon), true);
-        self.arrange();
-        self
-    }
-
-    /// The parts beside each other.
-    fn arrange(&mut self) {
-        let at_left = self.actions == ActionsPosition::Left;
-        // The label's own text border (`SimpleColoredComponent.border`, `JBUI.Borders.empty(1)`,
-        // which `label.border = null` leaves alone) adds a pixel on each side of the text.
-        // The button is outside of the content's insets.
-        self.icon_x = self.insets.left + if at_left { Self::ICON_SIZE } else { px(0.) } + self.content.0;
-        let icon = if self.icon_width > px(0.) { self.icon_width + self.icon_gap } else { px(0.) };
-        self.text_x = self.icon_x + icon + px(1.);
-        let end = self.text_x + self.text_width + px(1.) + self.content.1;
-        self.close_x = if at_left { self.insets.left } else { end };
-        self.width = end + self.trailing + self.insets.right;
-    }
-
-    /// The file's icon and the button.
-    const ICON_SIZE: Pixels = px(16.);
 
     fn preferred_height(insets: &gpui::Edges<Pixels>) -> Pixels {
         const UNSCALED_PREF_HEIGHT: Pixels = px(28.);
@@ -2468,16 +2341,7 @@ impl TabGeometry {
             1 => editor_tabs::left_content_insets(theme),
             _ => editor_tabs::content_insets(theme),
         };
-        let icon_size = Self::ICON_SIZE;
-
-        // The label content (`SimpleColoredComponent`, no ipad) is as tall as the text or the
-        // icon, centered in the label less its insets; the icon is centered in it too.
-        let content_top = insets.top;
-        let content_height = f32::from(row_height - insets.top - insets.bottom) as i32;
-        let component_height = metrics.height.max(16);
-        let component_y = f32::from(content_top) as i32 + (content_height / 2 - component_height / 2);
-        let icon_y = component_y + (component_height - 16) / 2;
-        let baseline = component_y + metrics.colored_component_baseline(component_height);
+        let icon_size = LabelGeometry::ICON_SIZE;
 
         // `SimpleColoredComponent.computePreferredSize` rounds the icon, gap and text width up; the
         // text's width is the exact one, rounded up with them (all else is whole).
@@ -2488,30 +2352,18 @@ impl TabGeometry {
         let text_width = px(jolt_ui::text_metrics::java_text_width(name, &font, font_size, window).ceil());
 
         let trailing = if !drop && (options.close == 0 || (options.close == 2 && (pinned || dirty))) { icon_size } else { px(0.) };
-        let mut geometry = Self {
-            kind,
+        let parts = LabelParts {
+            height: row_height,
             insets,
             content: (content.left, content.right),
             icon_gap: editor_tabs::ICON_TEXT_GAP,
             actions,
             trailing,
             text_width,
-            icon_width: if options.icons { icon_size } else { px(0.) },
-            is_squeezed: false,
-            component_y: px(component_y as f32),
-            component_height: px(component_height as f32),
-            height: row_height,
-            icon_y: px(icon_y as f32),
-            text_top: metrics.top_for_baseline(baseline),
-            text_line_height: metrics.line_height(),
-            // `arrange` puts them in their places.
-            width: px(0.),
-            icon_x: px(0.),
-            text_x: px(0.),
-            close_x: px(0.),
+            icon: options.icons.then(|| gpui::size(icon_size, icon_size)),
+            icon_at_end: false,
         };
-        geometry.arrange();
-        geometry
+        Self { kind, label: LabelGeometry::new(parts, &metrics) }
     }
 
     fn content(&self, name: SharedString, file: &'static str, text: Hsla, hover: Option<Hover>, cx: &App) -> gpui::Div {
@@ -2590,89 +2442,6 @@ fn closing_rank(visited: Option<usize>, goes_early: bool) -> (u8, std::cmp::Reve
 fn stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
     Some(FileStamp { modified: metadata.modified().ok()?, len: metadata.len(), readonly: metadata.permissions().readonly() })
-}
-
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-
-    /// A tab 100 wide with its button at 78, or on the left.
-    fn tab(close: usize) -> (TabGeometry, TabOptions) {
-        let geometry = TabGeometry {
-            kind: TabKind::Drop,
-            insets: gpui::Edges { left: px(6.), right: px(6.), ..Default::default() },
-            content: (px(4.), px(0.)),
-            icon_gap: px(4.),
-            actions: if close == 1 { ActionsPosition::Left } else { ActionsPosition::Right },
-            trailing: if close == 1 { px(0.) } else { px(16.) },
-            text_width: px(46.),
-            icon_width: px(16.),
-            is_squeezed: false,
-            component_y: px(0.),
-            component_height: px(19.),
-            height: px(41.),
-            width: px(100.),
-            icon_x: px(10.),
-            icon_y: px(12.),
-            text_x: px(31.),
-            text_top: px(12.),
-            text_line_height: px(16.),
-            close_x: if close == 1 { px(6.) } else { px(78.) },
-        };
-        (geometry, TabOptions { placement: 1, close, ..Default::default() })
-    }
-
-    fn cut(close: usize, pinned: bool, hovered: bool) -> (f32, f32, Option<TabFade>) {
-        let (geometry, options) = tab(close);
-        let layout = geometry.layout(Some(px(80.)), &options, TabState { pinned, hovered, selected: false });
-        (layout.text_end.into(), layout.close_x.map_or(-1., Into::into), layout.fade)
-    }
-
-    #[test]
-    fn a_cut_off_tab_keeps_its_button_in_view_once_hovered() {
-        let (geometry, options) = tab(0);
-        assert_eq!(geometry.layout(None, &options, TabState { hovered: true, ..Default::default() }).fade, None);
-        assert_eq!(cut(0, false, false), (100., 78., Some(TabFade::Tab)));
-        assert_eq!(cut(0, false, true), (58., 58., Some(TabFade::Name)));
-        assert_eq!(cut(0, true, false), (58., 58., Some(TabFade::Name)));
-    }
-
-    /// A tab with little around its parts, 87 wide, in `width`: where its icon and name start, where the name ends, its pill's
-    /// width, and where its button is.
-    fn squeezed(close: usize, width: f32, state: TabState) -> (f32, f32, f32, f32, Option<f32>) {
-        let (geometry, _) = tab(close);
-        let options = TabOptions { close, scroll: false, ..Default::default() };
-        let insets = tab_rows::TabInsets { corner_to_text: 4., icon: 2., actions: 0., corner_to_actions: 1. };
-        let geometry = geometry.squeezed(insets);
-        assert_eq!(geometry.width, px(87.));
-        let layout = geometry.layout(Some(px(width)), &options, state);
-        let geometry = geometry.fitted(&layout);
-        let places = [geometry.icon_x, geometry.text_x, layout.text_end, layout.pill_width].map(f32::from);
-        (places[0], places[1], places[2], places[3], layout.close_x.map(f32::from))
-    }
-
-    #[test]
-    fn a_squeezed_tab_gives_the_room_of_its_button_to_the_name() {
-        // The name needs no more than there is, so the pill ends before the tab.
-        assert_eq!(squeezed(0, 80., TabState::default()), (4., 23., 70., 71., None));
-        assert_eq!(squeezed(0, 60., TabState::default()), (4., 23., 59., 60., None));
-        // The icon is cut off in the end.
-        assert_eq!(squeezed(0, 35., TabState::default()), (4., 19., 34., 35., None));
-        assert_eq!(squeezed(0, 20., TabState::default()), (4., 15., 19., 20., None));
-        let hovered = TabState { hovered: true, ..Default::default() };
-        assert_eq!(squeezed(0, 60., hovered), (4., 23., 43., 60., Some(43.)));
-        // A button before the content goes little by little.
-        assert_eq!(squeezed(1, 80., TabState::default()), (10., 29., 76., 80., None));
-        assert_eq!(squeezed(1, 60., TabState::default()), (1., 20., 56., 60., None));
-    }
-
-    #[test]
-    fn a_name_has_the_room_of_a_button_on_the_other_side_or_of_none() {
-        assert_eq!(cut(1, false, false), (74., 6., Some(TabFade::Name)));
-        assert_eq!(cut(2, false, false).0, 74.);
-        // A pin shows without close buttons too.
-        assert_eq!(cut(2, true, false).0, 58.);
-    }
 }
 
 #[cfg(test)]

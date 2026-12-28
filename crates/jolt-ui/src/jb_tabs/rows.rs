@@ -15,14 +15,14 @@
 
 use std::ops::Range;
 
-use jolt_ui::action_toolbar::BUTTON_WIDTH;
+use crate::action_toolbar::BUTTON_WIDTH;
 
 /// `JBTabsImpl.tabHGap`: labels overlap by the border's thickness.
 const OVERLAP: f32 = 1.;
 
 /// What is free around the parts of a label (`CompressibleTabsRow.TabInsets`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct TabInsets {
+pub struct TabInsets {
     pub corner_to_text: f32,
     pub icon: f32,
     pub actions: f32,
@@ -129,7 +129,7 @@ fn decrease_longest(lengths: &[f32], most: f32) -> Vec<f32> {
 
 /// `EditorTabs.createRowLayout`, for tabs above or below the editor.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Arrangement {
+pub enum Arrangement {
     /// `ScrollableMultiRowLayout`.
     Scrolled,
     /// `CompressibleMultiRowLayout`.
@@ -139,7 +139,7 @@ pub(super) enum Arrangement {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RowLabel {
+pub struct RowLabel {
     /// The one it prefers.
     pub length: f32,
     pub insets: TabInsets,
@@ -150,7 +150,7 @@ pub(super) struct RowLabel {
 
 /// Where a label is: in which row, and from where to where along it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Place {
+pub struct Place {
     pub row: usize,
     pub along: Range<f32>,
     /// Those of a label in a row that is squeezed.
@@ -159,18 +159,20 @@ pub(super) struct Place {
 
 /// The rows of a group's tabs.
 #[derive(Clone)]
-pub(super) struct Rows {
+pub struct Rows {
     pub arrangement: Arrangement,
     /// `TabLayout.showPinnedTabsSeparately`.
     pub pinned_apart: bool,
     pub room: f32,
     /// `getActionsInsets` before and after the buttons.
     pub actions: (f32, f32),
+    /// Whether the first row ends with the button with the tabs' actions, as an editor's does (`entryPointToolbar`).
+    pub has_entry: bool,
     pub labels: Vec<RowLabel>,
 }
 
 /// `LayoutPassInfo`.
-pub(super) struct RowsLayout {
+pub struct RowsLayout {
     pub places: Vec<Place>,
     /// The row of the button that lists the hidden tabs, and where it starts (`moreRect`).
     pub more: Option<(usize, f32)>,
@@ -187,7 +189,7 @@ struct Row {
 impl Rows {
     /// `layoutTitleAndEntryPoint`: the first row has the button with the tabs' actions at its end.
     fn row_room(&self, row: usize) -> f32 {
-        if row == 0 { self.room - BUTTON_WIDTH - self.actions.0 - self.actions.1 } else { self.room }
+        if row == 0 && self.has_entry { self.room - BUTTON_WIDTH - self.actions.0 - self.actions.1 } else { self.room }
     }
 
     /// `splitToPinnedUnpinned`: where the ones that aren't pinned start. A label for a dragged tab right after the pinned ones is
@@ -330,7 +332,7 @@ mod tests {
     fn rows(arrangement: Arrangement, pinned: usize, lengths: &[f32], room: f32) -> Rows {
         let label = |(index, &length): (usize, &f32)| RowLabel { length, insets: INSETS, pinned: index < pinned, is_target: false };
         let labels = lengths.iter().enumerate().map(label).collect();
-        Rows { arrangement, pinned_apart: pinned > 0, room, actions: (5., 8.), labels }
+        Rows { arrangement, pinned_apart: pinned > 0, room, actions: (5., 8.), has_entry: true, labels }
     }
 
     fn places(rows: &Rows, offset: f32) -> Vec<(usize, Range<f32>)> {

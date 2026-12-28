@@ -72,7 +72,7 @@ const SEPARATOR_GAP: f32 = 2.;
 const SEPARATOR_CENTER: f32 = 3.;
 /// The expand icon (`AllIcons.Ide.Link`, the New UI's chevron), whose room every item but the
 /// last leaves.
-const EXPAND_ICON: f32 = 16.;
+pub(crate) const EXPAND_ICON: f32 = 16.;
 const EXPAND_ICON_PATH: &str = "expui/general/chevronRight.svg";
 
 type CustomItem = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -426,7 +426,7 @@ impl ActionToolbar {
         self
     }
 
-    /// The height the toolbar is laid out at, when its panel makes it taller than it needs.
+    /// The height the toolbar is laid out at, when its panel makes it taller than it needs, or lower.
     pub fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
         self
@@ -587,6 +587,9 @@ impl RenderOnce for ActionToolbar {
                 row.extend(right.iter().cloned().map(|item| render(item, window, cx)));
             }
             let toolbar = div().size_full().relative().overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
+            // `AutoLayoutStrategy`: without the height for its insets, the buttons still start below the upper one.
+            let is_low = !vertical && self.insets_x.is_none() && height < popup_height;
+            let toolbar = toolbar.when(is_low, |toolbar| toolbar.items_start().pt(px(own_insets.top)));
             let moved = state.clone();
             toolbar.when(vertical, |d| d.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col()).children(row).when(
                 popup.is_some(),

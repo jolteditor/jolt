@@ -9,6 +9,7 @@ mod dialogs;
 mod documentation;
 mod fields;
 mod got_it;
+mod jb_tabs;
 mod lists;
 mod panels;
 mod popups;
@@ -107,6 +108,7 @@ pub const PAGES: &[Page] = &[
     page!("progress", "Progress", DIALOGS, ["progress_bar", "spinning_icon", "shimmer_label"], dialogs::progress),
     page!("loading", "Loading overlay", DIALOGS, ["loading_decorator"], dialogs::loading),
     page!("tabs", "Tabs", PANELS, ["content_tab", "content_tab_strip", "islands_tab"], panels::tabs),
+    page!("jb-tabs", "Tabs with actions", PANELS, ["jb_tabs"], jb_tabs::jb_tabs),
     page!("tabbed-panes", "Tabbed panes", PANELS, ["tabbed_pane"], panels::tabbed_panes),
     page!("breadcrumbs", "Breadcrumbs", PANELS, ["breadcrumbs"], panels::breadcrumbs),
     page!("splitter", "Splitter", PANELS, ["splitter"], panels::splitter),

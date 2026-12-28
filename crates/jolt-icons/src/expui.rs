@@ -72,6 +72,7 @@ icons! {
     }
     nodes {
         FOLDER = "expui/nodes/folder.svg",
+        TAB_ALERT = "expui/nodes/tabAlert.svg",
         MODULE = "expui/nodes/module.svg",
         WORD = "expui/nodes/word.svg",
         METHOD = "expui/nodes/method.svg",

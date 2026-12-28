@@ -1216,7 +1216,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 - **IntelliJ:** `ScrollableSingleRowLayout.doScrollToSelectedTab` leaves out the 3 pixels before the first tab, so a tab
   selected beyond the end of the row stops 3 pixels too early, with its end faded.
-- **Jolt:** `SingleRow::scrolled_to` in `crates/jolt-workbench/src/editor_area/tab_layout.rs`.
+- **Jolt:** `SingleRow::scrolled_to` in `crates/jolt-ui/src/jb_tabs/layout.rs`.
 - **Fork:** count them, so that the selected tab shows whole.
 
 ### A row of tabs that gets wider leaves a gap at its end
@@ -1224,14 +1224,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** `ScrollableSingleRowLayout.clampScrollOffsetToBounds` counts what is beside the buttons twice. The scroll bar's
   model corrects that, but only by the extent of the layout before, so a row scrolled to its end keeps 13 free pixels there
   after its group or the window got wider.
-- **Jolt:** `SingleRow::layout_most` and `ScrollModel` in `crates/jolt-workbench/src/editor_area/tab_layout.rs`.
+- **Jolt:** `SingleRow::layout_most` and `ScrollModel` in `crates/jolt-ui/src/jb_tabs/layout.rs`.
 - **Fork:** limit the row by its own length, and drop the model.
 
 ### A dragged tab waits at the others' buttons
 
 - **IntelliJ:** `DragHelper.findLabel` finds no tab where the pointer's end of the dragged one is over a close button, so the two
   don't change places there, though they do a few pixels before and after.
-- **Jolt:** `most_overlapping` in `crates/jolt-workbench/src/editor_area/tab_drag.rs`.
+- **Jolt:** `most_overlapping` in `crates/jolt-ui/src/jb_tabs/drag.rs`.
 - **Fork:** go by the tabs' places alone.
 
 ### Dragging a tab out depends on the direction
@@ -1252,20 +1252,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 - **IntelliJ:** `IslandsTabPainterAdapter.calcTabLabelWidth` ends a tab's background after its content. Where tabs shrink a little, the room
   of the close button goes to the name, and one whose name needs less has a background narrower than the tab.
-- **Jolt:** `TabGeometry::layout` in `crates/jolt-workbench/src/editor_area.rs`.
+- **Jolt:** `LabelGeometry::layout` in `crates/jolt-ui/src/jb_tabs/label.rs`.
 - **Fork:** draw it over the whole tab.
 
 ### Tabs that shrink count an icon that isn't shown
 
 - **IntelliJ:** `CompressibleTabsRow.createTabInsets` takes the gap between icon and name also with "Show file icon" off, so that the tabs
   end up shorter than they need to be.
-- **Jolt:** `TabInsets` in `crates/jolt-workbench/src/editor_area/tab_rows.rs`.
+- **Jolt:** `TabInsets` in `crates/jolt-ui/src/jb_tabs/rows.rs`.
 - **Fork:** leave the gap out then.
 
 ### A tab longer than the first row leaves that empty
 
 - **IntelliJ:** `WrapMultiRowLayout.doSplitToRows` starts a new row before a tab that doesn't fit, also if none is in the row yet.
-- **Jolt:** `Rows::split` in `tab_rows.rs`.
+- **Jolt:** `Rows::split` in `jb_tabs/rows.rs`.
 - **Fork:** put at least one tab in each row, and cut it off.
 
 ### Only a row of pinned tabs at the top pins a tab dropped at its end
@@ -1279,7 +1279,7 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 - **IntelliJ:** `JBTabsImpl.groupPinnedFirst` swaps a pinned tab with the first one that isn't, which lands where the pinned
   one was, often far from its neighbors.
-- **Jolt:** `pinned_first` in `tab_layout.rs`.
+- **Jolt:** `pinned_first` in `jb_tabs/layout.rs`.
 - **Fork:** move the pinned tab, and keep the others in their order.
 
 ### Unsplitting reverses the other group's tabs
@@ -3038,6 +3038,29 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   others, as `JBTabbedPane` puts a label of its own into each tab, and it even gets the hover background.
 - **Jolt:** the same (`tabbed_pane.rs`).
 - **Fork:** a focus ring around the selected tab's pill, and the disabled text color without a hover background for a tab that is off.
+
+### A toolbar on tabs hangs lower than they do
+
+- **IntelliJ:** the toolbar that a tab brings into the row of its tabs (`TabInfo.setActions`) is as high as the row, 28 points, though it
+  needs 34. `AutoLayoutStrategy` still starts its buttons below the inset, so their icons are 2 points lower than the tabs' and the last
+  point of a hovered button is cut off. The arrow for the buttons that don't fit is centered, 3 points above the others.
+- **Jolt:** the same, in every toolbar without the height for its insets (`action_toolbar.rs`).
+- **Fork:** center the buttons in the row.
+
+### Tabs with another beside the one that went
+
+- **IntelliJ:** instead of the selected tab, once it is removed or disabled, the nearest one is selected. Once it is hidden, the first one is
+  (`JBTabsImpl.updateHiding` looks for the nearest after the tab is gone), without its toolbar, and nobody is told.
+- **Jolt:** the first one too, but with its toolbar, and the owner is told (`JbTabs::update_tab`).
+- **Fork:** the nearest one.
+
+### The line of tabs at a side is under the first one
+
+- **IntelliJ:** `JBDefaultTabsBorder` draws the line that separates tabs from the content at the first tab's bottom, also in a column of
+  tabs, where it goes between the first and the second one and nothing separates the column from the content. With tabs below the content
+  the line is at the very bottom, under them.
+- **Jolt:** the same (`Places::line` in `jb_tabs/arrange.rs`).
+- **Fork:** a line between the tabs and the content.
 
 ### The names of scrolled tabs are in the wrong place
 
