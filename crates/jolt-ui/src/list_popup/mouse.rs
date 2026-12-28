@@ -132,16 +132,13 @@ impl ListPopup {
         if !self.mouse.shows_steps {
             return;
         }
-        let has_step = matches!(self.entries.get(row), Some(ListEntry::Item(item)) if item.submenu);
+        let has_step = matches!(self.entries.get(row), Some(ListEntry::Item(item)) if item.has_step());
         self.mouse.timer = has_step.then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SUBMENU_DELAY).await;
                 this.update(cx, |this, cx| {
-                    if this.mouse.row == Some(row)
-                        && this.selected == Some(row)
-                        && let Some(id) = this.selected_id()
-                    {
-                        cx.emit(ListPopupEvent::Chosen(id));
+                    if this.mouse.row == Some(row) && this.selected == Some(row) {
+                        this.ask_for_step(cx);
                     }
                 })
                 .ok();
@@ -308,6 +305,7 @@ mod tests {
                 cx.subscribe(&list, move |list, event: &ListPopupEvent, cx| {
                     events.borrow_mut().push(match event {
                         ListPopupEvent::Chosen(id) => format!("chose {id}"),
+                        ListPopupEvent::Step(id) => format!("step of {id}"),
                         ListPopupEvent::More(more) => format!("{} more", more.len()),
                         ListPopupEvent::Hovered => "hovered".into(),
                         ListPopupEvent::Dismissed if list.read(cx).closes_all => "closed all".into(),
@@ -517,7 +515,8 @@ mod tests {
 
     #[gpui::test]
     fn a_rows_buttons_are_chosen_by_place(cx: &mut TestAppContext) {
-        let button = |id: &'static str| InlineButton { id: id.into(), icon: "x.svg".into(), text: id.into(), more: Vec::new() };
+        let button =
+            |id: &'static str| InlineButton { id: id.into(), icon: "x.svg".into(), text: id.into(), more: Vec::new(), opens_step: false };
         let mut item = ListItem::new("Row", "A row with buttons");
         item.buttons = vec![button("first"), button("second")];
         let mut popup = Fixture::new(vec![ListEntry::Item(ListItem::new("One", "One")), ListEntry::Item(item)], ListStyle::default(), cx);
@@ -530,6 +529,43 @@ mod tests {
             popup.press(MouseButton::Left, at, Modifiers::none());
             assert_eq!(popup.release(MouseButton::Left, at, Modifiers::none()), format!("Row, chose {chosen}"));
         }
+    }
+
+    /// `NonActionsPopupInlineSupport`: such a row is chosen but at its button, which Right presses and which resting on the row stands for.
+    #[gpui::test]
+    fn a_row_with_a_step_of_its_own_can_be_chosen(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let both = cx.update(|cx| ListItem::new("Both", "Both").with_step(cx));
+        let only = ListItem::new("Only", "Only").submenu(true);
+        let entries = [ListItem::new("One", "One"), both, only].map(ListEntry::Item);
+        let mut popup = Fixture::new(entries.into(), ListStyle::default(), cx);
+        let right = popup.list.read_with(&popup.cx, |list, _| list.scroll.bounds().right());
+        for (row, from_right, expected) in [
+            (1, 60., "Both, chose Both"),
+            (1, 34., "Both, step of Both"),
+            (1, 9., "Both, step of Both"),
+            (2, 60., "Only, chose Only"),
+            (2, 20., "Only, chose Only"),
+            (0, 20., "One, chose One"),
+        ] {
+            popup.over(row, 5.);
+            let at = point(right - px(from_right), popup.at(row, 6.).y);
+            popup.cx.simulate_mouse_move(at, None, Modifiers::none());
+            popup.press(MouseButton::Left, at, Modifiers::none());
+            assert_eq!(popup.release(MouseButton::Left, at, Modifiers::none()), expected, "{from_right} from the end");
+        }
+        popup.over(1, 5.);
+        popup.over(1, 6.);
+        assert_eq!(popup.key("enter"), "Both, chose Both");
+        assert_eq!(popup.key("right"), "Both, step of Both");
+        popup.over(2, 5.);
+        assert_eq!(popup.key("right"), "Only, chose Only");
+
+        popup.list.update(&mut popup.cx, |list, _| list.mouse.shows_steps = true);
+        popup.over(1, 5.);
+        popup.state();
+        popup.cx.advance_clock(SUBMENU_DELAY);
+        assert_eq!(popup.state(), "Both, step of Both");
     }
 
     /// `PopupChooserBuilder`: a press selects, and a modifier keeps the row from being chosen.

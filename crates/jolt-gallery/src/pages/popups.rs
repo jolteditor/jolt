@@ -12,7 +12,7 @@ use jolt_ui::button::Button;
 use jolt_ui::current_theme::main_toolbar;
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
-use jolt_ui::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListStyle, Numbering};
+use jolt_ui::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListStyle, Numbering, PopupChain};
 use jolt_ui::menu_bar::{BarMenu, Header, MenuBar, MenuBarEvent};
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
@@ -204,6 +204,14 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
         };
         badged_actions(cx).into_iter().map(entry).collect()
     }
+    /// Rows that open a next step; the second one can also be chosen.
+    fn steps(group: Option<&str>, cx: &App) -> Vec<ListEntry> {
+        let items = match group {
+            None => vec![item("One"), item("Both").with_step(cx), item("Only").submenu(true), item("Off").submenu(true).enabled(false)],
+            Some(_) => vec![item("Checkout"), item("Rename…")],
+        };
+        items.into_iter().map(ListEntry::Item).collect()
+    }
     Content::new(move |_, _| {
         let style = ListStyle::default();
         vec![section(
@@ -215,6 +223,10 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
                 list("Toggles", None, style, toggles),
                 opened("With badges", move |bounds, window, cx| {
                     open_list(None, badges(cx), bounds.bottom_left(), style, window, say_choice, cx);
+                }),
+                opened("With next steps", |bounds, window, cx| {
+                    let origin = window.bounds().origin + bounds.bottom_left();
+                    PopupChain::open_groups(steps, origin, window, say_choice, cx);
                 }),
                 list("Empty", None, style, Vec::new),
             ],

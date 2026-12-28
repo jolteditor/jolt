@@ -112,13 +112,26 @@ pub struct InlineButton {
     pub icon: SharedString,
     /// What else can be done with the row: a next step that it opens, its popup staying ([`PopupWindow`]).
     pub more: Vec<ListEntry>,
+    /// It asks the popup's owner for the row's [next step](ListPopupEvent::Step).
+    pub opens_step: bool,
 }
 
 impl InlineButton {
     /// `AllIcons.Actions.More`: the button for a row's other actions.
     pub fn more(entries: Vec<ListEntry>, cx: &App) -> Self {
         let text = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "inline.actions.more.actions.text", &[], cx);
-        Self { id: "".into(), text: text.unwrap_or_default().into(), icon: jolt_icons::expui::general::MORE_VERTICAL.into(), more: entries }
+        Self {
+            id: "".into(),
+            text: text.unwrap_or_default().into(),
+            icon: jolt_icons::expui::general::MORE_VERTICAL.into(),
+            more: entries,
+            opens_step: false,
+        }
+    }
+
+    /// `isMoreButton`: it shows a next step.
+    fn is_more(&self) -> bool {
+        self.opens_step || !self.more.is_empty()
     }
 }
 
@@ -382,6 +395,22 @@ impl ListItem {
         self
     }
 
+    /// A row with a next step that also does something when it is chosen (`hasSubstep` and `isFinal`): it has no arrow, but a button for
+    /// its [step](ListPopupEvent::Step) while it is selected.
+    pub fn with_step(mut self, cx: &App) -> Self {
+        self.buttons.push(InlineButton { opens_step: true, ..InlineButton::more(Vec::new(), cx) });
+        self
+    }
+
+    /// Choosing it does something, and its next step has a button.
+    fn has_step_button(&self) -> bool {
+        self.buttons.iter().any(|button| button.opens_step)
+    }
+
+    fn has_step(&self) -> bool {
+        self.submenu || self.has_step_button()
+    }
+
     pub fn selected_icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.selected_icon = Some(icon.into());
         self
@@ -436,6 +465,8 @@ pub const PIN: &str = "$pin";
 
 pub enum ListPopupEvent {
     Chosen(SharedString),
+    /// The next step of a row that also [does something](ListItem::with_step).
+    Step(SharedString),
     /// A row's other actions are asked for ([`InlineButton::more`]). [`PopupWindow`] shows them, and has the popup tell the one
     /// chosen.
     More(Vec<ListEntry>),
@@ -1473,7 +1504,7 @@ impl ListPopup {
             return false;
         }
         // A single button for the row's other actions shows them at once.
-        let shows_more = forward && matches!(item.buttons.as_slice(), [button] if !button.more.is_empty());
+        let shows_more = forward && matches!(item.buttons.as_slice(), [button] if button.is_more());
         self.select_button(next, cx);
         if let (Some(index), true) = (self.selected, shows_more) {
             self.choose(index, None, cx);
@@ -1679,10 +1710,22 @@ impl ListPopup {
                 return toggles.perform(item.id.clone(), Self::set_entries, cx);
             }
             cx.emit(match button {
-                Some(button) if !button.more.is_empty() => ListPopupEvent::More(button.more.clone()),
+                Some(button) if button.opens_step => ListPopupEvent::Step(item.id.clone()),
+                Some(button) if button.is_more() => ListPopupEvent::More(button.more.clone()),
                 Some(button) => ListPopupEvent::Chosen(button.id.clone()),
                 None => ListPopupEvent::Chosen(item.id.clone()),
             });
+        }
+    }
+
+    /// `handleSelect` without the final choice: the selected row's next step.
+    fn ask_for_step(&mut self, cx: &mut Context<Self>) {
+        self.cancel_step_timer();
+        if let Some(ListEntry::Item(item)) = self.selected.and_then(|index| self.entries.get(index))
+            && item.enabled
+        {
+            let id = item.id.clone();
+            cx.emit(if item.has_step_button() { ListPopupEvent::Step(id) } else { ListPopupEvent::Chosen(id) });
         }
     }
 
@@ -1811,9 +1854,8 @@ impl ListPopup {
                     .and_then(|index| self.entries.get(index))
                     .is_some_and(|entry| matches!(entry, ListEntry::Item(item) if item.submenu)) =>
             {
-                if let Some(index) = self.selected {
-                    self.choose(index, None, cx);
-                }
+                CHOSEN_AT.set(None);
+                self.ask_for_step(cx);
             }
             // `WizardPopup.goBack`.
             "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
@@ -2584,7 +2626,7 @@ impl Render for ListPopup {
                         // the selection inset where the renderer has a shortcut label, whose own
                         // border takes the rest, and else twice that less the buttons separator's
                         // width (`customizeComponent`'s `expectedRightInset`).
-                        .when(item.submenu, |row| {
+                        .when(item.submenu && item.enabled, |row| {
                             let border = match self.style.colored_renderer {
                                 Some(_) => 2. * SELECTION_INSET - BUTTON_SEPARATOR_WIDTH,
                                 None => SELECTION_INSET,
@@ -2594,7 +2636,7 @@ impl Render for ListPopup {
                                     .absolute()
                                     .left(px(width - border - ICON_SIZE))
                                     .top(px(((row_height - ICON_SIZE) / 2.).floor()))
-                                    .child(icon("expui/general/chevronRight.svg").disabled(!item.enabled)),
+                                    .child(icon("expui/general/chevronRight.svg")),
                             )
                         })
                         .when(selected && !item.buttons.is_empty(), |row| {
@@ -2735,11 +2777,11 @@ fn indent_width(item: &ListItem, window: &Window, cx: &App) -> f32 {
 
 /// How much wider a row with a next step is (`PopupListElementRenderer.customizeComponent` in the
 /// New UI). Without one, the shortcut label's right border and the row's take the selection inset
-/// each. With one, the row keeps only its own (the arrow ends there); the shortcut label's border
+/// each. With one that can be selected, the row keeps only its own (the arrow ends there); the shortcut label's border
 /// gives up the buttons separator's width; and the arrow comes after a gap of 20, or 6 after a
 /// shortcut.
 fn next_step_width(item: &ListItem) -> f32 {
-    let gap = match (item.submenu, item.shortcut.is_some()) {
+    let gap = match (item.submenu && item.enabled, item.shortcut.is_some()) {
         (false, _) => return 0.,
         (true, false) => 20.,
         (true, true) => 6.,
@@ -2991,7 +3033,7 @@ impl PopupWindow {
             ListPopupEvent::Chosen(_) if popup.read(cx).style.keep_open => {}
             ListPopupEvent::Chosen(id) => chosen(Some(id.clone()), cx),
             ListPopupEvent::Dismissed => chosen(None, cx),
-            ListPopupEvent::Hovered => {}
+            ListPopupEvent::Step(_) | ListPopupEvent::Hovered => {}
             ListPopupEvent::More(entries) => {
                 if let Some(handle) = own.get() {
                     Self::open_next(entries.clone(), &popup, handle, &opened, cx);
@@ -3267,8 +3309,9 @@ impl PopupChain {
         let size = first.read(cx).size_for_window(parent, cx);
         let origin = crate::popup_window::fitted(origin(size, cx), size, parent, cx);
         let on_event = move |chain: &Self, level: usize, event: &ListPopupEvent, cx: &mut App| {
-            let id = match event {
-                ListPopupEvent::Chosen(id) => id,
+            let (id, asks_for_step) = match event {
+                ListPopupEvent::Chosen(id) => (id, false),
+                ListPopupEvent::Step(id) => (id, true),
                 ListPopupEvent::Hovered => return chain.close_steps(level + 1, cx),
                 _ => return,
             };
@@ -3277,7 +3320,7 @@ impl PopupChain {
                 let of = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.id == *id && item.submenu);
                 popup.read(cx).entries.iter().any(of)
             });
-            if is_group {
+            if is_group || asks_for_step {
                 let popup = step(Some(id.clone()), cx);
                 chain.open_step(level, popup, cx);
             } else {

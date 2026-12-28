@@ -803,10 +803,12 @@ Rename dialog (`EditorComboBoxEditor`) are editors of one line, with the editor'
   - ⇧Escape closes the popup with those it came from. Enter chooses only without modifiers.
   - The search takes pasted text, letters typed with ⌥ on macOS, and the shortcut for deleting to a word's start.
   - An item's own shortcut chooses it, and the editor's shortcuts for moving the caret move the selection.
+  - A row that can be chosen and also has a next step shows a "⋮" button for the step while it is selected (`ListItem::with_step`).
+    The button, Right, or resting on the row in a popup that opens its steps on hover shows the step. No popup of Jolt has such a row yet.
+  - A disabled row with a next step has no arrow.
   - Completion: the pressed or dragged row is selected; a double click inserts it when the button is let go.
 - **Checked** against the reference: about 80 moves, clicks, drags and keys in a list popup, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
-- **Missing:** the area of a row's arrow that opens its next step without choosing the row, for rows that do both.
 
 #### Keyboard focus
 

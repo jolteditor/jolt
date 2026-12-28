@@ -3234,6 +3234,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`plan` in `crates/jolt-workbench/src/external_files.rs`).
 - **Fork:** every folder opens, and files go where they belong.
 
+### Rows with a next step look as if they had none
+
+- **IntelliJ:** a row of a list popup that can be chosen and also has a next step has no arrow; only while it is selected does a "⋮" button
+  show that there is more. `NonActionsPopupInlineSupport` means to leave the button out in popups that open their steps on hover, but
+  `ListPopupImpl` never answers `isShowSubmenuOnHover()`, so it is there too, beside the step that opens by itself.
+- **Jolt:** the same (`ListItem::with_step` in `crates/jolt-ui/src/list_popup.rs`).
+- **Fork:** the arrow on every row with a next step, where a click on it opens the step.
+
 ## Changed already
 
 Where Jolt is meant to differ from IntelliJ today.

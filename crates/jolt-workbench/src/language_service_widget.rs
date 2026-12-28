@@ -118,6 +118,7 @@ fn rows(services: &[Service], cx: &App) -> Vec<ListEntry> {
             text: lsp(key),
             icon: icon.into(),
             more: Vec::new(),
+            opens_step: false,
         };
         let mut buttons = Vec::new();
         if crashed && service.has_error_output {
