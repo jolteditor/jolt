@@ -441,17 +441,21 @@ impl PushDialog {
     fn show_more(&mut self, cx: &mut Context<Self>) {
         self.visible *= 2;
         self.rebuild(cx);
+        // `PushLog.setChildren`.
+        if self.tree.read(cx).selected() == Some(&PushNode::Repository) {
+            self.selection_changed(cx);
+        }
     }
 
     /// `PushLog.onSelectionChanges`: the selected commits' changes, merged, in the browser; the
-    /// repository row stands for all its commits.
+    /// repository row stands for its commits in the tree.
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.selection += 1;
         let generation = self.selection;
         let commits = self.commits.clone().unwrap_or_default();
         // `collectSelectedCommitNodes`: the commits oldest first.
         let selected: Vec<Commit> = match self.tree.read(cx).selected() {
-            Some(PushNode::Repository) => commits.iter().rev().cloned().collect(),
+            Some(PushNode::Repository) => commits.iter().take(self.visible).rev().cloned().collect(),
             Some(PushNode::Commit(index)) => commits.get(*index).cloned().into_iter().collect(),
             _ => Vec::new(),
         };
@@ -511,7 +515,7 @@ impl PushDialog {
                 }
                 // `CommitPresentationUtil.buildPresentation` with no references: the message and
                 // the hash and author only.
-                let message = commit_details::MessageText::new(&git.message, &this.root, cx);
+                let message = commit_details::MessageText::new(&git.message, &[], &Default::default(), &this.root, cx);
                 this.details = Some(commit_details::Details {
                     message,
                     hash: commit.hash.clone(),
@@ -522,6 +526,7 @@ impl PushDialog {
                     branches: Vec::new(),
                     tags: Vec::new(),
                     containing: None,
+                    containing_expanded: false,
                     signature: None,
                     containing_shown: false,
                 });
@@ -559,8 +564,10 @@ impl PushDialog {
         .left_0()
         .size_full();
         let (width, height) = self.details_viewport.get();
+        // Without hashes and prefixes its links are all addresses.
+        let open: jolt_ui::documentation_pane::OpenLink = std::rc::Rc::new(|link, _, cx| cx.open_url(link));
         let (panel, _) =
-            commit_details::render_in(details, &self.details_refs, width, Some(height), false, &self.details_scroll, window, cx);
+            commit_details::render_in(details, &self.details_refs, width, Some(height), false, &self.details_scroll, &open, window, cx);
         div()
             .relative()
             .size_full()

@@ -40,6 +40,7 @@ use jolt_ui::status_text::StatusLine;
 use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 
+use crate::commit_links::{self, PrefixLinks};
 use crate::log_filters;
 use crate::log_graph::{self, EdgeKind, EdgesDown, GraphElement, Row as GraphRow};
 use crate::log_refs::LogRefs;
@@ -239,6 +240,8 @@ pub(crate) enum CommitTableEvent {
     LayoutChanged,
     /// An action of the keyboard that the table's owner performs.
     Perform(SharedString),
+    /// A click on a link to a commit (`commitByHashNavigator`), by its hash.
+    OpenCommit(String),
 }
 
 /// The lines of the table's empty text, asked for while it has no rows.
@@ -297,7 +300,7 @@ pub(crate) struct CommitTable {
     rows: CommitRows,
     empty_text: EmptyText,
     graph_selection: GraphSelection,
-    /// The pointer is on an element of the graph (`LinearGraphUtils.getCursor(true)`).
+    /// The pointer is on an element of the graph (`LinearGraphUtils.getCursor(true)`) or on a link.
     graph_hand: bool,
     /// Where the left button went down on the commit column, for `mouseClicked`.
     graph_press: Option<gpui::Point<Pixels>>,
@@ -370,6 +373,7 @@ impl CommitTable {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<PrefixLinks>(|_, cx| cx.notify()).detach();
         Self {
             rows: CommitRows::default(),
             empty_text: Rc::new(empty_text),
@@ -1115,8 +1119,47 @@ impl CommitTable {
     fn graph_and_message_width(&self, row: usize, window: &Window, cx: &App) -> f32 {
         let commit = &self.rows.commits[row];
         let (font, size) = (self.cell_font(commit, LogColumn::Commit, cx), cx.theme().ui_font_size);
-        let message = f32::from(jolt_ui::text_metrics::java_string_width(&cells::shown_subject(commit), &font, size, window));
-        self.graph_width(row, cx) + message + COLORED_BORDERS
+        let message = jolt_ui::text_metrics::java_text_width(&cells::shown_subject(commit), &font, size, window);
+        (self.graph_width(row, cx) + message + COLORED_BORDERS).ceil()
+    }
+
+    /// The links in a row's subject as it is shown.
+    fn subject_links(&self, row: usize, cx: &App) -> Vec<commit_links::Link> {
+        let commit = &self.rows.commits[row];
+        commit_links::subject_links(&cells::shown_subject(commit), &PrefixLinks::of(&commit.hash, cx))
+    }
+
+    /// The link at `x` in the data of a row's commit cell (`SimpleColoredComponent.getFragmentTagAt`), also where the labels cover it.
+    fn link_at(&self, row: usize, x: f32, window: &Window, cx: &App) -> Option<SharedString> {
+        let links = self.subject_links(row, cx);
+        let view = self.columns.iter().position(|&column| column == LogColumn::Commit).filter(|_| !links.is_empty())?;
+        let labels = if LogOption::ReferencesOnTheLeft.is_on(cx) {
+            self.labels(row, self.view_widths(self.table_width(cx), window, cx)[view], window, cx).width()
+        } else {
+            0.
+        };
+        let left = self.graph_width(row, cx) + if labels > 0. { labels + labels::RIGHT_PADDING } else { 0. };
+        let commit = &self.rows.commits[row];
+        let (font, size) = (self.cell_font(commit, LogColumn::Commit, cx), cx.theme().ui_font_size);
+        let subject = cells::shown_subject(commit);
+        let end_of = |part: &str| left + jolt_ui::text_metrics::java_text_width(part, &font, size, window);
+        links
+            .into_iter()
+            .find(|(range, _)| (end_of(&subject[..range.start])..end_of(&subject[..range.end])).contains(&x))
+            .map(|(_, link)| link)
+    }
+
+    /// A click on a link in a subject (`MyLinkMouseListener.onClick`): whether there is one.
+    fn follow_link(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((row, x, _)) = self.point_in_commit_cell(position, window, cx).filter(|_| self.expandable.is_enabled()) else {
+            return false;
+        };
+        let Some(link) = self.link_at(row, x, window, cx) else { return false };
+        match commit_links::target_commit(&link) {
+            Some(hash) => cx.emit(CommitTableEvent::OpenCommit(hash.to_owned())),
+            None => cx.open_url(&link),
+        }
+        true
     }
 
     /// The labels of a row in a commit column `width` wide (`RealCommitRendererComponent.customize` with `getAvailableWidth`).
@@ -1210,6 +1253,7 @@ impl CommitTable {
         // `performMouseMove` with no graph element there: the labels' tooltip when the point is
         // on them and no cell shows expanded, else the tooltip may hide.
         let element = self.print_element_at(row, x, y, window, cx);
+        let mut is_on_link = false;
         if element.is_none() {
             let tip = if self.expandable.expanded().is_none() { self.tip_of_labels(row, x, window, cx) } else { None };
             if let Some(tip) = tip {
@@ -1223,6 +1267,7 @@ impl CommitTable {
                 self.label_tooltip.show(tip.key(), position, size, |this: &mut Self| &mut this.label_tooltip, window, cx);
             } else {
                 self.label_tooltip.mouse_moved_away(position, |this: &mut Self| &mut this.label_tooltip, window, cx);
+                is_on_link = self.link_at(row, x, window, cx).is_some();
             }
         }
         let arrow = element.and_then(|element| match element {
@@ -1243,6 +1288,7 @@ impl CommitTable {
         if let Some(half) = arrow {
             self.show_arrow_tooltip(row, half, position, window, cx);
         }
+        let hand = hand || is_on_link;
         if selection != self.graph_selection || hand != self.graph_hand {
             self.graph_selection = selection;
             self.graph_hand = hand;
@@ -1337,15 +1383,19 @@ impl CommitTable {
             row_background: self.row_background(index, window, cx),
             is_bold: self.is_bold(&commit, self.columns[view]),
             // A selected row has the selection's color (`TableCellState.modifyAttributes`).
+            is_selected: self.selection.contains(index),
             is_gray: !self.selection.contains(index)
                 && (self.rows.grays_merges && commit.parents.len() > 1
                     || self.rows.not_picked.as_ref().is_some_and(|not_picked| !not_picked.contains(&commit.hash))),
-            subject_matches: self
-                .rows
-                .highlight
-                .as_ref()
-                .map(|filter| filter.matching_ranges(&cells::shown_subject(&commit)))
-                .filter(|ranges| !ranges.is_empty()),
+            subject_matches: match &self.rows.highlight {
+                Some(filter) if is_message => filter.matching_ranges(&cells::shown_subject(&commit)),
+                _ => Vec::new(),
+            },
+            subject_links: if is_message {
+                self.subject_links(index, cx).into_iter().map(|(range, _)| range).collect()
+            } else {
+                Vec::new()
+            },
             labels: if is_message { self.labels(index, column_width, window, cx) } else { Labels::default() },
             labels_on_the_left: LogOption::ReferencesOnTheLeft.is_on(cx),
             prefer_commit_date: self.prefer_commit_date,
@@ -1673,7 +1723,10 @@ impl CommitTable {
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
                     this.selecting = None;
                     // `mouseClicked`: released where it was pressed, once.
-                    if this.graph_press.take() == Some(event.position) && event.click_count == 1 {
+                    if this.graph_press.take() == Some(event.position)
+                        && event.click_count == 1
+                        && !this.follow_link(event.position, window, cx)
+                    {
                         this.graph_click(event.position, window, cx);
                     }
                 }),
@@ -1721,7 +1774,13 @@ impl CommitTable {
             .child(table)
             .child({
                 let view = cx.weak_entity();
-                let laid_out = move |_, _: &mut Window, cx: &mut App| drop(view.update(cx, |this, cx| this.signatures_in_view(cx)));
+                let laid_out = move |_, _: &mut Window, cx: &mut App| {
+                    let look = |this: &mut Self, cx: &mut Context<Self>| {
+                        this.signatures_in_view(cx);
+                        PrefixLinks::find(&this.rows, this.visible_rows(cx), cx);
+                    };
+                    view.update(cx, look).ok();
+                };
                 gpui::canvas(laid_out, |_, _, _, _| {}).absolute().size_0()
             })
             .children(empty)

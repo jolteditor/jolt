@@ -8,6 +8,7 @@
 
 use jolt_ui::list_popup::PopupWindow;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
+use jolt_ui::tool_window_balloon::BalloonLink;
 
 use super::content_tabs::HeaderTab;
 use super::*;
@@ -211,7 +212,37 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.update_preview(&event, source, window, cx));
             }
             HistoryRequest::Perform(id) => self.perform_on_history(view, id, window, cx),
+            HistoryRequest::ShowInLog(hash) => {
+                self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: hash.clone(), path: None }, window, cx);
+            }
+            HistoryRequest::CommitNotShown(hash) => self.tell_not_in_history(view, hash, window, cx),
         }
+    }
+
+    /// `FileHistoryUi.handleCommitNotFound`.
+    fn tell_not_in_history(&mut self, view: &Entity<FileHistoryView>, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
+        let history = view.read(cx);
+        let is_filtered = history.has_branch_filter();
+        let commit = text("vcs.log.commit.or.reference.prefix", &[crate::change_diff::short_hash(hash)]);
+        let key = if is_filtered { "file.history.commit.not.found.in.branch" } else { "file.history.commit.not.found" };
+        let message = text(key, &[&commit, &history.of().file_name()]);
+        let mut links = Vec::new();
+        if is_filtered {
+            let (view, hash) = (view.downgrade(), hash.to_owned());
+            let show = move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |view, cx| view.go_to_among_all_branches(&hash, cx)).ok();
+            };
+            links.push(BalloonLink::action(text("file.history.commit.not.found.view.and.show.all.branches.link", &[]), show));
+        }
+        let (workbench, hash) = (cx.weak_entity(), hash.to_owned());
+        let show = move |window: &mut Window, cx: &mut App| {
+            let revision = crate::annotate::ShowRevisionInLog { hash: hash.clone(), path: None };
+            workbench.update(cx, |this, cx| this.show_in_log(&revision, window, cx)).ok();
+        };
+        links.push(BalloonLink::action(text("file.history.commit.not.found.view.in.log.link", &[]), show));
+        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
+        notify_in_tool_window(window, kind, "vcs.log.commit.not.found", "", &message, links, cx);
     }
 
     fn show_history_menu(

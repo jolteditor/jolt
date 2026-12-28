@@ -42,7 +42,7 @@ use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, toggle_entry, with_more_view_options};
-use crate::commit_details_list::CommitDetailsList;
+use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows};
 use crate::context_menus;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
@@ -153,6 +153,8 @@ pub enum LogRequest {
 pub struct CommitTarget {
     pub hash: String,
     pub path: Option<PathBuf>,
+    /// It was asked for by a text, which may be a reference too (`jumpToHash`): the message about a commit that isn't shown says so.
+    pub is_text: bool,
 }
 
 /// The number of the list that a change of `kind` is in ([`ChangeRequest::tag`]).
@@ -289,6 +291,7 @@ impl GitLogView {
             CommitTableEvent::DoubleClicked => {}
             CommitTableEvent::Perform(id) => this.perform_on_changes(id, cx),
             CommitTableEvent::LayoutChanged => kept.keep(table.read(cx)),
+            CommitTableEvent::OpenCommit(hash) => this.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: true }, cx),
         })
         .detach();
         let branches_layout = TreeLayout::from_theme(cx);
@@ -382,6 +385,10 @@ impl GitLogView {
         // `TextFilterField.onFocusLost` only applies the filter.
         text_history.update(cx, |history, _| history.remember_on_blur(false));
         let details = cx.new(|cx| CommitDetailsList::new(root.clone(), cx));
+        cx.subscribe(&details, |this, _, OpenCommit(hash), cx| {
+            this.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: false }, cx);
+        })
+        .detach();
         let mut view = Self {
             project_root: root,
             properties,
@@ -723,6 +730,12 @@ impl GitLogView {
             self.show_commits(false, false, cx);
         }
         if let Some(row) = self.table.read(cx).rows().commits.iter().position(|commit| commit.hash == target.hash) {
+            if target.path.is_none() {
+                let (view, focus) = (cx.entity_id(), self.table.focus_handle(cx));
+                cx.defer(move |cx| {
+                    cx.with_window(view, |window, cx| window.focus(&focus, cx));
+                });
+            }
             self.path_to_select = target.path;
             self.table.update(cx, |table, cx| table.jump_to_row(row, cx));
             return;
@@ -1878,11 +1891,12 @@ impl Render for GitLogView {
     }
 }
 
-/// A commit's file icon: by name, as its file may be gone; plain text when the type is unknown.
+/// A commit's file icon: the file's own, or by its name when it is gone (`VcsUtil.getIcon`).
 pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let icon_path = crate::project_view::file_icon(&name);
-    if icon_path == jolt_ui::icons::file_types::UNKNOWN { jolt_ui::icons::file_types::TEXT } else { icon_path }
+    if path.is_file() {
+        return crate::project_view::file_icon_for(path);
+    }
+    crate::project_view::file_icon(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// The offset `MigLayout`'s "center" gives a part `height` tall in a row `row` tall: the room
@@ -1972,7 +1986,7 @@ mod tests {
         let view = cx.new(|cx| GitLogView::new(root, cx));
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
-        view.update(cx, |view, cx| view.show_commit(CommitTarget { hash: hash.clone(), path: None }, cx));
+        view.update(cx, |view, cx| view.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: false }, cx));
         cx.run_until_parked();
         let own = [". added", ". both", ". gone", ". moved", ". new"];
         assert_eq!(listed(&view, cx), own);

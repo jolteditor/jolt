@@ -242,6 +242,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
   chooser's Space handler still runs.
 - **Fork:** let the speed search consume the keys it types, or toggle only while no search shows.
 
+### The push dialog's files are only those of the commits listed
+
+- **IntelliJ:** with the repository's row selected, the files are those of the commits under it: the newest 20, twice as many
+  after each "...". Nothing says that a push of more commits changes other files too (`PushLog.collectSelectedCommitNodes`).
+- **Jolt:** the same (`push_dialog.rs`, `selection_changed`).
+- **Fork:** show the files of all the commits that get pushed.
+
 ### The push dialog's speed search marks no matches, and matches its "..." row by a class name
 
 - **IntelliJ:** `PushLog`'s renderer (`CheckboxTreeCellRenderer`) runs its text renderer's

@@ -111,13 +111,9 @@ pub fn balloons(_: &mut Window, cx: &mut App) -> Content {
             opened(name, move |bounds, _, cx| {
                 let point = gpui::point(bounds.right(), bounds.center().y);
                 let target = Rc::new(move |_: &Window, _: &App| Some(BalloonPlace { point, position: Some(Position::AtRight) }));
-                let link = BalloonLink {
-                    prefix: "".into(),
-                    text: "Show details".into(),
-                    suffix: "".into(),
-                    run: Rc::new(|_, cx| say("Pressed Show details", cx)),
-                };
-                host.update(cx, |host, cx| host.show(None, text.into(), kind, vec![link], target, cx));
+                let links =
+                    ["Show details", "Undo"].map(|text| BalloonLink::action(text, move |_, cx| say(&format!("Pressed {text}"), cx)));
+                host.update(cx, |host, cx| host.show(None, text.into(), kind, links.into(), target, cx));
             })
         };
         let label = |name: &'static str, kind: MessageType, side: Position, text: &'static str| {

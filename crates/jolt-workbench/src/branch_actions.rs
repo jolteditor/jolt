@@ -257,14 +257,9 @@ fn report(
             let protected = crate::push_dialog::is_branch_protected(branch, &crate::update_process::git_options(cx).protected_branches);
             if local && !protected {
                 let (repository, branch, handle) = (repository.clone(), branch.clone(), window.window_handle());
-                let link = jolt_ui::tool_window_balloon::BalloonLink {
-                    prefix: Default::default(),
-                    suffix: Default::default(),
-                    text: format!("Delete {branch}").into(),
-                    run: std::rc::Rc::new(move |_, cx| {
-                        run(repository.clone(), BranchAction::Delete(branch.clone()), handle, workbench.clone(), cx)
-                    }),
-                };
+                let link = jolt_ui::tool_window_balloon::BalloonLink::action(format!("Delete {branch}"), move |_, cx| {
+                    run(repository.clone(), BranchAction::Delete(branch.clone()), handle, workbench.clone(), cx)
+                });
                 notify_success_with_links(window, "git.delete.branch.on.merge", "", &message, vec![link], cx);
             } else {
                 notify_success(window, "git.merge.success", "", &message, cx);

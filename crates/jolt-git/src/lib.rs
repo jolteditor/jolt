@@ -35,6 +35,7 @@
 pub mod ref_name;
 
 mod file_history;
+mod hashes;
 mod progress;
 mod signatures;
 

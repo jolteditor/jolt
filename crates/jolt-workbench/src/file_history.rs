@@ -109,6 +109,10 @@ impl HistoryQuery {
         let graph = log.graph();
         let mut revisions = revisions;
         revisions.sort_by_key(|revision| graph.rows[revision.commit.hash.as_str()]);
+        // git tells the parents in the simplified history, the log the commits' own.
+        for FileRevision { commit, .. } in &mut revisions {
+            commit.parents = graph.parent_hashes(graph.rows[commit.hash.as_str()]);
+        }
         let (commits, files) = split(revisions);
         let mut rows = graph.visible_rows(commits, &log.refs, None, false);
         self.finish(&mut rows, &files, &graph);
@@ -232,5 +236,39 @@ mod tests {
         assert_eq!(of(&[5], true), change("", "c5 old"));
         assert_eq!(of(&[5], false), change("", "c5 old"));
         assert_eq!(of(&[0, 2, 4], true), change("c4 old", "c0 new"), "the first against the last");
+    }
+
+    /// git leaves out the side of this merge, and tells one parent for it then.
+    #[test]
+    fn a_simplified_merge_keeps_its_parents() {
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            let output = std::process::Command::new("git").current_dir(folder.path()).args(who).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        write("file", "one\n");
+        git(&["add", "file"]);
+        git(&["commit", "-q", "-m", "one"]);
+        git(&["checkout", "-q", "-b", "side"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "aside"]);
+        git(&["checkout", "-q", "main"]);
+        write("file", "two\n");
+        git(&["commit", "-q", "-a", "-m", "two"]);
+        git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        write("file", "three\n");
+        git(&["commit", "-q", "-a", "-m", "merge"]);
+        let query = HistoryQuery {
+            repository: Repository::discover(&folder.path().join("file")).unwrap(),
+            path: "file".into(),
+            revision: None,
+            branches: None,
+            known_paths: Vec::new(),
+        };
+        let Ok(History { rows, .. }) = query.read(WholeLog::default()) else { panic!("no history") };
+        let shown: Vec<_> = rows.commits.iter().map(|commit| (commit.subject.as_str(), commit.parents.len())).collect();
+        assert_eq!(shown, [("merge", 2), ("two", 1), ("one", 0)]);
     }
 }

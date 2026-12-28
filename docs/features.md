@@ -3361,6 +3361,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Names have their git status's color, those of ignored files and folders too, as in tabs and lists of files. Folders with changed
     files have one if Settings | Version Control | Confirmation says so.
 - **Missing:**
+  - The system's own icons for binary files of unknown type (`NativeIconProvider`), here and in all lists of files.
   - Compare takes only the clicked file.
   - No menu for "Scratches and Consoles", nor with nothing selected.
   - Find Usages, Local History, Apply Patch and most of the Git submenu are disabled.
@@ -4756,6 +4757,7 @@ Apache 2.0.
     refresh compares again, another filter ends it, which a balloon tells.
   - The GPG Signature column (View Options | Columns, off at first), also in a file's history: whether git finds a commit's signature
     good, for GPG and SSH keys. It loads what is in view. The column has a fixed width.
+  - Links in subjects (see Links in commit messages below).
 - **Checked:** selection, anchor, lead and scroll after each click and key; selection runs; column
   resize, move and mid-drag, pixel for pixel. View Options: the popup and its submenus, each option on and off, the branches to
   compare with and where that popup opens by click and by key, grayed commits, a selected one, the balloon. The signature column
@@ -4769,8 +4771,7 @@ Apache 2.0.
   - Go to Parent/Child on a merge or fork has no choice popup.
   - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
   - "Comparing Branches…" can't be canceled.
-- **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`);
-  links in subjects (`vcs.log.render.commit.links`).
+- **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`).
 
 **Context menu and toolbar**
 
@@ -4793,6 +4794,7 @@ Apache 2.0.
   - Reselecting shows loaded details and changes at once; the details keep their scroll position.
   - "Commit details" until a selection change leaves nothing selected, then "No commits selected".
   - The first 100 branches and the first 100 tags on a commit, then how many more there are.
+  - Show all and Hide after the branches that contain a commit; links in the message, and e-mail addresses.
   - The commit's signature with its icon, whose tooltip tells the key and who signed, or why it can't be verified.
   - A subject much longer than its limit goes on below (where the commit message inspection for it is on), messages over 3000 lines or
     50,000 characters are cut, and long words break.
@@ -4827,6 +4829,26 @@ Apache 2.0.
 - **Missing:**
   - Show Diff Preview is marked, as are the menu's Extract and Drop Selected Changes.
   - The three-sided comparison of a merge's file.
+
+**Links in commit messages**
+
+- **Works,** in the log, its details and a file's history (`commit_links.rs`; `hashes.rs` in `jolt-git`):
+  - Web addresses.
+  - `fixup!`, `squash!` and `amend!`, each to the commit it names: the nearest one below with that subject, up to a merge.
+  - In the details also hashes of commits, whole or shortened to 7 digits and more.
+  - Going to a commit takes the focus along. A balloon tells when the filters hide it, and offers to reset them; in a file's history,
+    when it isn't there, with links to all branches and to the log.
+  - The Push dialog's details have addresses only.
+- **Checked** against the reference: rows and details of 20 commits, selected ones, matches of the text filter across links, a hint of a
+  cut-off subject, labels on the left, where the hand cursor starts and ends, the links' line while hovered, clicks on each kind of
+  them, the balloons, 23 branches shown and hidden; dark.
+- **Differs:**
+  - An address in `<…>` or quotes ends before them. IntelliJ takes the bracket or quote along, as a piece of its HTML code.
+  - With the text filter's matches marked, links behind a match work, and other text there isn't clickable. IntelliJ mixes these up
+    (`SimpleColoredComponent.ColoredIteratorImpl.split` hands on the wrong tag).
+  - Hashes that several commits share, or of commits that no branch or tag leads to, aren't links.
+- **Missing:** links to issues, with their preview (the Issue Navigation page); opening another log tab for a commit that the filters
+  hide.
 
 **Graph**
 

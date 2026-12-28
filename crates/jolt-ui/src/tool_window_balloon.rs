@@ -21,8 +21,7 @@ use gpui::{
 };
 
 use crate::balloon::{self, BalloonStyle, Pane, Placement, PointerPlace, Position};
-use crate::link_label::LinkLabel;
-use crate::wrapped_text::{self, Run};
+use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme, FontMetrics, Theme};
 
 /// The balloon's kind (`MessageType`), which picks its colors.
@@ -46,15 +45,36 @@ pub struct BalloonPlace {
 /// out first (`PositionTracker`). It doesn't show without one.
 pub type BalloonTarget = Rc<dyn Fn(&Window, &App) -> Option<BalloonPlace>>;
 
-/// A line with a link, under the balloon's text, and what it runs.
+/// A link under the balloon's text, and what it runs.
 #[derive(Clone)]
 pub struct BalloonLink {
-    /// Plain text before it.
-    pub prefix: SharedString,
-    pub text: SharedString,
-    /// Plain text after it, as its shortcut.
-    pub suffix: SharedString,
-    pub run: Rc<dyn Fn(&mut Window, &mut App)>,
+    prefix: SharedString,
+    text: SharedString,
+    suffix: SharedString,
+    is_action: bool,
+    run: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl BalloonLink {
+    /// A link on a line of its own.
+    pub fn new(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { prefix: "".into(), text: text.into(), suffix: "".into(), is_action: false, run: Rc::new(run) }
+    }
+
+    /// A notification's action: they are beside each other.
+    pub fn action(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { is_action: true, ..Self::new(text, run) }
+    }
+
+    /// Plain text before the link.
+    pub fn prefix(self, prefix: impl Into<SharedString>) -> Self {
+        Self { prefix: prefix.into(), ..self }
+    }
+
+    /// Plain text after the link, as its shortcut.
+    pub fn suffix(self, suffix: impl Into<SharedString>) -> Self {
+        Self { suffix: suffix.into(), ..self }
+    }
 }
 
 /// The New UI's border insets (`setBorderInsets(9, 7, 11, 7)`): top, left, bottom, right. The content's padding
@@ -236,9 +256,7 @@ impl Render for ToolWindowBalloon {
         let viewport = window.viewport_size();
         let max_width = (f32::from(viewport.width) * MAX_WIDTH_SHARE).floor();
 
-        // The message, wrapped; a line with inline code laid out as one row of text and chips;
-        // the links on lines of their own under it.
-        let measure = |text: &str| f32::from(crate::text_metrics::java_string_width(text, &font, size, window));
+        // The message, wrapped; a line with inline code laid out as one row of text and chips; the links under it.
         let mut rows: Vec<Row> = Vec::new();
         let mut y = 0.;
         let code_style = CodeStyle::new(fill, window, cx);
@@ -248,23 +266,32 @@ impl Render for ToolWindowBalloon {
                 y += row.height();
                 rows.push(row);
             } else {
-                let run = Run { wide: wrapped_text::is_wide(&shown.text), ..Run::new(line.to_owned(), font.clone(), foreground) };
+                let run =
+                    Run { wide: wrapped_text::is_wide(&shown.text), ..Run::new(wrapped_text::soft_breaks(line), font.clone(), foreground) };
                 let lines = wrapped_text::layout(&[run], max_width, size, true, window, cx);
                 let height = wrapped_text::height(&lines);
                 rows.push(Row::Text { top: y, lines, height });
                 y += height;
             }
         }
-        let mut text_width = rows.iter().map(|row| row.width(&measure)).fold(0., f32::max);
-        let mut text_height = y;
-        let link_sizes: Vec<(f32, f32)> = shown.links.iter().map(|link| LinkLabel::size(&link.text, false, window, cx)).collect();
-        let links_y = text_height;
-        let line_height = metrics.height as f32;
-        for (link, (width, _)) in shown.links.iter().zip(&link_sizes) {
-            text_width = text_width.max(measure(&link.prefix) + width + measure(&link.suffix));
-            text_height += line_height;
+        let (mut link_runs, mut links) = (Vec::new(), Vec::new());
+        for (index, link) in shown.links.iter().enumerate() {
+            let start = match index {
+                0 => "",
+                _ if link.is_action => " ",
+                _ => "\n",
+            };
+            let mut add = |text: &str, color| link_runs.push(Run::new(wrapped_text::soft_breaks(text), font.clone(), color));
+            add(&format!("{start}{}", link.prefix), foreground);
+            add(&link.text, link_color);
+            add(&link.suffix, foreground);
+            links.extend([None, Some(SharedString::from(index.to_string())), None]);
         }
-        let text_width = text_width.ceil();
+        let link_lines = wrapped_text::layout(&link_runs, max_width, size, true, window, cx);
+        let links_y = y;
+        let text_height = if shown.links.is_empty() { y } else { y + wrapped_text::height(&link_lines) };
+        let text_width =
+            rows.iter().map(Row::width).chain(link_lines.iter().map(wrapped_text::Line::natural_width)).fold(0., f32::max).ceil();
         // `createHtmlTextBalloonBuilder`: the icon at the top left, the text after one and a half of
         // a label's icon gaps.
         let icon_room = if shown.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0. };
@@ -284,37 +311,16 @@ impl Render for ToolWindowBalloon {
         }
 
         let icon = shown.icon.clone().map(|icon| div().absolute().left(px(PADDING_X)).top(px(PADDING_Y)).child(crate::icon(icon)));
-        for (index, (link, (link_width, _))) in shown.links.iter().zip(&link_sizes).enumerate() {
-            let run = link.run.clone();
-            let this = cx.weak_entity();
-            let y = links_y + index as f32 * line_height;
-            let plain = |x: f32, text: &SharedString| {
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top(metrics.top_for_baseline(y as i32 + metrics.ascent))
-                    .whitespace_nowrap()
-                    .text_size(size)
-                    .line_height(metrics.line_height())
-                    .text_color(foreground)
-                    .child(text.clone())
+        if !shown.links.is_empty() {
+            let (this, shown_links) = (cx.weak_entity(), shown.links.clone());
+            let open = move |index: &SharedString, window: &mut Window, cx: &mut App| {
+                let Some(link) = index.parse().ok().and_then(|index: usize| shown_links.get(index)) else { return };
+                // `BalloonHyperlinkListener`: the balloon hides, then the link runs.
+                this.update(cx, |this, cx| this.hide(cx)).ok();
+                (link.run)(window, cx);
             };
-            let link_x = measure(&link.prefix);
-            if !link.prefix.is_empty() {
-                content = content.child(plain(0., &link.prefix));
-            }
-            content = content.child(div().absolute().left(px(link_x)).top(px(y)).child(
-                LinkLabel::new(("tool-window-balloon-link", index), link.text.clone()).html().color(link_color).on_click(
-                    move |_, window, cx| {
-                        // `BalloonHyperlinkListener`: the balloon hides, then the link runs.
-                        this.update(cx, |this, cx| this.hide(cx)).ok();
-                        run(window, cx);
-                    },
-                ),
-            ));
-            if !link.suffix.is_empty() {
-                content = content.child(plain(link_x + link_width, &link.suffix));
-            }
+            let text = WrappedText::new(link_runs, max_width, size).laid_out(link_lines).links(links, Rc::new(open));
+            content = content.child(div().absolute().left_0().top(px(links_y)).child(text));
         }
 
         let content = div().relative().w(px(content_size.0)).h(px(content_size.1)).children(icon).child(content);
@@ -390,11 +396,9 @@ impl Row {
         }
     }
 
-    fn width(&self, measure: &impl Fn(&str) -> f32) -> f32 {
+    fn width(&self) -> f32 {
         match self {
-            Row::Text { lines, .. } => {
-                lines.iter().map(|line| line.pieces.last().map_or(0., |piece| piece.x + measure(&piece.text))).fold(0., f32::max)
-            }
+            Row::Text { lines, .. } => lines.iter().map(wrapped_text::Line::natural_width).fold(0., f32::max),
             Row::Mixed { width, .. } => *width,
         }
     }

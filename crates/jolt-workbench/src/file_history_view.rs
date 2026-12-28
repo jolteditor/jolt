@@ -29,7 +29,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _};
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::ChangePreview;
 use crate::changes_tree::toggle_entry;
-use crate::commit_details_list::CommitDetailsList;
+use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
 use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
@@ -55,6 +55,14 @@ const SELECT_IN_LOG: &str = "Vcs.Log.SelectInLog";
 const PREVIEW_LOCATION: &str = "Vcs.Log.Diff.Preview.Location";
 const COMMIT_TIMESTAMP: &str = "Vcs.Log.PreferCommitDate";
 
+/// The commit to go to.
+enum Target {
+    /// The nearest one before it that the history has will do (`jumpToNearestCommit`).
+    Nearest(String),
+    /// None but this one (`jumpTo`).
+    Commit(String),
+}
+
 /// What a history asks of the workbench.
 #[derive(Clone)]
 pub(crate) enum HistoryRequest {
@@ -65,6 +73,10 @@ pub(crate) enum HistoryRequest {
     PreviewDiff(ChangeRequest),
     /// An action on the selected commits.
     Perform(SharedString),
+    /// A link to a commit in the details was followed (`VcsProjectLog.showRevisionInMainLog`).
+    ShowInLog(String),
+    /// A link leads to a commit that the history doesn't have, by its hash (`FileHistoryUi.handleCommitNotFound`).
+    CommitNotShown(String),
 }
 
 /// The file whose history it is.
@@ -109,7 +121,7 @@ pub(crate) struct FileHistoryView {
     is_read: bool,
     reading: Option<gpui::Task<()>>,
     /// The commit to go to once the history is read.
-    target: Option<String>,
+    target: Option<Target>,
     /// The commits whose details show.
     shown: Vec<String>,
     options_popup: Option<PopupChain>,
@@ -138,6 +150,7 @@ impl FileHistoryView {
             CommitTableEvent::Perform(id) => this.perform(id, cx),
             CommitTableEvent::LayoutChanged => this.properties.keep(table.read(cx)),
             CommitTableEvent::GraphClicked(_) => {}
+            CommitTableEvent::OpenCommit(hash) => this.follow_link(hash, cx),
         })
         .detach();
         cx.subscribe(&data, |this, _, event: &LogDataEvent, cx| {
@@ -147,6 +160,8 @@ impl FileHistoryView {
             cx.notify();
         })
         .detach();
+        let details = cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx));
+        cx.subscribe(&details, |_, _, OpenCommit(hash), cx| cx.emit(HistoryRequest::ShowInLog(hash.clone()))).detach();
         // `initialFilters`: the revision, or the current branch.
         let mut filter = FilterState::default();
         filter.set.branch = Some(vec![of.revision.clone().unwrap_or_else(|| "HEAD".to_owned())]);
@@ -155,7 +170,7 @@ impl FileHistoryView {
             log: WholeLog::default(),
             properties,
             table,
-            details: cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx)),
+            details,
             preview: cx.new(|cx| ChangePreview::new(project_root.to_owned(), cx)),
             filter,
             files: Vec::new(),
@@ -236,7 +251,10 @@ impl FileHistoryView {
         self.has_graph = has_graph;
         self.log = log;
         let was_empty = self.table.read(cx).rows().commits.is_empty();
-        let target = self.target.as_deref().and_then(|target| self.row_of(target, &rows));
+        let target = self.target.as_ref().and_then(|target| match target {
+            Target::Nearest(hash) => self.row_of(hash, &rows),
+            Target::Commit(hash) => rows.commits.iter().position(|commit| commit.hash == *hash),
+        });
         self.table.update(cx, |table, cx| {
             table.set_rows(rows, true, true, cx);
             if let Some(row) = target {
@@ -245,8 +263,12 @@ impl FileHistoryView {
                 table.jump_to_row(0, cx);
             }
         });
-        if self.is_read {
-            self.target = None;
+        if self.is_read
+            && let Some(asked) = self.target.take()
+            && target.is_none()
+            && let Target::Commit(hash) = asked
+        {
+            cx.emit(HistoryRequest::CommitNotShown(hash));
         }
         cx.notify();
     }
@@ -264,8 +286,27 @@ impl FileHistoryView {
     pub(crate) fn go_to(&mut self, hash: &str, cx: &mut Context<Self>) {
         match self.row_of(hash, self.table.read(cx).rows()) {
             Some(row) if self.is_read => self.table.update(cx, |table, cx| table.jump_to_row(row, cx)),
-            _ => self.target = Some(hash.to_owned()),
+            _ => self.target = Some(Target::Nearest(hash.to_owned())),
         }
+    }
+
+    /// Goes to the commit that a link in a subject leads to (`jumpToHash`).
+    fn follow_link(&mut self, hash: &str, cx: &mut Context<Self>) {
+        match self.table.read(cx).rows().commits.iter().position(|commit| commit.hash == hash) {
+            Some(row) => self.table.update(cx, |table, cx| table.jump_to_row(row, cx)),
+            None => cx.emit(HistoryRequest::CommitNotShown(hash.to_owned())),
+        }
+    }
+
+    pub(crate) fn has_branch_filter(&self) -> bool {
+        self.filter.set.branch.is_some()
+    }
+
+    /// The commit among those of all branches (`FileHistoryFilterUi.clearFilters` and a jump).
+    pub(crate) fn go_to_among_all_branches(&mut self, hash: &str, cx: &mut Context<Self>) {
+        self.target = Some(Target::Commit(hash.to_owned()));
+        self.filter.set.branch = None;
+        self.apply_filters(cx);
     }
 
     fn repository<'a>(&self, cx: &'a App) -> Option<&'a Repository> {

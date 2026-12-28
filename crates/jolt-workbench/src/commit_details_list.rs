@@ -10,13 +10,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use jolt_git::{Commit, Repository};
+use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
-use crate::commit_details::{self, Details, DetailsRef, LabelKey, MessageText, RefsState};
+use crate::commit_details::{self, Details, DetailsRef, LabelKey, MessageText, RefsState, SHOW_HIDE_BRANCHES};
+use crate::commit_links::{self, PrefixLinks};
 use crate::commit_signatures::{SignatureLoader, Signatures};
 use crate::log_data::WholeLog;
 
@@ -25,6 +27,11 @@ use crate::log_data::WholeLog;
 const MAX_COMMITS_TO_LOAD: usize = 50;
 /// How many commits' details stay loaded.
 const CACHE_SIZE: usize = 1000;
+
+/// A link to a commit was followed (`CommitMessagePanel.navigate`), by its hash.
+pub(crate) struct OpenCommit(pub(crate) String);
+
+impl EventEmitter<OpenCommit> for CommitDetailsList {}
 
 pub(crate) struct CommitDetailsList {
     project_root: PathBuf,
@@ -39,6 +46,9 @@ pub(crate) struct CommitDetailsList {
     /// status from its first text to "No commits selected".
     selection_emptied: bool,
     signatures: SignatureLoader,
+    /// The commits that hashes in messages stand for, as far as they are known, and the look-up of others.
+    commits_by_hash: HashMap<String, String>,
+    looks_up: Option<gpui::Task<()>>,
     /// The details loaded so far, by hash (`CommitDetailsGetter`'s cache).
     cache: HashMap<String, jolt_git::CommitDetails>,
     scroll: ScrollHandle,
@@ -48,6 +58,8 @@ pub(crate) struct CommitDetailsList {
 impl CommitDetailsList {
     pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
+        // `CommitLinksResolveListener`.
+        cx.observe_global::<PrefixLinks>(|this, cx| this.update_messages(cx)).detach();
         Self {
             project_root,
             panels: Vec::new(),
@@ -56,6 +68,8 @@ impl CommitDetailsList {
             shown: Vec::new(),
             selection_emptied: false,
             signatures: Default::default(),
+            commits_by_hash: HashMap::new(),
+            looks_up: None,
             cache: HashMap::new(),
             scrollbar: jolt_ui::scrollbar::for_handle(&scroll, cx),
             scroll,
@@ -78,6 +92,7 @@ impl CommitDetailsList {
         }
         self.shown = hashes.clone();
         self.signatures.stop();
+        self.looks_up = None;
         let commits: Vec<Commit> = selected.iter().take(MAX_COMMITS_TO_LOAD).map(|commit| (*commit).clone()).collect();
         let missing: Vec<String> =
             commits.iter().map(|commit| &commit.hash).filter(|hash| !self.cache.contains_key(*hash)).cloned().collect();
@@ -121,7 +136,7 @@ impl CommitDetailsList {
             .into_iter()
             .zip(containing)
             .map(|((commit, git), containing)| Details {
-                message: MessageText::new(&git.message, &self.project_root, cx),
+                message: self.message_text(&commit.hash, &git.message, cx),
                 hash: commit.hash.clone(),
                 author: commit.author.clone(),
                 author_email: commit.author_email.clone(),
@@ -130,6 +145,7 @@ impl CommitDetailsList {
                 branches: named(log.refs.branches_where(|hash| hash == commit.hash)),
                 tags: named(log.refs.tags_on(&commit.hash)),
                 containing: Some(containing),
+                containing_expanded: false,
                 signature: None,
                 containing_shown: true,
             })
@@ -144,6 +160,53 @@ impl CommitDetailsList {
         let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
         let known = self.signatures.load(repository, hashes, Self::show_signatures, cx);
         self.show_signatures(known, cx);
+        self.look_up_hashes(repository.clone(), cx);
+    }
+
+    fn message_text(&self, hash: &str, message: &str, cx: &App) -> MessageText {
+        MessageText::new(message, &PrefixLinks::of(hash, cx), &self.commits_by_hash, &self.project_root, cx)
+    }
+
+    /// Finds the commits that the hashes in the messages stand for, which are links then (`doResolveHashes`).
+    fn look_up_hashes(&mut self, repository: Repository, cx: &mut Context<Self>) {
+        let hashes = self.panels.iter().flat_map(|panel| commit_links::hashes(&panel.git.message));
+        let mut unknown: Vec<String> = hashes.filter(|hash| !self.commits_by_hash.contains_key(hash)).collect();
+        unknown.sort_unstable();
+        unknown.dedup();
+        if unknown.is_empty() {
+            return;
+        }
+        let found = cx.background_spawn(async move { repository.commits_by_hash(&unknown) });
+        self.looks_up = Some(cx.spawn(async move |this, cx| {
+            let Ok(found) = found.await else { return };
+            let show = |this: &mut Self, cx: &mut Context<Self>| {
+                this.commits_by_hash.extend(found);
+                this.update_messages(cx);
+            };
+            this.update(cx, show).ok();
+        }));
+    }
+
+    fn update_messages(&mut self, cx: &mut Context<Self>) {
+        let messages: Vec<MessageText> = self.panels.iter().map(|panel| self.message_text(&panel.hash, &panel.git.message, cx)).collect();
+        for (panel, message) in self.panels.iter_mut().zip(messages) {
+            panel.message = message;
+        }
+        cx.notify();
+    }
+
+    /// A link in a panel was clicked.
+    fn follow_link(&mut self, panel: usize, link: &str, cx: &mut Context<Self>) {
+        if link == SHOW_HIDE_BRANCHES {
+            if let Some(panel) = self.panels.get_mut(panel) {
+                panel.containing_expanded = !panel.containing_expanded;
+            }
+            cx.notify();
+        } else if let Some(hash) = commit_links::target_commit(link) {
+            cx.emit(OpenCommit(hash.to_owned()));
+        } else {
+            cx.open_url(link);
+        }
     }
 
     fn show_signatures(&mut self, signatures: Signatures, cx: &mut Context<Self>) {
@@ -191,7 +254,7 @@ impl CommitDetailsList {
     /// `SeparatorComponent` (a line of `OnePixelDivider.background`), and, when more commits are
     /// selected than show, the overflow label (`showOverflowLabelIfNeeded`: the commit metadata's
     /// font, `SIDE_BORDER` from the left, below a line); and their height.
-    fn render_panels(&self, width: f32, window: &Window, cx: &App) -> (AnyElement, f32) {
+    fn render_panels(&self, width: f32, window: &Window, cx: &Context<Self>) -> (AnyElement, f32) {
         let divider = cx.theme().color_or("OnePixelDivider.background", 0x26282C);
         let line = || div().flex_none().w_full().h(px(1.)).bg(divider);
         let mut list = div().flex().flex_col().w(px(width));
@@ -201,7 +264,11 @@ impl CommitDetailsList {
                 list = list.child(line());
                 height += 1.;
             }
-            let (panel, panel_height) = commit_details::render(details, refs, width, &self.scroll, window, cx);
+            let view = cx.weak_entity();
+            let open: OpenLink = std::rc::Rc::new(move |link, _, cx| {
+                view.update(cx, |this, cx| this.follow_link(index, link, cx)).ok();
+            });
+            let (panel, panel_height) = commit_details::render(details, refs, width, &self.scroll, &open, window, cx);
             list = list.child(panel);
             height += panel_height;
         }

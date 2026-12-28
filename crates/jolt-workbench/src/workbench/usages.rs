@@ -232,10 +232,7 @@ impl Workbench {
             let (searched, scope) = search.nothing_found_texts(cx);
             text = format!("{searched}\n{}", message(USAGES, "search.result.nothing.in.0", &[&scope], cx));
         }
-        let mut options = |suffix: SharedString, run: std::rc::Rc<dyn Fn(&mut Window, &mut App)>| {
-            let text = message(USAGES, "link.display.name.find.options", &[], cx);
-            links.push(BalloonLink { prefix: Default::default(), text, suffix, run });
-        };
+        let options = message(USAGES, "link.display.name.find.options", &[], cx);
         match search {
             UsageSearch::Find(request) if nothing => {
                 let action = if request.replace { "ReplaceInPath" } else { "FindInPath" };
@@ -244,30 +241,27 @@ impl Workbench {
                 let run = move |window: &mut Window, cx: &mut App| {
                     editors.update(cx, |editors, cx| editors.find_again(&request, window, cx)).ok();
                 };
-                options(suffix.into(), std::rc::Rc::new(run));
+                links.push(BalloonLink::new(options, run).suffix(suffix));
             }
             UsageSearch::Language(usages) if nothing && usages.has_options() => {
                 let (this, usages) = (cx.weak_entity(), usages.clone());
                 let run = move |window: &mut Window, cx: &mut App| {
                     this.update(cx, |this, cx| this.show_usages_options(usages.clone(), true, window, cx)).ok();
                 };
-                options(crate::usage_view::popup::options_shortcut(cx), std::rc::Rc::new(run));
+                links.push(BalloonLink::new(options, run).suffix(crate::usage_view::popup::options_shortcut(cx)));
             }
             _ => {}
         }
         if skipped && let Some(request) = search.find().cloned() {
             let views = self.usage_views.downgrade();
-            links.push(BalloonLink {
-                prefix: format!("{} ", message(USAGES, "message.occurrences.in.project.configuration.files.are.skipped", &[], cx)).into(),
-                text: message(USAGES, "message.include.them", &[], cx),
-                suffix: Default::default(),
-                run: std::rc::Rc::new(move |window, cx| {
-                    let mut request = request.clone();
-                    request.project_files = true;
-                    let new_tab = crate::find_files::opens_new_tab(cx);
-                    views.update(cx, |views, cx| views.find(UsageSearch::Find(request), new_tab, window, cx)).ok();
-                }),
+            let skipped = message(USAGES, "message.occurrences.in.project.configuration.files.are.skipped", &[], cx);
+            let include = BalloonLink::new(message(USAGES, "message.include.them", &[], cx), move |window, cx| {
+                let mut request = request.clone();
+                request.project_files = true;
+                let new_tab = crate::find_files::opens_new_tab(cx);
+                views.update(cx, |views, cx| views.find(UsageSearch::Find(request), new_tab, window, cx)).ok();
             });
+            links.push(include.prefix(format!("{skipped} ")));
         }
         let target = stripes::balloon_target(layout::FIND, &self.stripe_bounds, &self.stripe_buttons);
         self.tool_window_balloon.update(cx, |balloon, cx| {

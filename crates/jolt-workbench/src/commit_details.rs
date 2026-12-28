@@ -11,17 +11,22 @@
 //! commit's branches and tags, and the branches that contain it, one under another.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{Local, TimeZone as _};
-use gpui::{AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled, Window, canvas, div, px};
+use gpui::{
+    AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled, Window, canvas, div, px,
+};
 use jolt_git::{CommitDetails as GitDetails, RefKind, Signature};
 use jolt_settings::commit_message_inspections::{InspectionProfile, MessageInspection};
+use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::wrapped_text::{self, ICON, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
+use crate::commit_links::{Link, links};
 use crate::commit_signatures;
 use crate::commit_table::labels::{RefColor, label_icon_width, paint_label_icon};
 
@@ -49,11 +54,18 @@ pub struct DetailsRef {
     pub color: RefColor,
 }
 
-/// A commit's message as the panel shows it: what of it is bold, and the rest.
+/// `CommitPresentationUtil.SHOW_HIDE_BRANCHES`: the link that shows all branches with a commit, or hides them.
+pub(crate) const SHOW_HIDE_BRANCHES: &str = "show-hide-branches";
+
+/// A commit's message as the panel shows it, in parts of one look each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MessageText {
-    bold: String,
-    rest: String,
+pub struct MessageText(Vec<MessagePart>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MessagePart {
+    text: String,
+    is_bold: bool,
+    link: Option<SharedString>,
 }
 
 /// `CommitPresentationUtil`'s `ELLIPSIS`, `BIG_CUT_SIZE` and `EPSILON`.
@@ -66,26 +78,30 @@ const MAX_MESSAGE_LINES: usize = 3000;
 
 impl MessageText {
     /// `CommitPresentationUtil.formatCommitText`, for the project at `root`, whose commit messages may have a limit for their
-    /// subjects.
-    pub fn new(message: &str, root: &Path, cx: &App) -> Self {
+    /// subjects. The subject has links in `prefixes`, and `commits` are those that hashes in the message stand for.
+    pub(crate) fn new(message: &str, prefixes: &[Link], commits: &HashMap<String, String>, root: &Path, cx: &App) -> Self {
         let limit = InspectionProfile::read(root).of(MessageInspection::SubjectLimit);
         let truncated = trimmed_at(message).map(|end| {
             crate::main_menu::message("messages.VcsBundle", "text.commit.message.truncated.by.ide.name", &[&message[..end], "Jolt"], cx)
         });
-        Self::of(truncated.as_deref().unwrap_or(message), limit.enabled.then_some(limit.right_margin))
+        Self::of(truncated.as_deref().unwrap_or(message), prefixes, commits, limit.enabled.then_some(limit.right_margin))
     }
 
-    fn of(message: &str, margin: Option<usize>) -> Self {
+    fn of(message: &str, prefixes: &[Link], commits: &HashMap<String, String>, margin: Option<usize>) -> Self {
         let end = message.find("\n\n").filter(|end| *end > 0).unwrap_or(message.len());
         let (subject, description) = message.split_at(end);
         // A subject has no line breaks, or it isn't one.
+        let mut shown = Self::default();
         if subject.contains('\n') {
-            return Self { bold: String::new(), rest: with_spaces(message) };
+            shown.add_text(message, false, commits);
+            return shown;
         }
         let subject: Vec<char> = subject.chars().collect();
         let margin = margin.map(|margin| if margin < ELLIPSIS.len() { 5 } else { margin });
         let Some(margin) = margin.filter(|margin| subject.len() as f64 > *margin as f64 * EPSILON) else {
-            return Self { bold: with_spaces(&subject.iter().collect::<String>()), rest: with_spaces(description) };
+            shown.add_subject(&subject.iter().collect::<String>(), prefixes, commits);
+            shown.add_text(description, false, commits);
+            return shown;
         };
         // A subject much too long goes on in the text below it, from the last space before the limit.
         let last = margin - ELLIPSIS.len();
@@ -99,7 +115,39 @@ impl MessageText {
             start += ELLIPSIS;
             tail.insert_str(0, ELLIPSIS);
         }
-        Self { bold: with_spaces(&start), rest: with_spaces(&format!("\n\n{tail}{description}")) }
+        shown.add_subject(&start, prefixes, commits);
+        shown.add_text(&format!("\n\n{tail}{description}"), false, commits);
+        shown
+    }
+
+    /// `formatSubjectWithPrefixLinks`.
+    fn add_subject(&mut self, subject: &str, prefixes: &[Link], commits: &HashMap<String, String>) {
+        let mut at = 0;
+        for (range, link) in prefixes {
+            if range.start < at || range.end > subject.len() {
+                continue;
+            }
+            self.add_text(&subject[at..range.start], true, commits);
+            self.0.push(MessagePart { text: subject[range.clone()].to_owned(), is_bold: true, link: Some(link.clone()) });
+            at = range.end;
+        }
+        self.add_text(&subject[at..], true, commits);
+    }
+
+    /// `IssueLinkHtmlRenderer.formatTextWithLinks` with `replaceHashes`.
+    fn add_text(&mut self, text: &str, is_bold: bool, commits: &HashMap<String, String>) {
+        let mut at = 0;
+        let mut add = |text: &str, link| {
+            if !text.is_empty() {
+                self.0.push(MessagePart { text: with_spaces(text), is_bold, link });
+            }
+        };
+        for (range, link) in links(text, commits) {
+            add(&text[at..range.start], None);
+            add(&text[range.clone()], Some(link));
+            at = range.end;
+        }
+        add(&text[at..], None);
     }
 }
 
@@ -142,6 +190,8 @@ pub struct Details {
     pub tags: Vec<DetailsRef>,
     /// The branches that contain the commit, while they are not known yet `None`.
     pub containing: Option<Vec<String>>,
+    /// Whether they are listed below their number.
+    pub containing_expanded: bool,
     /// What git found of its signature, once known.
     pub signature: Option<Signature>,
     /// Whether the containing branches show: hidden until they are set (`setBranches`), as the
@@ -266,16 +316,17 @@ fn date_and_time(time: i64) -> (String, String) {
         .unwrap_or_default()
 }
 
-/// The panel for `details` in `width`, and its height. `scroll` is the pane it is in.
+/// The panel for `details` in `width`, and its height. `scroll` is the pane it is in, and `open` follows its links.
 pub fn render(
     details: &Details,
     refs: &RefsState,
     width: f32,
     scroll: &gpui::ScrollHandle,
+    open: &OpenLink,
     window: &Window,
     cx: &App,
 ) -> (AnyElement, f32) {
-    render_in(details, refs, width, None, true, scroll, window, cx)
+    render_in(details, refs, width, None, true, scroll, open, window, cx)
 }
 
 /// The panel as a scroll pane shows it straight in its viewport (`ViewportLayout` stretches a
@@ -290,6 +341,7 @@ pub fn render_in(
     viewport: Option<f32>,
     refs_set: bool,
     scroll: &gpui::ScrollHandle,
+    open: &OpenLink,
     window: &Window,
     cx: &App,
 ) -> (AnyElement, f32) {
@@ -297,7 +349,7 @@ pub fn render_in(
     let size = theme.ui_font_size;
     let foreground = theme.color_chain(&["EditorPane.foreground", "Label.foreground"], 0xD1D3D9);
     let link = theme.color_or("Link.activeForeground", 0x71A1FE);
-    let gray = theme.color_or("Label.disabledForeground", 0x808080);
+    let gray = jolt_ui::color_util::gray();
     let background = theme.color_chain(&["VersionControl.Log.Commit.detailsBackground", "ToolWindow.background"], 0x191A1C);
     // `FontUtil.getCommitMessageFont`, the editor's, and `getCommitMetadataFont`, the label's;
     // Swing's text views lay them out with integer metrics.
@@ -307,17 +359,27 @@ pub fn render_in(
     let message_bold = gpui::Font { weight: gpui::FontWeight::BOLD, ..message_font.clone() };
     let label_font = jolt_ui::fonts::ui_font(&theme.ui_font_family);
 
-    let MessageText { bold, rest } = &details.message;
-    let parts = [(bold, message_bold), (rest, message_font)].into_iter().filter(|(text, _)| !text.is_empty());
-    let message_runs: Vec<Run> = parts.map(|(text, font)| Run::new(text.clone(), font, foreground)).collect();
+    let (message_runs, message_links): (Vec<Run>, Vec<_>) = (details.message.0.iter())
+        .map(|part| {
+            let font = if part.is_bold { &message_bold } else { &message_font };
+            let color = if part.link.is_some() { link } else { foreground };
+            (Run::new(part.text.clone(), font.clone(), color), part.link.clone())
+        })
+        .unzip();
 
     // `formatCommitHashAndAuthor`: the short hash, the author with a link to the email, the date
     // and the time, and the committer on a gray line when another person committed it or later.
     let (date, time) = date_and_time(details.author_time);
     let short_hash: String = details.hash.chars().take(8).collect();
     let mut author_runs = vec![Run::new(format!("{short_hash} {} ", details.author), label_font.clone(), foreground)];
+    // `getEmailLink`, by the run's place.
+    let mut emails: HashMap<usize, SharedString> = HashMap::new();
+    let mut add_email = |runs: &mut Vec<Run>, email: &str| {
+        emails.insert(runs.len(), format!("mailto:{email}").into());
+        runs.push(Run::new(format!("<{email}>"), label_font.clone(), link));
+    };
     if !details.author_email.is_empty() {
-        author_runs.push(Run::new(format!("<{}>", details.author_email), label_font.clone(), link));
+        add_email(&mut author_runs, &details.author_email);
     }
     author_runs.push(Run::new(format!(" on {date} at {time}"), label_font.clone(), foreground));
     let git = &details.git;
@@ -326,7 +388,7 @@ pub fn render_in(
         author_runs.push(Run::new(format!("\ncommitted by {}", git.committer), label_font.clone(), gray));
         if !git.committer_email.is_empty() {
             author_runs.push(Run::new(" ", label_font.clone(), gray));
-            author_runs.push(Run::new(format!("<{}>", git.committer_email), label_font.clone(), link));
+            add_email(&mut author_runs, &git.committer_email);
         }
         if let Some((date, time)) = committed_at {
             author_runs.push(Run::new(format!(" on {date} at {time}"), label_font.clone(), gray));
@@ -367,33 +429,19 @@ pub fn render_in(
             .pt(px(EXTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
-            .child(WrappedText::new(message_runs, message_width, editor_size).laid_out(message_lines).selectable(selectable("message")))
+            .child(
+                WrappedText::new(message_runs, message_width, editor_size)
+                    .laid_out(message_lines)
+                    .links(message_links, open.clone())
+                    .selectable(selectable("message")),
+            )
             .into_any_element(),
         EXTERNAL_BORDER + message_height + INTERNAL_BORDER,
     ));
 
     // The metadata panel: (10, 14, 10, 0), the root's color left of the hash with several roots.
     let author_height = wrapped_text::height(&author_lines);
-    // The email links (`HtmlPanel`'s mailto links) open nothing yet: the mark goes over each of
-    // their pieces.
-    let email_marks: Vec<_> = if jolt_ui::unported::enabled() {
-        author_lines
-            .iter()
-            .flat_map(|line| line.pieces.iter().filter(|piece| piece.color == link).map(move |piece| (line, piece)))
-            .map(|(line, piece)| {
-                let width = f32::from(jolt_ui::text_metrics::java_string_width(&piece.text, &piece.font, size, window));
-                div()
-                    .absolute()
-                    .left(px(SIDE_BORDER + piece.x))
-                    .top(px(INTERNAL_BORDER + line.top))
-                    .w(px(width))
-                    .h(px(line.height))
-                    .child(jolt_ui::unported::overlay())
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let author_links = (0..author_runs.len()).map(|run| emails.remove(&run)).collect();
     let signature_icons: Vec<_> = wrapped_text::icon_places(&author_runs, &author_lines, size)
         .into_iter()
         .zip(&details.signature)
@@ -412,8 +460,12 @@ pub fn render_in(
             .pt(px(INTERNAL_BORDER))
             .pl(px(SIDE_BORDER))
             .pb(px(INTERNAL_BORDER))
-            .child(WrappedText::new(author_runs, message_width, size).laid_out(author_lines).selectable(selectable("author")))
-            .children(email_marks)
+            .child(
+                WrappedText::new(author_runs, message_width, size)
+                    .laid_out(author_lines)
+                    .links(author_links, open.clone())
+                    .selectable(selectable("author")),
+            )
             .children(signature_icons)
             .into_any_element(),
         INTERNAL_BORDER + author_height + INTERNAL_BORDER,
@@ -478,7 +530,8 @@ pub fn render_in(
     }
 
     if details.containing_shown {
-        rows.push(containing_row(details, width, &label_font, &metrics, foreground, link, window, cx));
+        let texts = [selectable("containing"), selectable("containing-branches")];
+        rows.push(containing_row(details, width, &label_font, (foreground, link), texts, open, window, cx));
     }
     layout_rows(rows, width, background, viewport)
 }
@@ -502,44 +555,59 @@ fn layout_rows(rows: Vec<(AnyElement, f32)>, width: f32, background: Hsla, viewp
     (panel.into_any_element(), total)
 }
 
-/// `ContainingBranchesPanel`: (0, 14, 14, 0), one line (`getBranchesLinkText`).
+/// `ContainingBranchesPanel`: (0, 14, 14, 0), a line (`getBranchesLinkText`), and all the branches below it once the link in it is
+/// clicked, a line each.
 #[allow(clippy::too_many_arguments)]
 fn containing_row(
     details: &Details,
     width: f32,
     label_font: &gpui::Font,
-    metrics: &FontMetrics,
-    foreground: Hsla,
-    link: Hsla,
+    (foreground, link): (Hsla, Hsla),
+    [text_selectable, branches_selectable]: [Selectable; 2],
+    open: &OpenLink,
     window: &Window,
     cx: &App,
 ) -> (AnyElement, f32) {
-    let size = cx.theme().ui_font_size;
-    let label_height = metrics.height as f32;
+    let theme = cx.theme();
+    let size = theme.ui_font_size;
     let measure = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, label_font, size, window));
-    let (containing, show_all) = branches_text(details.containing.as_deref(), width - SIDE_BORDER, &measure);
-    let element = div()
-        .pl(px(SIDE_BORDER))
-        .pb(px(EXTERNAL_BORDER))
-        .h(px(label_height + EXTERNAL_BORDER))
-        .child(
-            div().relative().h(px(label_height)).child(
-                div()
-                    .absolute()
-                    .top(metrics.top_for_baseline(metrics.ascent))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .font(label_font.clone())
-                    .flex()
-                    .text_color(foreground)
-                    .child(containing)
-                    .children(
-                        show_all.map(|show_all| jolt_ui::unported::Unported::unported(div().relative().text_color(link).child(show_all))),
-                    ),
-            ),
-        )
-        .into_any_element();
-    (element, label_height + EXTERNAL_BORDER)
+    let branches = details.containing.as_deref().unwrap_or_default();
+    let is_expanded = details.containing_expanded && !branches.is_empty();
+    let (text, link_text) = if is_expanded {
+        // VcsLogBundle `vcs.log.details.in.branches.hide`.
+        (branches_head(branches.len()).0, Some("Hide".to_owned()))
+    } else {
+        branches_text(details.containing.as_deref(), width - SIDE_BORDER, &measure)
+    };
+    let mut runs = vec![Run::new(text, label_font.clone(), foreground)];
+    runs.extend(link_text.map(|text| Run::new(text, label_font.clone(), link)));
+    // Folded it is one line (`nobr`).
+    let room = if is_expanded { (width - SIDE_BORDER - CARET_WIDTH).max(0.) } else { f32::MAX };
+    let lines = wrapped_text::layout(&runs, room, size, true, window, cx);
+    let mut height = wrapped_text::height(&lines);
+    let text = WrappedText::new(runs, room, size)
+        .laid_out(lines)
+        .links(vec![None, Some(SHOW_HIDE_BRANCHES.into())], open.clone())
+        .selectable(text_selectable);
+    let all_branches = is_expanded.then(|| {
+        // The `JBTextArea`.
+        let foreground = theme.color_chain(&["TextArea.foreground", "Label.foreground"], 0xDFE1E5);
+        let runs = vec![Run::new(branches.join("\n"), label_font.clone(), foreground)];
+        let lines = wrapped_text::layout(&runs, f32::MAX, size, false, window, cx);
+        height += wrapped_text::height(&lines);
+        WrappedText::new(runs, f32::MAX, size).laid_out(lines).selectable(branches_selectable)
+    });
+    let element = div().pl(px(SIDE_BORDER)).pb(px(EXTERNAL_BORDER)).overflow_hidden().child(text).children(all_branches).into_any_element();
+    (element, height + EXTERNAL_BORDER)
+}
+
+/// VcsLogBundle `vcs.log.details.in.branches` and a space: its plural choice starts with a space, so the head has two after "In",
+/// which the width rule counts (the second text) and the HTML shows as one.
+fn branches_head(count: usize) -> (String, String) {
+    match count {
+        1 => ("In 1 branch: ".to_owned(), "In 1 branch: ".to_owned()),
+        _ => (format!("In {count} branches: "), format!("In  {count} branches: ")),
+    }
 }
 
 /// `CommitPresentationUtil.getBranchesLinkText`, collapsed: loading, none, or as many of the
@@ -552,13 +620,7 @@ fn branches_text(branches: Option<&[String]>, available: f32, measure: &dyn Fn(&
         Some(branches) => branches,
     };
     let count = branches.len();
-    // VcsLogBundle `vcs.log.details.in.branches`: its plural choice starts with a space, so the
-    // head has two after "In", which the width rule counts and the HTML shows as one.
-    let (head, measured_head) = if count == 1 {
-        (format!("In {count} branch: "), format!("In {count} branch: "))
-    } else {
-        (format!("In {count} branches: "), format!("In  {count} branches: "))
-    };
+    let (head, measured_head) = branches_head(count);
     let show_all = "Show all".to_string();
     let tail = format!("\u{2026} {show_all}");
     let head_and_tail = measure(&measured_head) + measure(&tail);
@@ -632,8 +694,10 @@ mod tests {
     #[test]
     fn a_long_subject_goes_on_below() {
         let text = |message: &str, margin| {
-            let MessageText { bold, rest } = MessageText::of(message, margin);
-            (bold, rest)
+            let MessageText(parts) = MessageText::of(message, &[], &HashMap::new(), margin);
+            let (bold, rest): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.is_bold);
+            let text = |parts: Vec<MessagePart>| parts.into_iter().map(|part| part.text).collect::<String>();
+            (text(bold), text(rest))
         };
         let pair = |bold: &str, rest: &str| (bold.to_owned(), rest.to_owned());
         assert_eq!(text("A subject\n\nAnd more\nof it", Some(72)), pair("A subject", "\n\nAnd more\nof it"));
@@ -649,6 +713,26 @@ mod tests {
         assert_eq!(text(subject, Some(20)), pair("one, two, three,", "\n\nfour, five, six, seven"));
         assert_eq!(text(&"x".repeat(40), Some(20)).0, format!("{}...", "x".repeat(17)));
         assert_eq!(text("a\tb  c   d", None).0, "a\u{A0}\u{A0}\u{A0}\u{A0}b\u{A0} c\u{A0}\u{A0} d");
+    }
+
+    #[test]
+    fn links_are_parts_of_their_own() {
+        let commits = HashMap::from([("abcdef1".to_owned(), "abcdef1234".to_owned())]);
+        let prefixes = [(0..6, SharedString::from("a commit"))];
+        let shown = MessageText::of("fixup! of abcdef1\n\nSee  www.example.com.", &prefixes, &commits, None);
+        let parts: Vec<_> = shown.0.iter().map(|part| (part.text.as_str(), part.is_bold, part.link.as_deref())).collect();
+        let expected = [
+            ("fixup!", true, Some("a commit")),
+            (" of ", true, None),
+            ("abcdef1", true, Some("go-to-hash:abcdef1234")),
+            ("\n\nSee\u{A0} ", false, None),
+            ("www.example.com", false, Some("http://www.example.com")),
+            (".", false, None),
+        ];
+        assert_eq!(parts, expected);
+        // Where the subject is cut before its prefix ends, that is no link.
+        let shown = MessageText::of("fixup! aaaaaaaa bbbbbbbb", &[(0..30, "a commit".into())], &commits, None);
+        assert_eq!(shown.0.len(), 1);
     }
 
     #[test]

@@ -46,8 +46,8 @@ pub(crate) struct PermanentGraph<'a> {
     pub(crate) rows: HashMap<&'a str, usize>,
     /// Each commit's parents, by row, as far as they are among these commits.
     pub(crate) parents: Vec<Vec<usize>>,
-    /// Which of each commit's parents aren't.
-    not_read: Vec<Vec<usize>>,
+    /// Which of each commit's parents aren't, with their hashes.
+    not_read: Vec<Vec<(usize, &'a str)>>,
 }
 
 impl<'a> PermanentGraph<'a> {
@@ -59,7 +59,7 @@ impl<'a> PermanentGraph<'a> {
             for (index, parent) in parents.enumerate() {
                 match rows.get(parent) {
                     Some(&row) => read.push(row),
-                    None => not_read.push(index),
+                    None => not_read.push((index, parent)),
                 }
             }
             (read, not_read)
@@ -83,6 +83,15 @@ impl<'a> PermanentGraph<'a> {
             let mut hashes = line.split_ascii_whitespace();
             Some((hashes.next()?, hashes))
         }))
+    }
+
+    /// The hashes of all parents of the commit in `row`.
+    pub(crate) fn parent_hashes(&self, row: usize) -> Vec<String> {
+        let mut hashes: Vec<String> = self.parents[row].iter().map(|&parent| self.hashes[parent].to_owned()).collect();
+        for &(index, hash) in &self.not_read[row] {
+            hashes.insert(index, hash.to_owned());
+        }
+        hashes
     }
 
     /// The commits that `hash` reaches, itself included, by row (`getContainedInBranchCondition`).
@@ -126,7 +135,7 @@ impl<'a> PermanentGraph<'a> {
                 let not_read = self.not_read.get(all).into_iter().flatten();
                 parents
                     .filter_map(|parent| shown_row.get(parent).map(|&row| (row, EdgeKind::Usual)))
-                    .chain(not_read.map(|&parent| (parent, EdgeKind::NotRead)))
+                    .chain(not_read.map(|&(parent, _)| (parent, EdgeKind::NotRead)))
                     .collect()
             })
             .collect();

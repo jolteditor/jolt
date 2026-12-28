@@ -12,6 +12,7 @@
 //! The cells of the commits table: what each column shows of a commit, and how it is drawn.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
@@ -114,6 +115,30 @@ pub(crate) fn shown_subject(commit: &Commit) -> Cow<'_, str> {
     if subject.contains('\t') { subject.replace('\t', " ").into() } else { subject.into() }
 }
 
+/// The parts of a commit's subject, of which `links` are drawn as such (`IssueLinkRenderer.getLinkAttributes`), in a selected row
+/// with its text's colour (`TableCellState.modifyAttributes`).
+fn subject_fragments(data: &CellData, color: Hsla, cx: &App) -> Vec<Fragment> {
+    let (subject, links, is_bold) = (shown_subject(&data.commit), &data.subject_links, data.is_bold);
+    let link_color = match data.is_selected {
+        true => color,
+        false => Hsla { a: color.a, ..cx.theme().color_or("Link.activeForeground", 0x71A1FE) },
+    };
+    let fragment = |range: Range<usize>, is_link: bool| {
+        let (text, color) = (subject[range].to_owned(), if is_link { link_color } else { color });
+        if is_bold { Fragment::bold(text, color) } else { Fragment::new(text, color) }.underline(is_link)
+    };
+    let mut fragments = Vec::new();
+    let mut at = 0;
+    for link in links {
+        fragments.push(fragment(at..link.start, false));
+        fragments.push(fragment(link.clone(), true));
+        at = link.end;
+    }
+    fragments.push(fragment(at..subject.len(), false));
+    fragments.retain(|fragment| !fragment.text.is_empty());
+    fragments
+}
+
 /// A cell's content, as `CommitTable::cell_data` takes it.
 #[derive(Clone)]
 pub(crate) struct CellData {
@@ -127,9 +152,12 @@ pub(crate) struct CellData {
     pub(crate) is_head: bool,
     pub(crate) row_background: Hsla,
     pub(crate) is_bold: bool,
+    pub(crate) is_selected: bool,
     /// A merge commit, unless its row is selected.
     pub(crate) is_gray: bool,
-    pub(crate) subject_matches: Option<Vec<std::ops::Range<usize>>>,
+    /// What the text filter matches in the subject, and the links there.
+    pub(crate) subject_matches: Vec<Range<usize>>,
+    pub(crate) subject_links: Vec<Range<usize>>,
     pub(crate) labels: Labels,
     pub(crate) labels_on_the_left: bool,
     pub(crate) prefer_commit_date: bool,
@@ -157,7 +185,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
         let labels_before_text = data.labels_on_the_left && labels_width > 0.;
         let text_x = graph_width + if labels_before_text { labels_width + RIGHT_PADDING } else { 0. };
         let row_foreground = if data.is_gray { merge_foreground } else { foreground };
-        let subject_matches = data.subject_matches.clone();
+        let has_plain_subject = data.subject_matches.is_empty() && data.subject_links.is_empty();
 
         let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
@@ -183,27 +211,12 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
             // the end or between the two.
             LogColumn::Commit => inner
                 .children(has_subject.then(|| {
-                    match subject_matches.clone() {
+                    match has_plain_subject {
                         // `SpeedSearchUtil.applySpeedSearchHighlighting` with the text
                         // filter's matches (`vcs.log.filter.text.highlight.matches`).
-                        Some(ranges) => {
-                            let subject = &*shown_subject(commit);
-                            let fragment = |text: &str| match is_bold {
-                                true => Fragment::bold(text.to_owned(), row_foreground),
-                                false => Fragment::new(text.to_owned(), row_foreground),
-                            };
-                            let mut fragments = Vec::new();
-                            let mut at = 0;
-                            for range in ranges {
-                                if range.start > at {
-                                    fragments.push(fragment(&subject[at..range.start]));
-                                }
-                                fragments.push(fragment(&subject[range.clone()]).search_match(true));
-                                at = range.end;
-                            }
-                            if at < subject.len() {
-                                fragments.push(fragment(&subject[at..]));
-                            }
+                        false => {
+                            let fragments = subject_fragments(data, row_foreground, cx);
+                            let cell = ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments);
                             div()
                                 .absolute()
                                 .left(px(text_x - jolt_ui::colored_text::TEXT_BORDER))
@@ -211,10 +224,10 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                                 .top_0()
                                 .bottom_0()
                                 .overflow_hidden()
-                                .child(ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments))
+                                .child(cell.highlight_matches(usize::MAX, &data.subject_matches))
                                 .into_any_element()
                         }
-                        None => div()
+                        true => div()
                             .absolute()
                             .left(px(text_x))
                             .right_0()

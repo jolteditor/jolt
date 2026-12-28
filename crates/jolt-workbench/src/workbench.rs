@@ -3859,7 +3859,7 @@ impl Workbench {
     fn show_in_log(&mut self, revision: &crate::annotate::ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
         self.select_log_tab(cx);
         self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
-        let target = crate::log_view::CommitTarget { hash: revision.hash.clone(), path: revision.path.clone() };
+        let target = crate::log_view::CommitTarget { hash: revision.hash.clone(), path: revision.path.clone(), is_text: false };
         let to_changes = target.path.is_some();
         self.log_view.update(cx, |log, cx| {
             log.show_commit(target, cx);
@@ -3878,17 +3878,17 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
-        let commit = text("vcs.log.commit.or.reference.prefix", &[crate::change_diff::short_hash(&target.hash)]);
+        // `AbstractVcsLogUi.getCommitPresentation`.
+        let prefix = if target.is_text { "vcs.log.commit.or.reference.prefix" } else { "vcs.log.commit.prefix" };
+        let commit = text(prefix, &[crate::change_diff::short_hash(&target.hash)]);
         let message = text(if filtered_out { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
         let log = self.log_view.downgrade();
-        let links = filtered_out.then(|| jolt_ui::tool_window_balloon::BalloonLink {
-            prefix: "".into(),
-            text: text("vcs.log.commit.does.not.match.view.and.reset.link", &[]),
-            suffix: "".into(),
-            run: std::rc::Rc::new(move |_, cx| {
+        let links = filtered_out.then(|| {
+            let reset = text("vcs.log.commit.does.not.match.view.and.reset.link", &[]);
+            jolt_ui::tool_window_balloon::BalloonLink::action(reset, move |_, cx| {
                 let target = target.clone();
                 log.update(cx, |log, cx| log.show_commit_without_filters(target, cx)).ok();
-            }),
+            })
         });
         let kind = jolt_ui::notification_balloon::NotificationType::Warning;
         notify_in_tool_window(window, kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
