@@ -713,7 +713,9 @@ implementations have them.
   - Keys go to the keymap's text-component editor actions first (word moves and deletes, line
     ends, Delete Line, Cut Line End, Extend Selection, Toggle Case, line Copy and Cut, Emacs' cuts and copies), then to the look
     and feel's input map (Aqua's on macOS, Basic's elsewhere).
-  - Words end where the editor's settings say: at "CamelHumps", at a word's start or end, and at line breaks.
+  - Words end where the editor's settings say: at "CamelHumps", at a word's start or end, and at line breaks. Those of the input map,
+    ⌃W in a field for one, go as far as their line, and leave selected what else was.
+  - In text areas on macOS ⌃N and ⌃P go to the line below and above, ⌥⇧↓ and ⌥⇧↑ select to the ends of the paragraph.
   - Undo and redo one change at a time, as Swing's `UndoManager`. A text that Jolt sets itself starts undo anew, but in a text area,
     where undo takes it back.
   - A press beside the text, on the field's padding, places the caret. The selection goes on while the mouse is dragged out of the
@@ -741,7 +743,8 @@ implementations have them.
   Selection and Toggle Case at each place of two texts, with a selection and without, with "CamelHumps" on and off: 3692 cases as in
   the reference. How far a color field's digits scroll, for each place of the caret. 32 editor actions, those that delete, cut, join
   and select lines and the kill ring's among them, at each caret and selection of three texts, one of them read-only: 14 000 cases
-  as in the reference but for these.
+  as in the reference but for these. The caret and deletion keys of macOS with each modifier, 83 of them, at each caret and selection of
+  three texts: 36 000 cases as in the reference. 14 caret keys of texts that can only be selected: 2 700 cases.
 - **Differs:** Cut up to Line End at the text's end leaves the clipboard alone, which IntelliJ empties. Cut Region only copies from a
   read-only text, which IntelliJ changes.
 - **Checked** too: a field with a history and its list against the reference in Islands Light and Dark: 12 pictures without differences; the order of

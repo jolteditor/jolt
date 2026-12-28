@@ -21,27 +21,33 @@ pub(crate) struct Moves<'a> {
     /// Whether the whole text is a line to the editor's actions, as HTML is: its root element has the head and the body
     /// (`TextComponentDocument.getLineEndOffset`).
     pub one_line: bool,
+    /// Whether it is a field or an area rather than an HTML pane, which can only be selected in. Left and Right go
+    /// from one end of what is selected in them to the other (`DarculaUIUtil.getPatchedNextVisualPositionFrom`).
+    pub in_field: bool,
 }
 
 impl Moves<'_> {
     /// Where an action of `DefaultEditorKit` or Aqua's moves the caret, and whether it selects on the way.
     pub fn by_key(&self, action: &str) -> Option<(usize, bool)> {
-        let (chars, caret, len) = (self.chars, self.caret, self.chars.len());
+        let (caret, len) = (self.caret, self.chars.len());
         let (start, end) = self.selection;
-        let has_selection = start != end;
+        let crosses = self.in_field && start != end;
         let (row_start, row_end) = (self.row_at)(caret);
         Some(match action {
-            // `NextVisualPositionAction`: a selection collapses to the side moved toward.
-            "caret-backward" if has_selection => (start, false),
-            "caret-forward" if has_selection => (end, false),
+            // `NextVisualPositionAction`: from the end of a selection that they go toward, they go on past it.
+            "caret-backward" if crosses && caret == end => (start, false),
+            "caret-forward" if crosses && caret == start => (end, false),
             "caret-backward" => (caret.saturating_sub(1), false),
             "caret-forward" => (caret + 1, false),
             "selection-backward" => (caret.saturating_sub(1), true),
             "selection-forward" => (caret + 1, true),
-            "caret-previous-word" => (java_previous_word(chars, caret), false),
-            "caret-next-word" => (java_next_word(chars, caret), false),
-            "selection-previous-word" => (java_previous_word(chars, caret), true),
-            "selection-next-word" => (java_next_word(chars, caret), true),
+            // At the text's end they do nothing, so what is selected stays. An HTML pane's text has one more place before it.
+            "caret-previous-word" => (self.previous_java_word(), caret == 0 && self.in_field),
+            "caret-next-word" => (self.next_java_word(), caret == len),
+            "selection-previous-word" => (self.previous_java_word(), true),
+            "selection-next-word" => (self.next_java_word(), true),
+            "selection-begin-paragraph" => (self.paragraph_at(caret).0, true),
+            "selection-end-paragraph" => ((self.paragraph_at(caret).1 + 1).min(len), true),
             "caret-begin-line" => (row_start, false),
             "caret-end-line" => (row_end, false),
             // Aqua's: to the end of the line, and from there on to the next one's.
@@ -85,11 +91,41 @@ impl Moves<'_> {
         WordMoves { at: |i: usize| self.chars.get(i).copied(), camel, tokens: Tokens::None, literals: Vec::new() }
     }
 
+    /// `DefaultEditorKit.NextWordAction`: the next word, but to the end of the paragraph first.
+    fn next_java_word(&self) -> usize {
+        let (_, end) = self.paragraph_at(self.caret);
+        let next = java_next_word(self.chars, self.caret);
+        if self.caret == end { next } else { next.min(end) }
+    }
+
+    /// `PreviousWordAction`: the one before, but first to the end of the paragraph that it is in.
+    fn previous_java_word(&self) -> usize {
+        let (start, _) = self.paragraph_at(self.caret);
+        let previous = java_previous_word(self.chars, self.caret);
+        let is_word = self.chars.get(previous).is_some_and(|ch| !ch.is_whitespace());
+        if previous < start && is_word { self.paragraph_at(previous).1 } else { previous }
+    }
+
+    /// `DefaultEditorKit.DeleteWordAction`: what the deletion of the next or the previous word takes, seen from
+    /// `from`. It stays in the paragraph, and at the paragraph's edge takes the line break alone.
+    pub fn word_to_delete(&self, from: usize, forward: bool) -> (usize, usize) {
+        let (start, end) = self.paragraph_at(from);
+        let paragraph = &self.chars[start..end];
+        match forward {
+            true if from == end => (from, (end + 1).min(self.chars.len())),
+            true => (from, start + java_next_word(paragraph, from - start)),
+            false if from == start => (start.saturating_sub(1), from),
+            false => (start + java_previous_word(paragraph, from - start), from),
+        }
+    }
+
     /// The line around a character, without its line break.
     pub fn line_at(&self, index: usize) -> (usize, usize) {
-        if self.one_line {
-            return (0, self.chars.len());
-        }
+        if self.one_line { (0, self.chars.len()) } else { self.paragraph_at(index) }
+    }
+
+    /// `Utilities.getParagraphElement`, without its line break.
+    fn paragraph_at(&self, index: usize) -> (usize, usize) {
         let start = self.chars[..index].iter().rposition(|ch| *ch == '\n').map_or(0, |at| at + 1);
         (start, self.chars[index..].iter().position(|ch| *ch == '\n').map_or(self.chars.len(), |at| index + at))
     }

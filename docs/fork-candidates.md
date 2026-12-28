@@ -3651,6 +3651,16 @@ Where Jolt is meant to differ from IntelliJ today.
 - **Jolt:** the same (`crates/jolt-ui/src/text_moves.rs`, `text_field.rs`).
 - **Fork:** keep the caret within the line, and shrink the selection as in editors.
 
+### Keys and what is selected in text fields
+
+- **IntelliJ** (`DarculaUIUtil.getPatchedNextVisualPositionFrom`, `DefaultEditorKit`):
+  - → goes to the end of a selection only from its start, ← to its start only from its end. After selecting with ⇧→ another → goes one
+    character past the selection's end, where every macOS field stops at the end. Texts that can only be selected don't have even that.
+  - ⌥→ at the text's end and ⌥← at its start leave the text selected, where the other keys take the selection away.
+  - A word deleted by a key of the input map goes from the selection's start, and what was selected stays selected.
+- **Jolt:** the same (`crates/jolt-ui/src/text_moves.rs`).
+- **Fork:** stop at the selection's end, always take the selection away, and delete what is selected.
+
 ### The titled line over a part that folds away
 
 - **IntelliJ** (`SplitterWithSecondHideable`, `AbstractTitledSeparatorWithIcon`):

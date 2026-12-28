@@ -403,6 +403,7 @@ impl SelectableText {
             row_at: &row_at,
             words: WordSettings::get(cx),
             one_line: true,
+            in_field: false,
         })
     }
 

@@ -166,9 +166,14 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl-z", "undo"),
     ("ctrl-shift-z", "redo"),
 ];
-/// What Basic's `TextArea.focusInputMap` has besides; Aqua's fields have keys for the same already.
+/// What `TextArea.focusInputMap` has besides; Aqua's fields have keys for most of it already.
 #[cfg(target_os = "macos")]
-const AREA_KEYS: &[(&str, &str)] = &[];
+const AREA_KEYS: &[(&str, &str)] = &[
+    ("ctrl-n", "caret-down"),
+    ("ctrl-p", "caret-up"),
+    ("shift-alt-down", "selection-end-paragraph"),
+    ("shift-alt-up", "selection-begin-paragraph"),
+];
 #[cfg(not(target_os = "macos"))]
 const AREA_KEYS: &[(&str, &str)] = &[
     ("up", "caret-up"),
@@ -200,7 +205,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 use crate::text_moves::{Moves, selected_by_presses};
-use crate::words::{WordSettings, java_next_word as next_word, java_previous_word as previous_word};
+use crate::words::WordSettings;
 
 /// A change Swing's undo manager keeps as one step (`AbstractDocument.DefaultDocumentEvent` under
 /// `SwingUndoUtil`'s `UndoManager`): text inserted or removed at a character offset. Replacing
@@ -679,6 +684,7 @@ impl TextField {
     pub fn select_range(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
         self.anchor = Some(start.min(self.len()));
         self.caret = end.min(self.len());
+        self.magic_x = None;
         cx.notify();
     }
 
@@ -971,8 +977,12 @@ impl TextField {
         };
         match action {
             // A text area's Up and Down (`TextArea.focusInputMap`).
-            _ if self.multiline && matches!(key.key.as_ref(), "up" | "down" | "shift-up" | "shift-down") => {
-                self.move_line(key.key.ends_with("down"), key.key.starts_with("shift"), cx);
+            action
+                if self.multiline
+                    && (matches!(key.key.as_ref(), "up" | "down" | "shift-up" | "shift-down")
+                        || matches!(action, "caret-up" | "caret-down")) =>
+            {
+                self.move_line(key.key.ends_with("down") || action == "caret-down", key.key.starts_with("shift"), cx);
                 return;
             }
             _ if self.multiline && matches!(key.key.as_ref(), "pageup" | "pagedown" | "shift-pageup" | "shift-pagedown") => {
@@ -1008,37 +1018,37 @@ impl TextField {
             "delete-next" if has_selection => self.replace(start, end, "", cx),
             "delete-next" if self.caret < len => self.replace(self.caret, self.caret + 1, "", cx),
             // `DeleteWordAction`: from the selection's start to the word boundary before or after.
-            "delete-previous-word" => {
-                let from = previous_word(&chars, start);
-                if from < start {
-                    self.replace(from, start, "", cx);
-                }
-            }
-            "delete-next-word" => {
-                let to = next_word(&chars, start);
-                if to > start {
-                    self.replace(start, to, "", cx);
+            "delete-previous-word" | "delete-next-word" => {
+                let row_at = |index| self.row_at(index);
+                let (from, to) = self.moves(&chars, &row_at, cx).word_to_delete(start, action == "delete-next-word");
+                if from < to {
+                    self.remove(from, to, cx);
                 }
             }
             "undo" => self.undo(cx),
             "redo" => self.redo(cx),
             action => {
                 let row_at = |index| self.row_at(index);
-                let moved = Moves {
-                    chars: &chars,
-                    caret: self.caret,
-                    selection: (start, end),
-                    row_at: &row_at,
-                    words: WordSettings::get(cx),
-                    one_line: false,
-                }
-                .by_key(action);
+                let moved = self.moves(&chars, &row_at, cx).by_key(action);
                 if let Some((target, extend)) = moved {
                     self.move_to(target, extend, cx);
                 }
             }
         }
         self.show_caret(cx);
+    }
+
+    /// The moves in the field's text, which is `chars`.
+    fn moves<'a>(&self, chars: &'a [char], row_at: &'a dyn Fn(usize) -> (usize, usize), cx: &App) -> Moves<'a> {
+        Moves {
+            chars,
+            caret: self.caret,
+            selection: self.selection(),
+            row_at,
+            words: WordSettings::get(cx),
+            one_line: false,
+            in_field: true,
+        }
     }
 
     /// `UndoManager.undo`: the last change taken back. `DefaultCaret` puts the caret after text an
@@ -1102,9 +1112,8 @@ impl TextField {
         let (start, end) = self.selection();
         let has_selection = start != end;
         let (line_start, line_end) = self.line_at(self.caret);
-        let settings = WordSettings::get(cx);
         let row_at = |_| (line_start, line_end);
-        let moves = Moves { chars: &chars, caret: self.caret, selection: (start, end), row_at: &row_at, words: settings, one_line: false };
+        let moves = self.moves(&chars, &row_at, cx);
         match action.id.as_ref() {
             // Not out of a password field, nor by its owner's.
             "$Copy"
@@ -1836,6 +1845,10 @@ impl EntityInputHandler for TextField {
     }
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // `DefaultKeyTypedAction`: a key that types a control character, such as Shift Enter, adds nothing.
+        if range.is_none() && text.chars().count() == 1 && text.contains(char::is_control) {
+            return;
+        }
         let (start, end) = match range {
             Some(range) => (utf16_to_char(&self.text, range.start), utf16_to_char(&self.text, range.end)),
             None => self.marked.unwrap_or_else(|| self.selection()),
@@ -2459,6 +2472,64 @@ mod tests {
             assert_eq!(act("a|b\ncd", id, cx), ("a|b\ncd".into(), None), "{id}");
         }
         cx.update(|_, cx| crate::clipboard::keep_private(None, cx));
+    }
+
+    /// The answers are the reference's: where a key puts the ends of a selection that starts at 2.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn keys_move_and_delete_as_in_the_reference(cx: &mut TestAppContext) {
+        const TEXT: &str = "ab cD\n  ef \n\ng h";
+        let (field, mut cx) = area("", LineWrap::None, cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&field.read(cx).focus_handle.clone(), cx);
+        });
+        let press = |key: &str, (mark, dot): (usize, usize), cx: &mut VisualTestContext| {
+            field.update(cx, |field, cx| {
+                field.set_text(TEXT, cx);
+                field.select_range(mark, dot, cx);
+            });
+            cx.run_until_parked_with_frame();
+            cx.simulate_keystrokes(key);
+            field.read_with(cx, |field, _| (field.text().to_string(), field.anchor.unwrap_or(field.caret), field.caret))
+        };
+        let moves: &[(&str, &[(usize, usize, usize)])] = &[
+            ("right", &[(0, 2, 2), (2, 3, 3), (4, 5, 5)]),
+            ("left", &[(0, 0, 0), (2, 1, 1), (4, 2, 2)]),
+            ("shift-right", &[(0, 2, 1), (4, 2, 5)]),
+            ("shift-left", &[(0, 2, 0), (4, 2, 3)]),
+            ("alt-right", &[(3, 5, 5), (5, 8, 8), (8, 11, 11), (11, 13, 13), (12, 13, 13), (16, 2, 16)]),
+            ("alt-left", &[(0, 2, 0), (3, 0, 0), (6, 5, 5), (8, 5, 5), (12, 11, 11), (14, 13, 13)]),
+            ("alt-shift-right", &[(3, 2, 5), (5, 2, 8)]),
+            ("alt-shift-left", &[(6, 2, 5), (14, 2, 13)]),
+            ("alt-shift-down", &[(4, 2, 6), (8, 2, 12), (13, 2, 16)]),
+            ("alt-shift-up", &[(4, 2, 0), (8, 2, 6), (13, 2, 13)]),
+            ("ctrl-n", &[(1, 7, 7), (8, 12, 12), (13, 13, 13)]),
+            ("ctrl-p", &[(8, 2, 2), (13, 12, 12)]),
+            ("shift-enter", &[(4, 2, 4)]),
+        ];
+        for (key, cases) in moves {
+            for &(caret, start, end) in *cases {
+                assert_eq!(press(key, (2, caret), cx), (TEXT.to_string(), start, end), "{key} at {caret}");
+            }
+        }
+        // A word goes as far as its paragraph, and what is selected stays in what is left.
+        let deletions = [
+            ("alt-delete", (0, 0), "cD\n  ef \n\ng h", (0, 0)),
+            ("alt-delete", (3, 3), "ab \n  ef \n\ng h", (3, 3)),
+            ("alt-delete", (5, 5), "ab cD  ef \n\ng h", (5, 5)),
+            ("alt-delete", (0, 4), "cD\n  ef \n\ng h", (0, 1)),
+            ("alt-delete", (16, 16), "ab cD\n  ef \n\ng h", (16, 16)),
+            ("alt-backspace", (5, 5), "ab \n  ef \n\ng h", (3, 3)),
+            ("alt-backspace", (6, 6), "ab cD  ef \n\ng h", (5, 5)),
+            ("alt-backspace", (8, 8), "ab cD\nef \n\ng h", (6, 6)),
+            ("alt-backspace", (3, 8), "cD\n  ef \n\ng h", (0, 5)),
+            ("alt-backspace", (0, 0), "ab cD\n  ef \n\ng h", (0, 0)),
+        ];
+        for (key, selected, after, (start, end)) in deletions {
+            assert_eq!(press(key, selected, cx), (after.to_string(), start, end), "{key} at {selected:?}");
+        }
     }
 
     #[gpui::test]
