@@ -356,8 +356,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Active popups show macOS's brighter key-window rim (`47494F` vs `43454B`); unchecked against an
     active reference.
   - Light themes are checked only for the popups named above.
-- **Not checked:** the corners and the border on Windows 11, so far only compiled. Popups that go over the caret's line for lack of room
-  below follow the reference's places in a test (file path, bookmark, encoding, Refactor This), not yet on the screen.
+- **Checked** too, on screen in both themes: where the popups for the file path, a bookmark and the encoding open at the caret, and over
+  its line where there is no room below.
+- **Not checked:** the corners and the border on Windows 11, so far only compiled.
 
 #### Message dialogs
 
@@ -621,9 +622,9 @@ chooses its viewer with one.
   focused; Left and Right select, or the keys that the keymap has for them; an error's or a warning's outline; one as wide as its place,
   whose segments share the extra room; more choices than fit (six by default) as a combo box, whose list has
   the disabled ones gray and passes over them.
-- **Checked:** the gallery's page against the reference in Islands Light and Dark, 62 pictures: only glyph edges differ. The clipboard's
-  comparison before and after: no difference but for a pressed segment, which now shows it.
-- **Not checked:** icons in the combo box's list, which nothing asks for yet.
+- **Checked:** the gallery's page against the reference in Islands Light and Dark, 62 pictures: only glyph edges differ; so do the combo
+  box and its rows with icons, a disabled one among them. The clipboard's comparison before and after: no difference but for a pressed
+  segment, which now shows it.
 
 #### Lists
 

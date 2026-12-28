@@ -247,9 +247,17 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
     let chosen = kept([Some(0), Some(0), Some(1), Some(0), None, Some(0), Some(0), Some(0)]);
     let switches = kept([true, false]);
     // One for the look and one for the list, as a combo box has one place.
-    let many = ["many", "many-open"].map(|id| {
+    let many = ["many", "many-open", "many-icons", "many-icons-open"].map(|id| {
         cx.new(|cx| {
-            let named = |name: &'static str| Segment::text(name).enabled(name != "Table");
+            let icons = [("Grid", "expui/general/filter.svg")].into_iter().chain(SHOWN_AS).filter(|_| id.contains("icons"));
+            let icons: Vec<_> = icons.collect();
+            let named = |name: &'static str| {
+                let segment = Segment::text(name).enabled(name != "Table");
+                match icons.iter().find(|(text, _)| *text == name) {
+                    Some((_, icon)) => segment.with_icon(*icon),
+                    None => segment,
+                }
+            };
             let segments = ["List", "Tree", "Table", "Grid", "Board", "Chart", "Map"].map(named);
             SegmentedChoice::new(id, segments.into(), Some(0), cx)
         })
@@ -302,6 +310,8 @@ pub fn other_buttons(_: &mut Window, cx: &mut App) -> Content {
                     control("Icons, disabled", SegmentedButton::new("segmented-off", segments(true, false), Some(0)).enabled(false)),
                     control("More than six", many[0].clone()),
                     opens("More than six, open", many[1].clone()),
+                    control("More than six with icons", many[2].clone()),
+                    opens("More than six with icons, open", many[3].clone()),
                 ],
             )
             .note("Tab reaches it, and Left and Right select. With more than six choices a form shows a combo box."),
