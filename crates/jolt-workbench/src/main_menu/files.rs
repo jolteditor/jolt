@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use gpui::App;
 use jolt_editor::document::{Endings, FileFormat};
-use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
 use super::{MainMenuContext, MenuPresentation, message};
 use crate::layout_code::Step;
@@ -381,7 +381,7 @@ impl MainMenuContext {
             _ => crate::context_menus::present_main_menu_file(&mut item, file),
         };
         Some(MenuPresentation {
-            checked: item.icon == MenuIcon::Checked,
+            checked: item.icon.state() == Some(true),
             visible,
             enabled: item.enabled,
             text: item.text.to_string(),

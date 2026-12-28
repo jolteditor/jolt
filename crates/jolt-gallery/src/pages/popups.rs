@@ -199,6 +199,24 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             });
         });
         let host = shown.clone();
+        // As in the main menu on Windows and Linux; context menus have check marks for all of them.
+        let toggles = opened("Toggles with icons", move |bounds, window, cx| {
+            let own = |text, path: &'static str, on| menu_item(text, "", MenuIcon::Toggle { path: path.into(), on });
+            let entries = [
+                own("On, with an Icon", "expui/general/filter.svg", true),
+                own("Off, with an Icon", "expui/general/settings.svg", false),
+                MenuItem { enabled: false, ..own("On and Disabled", "expui/general/filter.svg", true) },
+                menu_item("On", "", MenuIcon::Checked),
+                menu_item("Off", "", MenuIcon::Unchecked),
+                menu_item("Cut", "", MenuIcon::Path("expui/general/cut.svg".into())),
+            ];
+            host.update(cx, |host, cx| {
+                let entries = entries.map(MenuEntry::Item).into();
+                ContextMenu::show(host, |host| &mut host.menu, entries, bounds.bottom_left(), |_, _, _, _| {}, window, cx);
+            });
+        });
+        let toggles = toggles.then_mouse_at(60., 20.);
+        let host = shown.clone();
         let tall = opened("Taller than the screen", move |bounds, window, cx| {
             host.update(cx, |host, cx| {
                 let item = |number: usize| MenuEntry::Item(MenuItem::new(format!("tall-{number}"), format!("Item {number}")));
@@ -227,7 +245,7 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             });
         });
         vec![
-            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), badges, tall]),
+            section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), toggles, badges, tall]),
             section("Menu bar", vec![bar]).note("Shown by the menu button on Windows and Linux."),
             section("Menu bar in full screen", in_full_screen.specimens(cx))
                 .note("At the top edge of a window on Windows and Linux. In the first box it unfolds when the mouse gets to that edge."),

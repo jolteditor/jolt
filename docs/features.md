@@ -193,6 +193,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
       menu. On Windows Alt alone selects the first name, or closes the menu that is open, a context menu too.
     - Settings…, Check for Updates…, About and Exit are in File and Help, as macOS has them in the application's menu.
   - Menus underline their letters, but on macOS only if the option is on.
+  - A toggle with an icon of its own shows it framed while it is on, in the main menu on Windows and Linux. Context menus, and all menus
+    without icons, have check marks instead.
   - A menu taller than the screen is as tall as that and scrolls: by the wheel, and with the mouse at its top or bottom edge.
   - Recent Projects, the open projects in the Window menu, Close (All, Other) Projects, Next and Previous Project Window.
   - File Properties: read-only, BOM and line separators, for the open file or files and folders of the Project view.
@@ -227,7 +229,6 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu on Windows and Linux: the button can't be focused; a toggle with an icon has a check mark in place of a framed icon.
   - Where the main menu is (`MainMenuDisplayMode`) changes at once, where IntelliJ keeps parts of the old layout until it is
     started again and on Linux asks for that. With all names in the header, Right on the last and Left on the first go around.
   - Actions and groups that name themselves in code, as they show, have no letter underlined.

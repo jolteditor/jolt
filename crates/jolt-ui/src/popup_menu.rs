@@ -123,7 +123,8 @@ fn icon_width(icon: &MenuIcon, cx: &App) -> f32 {
     match icon {
         MenuIcon::None | MenuIcon::Unchecked => 0.,
         MenuIcon::Checked => ICON_SIZE,
-        MenuIcon::Path(path) => jolt_icons::size(path).map_or(ICON_SIZE, |(width, _)| width),
+        MenuIcon::Path(path) | MenuIcon::Toggle { path, on: false } => jolt_icons::size(path).map_or(ICON_SIZE, |(width, _)| width),
+        MenuIcon::Toggle { on: true, .. } => ICON_SIZE,
         MenuIcon::Badge(badge) => badge.width(cx, cx),
     }
 }
@@ -231,9 +232,46 @@ pub enum MenuIcon {
     Unchecked,
     /// A toggle that is on: the checkmark.
     Checked,
+    /// A toggle with an icon of its own, in a frame if it is on. Context menus show check marks instead (`ToggleAction.update`), and so
+    /// do menus without icons.
+    Toggle {
+        path: SharedString,
+        on: bool,
+    },
     Path(SharedString),
     /// A word in a pill.
     Badge(Badge),
+}
+
+impl MenuIcon {
+    /// A toggle without an icon of its own.
+    pub fn toggle(on: bool) -> Self {
+        if on { Self::Checked } else { Self::Unchecked }
+    }
+
+    /// Whether a toggle is on; none for what isn't one.
+    pub fn state(&self) -> Option<bool> {
+        match self {
+            Self::Checked => Some(true),
+            Self::Unchecked => Some(false),
+            Self::Toggle { on, .. } => Some(*on),
+            Self::None | Self::Path(_) | Self::Badge(_) => None,
+        }
+    }
+}
+
+/// The frame of a toggle's own icon, which is at `x` in its item (`PoppedIcon`). It begins at the item's corner instead of the icon's, as
+/// high as wide, and what is below the item is cut off. A disabled icon is a picture of its own, with the frame around it.
+fn toggle_frame(x: f32, item_height: f32, enabled: bool, theme: &crate::Theme) -> gpui::Div {
+    // The Islands themes have no color for its border (`ActionButton.hoverBorderColor`).
+    let color = crate::current_theme::action_button::hover_background(theme);
+    let frame = div().absolute().rounded(crate::current_theme::button_radius(theme));
+    if !enabled {
+        let top = ((item_height - ICON_SIZE) / 2.).floor();
+        return frame.left(px(x)).top(px(top)).size(px(ICON_SIZE)).bg(crate::color_util::grayed(color, theme));
+    }
+    let size = ICON_SIZE + 2. * x;
+    div().absolute().top_0().left_0().w(px(size)).h(px(item_height)).overflow_hidden().child(frame.size(px(size)).bg(color))
 }
 
 impl From<AnyIcon> for MenuIcon {
@@ -588,7 +626,7 @@ pub fn describe(entries: &[MenuEntry], depth: usize, out: &mut String) {
                 if !item.enabled {
                     flags.push("disabled");
                 }
-                if item.icon == MenuIcon::Checked {
+                if item.icon.state() == Some(true) {
                     flags.push("checked");
                 }
                 if item.unported {
@@ -878,7 +916,7 @@ impl PopupMenu {
             return;
         }
         // `BegMenuItemUI.doClick`: a disabled item closes the menu too.
-        let is_toggle = matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked);
+        let is_toggle = item.icon.state().is_some();
         match &self.toggles {
             Some(toggles) if KeepPopup::of(&item.id, is_toggle).stays(clicked, cx) => {
                 if item.enabled {
@@ -1057,7 +1095,7 @@ impl PopupMenu {
                     let own_icon: Option<(AnyIcon, bool)> = match &item.icon {
                         MenuIcon::None | MenuIcon::Unchecked => None,
                         MenuIcon::Checked => Some((checkmark(theme, item.enabled, selected).into(), false)),
-                        MenuIcon::Path(path) => Some((path.clone().into(), !item.enabled)),
+                        MenuIcon::Path(path) | MenuIcon::Toggle { path, .. } => Some((path.clone().into(), !item.enabled)),
                         MenuIcon::Badge(badge) => Some((badge.clone().into(), !item.enabled)),
                     };
                     let text_x = match self.look {
@@ -1096,6 +1134,11 @@ impl PopupMenu {
                                     .h(px(item_height - 2. * SELECTION_INSET_Y))
                                     .rounded(px(SELECTION_ARC / 2.)),
                             )
+                        })
+                        .when(matches!(item.icon, MenuIcon::Toggle { on: true, .. }), |row| {
+                            let x =
+                                item_inset + self.look.plain_rooms().map_or((GUTTER / 2.).floor() - ICON_SIZE / 2., |(before, _)| before);
+                            row.child(toggle_frame(x, item_height, item.enabled, theme))
                         })
                         .children(own_icon.map(|(icon, disabled)| {
                             // As large as it is, centered in the gutter (`checkIconRect`).
@@ -1524,8 +1567,10 @@ pub fn shown_icons(mut entries: Vec<MenuEntry>, cx: &App) -> Vec<MenuEntry> {
     fn hide(entries: &mut [MenuEntry]) {
         for entry in entries {
             let MenuEntry::Item(item) = entry else { continue };
-            if matches!(item.icon, MenuIcon::Path(_)) {
-                item.icon = MenuIcon::None;
+            match item.icon {
+                MenuIcon::Path(_) => item.icon = MenuIcon::None,
+                MenuIcon::Toggle { on, .. } => item.icon = MenuIcon::toggle(on),
+                _ => {}
             }
             hide(item.submenu.as_deref_mut().unwrap_or_default());
         }

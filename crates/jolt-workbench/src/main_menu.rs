@@ -648,7 +648,7 @@ fn present_action(
     let mut item = MenuItem { enabled: false, unported: true, ..MenuItem::new(id.to_owned(), text.to_owned()) };
     let visible = crate::context_menus::present_main_menu(&mut item, context)?;
     Some(MenuPresentation {
-        checked: item.icon == MenuIcon::Checked,
+        checked: item.icon.state() == Some(true),
         visible,
         enabled: item.enabled,
         text: item.text.to_string(),

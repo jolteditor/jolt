@@ -265,11 +265,11 @@ pub fn from_menu(entries: Vec<crate::popup_menu::MenuEntry>) -> Vec<ListEntry> {
             MenuEntry::Separator => ListEntry::Separator,
             MenuEntry::Header(text) => ListEntry::Header(text),
             MenuEntry::Item(item) => ListEntry::Item(ListItem {
-                toggle: matches!(item.icon, MenuIcon::Checked | MenuIcon::Unchecked),
+                toggle: item.icon.state().is_some(),
                 unported: item.unported,
                 submenu: item.submenu.is_some(),
                 icon: match item.icon {
-                    MenuIcon::Path(path) => Some(path),
+                    MenuIcon::Path(path) | MenuIcon::Toggle { path, .. } => Some(path),
                     // Rows have pills after their texts only.
                     MenuIcon::Badge(_) => None,
                     MenuIcon::Checked => Some(CHECKMARK.into()),

@@ -1704,6 +1704,15 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt** does the same (`row_dragging::dragged_over`).
 - **Fork** could hide the line over the row itself.
 
+### The frame of a toggle's icon is at the item's corner
+
+- **IntelliJ:** a toggle with an icon that is on has a frame around the icon in a menu (`PoppedIcon`). The frame is painted from the corner
+  of the whole item, larger by the icon's distance from it, so it covers the item's start and the first letters of its text, and is cut off
+  below. A disabled item's icon is painted as a picture of its own, where the frame fits. In macOS's menu bar, which has no icons, such a
+  toggle doesn't show whether it is on.
+- **Jolt:** the same frame (`popup_menu::toggle_frame`), but a check mark in macOS's menu bar.
+- **Fork:** frame the icon alone, or show a check mark for every toggle.
+
 ### The line between rows is a pixel low
 
 - **IntelliJ:** for rows that are dropped above and below others, `RowsDnDSupport` moves the line of 2 pixels by `cellBounds.y -= -1`, which

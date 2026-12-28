@@ -539,10 +539,10 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
                     }
                 };
                 let enabled = enabled && (id != "CheckForUpdate" || jolt_workbench::updates_itself(cx));
-                let icon = match checked {
-                    true => MenuIcon::Checked,
-                    false if system.is_toggle(id) => MenuIcon::Unchecked,
-                    false => action_icon(system, id),
+                let icon = match action_icon(system, id) {
+                    MenuIcon::Path(path) if system.is_toggle(id) => MenuIcon::Toggle { path, on: checked },
+                    _ if checked || system.is_toggle(id) => MenuIcon::toggle(checked),
+                    icon => icon,
                 };
                 items.push(Entry::Item(MenuItem {
                     shortcut: shortcut_text(system, id),
@@ -627,7 +627,7 @@ fn native_items(entries: &[Entry]) -> Vec<gpui::MenuItem> {
             Entry::Item(item) => match &item.submenu {
                 Some(entries) => MenuItem::submenu(Menu::new(item.text.clone()).items(native_items(entries)).disabled(entries.is_empty())),
                 None => MenuItem::action(label(item.text.to_string(), item.unported), PerformAction { id: item.id.clone() })
-                    .checked(item.icon == MenuIcon::Checked)
+                    .checked(item.icon.state() == Some(true))
                     .disabled(!item.enabled),
             },
         })
