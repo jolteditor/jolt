@@ -447,11 +447,16 @@ fn open_window(root: PathBuf, focus: bool, cx: &mut App) -> Task<anyhow::Result<
         bounds = frame_bounds::fit_to_screen(Bounds::new(point(x, y), size(w, h)), screens).unwrap_or(bounds);
     }
     log::debug!("opening frame {bounds:?}");
-    // `FrameInfo.fullScreen`.
-    let full_screen = jolt_settings::ProjectProperties::get(&root, "layout").is_some_and(|layout| layout["full_screen"] == true);
+    // `FrameInfo.fullScreen` and `extendedState`.
+    let was = |state| jolt_settings::ProjectProperties::get(&root, "layout").is_some_and(|layout| layout[state] == true);
+    let window_bounds = match () {
+        () if was("full_screen") => WindowBounds::Fullscreen(bounds),
+        () if was("maximized") => WindowBounds::Maximized(bounds),
+        () => WindowBounds::Windowed(bounds),
+    };
     let options = WindowOptions {
         focus,
-        window_bounds: Some(if full_screen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             appears_transparent: true,

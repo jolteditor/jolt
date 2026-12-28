@@ -241,6 +241,18 @@ impl DockedAreas {
         }
     }
 
+    /// The areas take their parts of a frame that has another size than when their tool windows, `shown`, were added.
+    fn resize_with(&mut self, frame: gpui::Size<Pixels>, shown: &[Vec<&'static str>; 3], tools: &mut [ToolWindowInfo], how: Arrangement) {
+        for anchor in Anchor::ALL {
+            let weight = match shown[anchor as usize][..] {
+                [] => continue,
+                [first, second] if how.is_side_by_side(anchor) => find(tools, first).weight + find(tools, second).weight,
+                [first, ..] => find(tools, first).weight,
+            };
+            self.set_weight(anchor, normalize(weight), frame);
+        }
+    }
+
     /// The UI has the scale `scale` now: the areas keep their sizes on the screen, as `ThreeComponentsSplitter` does.
     pub fn rescale(&mut self, scale: f32) {
         let was = std::mem::replace(&mut self.scale, scale);
@@ -344,6 +356,15 @@ impl Workbench {
         let (shown, frame, how) = (self.shown_by_area(), window.viewport_size(), Arrangement::get(cx));
         self.docked.rescale(factor());
         self.docked.rearrange(how, shown.clone(), &mut self.tool_windows, frame);
+        // `ToolWindowPane.setWeight` waits for the size of a window that is about to be maximized. Here for any size that the
+        // system gives a window as it opens: GNOME maximizes large ones, and other desktops may put it beside the others.
+        if let Some(size) = &mut self.opening_size {
+            if *size != frame {
+                *size = frame;
+                self.docked.resize_with(frame, &shown, &mut self.tool_windows, how);
+            }
+            return;
+        }
         let divider = split_divider_width(cx.theme());
         for anchor in Anchor::ALL {
             let shown = &shown[anchor as usize];
@@ -587,6 +608,29 @@ mod tests {
         assert_eq!(areas.size(Anchor::Left), px(280.));
         areas.rescale(1.);
         assert_eq!(areas.size(Anchor::Left), px(420.));
+    }
+
+    #[test]
+    fn areas_take_their_parts_of_the_size_a_window_gets_at_its_opening() {
+        let how = Arrangement::default();
+        let (mut areas, mut tools) = project_shown(240., how);
+        let shown = [vec![layout::PROJECT], vec![], vec![]];
+        let wider = gpui::size(FRAME.width * 1.5, FRAME.height);
+        areas.resize_with(wider, &shown, &mut tools, how);
+        assert_eq!(areas.size(Anchor::Left), px(360.));
+        // The next time it opens as before, and gets the same size again.
+        areas.resize_with(FRAME, &shown, &mut tools, how);
+        assert_eq!(areas.size(Anchor::Left), px(240.));
+        areas.resize_with(wider, &shown, &mut tools, how);
+        assert_eq!(areas.size(Anchor::Left), px(360.));
+        // Two that share the area, as when they were added.
+        for how in [how, beside()] {
+            let (mut areas, mut tools) = project_shown(240., how);
+            areas.add(layout::STRUCTURE, Some(layout::PROJECT), &mut tools, FRAME, how);
+            let size = areas.size(Anchor::Left);
+            areas.resize_with(FRAME, &[vec![layout::PROJECT, layout::STRUCTURE], vec![], vec![]], &mut tools, how);
+            assert_eq!(areas.size(Anchor::Left), size);
+        }
     }
 
     #[test]

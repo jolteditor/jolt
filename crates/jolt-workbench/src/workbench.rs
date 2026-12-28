@@ -111,9 +111,10 @@ pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text
 mod usages;
 pub struct Workbench {
     floating: HashMap<&'static str, gpui::WindowHandle<docking::Detached>>,
-    /// Where the window is outside of full screen, and whether it is in that.
-    frame_bounds: gpui::Bounds<Pixels>,
-    is_full_screen: bool,
+    /// Where the window is when neither maximized nor in full screen, and whether it is one of them.
+    frame: gpui::WindowBounds,
+    /// The size that the docked areas were last given their parts of, until the user does something in the window.
+    opening_size: Option<gpui::Size<Pixels>>,
     file_clipboard: Option<transfers::FileClipboard>,
     /// Whether there were files on the clipboard when it was last looked at.
     can_paste_files: bool,
@@ -267,9 +268,7 @@ impl Workbench {
         // The main menu presents its actions for the active project.
         crate::main_menu::refresh(root.clone(), cx);
         cx.observe_window_bounds(window, |this, window, _| {
-            let bounds = window.window_bounds();
-            this.is_full_screen = matches!(bounds, gpui::WindowBounds::Fullscreen(_));
-            this.frame_bounds = bounds.get_bounds();
+            this.frame = window.window_bounds();
         })
         .detach();
         // As Swing hands the focus on when the focused component goes: to the tool window it was in, if that still shows, else
@@ -754,8 +753,8 @@ impl Workbench {
 
         let mut workbench = Self {
             floating: Default::default(),
-            frame_bounds: window.window_bounds().get_bounds(),
-            is_full_screen: window.is_fullscreen(),
+            frame: window.window_bounds(),
+            opening_size: Some(window.viewport_size()),
             file_clipboard: None,
             can_paste_files: false,
             clipboard_check: Task::ready(()),
@@ -4493,6 +4492,9 @@ impl Render for Workbench {
             .flex()
             .flex_col()
             .bg(background)
+            // From now on the docked areas keep their sizes.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.opening_size = None))
+            .capture_key_down(cx.listener(|this, _, _, _| this.opening_size = None))
             // `ToolWindowDragHelper`: a tool window dragged by its stripe button or header, dropped
             // anywhere in the frame, or outside it.
             .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<docking::ToolDrag>, window, cx| {
@@ -5262,11 +5264,12 @@ impl Workbench {
             crate::find_files::save(&self.root, project.window, cx);
         }
         // On the screen, whatever the UI's scale is when it comes back.
-        let b = area_to_screen(self.frame_bounds);
+        let b = area_to_screen(self.frame.get_bounds());
         let bounds = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|side| f32::from(side).round());
         let mut layout = self.window_layout().to_json();
         layout["frame"] = serde_json::json!(bounds);
-        layout["full_screen"] = serde_json::json!(self.is_full_screen);
+        layout["full_screen"] = serde_json::json!(matches!(self.frame, gpui::WindowBounds::Fullscreen(_)));
+        layout["maximized"] = serde_json::json!(matches!(self.frame, gpui::WindowBounds::Maximized(_)));
         // `ToolWindowManagerState.LAYOUT_TO_RESTORE`.
         if let Some(restore) = &self.layout_to_restore {
             layout["restore"] = restore.to_json();

@@ -296,6 +296,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     button reacts within 0.2 seconds of a click into Jolt, where it took four or more before.
   - A project's first window is no larger than the screen (`IdeProjectFrameAllocator.setDefaultSize`), nor is a saved one
     (`FrameBoundsConverter`). GNOME maximizes large ones, and once restored they are partly behind the dock, as IntelliJ's are.
+  - A maximized window opens maximized again, and goes back to the size it had before (`FrameInfo.extendedState`).
 - **Missing:**
   - The title bar that the Java runtime draws for dialogs on Wayland: light or dark as the desktop is, with round corners at the top and
     the title in the middle. Jolt's dialogs have the header that they have on Windows.
@@ -1302,7 +1303,8 @@ Settings are one.
     button on either bar, or shows without a pointer while the bars are hidden.
   - Window | Layouts: named layouts of all projects, with the settings above. New, Save, Restore (⇧F12), Rename, Delete, and the
     default one. A project opened for the first time gets the active layout.
-  - The areas keep their size when the frame is resized, and their dividers stop 30 px from the other side.
+  - The areas keep their size when the frame is resized, and their dividers stop 30 px from the other side. While a window opens
+    they keep their parts of it instead, until the first click or key: the system may maximize it or give it another size.
   - Dragging stripe buttons and headers (`ToolWindowDragHelper`): image follows the pointer, slots
     open, docking area highlight with "Move to …", drop moves it (kept across restarts), away from
     stripes it floats.
@@ -1313,6 +1315,7 @@ Settings are one.
   The bars with and without names, at both width limits, normal and compact, light and dark: buttons, slots in 16 drags, menus,
   tooltips, the balloon on each bar and without one. Clicks on the titles, tabs and empty parts of headers with either button and
   every modifier; the Find and Hierarchy windows' tabs by a test only.
+  Restarts of a window that is maximized, restored or plain, on Ubuntu 24.04 (GNOME) and Windows 11: the areas keep their widths.
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; the window buttons at other zoom levels and in
   real full screen; Windows and Linux.
 - **Missing:**
@@ -1322,11 +1325,11 @@ Settings are one.
     Show on Double-Click, Configure Local Changes.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
-  - An area grows at each start if the system makes the frame another size than Jolt opened it with: GNOME maximizes one that
-    nearly fills the screen. The area keeps its pixels, and its weight is then taken of the new width.
   - A middle or ⇧-click on the first row of the background processes' popup cancels that process in IntelliJ.
   - Escape doesn't cancel a drag; a floating window can't be dragged onto a stripe.
 - **Differs:**
+  - IntelliJ waits only for a window on macOS that is about to be maximized (`ToolWindowPane.setWeight`) before it gives the areas
+    their sizes, not for the other changes of size while a window opens.
   - The system's continuous corner curves vs Jolt's circular ones (a few pixels).
   - Restoring a layout that also turns widescreen off keeps the width of a side two tool windows shared; IntelliJ's comes out at
     random.
