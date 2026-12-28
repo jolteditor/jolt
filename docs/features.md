@@ -407,7 +407,8 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 `editable_table.rs` in `jolt-ui`; used by File Nesting and Edit Template Variables.
 
 - **Works:**
-  - A press, F2 or typing edits a cell; Enter, Tab, the arrows and a press elsewhere keep the text, Escape gives the old one back.
+  - A press, F2 (or the keymap's shortcut for editing in tables) or typing edits a cell; Enter, F2, Tab, the arrows and a press
+    elsewhere keep the text, Escape gives the old one back.
   - Enter in the table itself presses the dialog's button. Where the table or tree has an Edit button (Git Remotes, Postfix
     Completion), it edits the selected row.
   - The Up, Down and Remove buttons take all the selected rows. In File Nesting several can be selected.
@@ -507,7 +508,8 @@ actions has the small one in its corner, the changes in the Push dialog the big 
 - **Works:** the big spinner with a text under it, or none; over what was there, or hiding it; in places too small for it; the small one
   in the corner over a pale editor background; the wait before it shows; fading out, with the spinner at rest.
 - **Missing:** a picture of what was there, grayed (`startLoading(true)`, which nothing in the platform asks for). The places where
-  IntelliJ shows the big one and Jolt nothing yet: the log's changes and commit details, and the changes of a branch comparison.
+  IntelliJ shows the big one and Jolt nothing yet: the log's changes and commit details. Comparing
+  branches isn't ported.
 - **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 16 pictures: only glyph edges differ.
   The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.

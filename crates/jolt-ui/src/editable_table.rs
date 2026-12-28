@@ -305,6 +305,10 @@ impl EditableTable {
         })
         .detach();
         let this = cx.weak_entity();
+        table.update(cx, |table, _| {
+            let this = this.clone();
+            table.set_start_editing(move |window, cx| _ = this.update(cx, |this, cx| this.start_editing(window, cx)));
+        });
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if this.update(cx, |this, cx| this.key(event, window, cx)).unwrap_or(false) {
                 cx.stop_propagation();
@@ -416,6 +420,21 @@ impl EditableTable {
         self.model.borrow_mut().set_checked(row, column, !checked);
         self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    /// `BasicTableUI.Actions.START_EDITING`: edits the selected cell, or keeps an editor's text and gives the focus back.
+    fn start_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.table.focus_handle(cx);
+        if !focus.is_focused(window) {
+            self.stop(true, cx);
+            return window.focus(&focus, cx);
+        }
+        let table = self.table.read(cx);
+        let Some(lead) = table.selection().lead().filter(|_| !table.selection().is_empty()) else { return };
+        let (row, column) = (table.row_at_place(lead), table.selected_column().unwrap_or_else(|| table.column_at_place(0)));
+        if self.is_edited(column) {
+            self.edit(row, column, None, window, cx);
+        }
     }
 
     /// `editCellAt`.
@@ -546,10 +565,6 @@ impl EditableTable {
             "escape" if editing.is_some() => {
                 self.stop(false, cx);
                 window.focus(&self.table.focus_handle(cx), cx);
-                return true;
-            }
-            "f2" if is_table && self.is_edited(column) => {
-                self.edit(model_row, column, None, window, cx);
                 return true;
             }
             "backspace" | "delete" => return false,
@@ -753,6 +768,48 @@ mod tests {
         fn set_text(&mut self, row: usize, column: usize, text: String) {
             self.0[row][column] = text;
         }
+    }
+
+    /// F2 edits the selected cell, and ends the editing. The keymap's action only does the first.
+    #[gpui::test]
+    fn f2_starts_and_ends_editing(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            crate::table::bind_keys(cx);
+        });
+        let model = Rc::new(RefCell::new(Names([["a", "b"], ["c", "d"]].map(|row| row.map(str::to_owned)))));
+        let shown = model.clone();
+        let (editable, mut cx) = cx.add_window_view(|_, cx| {
+            EditableTable::new(["First", "Second"].map(|name| TableColumn::new(name, 100.)).to_vec(), shown, 25., cx)
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(200.), px(200.)));
+        let edited = |cx: &gpui::VisualTestContext| {
+            editable.read_with(cx, |editable, _| editable.editing.borrow().as_ref().map(|editing| (editing.row, editing.column)))
+        };
+        let has_focus =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| editable.read(cx).table.focus_handle(cx).is_focused(window));
+        cx.update(|window, cx| window.focus(&editable.read(cx).table.focus_handle(cx), cx));
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes("f2");
+        assert_eq!(edited(cx), None, "no cell is selected");
+        cx.simulate_keystrokes("down down right f2");
+        cx.run_until_parked_with_frame();
+        assert_eq!(edited(cx), Some((1, 1)));
+        assert!(!has_focus(cx));
+        editable.update(cx, |editable, cx| {
+            let field = editable.editing.borrow().as_ref().and_then(|editing| editing.editor.field(cx)).expect("a field");
+            field.update(cx, |field, cx| field.set_text("changed", cx));
+        });
+        cx.dispatch_action(crate::PerformAction { id: "Table-startEditing".into() });
+        assert_eq!(edited(cx), Some((1, 1)), "the editor has the focus");
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked_with_frame();
+        assert_eq!((edited(cx), has_focus(cx)), (None, true));
+        assert_eq!(model.borrow().0[1][1], "changed");
+        cx.dispatch_action(crate::PerformAction { id: "Table-startEditing".into() });
+        cx.run_until_parked_with_frame();
+        assert_eq!(edited(cx), Some((1, 1)));
     }
 
     #[gpui::test]

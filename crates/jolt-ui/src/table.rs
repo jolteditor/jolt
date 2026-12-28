@@ -51,7 +51,7 @@ actions!(table, [SelectPreviousRow, SelectNextRow, Enter]);
 pub const KEY_CONTEXT: &str = "JoltTable";
 
 /// `TableActions`, by whose shortcuts the keymap moves a table's selection, and the action of the table's action map each performs.
-pub const ACTIONS: [(&str, &str); 20] = [
+pub const ACTIONS: [(&str, &str); 21] = [
     ("Table-selectFirstRow", "selectFirstRow"),
     ("Table-selectFirstRowExtendSelection", "selectFirstRowExtendSelection"),
     ("Table-selectLastRow", "selectLastRow"),
@@ -72,7 +72,11 @@ pub const ACTIONS: [(&str, &str); 20] = [
     ("Table-scrollUpExtendSelection", "scrollUpExtendSelection"),
     ("Table-scrollDownChangeSelection", "scrollDownChangeSelection"),
     ("Table-scrollDownExtendSelection", "scrollDownExtendSelection"),
+    ("Table-startEditing", START_EDITING),
 ];
+
+/// `BasicTableUI.Actions.START_EDITING`.
+const START_EDITING: &str = "startEditing";
 
 /// `BasicTableUI`'s keys for a table that selects rows. Enter isn't among them
 /// (`LookAndFeelThemeAdapter`, which leaves out its `selectNextRowCell`), but ends a speed search.
@@ -83,7 +87,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNextRow, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Enter, Some(KEY_CONTEXT)),
     ]);
-    let keys = [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection")];
+    let keys = [("pageup", "scrollUpChangeSelection"), ("pagedown", "scrollDownChangeSelection"), ("f2", START_EDITING)];
     let keys = keys.into_iter().chain(list_selection::TABLE_KEYS).chain(CELL_KEYS);
     cx.bind_keys(keys.map(|(key, action)| KeyBinding::new(key, TableKey { action: action.into() }, Some(KEY_CONTEXT))).collect::<Vec<_>>());
 }
@@ -296,6 +300,7 @@ pub struct Table {
     /// to the clicked column), which with the selected row makes the selected cell.
     hovered_cell: Option<(usize, usize)>,
     selected_column: Option<usize>,
+    start_editing: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// The hint showing a cell cut off at its column's edge, keyed by the cell, and the selection
     /// and the rows' count its listeners last saw.
     expandable: crate::expandable_items::ExpandableItemsHandler<(usize, usize)>,
@@ -451,6 +456,7 @@ impl Table {
             scrollbar,
             hovered_cell: None,
             selected_column: None,
+            start_editing: None,
             expandable: Default::default(),
             expandable_seen: (None, None, 0),
             header_expandable: Default::default(),
@@ -467,6 +473,11 @@ impl Table {
         renderer: impl Fn(usize, usize, CellState, &mut Window, &mut App) -> crate::tree::CellPainter + 'static,
     ) {
         self.renderer = Rc::new(renderer);
+    }
+
+    /// What F2 does where cells can be edited: starting it, or ending it when a cell's editor has the focus.
+    pub fn set_start_editing(&mut self, start: impl Fn(&mut Window, &mut App) + 'static) {
+        self.start_editing = Some(Rc::new(start));
     }
 
     pub fn set_look(&mut self, look: TableLook) {
@@ -1372,7 +1383,13 @@ impl Table {
         true
     }
 
-    fn table_key(&mut self, key: &TableKey, _: &mut Window, cx: &mut Context<Self>) {
+    fn table_key(&mut self, key: &TableKey, window: &mut Window, cx: &mut Context<Self>) {
+        if key.action == START_EDITING {
+            return match self.start_editing.clone().filter(|_| self.enabled) {
+                Some(start) => window.defer(cx, move |window, cx| start(window, cx)),
+                None => cx.propagate(),
+            };
+        }
         if CELL_KEYS.iter().any(|(_, action)| key.action == *action) {
             if !self.cell_key(&key.action, cx) {
                 cx.propagate();
@@ -1406,6 +1423,13 @@ impl Table {
     /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own.
     fn keymap_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
         let action = ACTIONS.iter().find(|(id, _)| action.id == *id).map(|(_, action)| *action);
+        if action == Some(START_EDITING) {
+            // `StartEditingAction.contextTable`: none while a cell's editor has the focus.
+            return match self.focus_handle.is_focused(window) {
+                true => self.table_key(&TableKey { action: START_EDITING.into() }, window, cx),
+                false => cx.propagate(),
+            };
+        }
         match action.filter(|_| !self.speed_search.is_active()) {
             Some("selectPreviousRow") => self.select_previous_row(&SelectPreviousRow, window, cx),
             Some("selectNextRow") => self.select_next_row(&SelectNextRow, window, cx),
