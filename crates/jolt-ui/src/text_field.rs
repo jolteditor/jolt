@@ -674,13 +674,15 @@ impl TextField {
 
     /// The changes made before can't be taken back from another text (`JBTextField.setText`), but an area takes this one back too.
     fn replace_by_code(&mut self, text: &str) {
+        // A field with one line has blanks for the breaks in its text (`filterNewlines`), whoever sets it.
+        let text = if self.multiline { text.to_owned() } else { text.replace(['\n', '\r'], " ") };
         if self.text == text {
             return;
         }
-        let old = std::mem::replace(&mut self.text, text.to_owned());
+        let old = std::mem::replace(&mut self.text, text.clone());
         self.redo.clear();
         if self.multiline {
-            let edits = [Edit::Remove { offset: 0, text: old }, Edit::Insert { offset: 0, text: text.to_owned() }];
+            let edits = [Edit::Remove { offset: 0, text: old }, Edit::Insert { offset: 0, text }];
             self.undo.extend(edits.into_iter().filter(|edit| !edit.text().is_empty()));
         } else {
             self.undo.clear();
@@ -2040,6 +2042,14 @@ mod tests {
 
     fn drag(at: (f32, f32), cx: &mut VisualTestContext) {
         cx.simulate_mouse_move(point(px(at.0), px(at.1)), MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn one_line_has_no_breaks(cx: &mut TestAppContext) {
+        let (field, _) = line("one\ntwo", cx);
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "one two");
+        let (field, _) = area("one\ntwo", LineWrap::None, cx);
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "one\ntwo");
     }
 
     #[cfg(target_os = "linux")]

@@ -14,6 +14,8 @@ mod gallery;
 mod inputs;
 mod owner;
 mod pages;
+#[cfg(test)]
+mod random_input;
 mod source;
 mod specimen;
 

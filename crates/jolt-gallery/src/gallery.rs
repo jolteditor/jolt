@@ -140,7 +140,7 @@ fn themes() -> Vec<(&'static str, SharedString)> {
 }
 
 impl Gallery {
-    fn new(page: &'static Page, page_alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(page: &'static Page, page_alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| {
             let render = |row: &tree::TreeRow<Node>, state: tree::CellState, _: &mut Window, cx: &mut App| {
                 let color = current_theme::tree::foreground(cx.theme());
