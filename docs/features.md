@@ -2040,7 +2040,7 @@ Settings are one.
   differ are Indent Selection with nothing selected, which can't be invoked there. Other styles, several carets and
   saving only in Jolt.
 - **Checked:** the settings page against the reference, light: only text smoothing differs, and the scheme list's width.
-- **Not checked:** the page in dark; scroll jumps against the reference.
+- **Not checked:** scroll jumps against the reference.
 - **Differs:** trailing spaces inside a string that goes on over several lines stay, in every language.
 - **Missing:**
   - Smart tabs.
@@ -2885,7 +2885,7 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Checked:** the font size's gutter and line height at every size from 8 to 41, scroll positions after 132 wheel turns in each mode, the
     balloon in light and dark, hovered and with the link off. Not checked: wrapped or folded text, a view scrolled
     sideways, gutter icons and change markers when zoomed.
-- **Not checked:** the Code Editing page in dark; the tooltip delay against the reference.
+- **Not checked:** the tooltip delay against the reference.
 
 ### Navigation and search
 
@@ -4429,7 +4429,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   down and up.
 - **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
   the path above the page. Pasted into the tree it goes to the filter, which finds the page.
-- **Checked** against the reference in Islands Dark: 39 pages, as they open. They differ in the product's name, in the rows and languages
+- **Checked** against the reference in Islands Dark: 39 pages, as they open, and the lower ends of the long ones. They differ in the product's name, in the rows and languages
   of plugins that Jolt doesn't have, and in glyph edges.
 - **Missing:**
   - Copy Settings Link in that menu, as Jolt has no links of its own; the path of an option on a page, by a shortcut given to Copy Settings
@@ -4554,7 +4554,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Differs: that comparison has the font size on the page, IntelliJ's the one the page opened with. The preview's menu leaves
     out the entries that need a file.
   - Checked against the reference, light: the page at rest, after steps, with an error, with spacing and ligatures and after Restore
-    defaults; a variant's popup; both phases of the blinking. Not checked: the popup's edges on screen, the page in dark.
+    defaults; a variant's popup; both phases of the blinking. Dark: the page at rest. Not checked: the popup's edges on screen.
 - **Font lists** (`font_families.rs`):
   - Works: monospaced fonts first, then the others, each drawn in its own font; the two lists' own rules for what is monospaced.
   - Checked against the reference: the Font page, dark and light, normal and compact; the list's rows.

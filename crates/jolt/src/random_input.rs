@@ -194,14 +194,25 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
         window.update(cx, |_, window, cx| jolt_workbench::open_in(window, root.join(file), cx)).expect("it is open");
         cx.run_until_parked_with_frame();
     }
-    let input = RandomInput {
-        what: format!("main window with {files:?}, repository {repository:?}"),
-        steps: 60,
-        left: px(0.),
-        places: |_| Vec::new(),
-        widths: 340. ..1900.,
-        heights: &[200., 700., 1100.],
-        actions: cx.update(|cx| actions(cx)),
-    };
+    let mut actions = cx.update(|cx| actions(cx));
+    let mut what = format!("main window with {files:?}, repository {repository:?}");
+    // Half of the time all the input goes to a dialog or popup that one of the actions opened.
+    if random.random_bool(0.5) {
+        for _ in 0..60 {
+            let (name, action) = actions.choose(&mut random).expect("an action");
+            window.update(cx, |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)).expect("it is open");
+            cx.run_until_parked_with_frame();
+            what += &format!("\nruns {name}");
+            if !cx.windows().contains(&window) {
+                return;
+            }
+            if cx.windows().len() > 1 {
+                actions.clear();
+                break;
+            }
+        }
+    }
+    let input =
+        RandomInput { what, steps: 60, left: px(0.), places: |_| Vec::new(), widths: 340. ..1900., heights: &[200., 700., 1100.], actions };
     input.run(window, cx, &mut random);
 }
