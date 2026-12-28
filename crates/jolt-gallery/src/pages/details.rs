@@ -121,6 +121,12 @@ pub fn details(window: &mut Window, cx: &mut App) -> Content {
     let named = list(&names, false, "Home 9");
     let [name, no_name] = [(); 2].map(|()| list(&names, false, "Home 9"));
     let (none, icons) = (list(&[], true, ""), list(&["Work", "Default", "Home"], true, "Default"));
+    let several = list(&names, false, "Work");
+    let tree = several.read(cx).master().read(cx).tree().clone();
+    // Once the list has selected its own.
+    window.defer(cx, move |_, cx| {
+        tree.update(cx, |tree, cx| tree.select_many(tree.rows()[1..].iter().map(|row| row.id).collect(), cx));
+    });
     Content::new(move |_, cx| {
         let page = |page: &Entity<DetailsComponent>| sized(460., 120., page);
         let list = |list: &Entity<NamedItems<Place>>| sized(620., 220., list);
@@ -136,6 +142,7 @@ pub fn details(window: &mut Window, cx: &mut App) -> Content {
                     focusable("No name", list(&no_name)).focused_by(name_focus(&no_name, cx)).mouse_at(60., 180.).typed_keys(CLEARS),
                     still("None", list(&none)),
                     still("Icons", list(&icons)),
+                    focusable("Several", list(&several)).focused_by(several.focus_handle(cx)).mouse_at(60., 180.),
                 ],
             )
             .note("The buttons add, delete and copy an item. The first asks for its name, which no other has."),

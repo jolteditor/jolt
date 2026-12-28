@@ -863,7 +863,8 @@ In `jolt-ui`; nothing in Jolt uses them yet.
 - **Missing:** the project's icon in the banner (`forProject`), which nothing in IntelliJ sets, and going back and forward between the
   items (`History`), which needs the Settings dialog's own Back and Forward.
 - **Checked** against the reference in Islands Light and Dark: the banner with a path, with links and with no page; the list with an item
-  that can be renamed and one that can't, the focused name field, an empty name, no items, icons: no difference. The dialog's icon has
+  that can be renamed and one that can't, the focused name field, an empty name, no items, icons, several selected with
+  a page together: no difference. The dialog's icon has
   only different edges. Adding, renaming, copying, deleting, groups, names and paths in unit tests.
 - **Not checked** beside the reference: the tree's menu, the tooltips, the popup of an action that offers a list, dragging the divider.
 

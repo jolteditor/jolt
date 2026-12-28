@@ -353,6 +353,7 @@ impl Render for Gallery {
             .children(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(content.overlays.iter().cloned())
+            .children(jolt_ui::dialog::input_blocker(window, cx))
     }
 }
 
