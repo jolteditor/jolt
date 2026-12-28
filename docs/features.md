@@ -202,6 +202,13 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Copy Path/Reference's popup (`CopyReferencePopup`): each item with its shortcut and what it
     copies, one path to a line for several files, under the selected row or in the middle of the
     tab.
+- **Works:** the main menu of a window in full screen on Windows and Linux: a strip 2 points high at the top edge that unfolds over the
+  toolbar while the mouse is over it or a menu is open, with a clock and a button to leave full screen (`floating_menu_bar.rs`). Alt with a
+  menu's letter, or Alt alone on Windows, unfolds it at once. A press on the row under the names opens the name over it.
+  - **Checked:** its looks against the reference's component in both Islands themes: unfolded, a hovered name, the hovered button, four
+    times of the day and four steps on its way. In the app on macOS in the looks of Windows and Linux, in a window that only claims to be in
+    full screen: the mouse, a menu, the letters and the button.
+  - **Not checked:** a real full screen on Windows and Linux, Alt alone there, and how the bar moves beside the reference.
 - **Checked:** the main menu's entries, texts and states with a Java file, a text file and the Project view
   focused. The Copy popup from the main menu, its place and texts.
 - **Checked:** on Windows, the unfolded menu bar and the File, Edit and Build menus against the reference: the bar, the
@@ -220,8 +227,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
     the path and line, never a symbol's name. Its Toolbox URL is left out on purpose.
   - Repair IDE on File in the Project view menu.
   - Mark Directory As's source roots and Checkout Revision are listed but marked.
-  - Main menu on Windows and Linux: none in full screen but by its keys' actions (`FloatingMenuBarFlavor` is missing); the button
-    can't be focused; a toggle with an icon has a check mark in place of a framed icon.
+  - Main menu on Windows and Linux: the button can't be focused; a toggle with an icon has a check mark in place of a framed icon.
   - Where the main menu is (`MainMenuDisplayMode`) changes at once, where IntelliJ keeps parts of the old layout until it is
     started again and on Linux asks for that. With all names in the header, Right on the last and Left on the first go around.
   - Actions and groups that name themselves in code, as they show, have no letter underlined.

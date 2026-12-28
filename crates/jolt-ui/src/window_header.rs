@@ -301,6 +301,15 @@ fn look(window: &Window, cx: &App) -> Option<Look> {
     is_own.then(|| icon_pack(headers(cx).and_then(|headers| headers.desktop.icon_theme.as_deref()), DesktopEnv::current()))
 }
 
+/// `IdeFrameDecorator.isCustomDecorationActive`: whether Jolt draws the windows' title bars, as on Windows. It doesn't in full
+/// screen, but this is still so there.
+pub fn is_custom(cx: &App) -> bool {
+    match headers(cx).and_then(|headers| headers.imitated.as_ref()) {
+        Some((look, _)) => *look == Some(Look::Windows),
+        None => cfg!(target_os = "windows"),
+    }
+}
+
 /// `CustomWindowHeaderUtil.isMenuButtonInToolbar`: whether the main toolbar has the menu's button in it, as the window has the
 /// system's title bar but no menu bar.
 pub fn is_menu_in_toolbar(window: &Window, cx: &App) -> bool {

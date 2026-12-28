@@ -72,6 +72,8 @@ pub struct Header {
     pub colored: bool,
     /// The menu goes with the toolbar's widgets and looks like them (`ShowMode.isMergedMainMenu`).
     pub merged: bool,
+    /// The window is in full screen (`DarculaMenuItemBorder`).
+    pub full_screen: bool,
     /// The names that the header has itself; none where they only show unfolded.
     pub names: Option<Names>,
 }
@@ -382,11 +384,19 @@ impl MenuBar {
         self.select(index, Some(None), window, cx);
     }
 
+    /// A press on the name at `position` in the window, if there is one. Its release is another's.
+    pub fn press_at(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let names = item_bounds(self.header.as_ref(), self.shown(), window, cx);
+        if let Some(index) = names.iter().position(|name| name.contains(&position)) {
+            self.press(index, window, cx);
+        }
+    }
+
     /// An item, in the header's content.
     fn render_item(&self, index: usize, bounds: Bounds<Pixels>, header: &Header, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let menu = &self.shown()[index];
-        let full_screen = window.is_fullscreen();
+        let full_screen = header.full_screen;
         let selected = self.open.as_ref().filter(|open| open.index == index);
         // `IdeaMenuUI.MyHoverListener`: the name under the pointer looks selected.
         let hovered = self.open.is_none() && self.hovered == Some(index);
@@ -790,7 +800,7 @@ mod tests {
             let bounds = Bounds::new(Point::default(), size(px(400.), px(40.)));
             let names = Some(Names { menus: names, count: 2, opacity: 1. });
             let background = cx.theme().color_or("List.background", 0x191A1C);
-            bar.set_header(Some(Header { bounds, background, gradient: None, colored: false, merged: false, names }));
+            bar.set_header(Some(Header { bounds, background, gradient: None, colored: false, merged: false, full_screen: false, names }));
             bar
         });
         let cx = &mut cx;

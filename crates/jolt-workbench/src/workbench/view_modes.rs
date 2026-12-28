@@ -58,7 +58,8 @@ pub(super) fn top_rows(window: &Window, cx: &App) -> Vec<TopRow> {
     if has_own && separate {
         return std::iter::once(TopRow::Menu { title: compact }).chain(toolbar).collect();
     }
-    if jolt_ui::window_header::is_menu_in_toolbar(window, cx) && (separate || compact) {
+    // In full screen the bar is folded, over the rows (`isFixedMenu`).
+    if jolt_ui::window_header::is_menu_in_toolbar(window, cx) && (separate || compact) && !window.is_fullscreen() {
         return std::iter::once(TopRow::MenuBar).chain(toolbar).collect();
     }
     // `isCustomFrameHeaderVisible`: the narrow header goes in full screen.

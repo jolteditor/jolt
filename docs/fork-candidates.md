@@ -3293,3 +3293,12 @@ Where Jolt is meant to differ from IntelliJ today.
   `#5A5D63` in the dark ones and `#5A5D6B` in the light ones. In a dark theme that is a light line around a dark window.
 - **Jolt:** the line has the color of a popup's border in the theme (`Popup.borderColor`), so windows and popups have the same edge
   (`border` in `crates/jolt-ui/src/window_header.rs`).
+
+### The menu bar in full screen covers the toolbar
+
+- **IntelliJ:** in full screen on Windows and Linux the menu bar unfolds over the toolbar, so the mouse on its way to a button at the top edge
+  covers that button (`FloatingMenuBarFlavor`, `IdeRootPane.CustomHeaderRootLayout`). It folds as soon as a menu closes, even with the mouse
+  still over it. The clock has seven-segment digits of its own, and the button's icon is drawn in code, unlike any other icon. On Windows a
+  row under the names stays empty, as the border takes its room but isn't painted (`IdeJMenuBar.getBorder`).
+- **Jolt:** the same (`crates/jolt-ui/src/floating_menu_bar.rs`).
+- **Fork:** keep the menu's button in the toolbar in full screen too, and show the time in the UI's font if at all.

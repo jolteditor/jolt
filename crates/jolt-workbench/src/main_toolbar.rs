@@ -268,6 +268,7 @@ pub fn menu_header(
         gradient,
         colored: model.gradient,
         merged: menu_mode(cx) == MainMenuMode::Merged && menu.row != TopRow::MenuBar,
+        full_screen: window.is_fullscreen(),
         names: menu.names.clone().map(|(menus, count)| jolt_ui::menu_bar::Names { menus, count, opacity }),
     }
 }

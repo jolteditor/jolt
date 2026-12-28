@@ -10,6 +10,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::badge::Badge;
 use jolt_ui::button::Button;
 use jolt_ui::current_theme::main_toolbar;
+use jolt_ui::floating_menu_bar::{ClockTime, FloatingMenuBar, FloatingMenuBarEvent};
 use jolt_ui::form::{BorderedField, FIELD_INSETS, Outline, context_help_for};
 use jolt_ui::help_tooltip::{HelpTooltip, TipPanel};
 use jolt_ui::list_popup::{EMPTY_ICON, ListEntry, ListItem, ListStyle, Numbering, PopupChain};
@@ -21,7 +22,7 @@ use jolt_ui::validation_popup::ValidationTooltip;
 
 use super::{open_list, say_choice, text_field};
 use crate::gallery::{Content, say};
-use crate::specimen::{Specimen, opened, opens, rested, section, still};
+use crate::specimen::{Specimen, hovered, opened, opens, rested, section, still};
 
 /// Has the menus that the page shows, and draws them over the window.
 struct MenuHost {
@@ -84,6 +85,67 @@ fn badged_actions(cx: &App) -> [Badged; 9] {
     ]
 }
 
+/// The menu bars of windows in full screen that the page shows: one that the mouse unfolds, and some that stay as they are.
+struct FullScreenBars {
+    live: Entity<FloatingMenuBar>,
+    held: Vec<(&'static str, Entity<FloatingMenuBar>)>,
+}
+
+impl FullScreenBars {
+    fn new(cx: &mut App) -> Self {
+        let bar = |cx: &mut App| {
+            let bar = cx.new(|cx| FloatingMenuBar::new(Rc::new(|_| bar_menus()), cx));
+            let told = |_, event: &FloatingMenuBarEvent, cx: &mut App| match event {
+                FloatingMenuBarEvent::Chosen(id) => say(id.clone(), cx),
+                FloatingMenuBarEvent::ExitFullScreen => say("Leaves full screen", cx),
+            };
+            cx.subscribe(&bar, told).detach();
+            bar
+        };
+        let live = bar(cx);
+        let time = |hours, minutes, to_24| ClockTime { hours, minutes, to_24 };
+        let afternoon = time(13, 47, true);
+        let states = [
+            ("Unfolded", 1., afternoon),
+            ("Names", 1., afternoon),
+            ("Leaving full screen", 1., afternoon),
+            ("Morning", 1., time(9, 5, false)),
+            ("Afternoon", 1., time(16, 59, false)),
+            ("Evening", 1., time(20, 36, true)),
+            ("Night", 1., time(0, 28, false)),
+            ("25 percent", 0.25, afternoon),
+            ("50 percent", 0.5, afternoon),
+            ("75 percent", 0.75, afternoon),
+            ("90 percent", 0.9, afternoon),
+        ];
+        let held = states.map(|(name, progress, time)| {
+            let bar = bar(cx);
+            bar.update(cx, |bar, cx| {
+                bar.hold_at(progress, cx);
+                bar.stop_clock(time, cx);
+            });
+            (name, bar)
+        });
+        Self { live, held: held.into() }
+    }
+
+    fn specimens(&self, cx: &App) -> Vec<Specimen> {
+        const WIDTH: f32 = 560.;
+        let color = cx.theme().color_or("Component.borderColor", 0x43454A);
+        let window = div().relative().w(px(WIDTH)).h(px(90.)).border_1().border_color(color);
+        let live = window.child(div().absolute().top_0().left_0().w_full().child(self.live.clone()));
+        let held = self.held.iter().map(|(name, bar)| {
+            let bar = div().w(px(WIDTH)).child(bar.clone());
+            match *name {
+                "Names" => hovered(*name, bar).mouse_at(50., 10.),
+                "Leaving full screen" => hovered(*name, bar).mouse_at(WIDTH - 10., 10.),
+                name => still(name, bar),
+            }
+        });
+        std::iter::once(still("In a window", live)).chain(held).collect()
+    }
+}
+
 pub fn menus(_: &mut Window, cx: &mut App) -> Content {
     fn entries(toggles: bool) -> Vec<MenuEntry> {
         let path = |path: &'static str| MenuIcon::Path(path.into());
@@ -109,8 +171,9 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
         ]
     }
     let host = cx.new(MenuHost::new);
+    let in_full_screen = FullScreenBars::new(cx);
     let shown = host.clone();
-    Content::new(move |_, _| {
+    Content::new(move |_, cx| {
         let menu = |name: &'static str, toggles: bool| {
             let host = shown.clone();
             opened(name, move |bounds, window, cx| {
@@ -148,13 +211,23 @@ pub fn menus(_: &mut Window, cx: &mut App) -> Content {
             let background = main_toolbar::background(cx.theme(), true);
             let bar = host.read(cx).bar.clone();
             bar.update(cx, |bar, cx| {
-                bar.set_header(Some(Header { bounds: place, background, gradient: None, colored: false, merged: false, names: None }));
+                bar.set_header(Some(Header {
+                    bounds: place,
+                    background,
+                    gradient: None,
+                    colored: false,
+                    merged: false,
+                    full_screen: false,
+                    names: None,
+                }));
                 bar.toggle(window, cx);
             });
         });
         vec![
             section("Menus", vec![menu("Icons, shortcuts and a submenu", false), menu("Toggles", true), badges, tall]),
             section("Menu bar", vec![bar]).note("Shown by the menu button on Windows and Linux."),
+            section("Menu bar in full screen", in_full_screen.specimens(cx))
+                .note("At the top edge of a window on Windows and Linux. In the first box it unfolds when the mouse gets to that edge."),
         ]
     })
     .over(host)

@@ -192,6 +192,8 @@ pub struct Workbench {
     double_shift: crate::search_everywhere::DoubleShift,
     /// The main menu, where the window shows it itself.
     pub(crate) menu_bar: Entity<jolt_ui::menu_bar::MenuBar>,
+    /// The one of a window in full screen.
+    pub(crate) floating_menu_bar: Option<Entity<jolt_ui::floating_menu_bar::FloatingMenuBar>>,
     /// The tool window under the mouse, whose header toolbar shows (`isWindowHovered`).
     hovered_tool_window: Option<&'static str>,
     /// The project frame's window, where docking runs even when a floating tool window asks.
@@ -796,6 +798,7 @@ impl Workbench {
             quick_definition: None,
             double_shift: Default::default(),
             menu_bar,
+            floating_menu_bar: None,
             hovered_tool_window: None,
             main_window: window.window_handle(),
             docked_sizes: Default::default(),
@@ -4626,6 +4629,7 @@ impl Render for Workbench {
         });
         let menu_header = menu.map(|menu| main_toolbar::menu_header(&menu, &self.toolbar, gradient, opacity, window, cx));
         self.menu_bar.update(cx, |menu, _| menu.set_header(menu_header));
+        self.update_floating_menu_bar(window, cx);
         let cx: &Context<Self> = cx;
         let theme = cx.theme();
         let background = window_theme::background(theme);
@@ -4922,6 +4926,8 @@ impl Render for Workbench {
             .child(self.got_it_tooltips.clone())
             .children(self.context_menu.render(window))
             .child(self.menu_bar.clone())
+            // `installMenuBar`: over the frame's rows.
+            .children(self.floating_menu_bar.clone().map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))
             .children(self.modal_progress.clone())
             .children(blocker)
             .map(|frame| jolt_ui::window_header::bordered(frame, window, cx))
