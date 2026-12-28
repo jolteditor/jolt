@@ -67,6 +67,8 @@ jobs:
           gh release download --pattern stable.json --dir feed || true
           target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/$TAG" "$(date -u +%F)" \
             changes.md "$GITHUB_SHA" feed
+          # The website shows them. The feed only has those of the files that Jolt updates itself with.
+          (cd packages && sha256sum -- *) > feed/SHA256SUMS
       - name: Make the draft
         run: |
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then

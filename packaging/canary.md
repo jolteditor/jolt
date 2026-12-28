@@ -1,4 +1,4 @@
-The newest changes, released automatically once their tests pass. Jolt Canary is an app of its own: it installs beside Jolt, has its own settings and updates itself.
+Built from the latest changes. Jolt Canary updates automatically and can be installed alongside Jolt.
 
 ## Download @VERSION@
 
@@ -10,7 +10,7 @@ The newest changes, released automatically once their tests pass. Jolt Canary is
 | Linux, x86-64 | [.deb](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.tar.gz) |
 | Linux, ARM | [.deb](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.tar.gz) |
 
-It is made from [this commit](https://github.com/jolteditor/jolt/commit/@COMMIT@). A `.deb` or `.rpm` that is installed by hand gets no updates.
+Built from [this commit](https://github.com/jolteditor/jolt/commit/@COMMIT@). A `.deb` or `.rpm` installed by hand doesn't update automatically.
 
 ## Install from a terminal
 
@@ -32,7 +32,7 @@ With Homebrew, for Macs with Apple silicon:
 brew install --cask jolteditor/tap/jolt-canary
 ```
 
-With apt, for Debian 12, Ubuntu 22.04 and newer on x86-64 and ARM. Updates come with those of the system:
+With apt, for Debian 12 or later and Ubuntu 22.04 or later, on x86-64 and ARM. Updated by apt:
 
 ```sh
 sudo curl -fsSL -o /etc/apt/sources.list.d/jolteditor.sources https://packages.jolteditor.com/jolteditor.sources
@@ -40,11 +40,11 @@ sudo apt update
 sudo apt install jolt-canary
 ```
 
-With dnf, for Fedora on x86-64 and ARM:
+With dnf, for Fedora on x86-64 and ARM. Updated by dnf:
 
 ```sh
 sudo curl -fsSL -o /etc/yum.repos.d/jolteditor.repo https://packages.jolteditor.com/jolteditor.repo
 sudo dnf install jolt-canary
 ```
 
-Below are the files of the newest five versions.
+The files of the latest five versions are below.

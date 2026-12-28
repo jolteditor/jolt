@@ -92,6 +92,8 @@ jobs:
           if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
           target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" \
             notes.md "$COMMIT" feed
+          # The website shows them. The feed only has those of the files that Jolt updates itself with.
+          (cd packages && sha256sum -- *) > feed/SHA256SUMS
       # All of them are in one release. One for each would bury the stable ones.
       - name: Upload it
         run: |
