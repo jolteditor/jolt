@@ -2882,6 +2882,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`CELL_HEIGHT` in `crates/jolt-workbench/src/interactive_rebase/cells.rs`, `message_editor.rs`).
 - **Fork:** give the row its height back, and start only where the pointer shows it.
 
+### Commit and Rebase leaves the fixup commit at the end
+
+- **IntelliJ:** "Commit and Rebase…" after Fixup or Squash Into opens the list of an interactive rebase without `--autosquash`
+  (`GitRebaseCheckinHandlerFactory`, `GitRebaseParams.editCommits`). Unless git's `rebase.autoSquash` is on, the new commit is the last
+  one there, to be picked, and has to be moved and marked by hand.
+- **Jolt:** the same (`Workbench::rebase_after_commit`).
+- **Fork:** always put it below its commit.
+
 ### Rebase's --root forgets a commit typed
 
 - **IntelliJ:** `--root` makes the upstream field one that isn't edited (`GitRebaseDialog.updateUpstreamField`). It shows the branch its

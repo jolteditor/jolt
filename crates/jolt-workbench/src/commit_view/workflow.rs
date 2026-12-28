@@ -14,11 +14,11 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
-use jolt_git::{FileStatus, PartialFile, StatusRecord};
+use jolt_git::{Commit, FileStatus, PartialFile, StatusRecord};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::progress_panel::Missing;
-use super::{CommitView, PushAfterCommit};
+use super::{AfterCommit, CommitView};
 use crate::amend_commit::AmendData;
 use crate::background_processes::Status;
 use crate::commit_message::{self, CommitMessage, message_text, set_message};
@@ -137,9 +137,14 @@ impl CommitView {
         (What::Files { paths, unversioned, parts }, texts)
     }
 
-    /// `executorCalled`: commits, or says what is missing. With `push` the push dialog opens after it
-    /// (`GitCommitAndPushExecutor`).
-    pub(super) fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The commit that the next one is to go into, for as long as its message says so.
+    pub(super) fn fixed_commit(&self, cx: &App) -> Option<&Commit> {
+        let (commit, line) = self.fixed.as_ref()?;
+        (message_text(&self.message, cx).lines().next() == Some(line)).then_some(commit)
+    }
+
+    /// `executorCalled`: commits, or says what is missing. `after` follows once that succeeded.
+    pub(super) fn commit(&mut self, after: Option<AfterCommit>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone().filter(|_| self.can_commit()) else { return };
         let text = message_text(&self.message, cx);
         self.progress.error = self.missing(&text).text(self.staging, self.commits_all(), cx);
@@ -181,8 +186,8 @@ impl CommitView {
                 this.processes.update(cx, |processes, cx| processes.finish(process, cx));
                 if result.is_ok() {
                     this.committed(&included, texts, cx);
-                    if push {
-                        cx.emit(PushAfterCommit);
+                    if let Some(after) = after {
+                        cx.emit(after);
                     }
                 }
                 if staging {
@@ -204,6 +209,7 @@ impl CommitView {
         self.editors.update(cx, |editors, cx| editors.committed(texts, cx)).ok();
         self.amend = false;
         self.amend_data = AmendData::default();
+        self.fixed = None;
         let text = self.message_policy.after_commit();
         set_message(&self.message, &text, cx);
     }
@@ -245,7 +251,53 @@ impl CommitView {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::background_processes::BackgroundProcesses;
+    use crate::test_support::{git, load_texts, repository};
+
+    #[gpui::test]
+    fn a_commit_that_goes_into_another_can_be_followed_by_a_rebase(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            load_texts(cx);
+        });
+        let (folder, repository) = repository(&[("a", "one\n")]);
+        let root = repository.root().to_owned();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        std::fs::write(folder.path().join("a"), "two\n").expect("the file");
+        let processes = cx.new(|_| BackgroundProcesses::default());
+        let (view, mut cx) = cx.add_window_view(|window, cx| CommitView::new(root, gpui::WeakEntity::new_invalid(), processes, window, cx));
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let first = repository.head_commit().expect("git").expect("the commit");
+        let followed: Rc<RefCell<Vec<AfterCommit>>> = Default::default();
+        let seen = followed.clone();
+        let _seen = cx.update(|_, cx| cx.subscribe(&view, move |_, after: &AfterCommit, _| seen.borrow_mut().push(after.clone())));
+        let fixed = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.fixed_commit(cx).cloned());
+
+        view.update_in(cx, |view, window, cx| view.start_message("fixup! first", Some(first.clone()), window, cx));
+        assert_eq!(fixed(cx), Some(first.clone()));
+        // Another first line doesn't name the commit any more; more lines don't matter.
+        let write = |text: &str, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| set_message(&view.message, text, cx));
+        };
+        write("Something else", cx);
+        assert_eq!(fixed(cx), None);
+        write("fixup! first\n\nWhy", cx);
+        assert_eq!(fixed(cx), Some(first.clone()));
+
+        view.update_in(cx, |view, window, cx| view.commit(Some(AfterCommit::Rebase(first.clone())), window, cx));
+        cx.run_until_parked();
+        assert_eq!(git(folder.path(), &["log", "--format=%s"]).trim(), "fixup! first\nfirst");
+        assert_eq!(*followed.borrow(), [AfterCommit::Rebase(first)]);
+        write("fixup! first", cx);
+        assert_eq!(fixed(cx), None);
+    }
 
     fn record(index: char, work_tree: char, path: &str) -> StatusRecord {
         StatusRecord { index, work_tree, path: path.into(), orig_path: None }

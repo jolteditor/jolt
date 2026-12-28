@@ -35,13 +35,14 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
 use jolt_editor::Editor;
-use jolt_git::{FileStatus, Repository, Status, StatusRecord};
+use jolt_git::{Commit, FileStatus, Repository, Status, StatusRecord};
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::button::Button;
+use jolt_ui::button::{Button, OptionButton, OptionList};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::fragments;
 use jolt_ui::focus_scope::focus_scope;
 use jolt_ui::icons::general;
+use jolt_ui::list_popup::{ListItem, PopupWindow};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::popup_window;
 use jolt_ui::unported::Unported as _;
@@ -172,6 +173,11 @@ pub struct CommitView {
     /// What a commit lacks.
     progress: ProgressPanel,
     is_committing: bool,
+    /// The commit that the next one is to go into, with the first line of its message that says so.
+    fixed: Option<(Commit, String)>,
+    /// The Commit button's other actions, and where its arrow is.
+    options: Option<PopupWindow>,
+    options_arrow: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     editors: gpui::WeakEntity<EditorArea>,
     processes: Entity<BackgroundProcesses>,
     /// For whether the focus is anywhere in the view.
@@ -246,10 +252,16 @@ pub struct Rollback(pub Vec<PathBuf>);
 
 impl EventEmitter<Rollback> for CommitView {}
 
-/// Emitted after Commit and Push committed (`GitCommitAndPushExecutor`): the push dialog opens.
-pub struct PushAfterCommit;
+/// What follows a commit (`CommitExecutor`), emitted once it succeeded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AfterCommit {
+    /// `GitCommitAndPushExecutor`: the push dialog opens.
+    Push,
+    /// `GitRebaseAfterCommitExecutor`: the commits from this one on are shown, to be rebased.
+    Rebase(Commit),
+}
 
-impl EventEmitter<PushAfterCommit> for CommitView {}
+impl EventEmitter<AfterCommit> for CommitView {}
 
 impl gpui::Focusable for CommitView {
     /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
@@ -346,13 +358,17 @@ impl CommitView {
             let pressed = &event.keystroke;
             let modifiers = pressed.modifiers;
             let one = (modifiers.control != (modifiers.platform && cfg!(target_os = "macos"))) && !modifiers.alt && !modifiers.shift;
-            if pressed.key != "enter" || !one || popup_window::owns_popup(window.window_handle().window_id()) {
+            // `ShowCustomCommitActions` with `JBOptionButton.getDefaultShowPopupShortcut`.
+            let options = modifiers.alt && modifiers.shift && !modifiers.control && !modifiers.platform;
+            if pressed.key != "enter" || !(one || options) || popup_window::owns_popup(window.window_handle().window_id()) {
                 return;
             }
             let commit = |this: &mut Self, cx: &mut Context<Self>| {
-                let takes = this.can_commit() && this.is_commit_button_default(window, cx);
-                if takes {
-                    this.commit(false, window, cx);
+                let takes = this.can_commit() && this.is_commit_button_default(window, cx) && (one || this.fixed_commit(cx).is_some());
+                if takes && one {
+                    this.commit(None, window, cx);
+                } else if takes {
+                    this.show_commit_options(this.options_arrow.get(), window, cx);
                 }
                 takes
             };
@@ -387,6 +403,9 @@ impl CommitView {
             message_view,
             progress: ProgressPanel::new(cx),
             is_committing: false,
+            fixed: None,
+            options: None,
+            options_arrow: Default::default(),
             editors,
             processes,
             scope: cx.focus_handle(),
@@ -857,6 +876,23 @@ impl CommitView {
         popup_window::contains_focus(&self.scope, window, cx)
     }
 
+    /// The Commit button's other actions (`setCustomCommitActions`): Commit and Rebase…
+    fn show_commit_options(&mut self, arrow: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(commit) = self.fixed_commit(cx).cloned() else { return };
+        let list = OptionList::default();
+        let (origin, style) = list.place(OptionButton::width(&self.button_texts(cx).0, window, cx), arrow, cx);
+        let text = crate::main_menu::control_text("messages.GitBundle", "commit.action.commit.and.rebase.text", &[], cx);
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let choose = move |_, cx: &mut App| {
+            let commit = |_: gpui::AnyView, window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.commit(Some(AfterCommit::Rebase(commit)), window, cx)).ok();
+            };
+            handle.update(cx, commit).ok();
+        };
+        let origin = window.bounds().origin + origin;
+        self.options = Some(PopupWindow::open(None, list.entries([ListItem::new("rebase", text)]), style, origin, window, choose, cx));
+    }
+
     /// `CommitWorkflowHandler.setCommitMessage`: a text for the next commit, which goes to the message history, too.
     pub(crate) fn set_commit_message(&mut self, text: &str, cx: &mut Context<Self>) {
         jolt_settings::vcs_configuration::save_commit_message(&self.root, text);
@@ -864,8 +900,10 @@ impl CommitView {
     }
 
     /// Starts a message for the local changes, all of them where none is ticked (IntelliJ's dialog includes all), and keeps what was
-    /// written before among the last ones.
-    pub(crate) fn start_message(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// written before among the last ones. With `fixed`, the commit that the text's first line names, committing can go on with a
+    /// rebase from there.
+    pub(crate) fn start_message(&mut self, text: &str, fixed: Option<Commit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.fixed = fixed.map(|commit| (commit, text.lines().next().unwrap_or_default().to_owned()));
         let written = message_text(&self.message, cx);
         if !written.trim().is_empty() && written != text {
             jolt_settings::vcs_configuration::save_commit_message(&self.root, &written);
@@ -1092,6 +1130,28 @@ impl CommitView {
                 this.update(cx, |this, cx| this.set_amend(checked, window, cx)).ok();
             }
         });
+        // `CommitActionsPanel.commitButton`, a plain button as long as there are no custom commit actions.
+        let commit_button = match self.fixed_commit(cx) {
+            None => Button::new("commit", commit_text)
+                .default_button(is_default)
+                .enabled(can_commit)
+                .on_click(cx.listener(|this, _, window, cx| this.commit(None, window, cx)))
+                .into_any_element(),
+            Some(_) => {
+                let this = cx.weak_entity();
+                let show = move |arrow, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.show_commit_options(arrow, window, cx)).ok();
+                };
+                OptionButton::new("commit", commit_text)
+                    .default_button(is_default)
+                    .enabled(can_commit)
+                    .tooltip(OptionButton::default_tooltip(cx))
+                    .arrow_place(self.options_arrow.clone())
+                    .on_click(cx.listener(|this, _, window, cx| this.commit(None, window, cx)))
+                    .on_arrow(show)
+                    .into_any_element()
+            }
+        };
         // `ToggleAmendCommitModeAction.createCustomComponent`.
         let amend_help = jolt_ui::help_tooltip::HelpTooltip::for_action("Vcs.ToggleAmendCommitMode", None, cx)
             .description(jolt_ui::popup_menu::ActionTexts::description("Vcs.ToggleAmendCommitMode", cx).unwrap_or_default());
@@ -1188,19 +1248,12 @@ impl CommitView {
                     // `MigLayout("[left]0[left, fill]push[pref:pref, right]")`: the commit button,
                     // the primary actions shrinking (and clipped) to what is left, and the
                     // options at the right end at their own width.
-                    .child(
-                        div().flex_none().child(
-                            Button::new("commit", commit_text)
-                                .default_button(is_default)
-                                .enabled(can_commit)
-                                .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
-                        ),
-                    )
+                    .child(div().flex_none().child(commit_button))
                     .child(
                         div().flex_shrink(1.).min_w_0().overflow_hidden().child(
                             Button::new("commit-and-push", push_text)
                                 .enabled(can_commit)
-                                .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.commit(Some(AfterCommit::Push), window, cx))),
                         ),
                     )
                     .child(div().flex_1())

@@ -48,8 +48,7 @@ use jolt_ui::press::Releases;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::bar_focus::{BarFocus, FocusEditor, PassesTo};
-use crate::commit_view::CommitView;
-use crate::commit_view::{ShowChangesMenu, ShowStageMenu};
+use crate::commit_view::{AfterCommit, CommitView, ShowChangesMenu, ShowStageMenu};
 use crate::context_menus::{self, FileContext, StageContext};
 use crate::editor_area::{DiffSource, EditorArea};
 use crate::island::{IslandCorners, editor_island, island};
@@ -501,8 +500,9 @@ impl Workbench {
                 this.show_rollback(repository, event.0.clone(), window, cx);
             }
         });
-        let commit_push = cx.subscribe_in(&commit_view, window, |this, _, _: &crate::commit_view::PushAfterCommit, window, cx| {
-            this.push(window, cx);
+        let commit_push = cx.subscribe_in(&commit_view, window, |this, _, after: &AfterCommit, window, cx| match after {
+            AfterCommit::Push => this.push(window, cx),
+            AfterCommit::Rebase(commit) => this.rebase_after_commit(commit.clone(), window, cx),
         });
         let log_requests = cx.subscribe_in(&log_view, window, |this, _, request: &crate::log_view::LogRequest, window, cx| match request {
             crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),

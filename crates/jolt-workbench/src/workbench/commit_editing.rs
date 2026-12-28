@@ -4,6 +4,7 @@
 // - plugins/git4idea/backend/src/rebase/GitCommitFixupBySubjectAction.kt
 // - plugins/git4idea/backend/src/rebase/GitCommitSquashBySubjectAction.kt
 // - plugins/git4idea/backend/src/rebase/GitInteractiveRebaseAction.kt
+// - plugins/git4idea/backend/src/rebase/GitRebaseCheckinHandlerFactory.kt
 // - plugins/git4idea/backend/src/rebase/GitRewordAction.kt
 // - plugins/git4idea/backend/src/rebase/GitRewordService.kt
 // - plugins/git4idea/backend/src/rebase/GitSingleCommitEditingAction.kt
@@ -536,6 +537,12 @@ impl Workbench {
         .detach();
     }
 
+    /// `GitRebaseCheckinHandlerFactory.checkinSuccessful`.
+    pub(super) fn rebase_after_commit(&mut self, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = Repository::discover(&self.root) else { return };
+        self.rebase_from(repository, commit, window, cx);
+    }
+
     /// Does what the list says, unless there are other commits now than those that it was made from.
     fn rebase_by_list(
         &mut self,
@@ -732,8 +739,12 @@ impl Workbench {
     /// says into which one it goes.
     fn commit_into(&mut self, kind: &str, commit: &Commit, window: &mut Window, cx: &mut Context<Self>) {
         let text = format!("{kind}! {}", commit.subject);
+        let state = Repository::discover(&self.root).map_or(RepositoryState::Normal, |repository| repository.state());
+        // `GitRebaseAfterCommitExecutor` is only there where a rebase isn't refused (`getProhibitedStateMessage`).
+        let why_not = Editing::Rebase.why_not(self.log_view.read(cx).whole_log(), std::slice::from_ref(commit), state, cx);
+        let fixed = why_not.is_none().then(|| commit.clone());
         self.show_tool_window("Commit", window, cx);
-        self.commit_view.update(cx, |view, cx| view.start_message(&text, window, cx));
+        self.commit_view.update(cx, |view, cx| view.start_message(&text, fixed, window, cx));
     }
 }
 

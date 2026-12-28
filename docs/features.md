@@ -5191,7 +5191,8 @@ Apache 2.0.
   - Drop one or several commits, after a question that "Don't ask again" turns off; the page "Confirmation" turns it on again.
   - Squash Commits: the others go into the oldest one, whose new message a dialog asks for. The log then goes to it.
   - Fixup and Squash Into, also in a file's history: the Commit window gets the message `fixup! …` or `squash! …`, and takes all
-    changes if none is ticked. What was written there before goes into the message history.
+    changes if none is ticked. What was written there before goes into the message history. As long as the message begins so, "Commit
+    and Rebase…" is behind the Commit button's arrow (⌥⇧Enter), which commits and then opens the dialog of an interactive rebase.
   - Interactively Rebase from Here: a dialog with the commits from the selected one on.
     - Pick, Stop to Edit, Reword, Squash, Fixup and Drop, as buttons, in the menu and by keys; several commits at once.
     - Moving by buttons, keys or dragging. Undo and redo; "Reset" goes back to the start.
@@ -5216,7 +5217,7 @@ Apache 2.0.
   speed search, menu, tooltips, the list of Fixup, Git Commands and both questions; three sizes, with the popup of the buttons that don't
   fit; light and dark. Dragging rows is only checked in Jolt, as the reference takes no simulated drag. Carried out in Jolt only: the
   actions at once with Undo, a stop to edit, a conflict that was aborted, local changes in a file it touches and in another, a branch
-  that moves along.
+  that moves along; "Commit and Rebase…".
 - **Not checked** on screen: the message dialog's error after the branch has moved, against the reference; signing.
 - **Differs:**
   - Drop and Squash are disabled during a merge, a rebase, a cherry-pick or a revert. IntelliJ starts, and git then refuses.
@@ -5225,7 +5226,6 @@ Apache 2.0.
     typed. IntelliJ loses a message edited by a double click without a question.
   - Backspace in the rebase dialog's speed search edits the search. IntelliJ drops the commit.
   - When there are other commits by the time a rebase starts, it doesn't. IntelliJ asks about an invalid `git-rebase-todo` file.
-- **Missing:** "Commit and Rebase…".
 
 #### Stash
 
