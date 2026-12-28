@@ -700,25 +700,37 @@ fn file_node(kind: Kind, entry: FileEntry) -> Node {
 /// `compareFilePaths`. The staging area's ignored folders are of another class than the ones that files are grouped by
 /// (`ChangesBrowserGitFileStatusNode`), whose name comes later.
 fn compare_nodes(a: &Node, b: &Node) -> std::cmp::Ordering {
+    compare_nodes_at((a, node_path(a)), (b, node_path(b)))
+}
+
+/// The same for nodes as if they had these paths.
+fn compare_nodes_at((a, path_of_a): (&Node, &Path), (b, path_of_b): (&Node, &Path)) -> std::cmp::Ordering {
     let is_directory = |node: &Node| node.file.as_ref().is_none_or(|file| file.is_directory);
     let is_status = |node: &Node| node.file.is_some() && node.kind() == Kind::Ignored;
     let by_class = || is_status(a).cmp(&is_status(b));
     is_directory(b)
         .cmp(&is_directory(a))
         .then_with(by_class)
-        .then_with(|| compare_paths(node_path(a), is_directory(a), node_path(b), is_directory(b), true))
+        .then_with(|| compare_paths(path_of_a, is_directory(a), path_of_b, is_directory(b), true))
 }
 
 fn components(path: &Path) -> Vec<String> {
     path.components().map(|component| component.as_os_str().to_string_lossy().into_owned()).collect()
 }
 
-/// The nodes in the folder at `path`, sorted.
+/// The nodes in the folder at `path`, sorted as they are before folders are merged (`TreeModelBuilder.build`).
 fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
-    let folders = folder.folders.into_iter().map(|(name, sub)| directory_node(kind, sub, path, path.join(name), Vec::new()));
-    let mut nodes: Vec<Node> = folders.chain(folder.files.into_iter().map(|entry| file_node(kind, entry))).collect();
-    nodes.sort_by(compare_nodes);
-    nodes
+    let folders = folder.folders.into_iter().map(|(name, sub)| {
+        let at = path.join(name);
+        (directory_node(kind, sub, path, at.clone(), Vec::new()), at)
+    });
+    let files = folder.files.into_iter().map(|entry| {
+        let at = entry.path.clone();
+        (file_node(kind, entry), at)
+    });
+    let mut nodes: Vec<(Node, PathBuf)> = folders.chain(files).collect();
+    nodes.sort_by(|(a, path_of_a), (b, path_of_b)| compare_nodes_at((a, path_of_a), (b, path_of_b)));
+    nodes.into_iter().map(|(node, _)| node).collect()
 }
 
 /// The node of the folder at `path` in the one at `above`, merged with its only sub-folder while it has nothing else
@@ -872,6 +884,15 @@ mod tests {
         };
         assert_eq!(open(&[]), ("Changes app a x.txt b y.txt z.txt".into(), None));
         assert_eq!(open(&["b/z.txt"]), ("Changes app a b y.txt z.txt".into(), Some("z.txt".into())));
+    }
+
+    /// The reference's order of a commit's files: by the first of merged folders.
+    #[test]
+    fn folders_are_sorted_before_they_are_merged() {
+        let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
+        let nodes =
+            local_changes(&["rv/sub/deep/new.txt", "rv/a.txt", "rv/in/ren.txt"].map(change), &place("", "app"), Grouping::default());
+        assert_eq!(texts(&nodes), "Changes app rv in ren.txt sub/deep new.txt a.txt");
     }
 
     #[test]

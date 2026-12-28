@@ -1351,7 +1351,8 @@ Settings are one.
 
 - **Works:**
   - The path from the project to what has the focus: the editor's file and the symbols around the caret (from the language
-    server), or what is selected in the Project, Structure or Commit view.
+    server), or what is selected in the Project, Structure or Commit view, or among the files of the log and the Changes window; a
+    folder too.
   - In the status bar, at the top, or hidden: View | Appearance | Navigation Bar, or a right click on the status bar. Show
     Members leaves the symbols out.
   - A click on a step lists what is beside the next one. Choosing a folder goes on inside it, through folders that hold just
@@ -3466,7 +3467,7 @@ What the language servers tell about a declaration, in a row of its own above it
 #### Select In and File Path
 
 - **Works** (`workbench/select_in.rs`, `file_path_popup.rs`), for the editor's file or what is selected in the Project view,
-  the navigation bar, and the Commit and Structure tool windows:
+  the navigation bar, the Commit and Structure tool windows, and the files of the log and the Changes window:
   - Select In… (⌥F1, Navigate menu): Project View, File Structure (selects the symbol the caret is in), Navigation Bar, Commit,
     Bookmarks, Web Browser (after saving) and Reveal in Finder. What can't show the file is disabled.
   - Project View's ⋮ or Right lists Project, Packages and Scope, and Scope's the scopes that have the file. Chosen itself, it
@@ -4275,7 +4276,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
-  - Marked: Show All Affected Files and New Tag.
+  - Marked: New Tag.
   - The Console tab.
   - Branches filtered by lately aren't kept.
 
@@ -5117,6 +5118,7 @@ Apache 2.0.
     (⌘R). Unsaved files are saved first.
   - Show Diff with Working Tree of a branch or tag: a line tells what is compared, with a link that swaps the sides. That is kept per
     project. Get from Branch; no Refresh and no Create Patch….
+  - Edit Source (⌘↓, F4) opens the files that are on the disk.
   - Grouping (the eye), Expand All, Collapse All, speed search. Refreshing, also after Get, keeps the selection and what is open.
 - **Checked** against the reference, light and dark: one and two commits, without differences, a row selected and hovered, the tab
   hovered, tooltips, the eye's popup, the files' menu, the comparison's tab. A branch: both sides first, the link hovered and
@@ -5127,8 +5129,22 @@ Apache 2.0.
   - Get never writes over another file that is where the renamed one was. Get from Branch can be undone, and leaves changed
     files unstaged, where IntelliJ has git check them out.
   - The line about a branch always shows. IntelliJ's has no height while git works, and never when git answers at once.
-- **Not checked:** the error's text on screen, paths in the title on screen.
-- **Missing:** Show All Affected Files, which IntelliJ shows in this window too.
+- **Not checked:** the error's text on screen, paths in the title on screen; Edit Source in the reference.
+
+#### All files of a commit
+
+- **Works** (`affected_files.rs`, `changes_window.rs`): Show All Affected Files in a file's history lists all files of the commit in the
+  Changes tool window, over the commit's details. It takes the place of a comparison there, and the other way round.
+  - The file whose history it is comes up selected.
+  - Toolbar and menu do what the log's do for a commit's files: Show Diff in a tab that follows the selection, Edit Source, Revert and
+    Cherry-Pick Selected Changes, Create Patch…, Get from Revision, History Up to Here, Copy Revision Number (⌥⇧⌘C).
+  - The details with their links, Show all, and a divider that stops where IntelliJ's does.
+- **Checked** against the reference, light and dark: ten files flat and by folders, open and closed, with nothing selected, a file and a
+  folder selected; the menu and the eye's popup; the tab with more and less room; the divider at both ends; all branches listed; the
+  details scrolled; Show Diff and another file selected after it.
+- **Checked** in Jolt only: Copy Revision Number, Edit Source.
+- **Not checked:** a merge's files on screen, tooltips, a very low window.
+- **Missing:** dragging files out of the list; Extract Selected Changes to Separate Commit… and Drop Selected Changes.
 
 #### Branches
 

@@ -337,6 +337,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the column has no tooltip (`commit_table/signature_column.rs`).
 - **Fork:** show the details' tooltip there, with the key and who signed.
 
+### The tags in a commit's details are filled with another background
+
+- **IntelliJ:** The icons before a commit's branches and tags are filled with `Panel.background`, but the details around them have the
+  tool window's or a dialog tree's background. In light themes the tags are slightly darker inside. (`ReferencesPanel.createIcon`)
+- **Jolt:** The same in `crates/jolt-workbench/src/commit_details.rs` (`tag_fill`).
+- **Fork:** Fill them with the details' own background.
+
 ### Commit details' reference borders come from the previous commit
 
 - **IntelliJ:** `CommitDetailsPanel.setRefs` picks the branches panel's bottom border from the

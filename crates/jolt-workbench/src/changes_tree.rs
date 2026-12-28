@@ -39,6 +39,7 @@ use jolt_ui::tree_state::TreeState;
 use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
 
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
+use crate::commit_files::COPY_REVISION;
 use crate::context_menus::diff_items;
 use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
@@ -229,13 +230,14 @@ impl Focusable for ChangesTree {
 
 /// Where the keymap's shortcuts of the owners' actions are bound that no menu bar entry has.
 pub(crate) const KEY_CONTEXT: &str = "ChangesTree";
-pub(crate) const ACTIONS: [&str; 7] = [
+pub(crate) const ACTIONS: [&str; 8] = [
     "Diff.ShowDiff",
     OPEN_PREVIEW,
     "Diff.ShowStandaloneDiff",
     "$Delete",
     "ChangesView.Revert",
     "ChangesView.AddUnversioned",
+    COPY_REVISION,
     GROUP_BY_MODULE,
 ];
 /// `PreviewOnNextDiffAction`, by the action whose shortcut it has: the comparison opens as Show Diff does.
@@ -530,6 +532,23 @@ impl ChangesTree {
         let mut seen = HashSet::new();
         let nodes = selection.into_iter().filter_map(|id| self.find(id));
         nodes.flat_map(Node::all_files).filter(|file| seen.insert((file.kind, &file.path))).collect()
+    }
+
+    /// The selected files that are there now (`VIRTUAL_FILE_ARRAY` of `VcsTreeModelData.uiDataSnapshot`).
+    pub fn files_on_disk(&self, cx: &App) -> Vec<PathBuf> {
+        let files = self.selected_files(cx).into_iter().filter(|file| file.status != Some(jolt_git::FileStatus::Deleted));
+        files.map(|file| self.place.root.join(&file.path)).filter(|path| path.exists()).collect()
+    }
+
+    /// The file or the folder of the row selected last, if it is there now (`VIRTUAL_FILE`: `findSelectedVirtualFile`).
+    pub fn lead_on_disk(&self, cx: &App) -> Option<PathBuf> {
+        let node = self.find(self.tree.read(cx).selected()?)?;
+        let path = match &node.id {
+            NodeId::Directory(_, path) => path,
+            NodeId::File(..) => &node.file.as_ref().filter(|file| file.status != Some(jolt_git::FileStatus::Deleted))?.path,
+            NodeId::Kind(_) | NodeId::Module(_) => return None,
+        };
+        Some(self.place.root.join(path)).filter(|path| path.exists())
     }
 
     /// Every file, in the tree's order (`all(tree).userObjects()`).
@@ -833,4 +852,51 @@ pub(crate) fn show_dialog_menu<V: 'static>(
             log::error!("cannot show the menu: {error}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `VIRTUAL_FILE` and `VIRTUAL_FILE_ARRAY`: a selected folder is itself the one, and its files are the several.
+    #[gpui::test]
+    fn a_folder_is_a_file_for_actions_on_one(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        ProjectProperties::keep_in_memory(&root);
+        std::fs::create_dir(root.join("in")).unwrap();
+        std::fs::write(root.join("in/there"), "").unwrap();
+        let options = ChangesTreeOptions {
+            kind: TreeKind::Browser,
+            project: root.clone(),
+            icon: |_| "",
+            inclusion: None,
+            actions: &[],
+            opens: false,
+        };
+        let tree = cx.new(|cx| ChangesTree::new(options, cx));
+        tree.update(cx, |tree, cx| {
+            let changes = ["in/there", "in/gone"].map(|path| jolt_git::Change {
+                path: path.into(),
+                old_path: None,
+                status: jolt_git::FileStatus::Modified,
+            });
+            tree.set_nodes(
+                Place::new(&root, &root),
+                move |place, _| stage_tree::commit_changes(&changes, place, Grouping { directory: true, module: false }),
+                cx,
+            );
+            let select = |tree: &mut ChangesTree, id: NodeId, cx: &mut Context<ChangesTree>| {
+                tree.tree.update(cx, |tree, cx| tree.select(Some(id), cx));
+                (tree.files_on_disk(cx), tree.lead_on_disk(cx))
+            };
+            tree.tree.update(cx, |tree, cx| tree.set_expanded(NodeId::Directory(Kind::Committed, "in".into()), true, cx));
+            let there = vec![root.join("in/there")];
+            assert_eq!(select(tree, NodeId::Directory(Kind::Committed, "in".into()), cx), (there.clone(), Some(root.join("in"))));
+            let file = |path: &str| NodeId::File(Kind::Committed, Kind::Committed, path.into());
+            assert_eq!(select(tree, file("in/there"), cx), (there.clone(), there.first().cloned()));
+            assert_eq!(select(tree, file("in/gone"), cx), (Vec::new(), None));
+        });
+    }
 }

@@ -16,7 +16,7 @@ use super::content_tabs::HeaderTab;
 use super::*;
 use crate::contents::ContentManager;
 use crate::editor_area::DiffSource;
-use crate::file_history_view::{FileHistories, FileHistoryView, HistoryOf, HistoryRequest, show_in_log_text};
+use crate::file_history_view::{FileHistories, FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
 /// The number of the histories' tab, after the log's.
@@ -274,8 +274,8 @@ impl Workbench {
                 | "Vcs.Log.OpenRepositoryVersion"
                 | "Vcs.ShowDiffWithLocal"
                 | "Vcs.Log.AnnotateRevisionAction"
+                | SHOW_ALL_AFFECTED
                 | "Vcs.Log.SelectInLog" => item.set_enabled(history.can_perform(&item.id, cx)),
-                "Vcs.Log.ShowAllAffected" if !history.can_perform(&item.id, cx) => item.set_enabled(false),
                 "Git.Fixup.To.Commit" | "Git.Squash.Into.Commit" => {
                     item.set_enabled(Editing::of_action(&item.id).is_some_and(&can_edit));
                     return commits.len() == 1;
@@ -316,6 +316,11 @@ impl Workbench {
             }
             ("Vcs.Log.AnnotateRevisionAction", Some(version)) => {
                 self.editors.update(cx, |editors, cx| editors.annotate_version(version, window, cx));
+            }
+            (SHOW_ALL_AFFECTED, _) => {
+                if let Some((of, log)) = history.affected_files(cx) {
+                    self.show_affected_files(of, log, cx);
+                }
             }
             // `GetVersionFromHistoryAction`: into the file that the history is of, wherever it was then.
             ("Vcs.GetVersion", Some(version)) => {

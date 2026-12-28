@@ -483,6 +483,8 @@ pub fn render_in(
         INTERNAL_BORDER + author_height + INTERNAL_BORDER,
     ));
 
+    // `ReferencesPanel.createIcon`: the tags are filled with the panel's own background, although it isn't opaque.
+    let tag_fill = theme.color_or("Panel.background", 0x191A1C);
     // The reference panels (`ReferencesPanel`): labels in a wrapping flow.
     let flow = |kind: &str, references: &[DetailsRef], bottom: f32| -> (AnyElement, f32) {
         let left = SIDE_BORDER - H_GAP;
@@ -512,7 +514,7 @@ pub fn render_in(
                 panel = panel.child(
                     canvas(
                         |_, _, _| {},
-                        move |bounds, _, window, cx| paint_label_icon(bounds.origin, icon_size, &colors, background, window, cx),
+                        move |bounds, _, window, cx| paint_label_icon(bounds.origin, icon_size, &colors, tag_fill, window, cx),
                     )
                     .absolute()
                     .left(px(x))
@@ -557,7 +559,8 @@ fn layout_rows(rows: Vec<(AnyElement, f32)>, width: f32, background: Hsla, viewp
     let preferred: f32 = heights.iter().sum();
     let extra = viewport.map_or(0., |viewport| (viewport - preferred).max(0.));
     let count = rows.len().max(1) as f32;
-    let mut panel = div().relative().w(px(width)).bg(background).flex().flex_col();
+    // Cut off beside a scroll bar over the panel, which leaves it its room (`OverlayScrollBarGapBorder`).
+    let mut panel = div().relative().w(px(width)).overflow_hidden().bg(background).flex().flex_col();
     let mut total = 0.;
     for (index, ((element, _), height)) in rows.into_iter().zip(heights).enumerate() {
         let share = (extra * (index + 1) as f32 / count).round() - (extra * index as f32 / count).round();

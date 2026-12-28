@@ -26,6 +26,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
+use crate::affected_files::AffectedFilesOf;
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::ChangePreview;
 use crate::changes_tree::toggle_entry;
@@ -41,7 +42,7 @@ use crate::table_properties::{self, PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT}
 
 const SHOW_DIFF: &str = "Diff.ShowDiff";
 const REFRESH: &str = "Vcs.Log.Refresh";
-const SHOW_ALL_AFFECTED: &str = "Vcs.Log.ShowAllAffected";
+pub(crate) const SHOW_ALL_AFFECTED: &str = "Vcs.Log.ShowAllAffected";
 const PRESENTATION_SETTINGS: &str = "Vcs.FileHistory.PresentationSettings";
 const SELECT_IN_LOG: &str = "Vcs.Log.SelectInLog";
 const COMMIT_TIMESTAMP: &str = "Vcs.Log.PreferCommitDate";
@@ -321,6 +322,18 @@ impl FileHistoryView {
         let hash = table.rows().commits.get(row)?.hash.clone();
         let after = Some(crate::log_changes::Side { hash, path: file.path.clone() });
         Some(ChangeRequest::revisions(&self.of.repository_root, &crate::log_changes::LogChange::new(None, after)))
+    }
+
+    /// All files of the selected commit, if there is one, with the history's file to select among them; and the commits known.
+    pub(crate) fn affected_files(&self, cx: &App) -> Option<(AffectedFilesOf, WholeLog)> {
+        let table = self.table.read(cx);
+        let row = table.selection().single_row()?;
+        let of = AffectedFilesOf {
+            repository: self.data.read(cx).repository()?.clone(),
+            commit: table.rows().commits.get(row)?.clone(),
+            file: self.files.get(row).map(|file| file.path.clone()),
+        };
+        Some((of, self.log.clone()))
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

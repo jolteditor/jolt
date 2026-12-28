@@ -26,9 +26,12 @@ use super::commit_editing::{Editing, why_not_rewritable};
 use super::{Workbench, notify, notify_error, notify_success};
 use crate::branch_actions::{self, BranchAction};
 use crate::branches_popup::{RefsState, parse_ref_action, quoted, ref_action_id, ref_menu, run_ref_action, truncate_branch_name};
-use crate::change_diff::short_hash;
+use crate::change_diff::{ChangeRequest, short_hash};
+use crate::change_patches::WantedVersion;
+use crate::commit_files::FilesRequest;
 use crate::commit_table::{GO_TO_CHILD, GO_TO_PARENT};
 use crate::context_menus;
+use crate::editor_area::DiffSource;
 use crate::log_refs::LogRefs;
 use crate::main_menu::message;
 use crate::push_dialog::PushSource;
@@ -258,6 +261,31 @@ impl Workbench {
             window,
             cx,
         );
+    }
+
+    /// Does something with a commit's files.
+    pub(super) fn perform_on_files(&mut self, request: FilesRequest, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            FilesRequest::StandaloneDiff(chain, index) => {
+                self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Chain, window, cx));
+            }
+            FilesRequest::OpenVersions(changes) => {
+                self.editors.update(cx, |editors, cx| editors.open_repository_versions(changes, window, cx));
+            }
+            FilesRequest::ShowHistory(path, revision) => self.show_file_history(&path, Some(revision), None, window, cx),
+            FilesRequest::Edit(files) => self.edit_files(&files, window, cx),
+            FilesRequest::CreatePatch { changes, copies: true } => self.copy_as_patch(changes, None, window, cx),
+            FilesRequest::CreatePatch { changes, copies: false } => self.create_patch(changes, None, window, cx),
+            FilesRequest::Apply { changes, reverse } => self.apply_changes(changes, reverse, window, cx),
+            FilesRequest::GetVersions(changes) => {
+                let Some(root) = changes.first().map(|change| change.root.clone()) else { return };
+                let wanted = |change: ChangeRequest| {
+                    let path = change.after.as_ref().or(change.before.as_ref()).map(|(_, path)| path.clone()).unwrap_or_default();
+                    WantedVersion::in_place(path, change.after)
+                };
+                self.get_versions(root, changes.into_iter().map(wanted).collect(), None, |_, _, _| {}, window, cx);
+            }
+        }
     }
 
     /// An action of the log's or a history's menu on its selected commits.

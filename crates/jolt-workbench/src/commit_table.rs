@@ -42,6 +42,7 @@ use jolt_ui::status_text::StatusLine;
 use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
 
+use crate::commit_files::COPY_REVISION;
 use crate::commit_links::{self, PrefixLinks};
 use crate::log_filters;
 use crate::log_graph::{self, EdgeKind, EdgesDown, GraphElement, Row as GraphRow};
@@ -79,8 +80,8 @@ pub const TABLE_KEY_CONTEXT: &str = "GitLogTable";
 
 /// The keymap actions the commits table performs while it has the focus
 /// (`GoToParentOrChildAction`, enabled for a key only then); they come before `ScrollingUtil`'s. Show Diff's owner performs it
-/// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`), and that of [`REWORD`].
-pub const TABLE_ACTIONS: [&str; 5] = [GO_TO_PARENT, GO_TO_CHILD, "Diff.ShowDiff", "Diff.ShowStandaloneDiff", REWORD];
+/// (`MainFrame` registers it on the table, `CompareRevisionsFromFileHistoryActionProvider`), and those of [`REWORD`] and [`COPY_REVISION`].
+pub const TABLE_ACTIONS: [&str; 6] = [GO_TO_PARENT, GO_TO_CHILD, "Diff.ShowDiff", "Diff.ShowStandaloneDiff", REWORD, COPY_REVISION];
 pub(crate) const REWORD: &str = "Git.Reword.Commit";
 pub(crate) const GO_TO_PARENT: &str = "Vcs.Log.GoToParent";
 pub(crate) const GO_TO_CHILD: &str = "Vcs.Log.GoToChild";
@@ -1736,7 +1737,7 @@ impl CommitTable {
                         this.go_to_relative(action.id == GO_TO_PARENT, window, cx);
                         true
                     }
-                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" | REWORD => {
+                    "Diff.ShowDiff" | "Diff.ShowStandaloneDiff" | REWORD | COPY_REVISION => {
                         cx.emit(CommitTableEvent::Perform(action.id.clone()));
                         true
                     }

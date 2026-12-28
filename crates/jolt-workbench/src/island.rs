@@ -9,7 +9,7 @@
 //! sit inside the component's own insets, `Island.ToolWindow.insets` (3, the frame) or
 //! `Island.Editor.insets` (2, so the editors' outer pixels lie under the frame). Here the frame is
 //! the element's margin, which shows the window background, the content is clipped to the island
-//! area as the frame would cover it, and the border is painted over the content.
+//! area as the frame would cover it, and the corners and the border are painted over the content.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use jolt_ui::current_theme::islands;
 
 use crate::main_toolbar::FrameGradient;
 
-/// What the corners outside of the editors' island are filled with, over what the editors paint there (`paintIslandAreaRaw`):
+/// What the corners outside of an island are filled with, over what its content paints there (`paintIslandAreaRaw`):
 /// the window color, or the project's gradient.
 #[derive(Clone, Copy)]
 pub struct IslandCorners {
@@ -29,12 +29,11 @@ pub struct IslandCorners {
 }
 
 /// A tool window island around `content`, filled with `background`.
-pub fn island(theme: &Theme, background: Hsla, content: impl IntoElement) -> Div {
-    island_with_insets(theme, background, IslandFills::default(), None, islands::tool_window_insets(theme), content)
+pub fn island(theme: &Theme, background: Hsla, corners: IslandCorners, content: impl IntoElement) -> Div {
+    island_with_insets(theme, background, IslandFills::default(), corners, islands::tool_window_insets(theme), content)
 }
 
-/// Where the content of an island has a background of its own. gpui clips children to rectangles, so painted by them it would cover
-/// the island's rounded corners: the island paints it instead.
+/// Where the content of an island has a background of its own, which the island paints under all of it.
 #[derive(Clone, Default)]
 pub struct IslandFills(Rc<RefCell<Vec<(Bounds<Pixels>, Hsla)>>>);
 
@@ -48,14 +47,14 @@ impl IslandFills {
 
 /// The editor island around `content`, filled with `background`, and in parts of it with `fills`.
 pub fn editor_island(theme: &Theme, background: Hsla, fills: IslandFills, corners: IslandCorners, content: impl IntoElement) -> Div {
-    island_with_insets(theme, background, fills, Some(corners), islands::editor_insets(theme), content)
+    island_with_insets(theme, background, fills, corners, islands::editor_insets(theme), content)
 }
 
 fn island_with_insets(
     theme: &Theme,
     background: Hsla,
     fills: IslandFills,
-    corners: Option<IslandCorners>,
+    corners: IslandCorners,
     insets: Edges<Pixels>,
     content: impl IntoElement,
 ) -> Div {
@@ -80,10 +79,9 @@ fn island_with_insets(
                 {
                     let fills = fills.0;
                     move |bounds, _, window, _| {
-                        geometry.paint_area(bounds, background, window);
+                        window.paint_quad(fill(bounds, background));
                         for (area, color) in fills.borrow().iter().filter(|(_, color)| *color != background) {
-                            let mask = Some(gpui::ContentMask { bounds: *area });
-                            window.with_content_mask(mask, |window| geometry.paint_area(bounds, *color, window));
+                            window.paint_quad(fill(area.intersect(&bounds), *color));
                         }
                     }
                 },
@@ -106,9 +104,7 @@ fn island_with_insets(
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    if let Some(corners) = &corners {
-                        geometry.paint_corners(bounds, corners, window);
-                    }
+                    geometry.paint_corners(bounds, &corners, window);
                     geometry.paint_border(bounds, window)
                 },
             )
@@ -129,35 +125,11 @@ struct Geometry {
 }
 
 impl Geometry {
-    /// `bounds` is the island area: the component without its frame. The area has its corners cut
-    /// by quadratic curves from `radius` along one edge to `radius` along the other, the corner
-    /// itself being the control point. This is what remains once IntelliJ fills each corner with
-    /// the window color.
-    fn paint_area(&self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-        let r = self.radius;
+    /// The corners cut off the island area, over its content, by quadratic curves from `radius` along one edge to `radius` along
+    /// the other, the corner itself being the control point. `bounds` is the island area: the component without its frame.
+    fn paint_corners(&self, bounds: Bounds<Pixels>, corners: &IslandCorners, window: &mut Window) {
         // Java2D normalizes antialiased paths to the nearest quarter pixel (floor(x + 0.25) + 0.25),
         // which moves a path on whole pixels a quarter pixel right and down.
-        let quarter = px(0.25);
-        let (x0, y0) = (bounds.origin.x + quarter, bounds.origin.y + quarter);
-        let (x1, y1) = (x0 + bounds.size.width, y0 + bounds.size.height);
-        let mut path = PathBuilder::fill();
-        path.move_to(point(x0, y0 + r));
-        path.curve_to(point(x0 + r, y0), point(x0, y0));
-        path.line_to(point(x1 - r, y0));
-        path.curve_to(point(x1, y0 + r), point(x1, y0));
-        path.line_to(point(x1, y1 - r));
-        path.curve_to(point(x1 - r, y1), point(x1, y1));
-        path.line_to(point(x0 + r, y1));
-        path.curve_to(point(x0, y1 - r), point(x0, y1));
-        path.close();
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-    }
-
-    /// The corners cut off the island area, over its content.
-    fn paint_corners(&self, bounds: Bounds<Pixels>, corners: &IslandCorners, window: &mut Window) {
-        // As in `paint_area`.
         let (r, quarter) = (self.radius, px(0.25));
         let (x0, y0) = (bounds.origin.x + quarter, bounds.origin.y + quarter);
         let (x1, y1) = (x0 + bounds.size.width, y0 + bounds.size.height);

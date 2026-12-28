@@ -931,6 +931,11 @@ impl CommitView {
         self.message.focus_handle(cx).contains_focused(window, cx)
     }
 
+    /// The changes, while there is no staging area.
+    pub(crate) fn changes_tree(&self) -> Option<&Entity<ChangesTree>> {
+        (!self.staging).then_some(&self.changes_tree)
+    }
+
     /// The files under the selected node that are on disk (`VIRTUAL_FILE_ARRAY`).
     pub(crate) fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = if self.staging {

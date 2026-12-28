@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
+use crate::changes_tree::ChangesTree;
 use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
 use jolt_editor::document::FileFormat;
@@ -30,9 +31,20 @@ pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
 }
 
 impl Workbench {
+    /// The tree of changed files that has the focus.
+    pub(super) fn focused_changes_tree(&self, window: &Window, cx: &App) -> Option<Entity<ChangesTree>> {
+        let shown = self.changes_window.read(cx).shown(cx);
+        let trees = [
+            self.commit_view.read(cx).changes_tree().cloned(),
+            Some(self.log_view.read(cx).changes_tree().clone()),
+            shown.map(|shown| shown.tree(cx).clone()),
+        ];
+        trees.into_iter().flatten().find(|tree| tree.focus_handle(cx).contains_focused(window, cx))
+    }
+
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
-    /// Project view, the navigation bar, or the Commit, Structure, Bookmarks or Git tool window while it has the focus, else the
-    /// selected editor's.
+    /// Project view, the navigation bar, or the Commit, Structure, Bookmarks, Git or Changes tool window while it has the focus,
+    /// else the selected editor's.
     fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
         if self.project_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.project_view.read(cx).selection(cx), false);
@@ -56,9 +68,21 @@ impl Workbench {
         if self.is_active(VCS_TOOL_WINDOW, window, cx) {
             return (self.files_of_vcs_tab(window, cx), false);
         }
+        if let Some(tree) = self.focused_changes_tree(window, cx) {
+            return (tree.read(cx).files_on_disk(cx), false);
+        }
         let in_tool_window = self.tool_windows.iter().any(|tool| tool.visible && self.is_active(tool.id, window, cx));
         let editor = self.editors.read(cx).active_path().filter(|_| !in_tool_window).map(|path| self.root.join(path));
         (editor.into_iter().collect(), !in_tool_window)
+    }
+
+    /// The file or folder of actions on a single one (`VIRTUAL_FILE`, `SelectInContext`): in a tree of changed files the selected
+    /// row's, else the first of `paths`.
+    fn current_file(&self, paths: &[PathBuf], window: &Window, cx: &App) -> Option<PathBuf> {
+        match self.focused_changes_tree(window, cx) {
+            Some(tree) => tree.read(cx).lead_on_disk(cx),
+            None => paths.first().cloned(),
+        }
     }
 
     /// What Reformat Code and Optimize Imports can do to files, so many of them folders, that aren't an editor's.
@@ -159,15 +183,15 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.remove_boms(files, window, cx));
             }
             select_in::ACTION | crate::file_path_popup::ACTION => {
-                let Some(path) = paths.first() else { return false };
-                let (context, place) = (self.file_context(path.clone(), cx), self.file_popup_place(window, cx));
+                let Some(path) = self.current_file(&paths, window, cx) else { return false };
+                let (context, place) = (self.file_context(path, cx), self.file_popup_place(window, cx));
                 self.show_file_popup(id, &context, place, window, cx);
             }
             SELECT_IN_PROJECT_VIEW => {
                 if self.project_view.focus_handle(cx).contains_focused(window, cx) {
                     self.select_opened_file(window, cx);
-                } else if let Some(path) = paths.first() {
-                    self.select_in(select_in::PROJECT_VIEW, path, window, cx);
+                } else if let Some(path) = self.current_file(&paths, window, cx) {
+                    self.select_in(select_in::PROJECT_VIEW, &path, window, cx);
                 }
             }
             "CopyReferencePopupGroup" => {

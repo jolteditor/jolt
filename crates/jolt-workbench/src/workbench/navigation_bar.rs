@@ -122,6 +122,9 @@ impl Workbench {
 
     fn nav_bar_target(&self, window: &Window, cx: &App) -> Option<Target> {
         let of_path = |path: PathBuf| if path.is_dir() { Item::Folder(path) } else { file(path) };
+        if let Some(tree) = self.focused_changes_tree(window, cx) {
+            return Some(Target { item: of_path(tree.read(cx).lead_on_disk(cx)?), caret: None });
+        }
         let focused = self.tool_windows.iter().find(|tool| tool.visible && self.is_active(&tool.id, window, cx));
         match focused.map(|tool| tool.id) {
             Some(layout::PROJECT) => {

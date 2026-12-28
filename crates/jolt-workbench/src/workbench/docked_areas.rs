@@ -441,7 +441,7 @@ impl Workbench {
                 layout::STRUCTURE => self.structure_view.read(cx).is_scrolled(cx),
                 layout::BOOKMARKS => self.bookmarks_view.read(cx).is_scrolled(cx),
                 layout::FIND => self.usage_views.read(cx).has_header_line(cx),
-                layout::CHANGES => self.compared_changes.read(cx).starts_with_toolbar(cx),
+                layout::CHANGES => self.changes_window.read(cx).starts_with_toolbar(cx),
                 // Several tabs, and the filters of the log or, at a side, the problems' toolbar above.
                 layout::PROBLEMS | "Version Control" => true,
                 _ => false,
@@ -449,7 +449,7 @@ impl Workbench {
     }
 
     /// The tool windows docked at `anchor`, above or beside each other when one is split.
-    pub(super) fn render_docked(&self, anchor: Anchor, window: &Window, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_docked(&self, anchor: Anchor, corners: IslandCorners, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let visible = self.visible(anchor);
         if visible.is_empty() {
             return None;
@@ -463,7 +463,7 @@ impl Workbench {
         let part = |tool: &ToolWindowInfo| {
             let (record, id) = (self.island_bounds.clone(), tool.id);
             div().relative().flex().min_w_0().min_h_0().child(
-                island(theme, tool_window::background(theme), self.render_tool_window(tool, window, cx)).flex_1().min_w_0().child(
+                island(theme, tool_window::background(theme), corners, self.render_tool_window(tool, window, cx)).flex_1().min_w_0().child(
                     gpui::canvas(move |bounds, _, _| _ = record.borrow_mut().insert(id, bounds), |_, _, _, _| {})
                         .absolute()
                         .top_0()

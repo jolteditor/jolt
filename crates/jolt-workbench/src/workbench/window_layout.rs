@@ -201,7 +201,7 @@ impl Workbench {
             && match tool.id {
                 layout::FIND => !self.usage_views.read(cx).contents().tabs.is_empty(),
                 layout::HIERARCHY => !self.hierarchy_views.read(cx).contents().tabs.is_empty(),
-                layout::CHANGES => !self.compared_changes.read(cx).contents().tabs.is_empty(),
+                layout::CHANGES => !self.changes_window.read(cx).contents().tabs.is_empty(),
                 _ => true,
             }
     }

@@ -1,38 +1,34 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/vcs/CompareWithLocalDialog.java
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/impl/ChangesBrowserToolWindow.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/browser/LoadingChangesPanel.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/SimpleAsyncChangesBrowser.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/ui/CompareBranchesDiffPanel.java
 // - plugins/git4idea/backend/src/branch/GitShowDiffWithBranchPanel.kt
 // - plugins/git4idea/backend/src/log/GitLogDiffHandler.java
 
-//! The Changes tool window: the files that differ between two commits, or between a commit, a branch or a tag and those on the disk.
+//! What the Changes tool window shows of a comparison: the files that differ between two commits, or between a commit, a branch or a tag and those on the disk.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, SharedString, Styled as _, Task, Window, div, prelude::*, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Task, Window, div, prelude::*,
 };
 use jolt_git::{Change, FileStatus, Repository};
 use jolt_ui::action_toolbar::ActionToolbar;
-use jolt_ui::copyable_label::CopyableLabel;
 use jolt_ui::documentation_pane::HtmlPane;
 use jolt_ui::help_tooltip::HelpTooltip;
-use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
-use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::change_patches::WantedVersion;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPEN_PREVIEW, TreeKind, browser_toolbar, under_toolbar};
+use crate::changes_window::ChangesContentEvent;
 use crate::commit_view::PreviewChange;
-use crate::contents::{Content, ContentManager, Contents};
-use crate::context_menus::{CREATE_PATCH, diff_items};
+use crate::context_menus::{CREATE_PATCH, action_icon, diff_items};
+use crate::loading_changes::LoadingChanges;
 use crate::main_menu::message;
 use crate::project_view::file_icon_for;
 use crate::stage_tree::{self, Grouping, Node, Place};
@@ -42,8 +38,6 @@ const VCS: &str = "messages.VcsBundle";
 const DVCS: &str = "messages.DvcsBundle";
 pub(crate) const REFRESH: &str = "Refresh";
 pub(crate) const GET: &str = "Vcs.GetVersion";
-/// `LoadingChangesPanel`'s `FixedSizeScrollPanel`.
-const ERROR_HEIGHT: f32 = 100.;
 /// `GitLogDiffHandler.getTitleForPaths`.
 const PATHS_LENGTH: usize = 100;
 
@@ -76,11 +70,11 @@ impl Comparison {
         !matches!(&self.of, Compared::Commits { to: Some(_), .. })
     }
 
-    fn is_with_branch(&self) -> bool {
+    pub fn is_with_branch(&self) -> bool {
         matches!(&self.of, Compared::Branch { .. })
     }
 
-    fn title(&self, cx: &App) -> SharedString {
+    pub fn title(&self, cx: &App) -> SharedString {
         let (from, to, paths) = match &self.of {
             Compared::Commits { from, to, paths } => (short_hash(from), to, paths),
             Compared::Branch { name, .. } => return message(GIT, "show.diff.between.dialog.title", &[name], cx).into(),
@@ -130,19 +124,6 @@ fn reversed(change: &Change) -> Change {
     }
 }
 
-#[derive(Clone)]
-pub(crate) enum ComparedChangesEvent {
-    ContextMenu(Point<Pixels>),
-    /// One of its actions, from the toolbar, the menu or the keyboard.
-    Perform(SharedString),
-    /// The comparison's tab is to follow the selection.
-    SelectionChanged {
-        from_refresh: bool,
-    },
-    /// A branch can't be compared (`GitShowDiffWithBranchPanel.showDiff`).
-    Failed(SharedString),
-}
-
 /// The tool window's content (`MyLoadingChangesPanel`).
 pub(crate) struct ComparedChanges {
     of: Comparison,
@@ -153,15 +134,11 @@ pub(crate) struct ComparedChanges {
     changes: Vec<Change>,
     swapped: bool,
     tree: Entity<ChangesTree>,
-    loading: Entity<LoadingDecorator>,
-    /// Why the changes couldn't be read.
-    error: Option<SharedString>,
-    error_scroll: (ScrollHandle, Entity<Scrollbar>),
+    loading: LoadingChanges,
     reading: Option<Task<()>>,
-    hiding_error: Option<Task<()>>,
 }
 
-impl EventEmitter<ComparedChangesEvent> for ComparedChanges {}
+impl EventEmitter<ChangesContentEvent> for ComparedChanges {}
 
 impl Focusable for ComparedChanges {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -170,48 +147,32 @@ impl Focusable for ComparedChanges {
 }
 
 impl ComparedChanges {
-    fn new(of: Comparison, project: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn tree(&self) -> &Entity<ChangesTree> {
+        &self.tree
+    }
+
+    pub fn new(of: Comparison, project: PathBuf, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: project.clone(),
             icon: file_icon_for,
             inclusion: None,
-            actions: &["Diff.ShowDiff", OPEN_PREVIEW, "Diff.ShowStandaloneDiff"],
+            actions: &["Diff.ShowDiff", OPEN_PREVIEW, "Diff.ShowStandaloneDiff", "EditSource"],
             opens: true,
         };
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
-        cx.subscribe(&tree, |_, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open => cx.emit(ComparedChangesEvent::Perform("Diff.ShowDiff".into())),
-            ChangesTreeEvent::Perform(id) if id == OPEN_PREVIEW => cx.emit(ComparedChangesEvent::Perform("Diff.ShowDiff".into())),
-            ChangesTreeEvent::Perform(id) => cx.emit(ComparedChangesEvent::Perform(id.clone())),
-            ChangesTreeEvent::SelectionChanged { from_refresh } => {
-                cx.emit(ComparedChangesEvent::SelectionChanged { from_refresh: *from_refresh });
-                cx.notify();
+        cx.subscribe(&tree, |_, _, event: &ChangesTreeEvent, cx| {
+            if let Some(event) = ChangesContentEvent::of_tree(event) {
+                cx.emit(event);
             }
-            ChangesTreeEvent::ContextMenu(position) => cx.emit(ComparedChangesEvent::ContextMenu(*position)),
-            _ => {}
+            cx.notify();
         })
         .detach();
         if of.is_with_branch() {
             tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
         }
         let swapped = jolt_settings::ProjectProperties::get(&project, SWAP_KEY).and_then(|on| on.as_bool()).unwrap_or_default();
-        let scroll = ScrollHandle::new();
-        let bar = scrollbar::for_handle(&scroll, cx);
-        let loading = cx.new(|cx| LoadingDecorator::new(LoadingPlace::Middle, cx).delay(DEFAULT_DELAY));
-        Self {
-            of,
-            project,
-            from: None,
-            changes: Vec::new(),
-            swapped,
-            tree,
-            loading,
-            error: None,
-            error_scroll: (scroll, bar),
-            reading: None,
-            hiding_error: None,
-        }
+        Self { of, project, from: None, changes: Vec::new(), swapped, tree, loading: LoadingChanges::new(cx), reading: None }
     }
 
     pub fn of(&self) -> &Comparison {
@@ -222,25 +183,16 @@ impl ComparedChanges {
     pub fn read(&mut self, cx: &mut Context<Self>) {
         let of = self.of.clone();
         let changes = cx.background_spawn(async move { of.read() });
-        self.loading.update(cx, |loading, cx| loading.start(cx));
+        self.loading.start(|this: &mut Self| &mut this.loading, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
             let changes = changes.await;
             this.update(cx, |this, cx| this.show(changes, cx)).ok();
         }));
-        // `startLoadingProgress`: the last error stays until it shows that it is loading.
-        self.hiding_error = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DEFAULT_DELAY).await;
-            this.update(cx, |this, cx| {
-                this.error = None;
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     fn show(&mut self, read: jolt_git::Result<(String, Vec<Change>)>, cx: &mut Context<Self>) {
-        self.loading.update(cx, |loading, cx| loading.stop(cx));
-        (self.reading, self.hiding_error, self.error) = (None, None, None);
+        self.reading = None;
+        self.loading.stop(None, cx);
         match read {
             Ok((from, changes)) => {
                 self.from = Some(from);
@@ -255,10 +207,10 @@ impl ComparedChanges {
                 let error = error.presentable();
                 if let Compared::Branch { name, .. } = &self.of.of {
                     let text = message(GIT, "show.diff.between.dialog.could.not.load.diff.with.branch.error", &[name, &error], cx);
-                    cx.emit(ComparedChangesEvent::Failed(text.into()));
+                    cx.emit(ChangesContentEvent::Failed(text.into()));
                     return cx.notify();
                 }
-                self.error = Some(error.into());
+                self.loading.stop(Some(error.into()), cx);
                 self.changes = Vec::new();
             }
         }
@@ -405,6 +357,8 @@ impl ComparedChanges {
             let text = if id == GET { self.get_text(cx) } else { ActionTexts::text(id, None, cx).unwrap_or_default() };
             let mut item = MenuItem::new(id, text);
             item.shortcut = ActionShortcuts::text(id, cx);
+            // As `VcsActions.xml` gives them.
+            item.icon = action_icon(if id == GET { "AllIcons.Actions.Download" } else { "AllIcons.Vcs.Patch" });
             item.set_enabled(self.can_perform(id, cx));
             MenuEntry::Item(item)
         }));
@@ -418,7 +372,7 @@ impl Render for ComparedChanges {
         let perform = |id: &'static str| {
             let view = view.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                view.update(cx, |_, cx| cx.emit(ComparedChangesEvent::Perform(id.into()))).ok();
+                view.update(cx, |_, cx| cx.emit(ChangesContentEvent::Perform(id.into()))).ok();
             }
         };
         let refreshes = self.refreshes();
@@ -446,119 +400,20 @@ impl Render for ComparedChanges {
         let toolbar = browser_toolbar(toolbar, &self.tree, None, cx);
         // `hideViewerBorder` leaves a plain line, whether scrolled or not.
         let tree = under_toolbar(self.tree.clone(), true, cx.theme());
-        let browser = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .children(self.label(cx))
-            .child(toolbar)
-            .child(tree)
-            .child(self.loading.clone());
-        let error = self.error.clone().map(|error| {
-            let theme = cx.theme();
-            let (handle, bar) = &self.error_scroll;
-            let label = CopyableLabel::new("compared-error", error).color(theme.color_or("Label.errorForeground", 0xE55765));
-            let content = div().id("compared-error-pane").size_full().overflow_y_scroll().track_scroll(handle).child(label);
-            div().flex_none().h(px(ERROR_HEIGHT)).child(scrollbar::pane_border(
-                scrollbar::vertical_pane(content, handle, bar, cx),
-                window,
-                cx,
-            ))
-        });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.refreshes() && ActionKeystrokes::matches(REFRESH, &event.keystroke, cx) {
-                    cx.stop_propagation();
-                    cx.emit(ComparedChangesEvent::Perform(REFRESH.into()));
-                }
-            }))
-            .children(error)
-            .child(browser)
-    }
-}
-
-pub(crate) enum ComparedChangesViewsEvent {
-    Show,
-    Hide,
-    View(Entity<ComparedChanges>, ComparedChangesEvent),
-}
-
-/// The Changes tool window (`ChangesBrowserToolWindow`), which has one content at a time.
-pub(crate) struct ComparedChangesViews {
-    project: PathBuf,
-    contents: Contents<ComparedChanges>,
-}
-
-impl EventEmitter<ComparedChangesViewsEvent> for ComparedChangesViews {}
-
-impl ComparedChangesViews {
-    pub fn new(project: &Path, cx: &mut App) -> Self {
-        Self { project: project.to_path_buf(), contents: Contents::new(cx) }
-    }
-
-    /// `ChangesBrowserToolWindow.showTab`.
-    pub fn show(&mut self, of: Comparison, cx: &mut Context<Self>) {
-        let title = of.title(cx);
-        let view = cx.new(|cx| ComparedChanges::new(of, self.project.clone(), cx));
-        let events = cx.subscribe(&view, |_, view, event: &ComparedChangesEvent, cx| {
-            cx.emit(ComparedChangesViewsEvent::View(view, event.clone()));
-        });
-        self.contents.tabs.clear();
-        self.contents.push(Content { view, title, pinned: false, _events: events });
-        cx.emit(ComparedChangesViewsEvent::Show);
-        cx.notify();
-    }
-
-    pub fn shown(&self) -> Option<&Entity<ComparedChanges>> {
-        self.contents.selected().map(|tab| &tab.view)
-    }
-
-    /// Whether the header has a line under it.
-    pub fn starts_with_toolbar(&self, cx: &App) -> bool {
-        self.shown().is_none_or(|view| !view.read(cx).of.is_with_branch())
-    }
-
-    pub fn select_shown(&mut self, request: &ChangeRequest, cx: &mut Context<Self>) {
-        if let Some(view) = self.shown().cloned() {
-            view.update(cx, |view, cx| view.select_shown(request, cx));
-        }
-    }
-}
-
-impl ContentManager for ComparedChangesViews {
-    type View = ComparedChanges;
-
-    fn contents(&self) -> &Contents<ComparedChanges> {
-        &self.contents
-    }
-
-    fn contents_mut(&mut self) -> &mut Contents<ComparedChanges> {
-        &mut self.contents
-    }
-
-    fn emptied(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ComparedChangesViewsEvent::Hide);
-    }
-
-    fn simplifies_only_tab(&self) -> bool {
-        true
-    }
-}
-
-impl Render for ComparedChangesViews {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.contents.selected().map(|tab| tab.view.clone()))
+        let browser = div().size_full().flex().flex_col().children(self.label(cx)).child(toolbar).child(tree);
+        self.loading.render(browser, window, cx).on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if this.refreshes() && ActionKeystrokes::matches(REFRESH, &event.keystroke, cx) {
+                cx.stop_propagation();
+                cx.emit(ChangesContentEvent::Perform(REFRESH.into()));
+            }
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::path::Path;
     use std::rc::Rc;
 
     use gpui::TestAppContext;
@@ -566,15 +421,20 @@ mod tests {
 
     use super::*;
     use crate::change_diff::Revision;
+    use crate::changes_window::{ChangesWindow, ChangesWindowEvent, ShownChanges};
+    use crate::contents::ContentManager as _;
     use crate::test_support::{commit, git, load_texts, repository};
 
-    type Performed = Rc<RefCell<Vec<ComparedChangesEvent>>>;
+    type Performed = Rc<RefCell<Vec<ChangesContentEvent>>>;
 
-    fn shown(views: &Entity<ComparedChangesViews>, cx: &TestAppContext) -> Entity<ComparedChanges> {
-        cx.read(|cx| views.read(cx).shown().unwrap().clone())
+    fn shown(views: &Entity<ChangesWindow>, cx: &TestAppContext) -> Entity<ComparedChanges> {
+        cx.read(|cx| match views.read(cx).shown(cx) {
+            Some(ShownChanges::Compared(view)) => view.clone(),
+            _ => panic!("no comparison"),
+        })
     }
 
-    fn read(views: &Entity<ComparedChangesViews>, cx: &mut TestAppContext) -> Vec<String> {
+    fn read(views: &Entity<ChangesWindow>, cx: &mut TestAppContext) -> Vec<String> {
         let view = shown(views, cx);
         view.update(cx, |view, cx| view.read(cx));
         cx.run_until_parked();
@@ -593,12 +453,12 @@ mod tests {
         let first = git(folder.path(), &["rev-parse", "HEAD"]).trim().to_owned();
         commit(folder.path(), &[("a", "two\n"), ("in/c", "c\n")], "second");
         let second = git(folder.path(), &["rev-parse", "HEAD"]).trim().to_owned();
-        let views = cx.new(|cx| ComparedChangesViews::new(&root, cx));
+        let views = cx.new(|cx| ChangesWindow::new(&root, cx));
         let events = Performed::default();
         let heard = events.clone();
         let _events = cx.update(|cx| {
             cx.subscribe(&views, move |_, event, _| {
-                if let ComparedChangesViewsEvent::View(_, event) = event {
+                if let ChangesWindowEvent::Content(_, event) = event {
                     heard.borrow_mut().push(event.clone());
                 }
             })
@@ -606,9 +466,9 @@ mod tests {
         let compare = |from: &str, to: Option<&str>, paths: Option<&[&str]>, cx: &mut TestAppContext| {
             let paths = paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
             let of = Compared::Commits { from: from.to_owned(), to: to.map(str::to_owned), paths };
-            views.update(cx, |views, cx| views.show(Comparison { repository: repository.clone(), of }, cx));
+            views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
             let files = read(&views, cx);
-            (cx.read(|cx| views.read(cx).contents.tabs[0].title.to_string()), files)
+            (cx.read(|cx| views.read(cx).contents().tabs[0].title.to_string()), files)
         };
         let (first_hash, second_hash) = (short_hash(&first).to_owned(), short_hash(&second).to_owned());
 
@@ -616,7 +476,8 @@ mod tests {
         assert_eq!(title, format!("Changes Between {first_hash} and {second_hash}"));
         assert_eq!(files, ["in/c", "a"]);
         cx.read(|cx| {
-            let view = views.read(cx).shown().unwrap().read(cx);
+            let Some(ShownChanges::Compared(view)) = views.read(cx).shown(cx) else { panic!("no comparison") };
+            let view = view.read(cx);
             assert!(!view.can_perform(GET, cx) && view.can_perform("Diff.ShowDiff", cx));
             assert!(!view.menu(cx).iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.id == GET)));
             let request = &view.chain(cx).0[1];
@@ -646,7 +507,7 @@ mod tests {
         // Reading them again keeps the selection.
         view.update(cx, |view, cx| view.tree.update(cx, |tree, cx| tree.select_files(&["in/new"], cx)));
         cx.run_until_parked();
-        assert!(matches!(events.borrow_mut().pop(), Some(ComparedChangesEvent::SelectionChanged { from_refresh: false })));
+        assert!(matches!(events.borrow_mut().pop(), Some(ChangesContentEvent::SelectionChanged { from_refresh: false })));
         std::fs::write(root.join("a"), "three\n").unwrap();
         assert_eq!(read(&views, cx), ["in/new", "a"]);
         cx.read(|cx| {
@@ -660,11 +521,11 @@ mod tests {
         // A branch's, from the files on the disk to its own at first.
         git(folder.path(), &["branch", "other", &first]);
         let of = Compared::Branch { revision: "refs/heads/other".into(), name: "other".into(), checked_out: "main".into() };
-        views.update(cx, |views, cx| views.show(Comparison { repository: repository.clone(), of: of.clone() }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of: of.clone() }, cx));
         let view = shown(&views, cx);
         assert!(!cx.read(|cx| view.read(cx).has_get()), "nothing has been read");
         assert_eq!(read(&views, cx), ["in/c", "a", "old"]);
-        assert_eq!(cx.read(|cx| views.read(cx).contents.tabs[0].title.to_string()), "Changes Between other and Current Working Tree");
+        assert_eq!(cx.read(|cx| views.read(cx).contents().tabs[0].title.to_string()), "Changes Between other and Current Working Tree");
         let side = |request: &ChangeRequest| {
             let name = |side: &Option<(Revision, PathBuf)>| {
                 let (revision, path) = side.as_ref()?;
@@ -694,18 +555,19 @@ mod tests {
         view.update(cx, |view, cx| view.tree.update(cx, |tree, cx| tree.select_files(&["a"], cx)));
         let swapped = [pair("", "local in/c"), pair("commit old", "local in/new"), pair("commit a", "local a")];
         assert_eq!(sides(cx), swapped);
-        views.update(cx, |views, cx| views.show(Comparison { repository: repository.clone(), of }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
         assert_eq!(read(&views, cx), ["in/c", "in/new", "a"]);
         view.update(cx, |view, cx| view.swap(cx));
         let of = Compared::Branch { revision: "refs/heads/gone".into(), name: "gone".into(), checked_out: "main".into() };
-        views.update(cx, |views, cx| views.show(Comparison { repository: repository.clone(), of }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
         assert!(read(&views, cx).is_empty());
         let failed = events.borrow_mut().pop();
-        assert!(matches!(failed, Some(ComparedChangesEvent::Failed(text)) if text.starts_with("Could not load diff with gone: ")));
+        assert!(matches!(failed, Some(ChangesContentEvent::Failed(text)) if text.starts_with("Could not load diff with gone: ")));
 
         // What can't be read is told, over an empty list.
         let (_, files) = compare("0123456789012345678901234567890123456789", None, None, cx);
         assert!(files.is_empty());
-        assert!(cx.read(|cx| views.read(cx).shown().unwrap().read(cx).error.clone()).is_some());
+        let view = shown(&views, cx);
+        assert!(cx.read(|cx| view.read(cx).loading.error().is_some()));
     }
 }

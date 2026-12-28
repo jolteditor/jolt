@@ -62,7 +62,7 @@ use jolt_ui::notification_balloon::{BalloonEvent, Notification, NotificationBall
 use jolt_ui::tool_window_balloon::ToolWindowBalloon;
 
 use crate::change_patches::WantedVersion;
-use crate::compared_changes::ComparedChangesViews;
+use crate::changes_window::ChangesWindow;
 use crate::contents::ContentManager as _;
 use crate::hierarchy_view::HierarchyViews;
 use crate::usage_view::UsageViewEvent;
@@ -72,9 +72,9 @@ pub(crate) mod app_updates;
 mod applying;
 mod bookmarks;
 mod changes;
+mod changes_window;
 mod commit_actions;
 mod commit_editing;
-mod compared_changes;
 mod comparing_branches;
 mod content_tabs;
 mod custom_layouts;
@@ -223,7 +223,7 @@ pub struct Workbench {
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
-    pub(crate) compared_changes: Entity<ComparedChangesViews>,
+    pub(crate) changes_window: Entity<ChangesWindow>,
     /// Recent Files or the Switcher, while it shows.
     switcher: Option<Entity<crate::switcher::Switcher>>,
     recent_locations: Option<Entity<crate::recent_locations::RecentLocations>>,
@@ -446,9 +446,9 @@ impl Workbench {
         let hierarchy_views = cx.new(|cx| HierarchyViews::new(&root, cx));
         cx.observe(&hierarchy_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&hierarchy_views, window, Self::hierarchy_views_event).detach();
-        let compared_changes = cx.new(|cx| ComparedChangesViews::new(&root, cx));
-        cx.observe(&compared_changes, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&compared_changes, window, Self::compared_changes_event).detach();
+        let changes_window = cx.new(|cx| ChangesWindow::new(&root, cx));
+        cx.observe(&changes_window, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&changes_window, window, Self::changes_window_event).detach();
         let editors_changed = cx.observe_in(&editors, window, |this, editors, window, cx| {
             this.project_view.update(cx, |view, cx| view.editors_changed(&editors, cx));
             if window.is_window_active() {
@@ -537,9 +537,7 @@ impl Workbench {
                 );
             }
             crate::log_view::LogRequest::ChangesMenu(position) => {
-                let log = this.log_view.read(cx);
-                let commits = log.table().read(cx).action_commits().len();
-                let entries = log_changes_menu(commits, &|id| log.can_perform_on_changes(id, cx), cx);
+                let entries = this.log_view.read(cx).changes_menu(cx);
                 jolt_ui::popup_menu::ContextMenu::show(
                     this,
                     |this| &mut this.context_menu,
@@ -550,39 +548,10 @@ impl Workbench {
                     cx,
                 );
             }
-            crate::log_view::LogRequest::OpenVersions(changes) => {
-                let changes = changes.clone();
-                this.editors.update(cx, |editors, cx| editors.open_repository_versions(changes, window, cx));
-            }
-            crate::log_view::LogRequest::ShowHistory(path, revision) => {
-                this.show_file_history(path, Some(revision.clone()), None, window, cx);
-            }
-            crate::log_view::LogRequest::EditFiles(files) => {
-                let files = files.clone();
-                this.edit_files(&files, window, cx);
-            }
-            crate::log_view::LogRequest::CreatePatch { changes, copies } => {
-                let changes = changes.clone();
-                if *copies { this.copy_as_patch(changes, None, window, cx) } else { this.create_patch(changes, None, window, cx) }
-            }
-            crate::log_view::LogRequest::ApplyChanges { changes, reverse } => {
-                this.apply_changes(changes.clone(), *reverse, window, cx);
-            }
-            crate::log_view::LogRequest::GetVersions(changes) => {
-                let Some(root) = changes.first().map(|change| change.root.clone()) else { return };
-                let path = |change: &crate::change_diff::ChangeRequest| {
-                    change.after.as_ref().or(change.before.as_ref()).map(|(_, path)| path.clone()).unwrap_or_default()
-                };
-                let files = changes.iter().map(|change| WantedVersion::in_place(path(change), change.after.clone())).collect();
-                this.get_versions(root, files, None, |_, _, _| {}, window, cx);
-            }
-            crate::log_view::LogRequest::StandaloneDiff(chain, index) => {
-                let (chain, index) = (chain.clone(), *index);
-                this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Chain, window, cx));
-            }
-            crate::log_view::LogRequest::Reword => {
+            crate::log_view::LogRequest::Files(request) => this.perform_on_files(request.clone(), window, cx),
+            crate::log_view::LogRequest::Perform(id) => {
                 let commits = this.log_view.read(cx).table().read(cx).action_commits();
-                this.perform_on_commits(crate::commit_table::REWORD, commits, window, cx);
+                this.perform_on_commits(id, commits, window, cx);
             }
             crate::log_view::LogRequest::CherryPick => {
                 let commits = this.log_view.read(cx).table().read(cx).action_commits();
@@ -702,7 +671,7 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
                 DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
                 DiffSource::Log => this.log_view.update(cx, |view, cx| view.select_shown(request, cx)),
-                DiffSource::Changes => this.compared_changes.update(cx, |views, cx| views.select_shown(request, cx)),
+                DiffSource::Changes => this.changes_window.update(cx, |views, cx| views.select_shown(request, cx)),
                 DiffSource::History(..) | DiffSource::Chain => {}
             },
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
@@ -845,7 +814,7 @@ impl Workbench {
             got_it_tooltips: cx.new(|cx| jolt_ui::got_it_tooltip::GotItTooltips::new(window, cx)),
             usage_views,
             hierarchy_views,
-            compared_changes,
+            changes_window,
             switcher: None,
             recent_locations: None,
             line_bookmarks: None,
@@ -3597,7 +3566,7 @@ impl Workbench {
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.read(cx).focus_handle(cx)
         } else if id == layout::CHANGES {
-            self.compared_changes.read(cx).focus_handle(cx)
+            self.changes_window.read(cx).focus_handle(cx)
         } else if id == layout::PROBLEMS {
             Some(self.problems_view.focus_handle(cx))
         } else if id == layout::STRUCTURE {
@@ -3985,7 +3954,7 @@ impl Workbench {
                         const TAB_LAYOUT_START: Pixels = px(4.);
                         header.child(div().flex_none().w(TAB_LAYOUT_START)).child(self.content_tabs(
                             layout::CHANGES,
-                            &self.compared_changes,
+                            &self.changes_window,
                             active,
                             cx,
                         ))
@@ -4150,7 +4119,7 @@ impl Workbench {
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.clone().into_any_element()
         } else if id == layout::CHANGES {
-            self.compared_changes.clone().into_any_element()
+            self.changes_window.clone().into_any_element()
         } else if id == layout::PROBLEMS {
             self.problems_view.clone().into_any_element()
         } else if id == layout::STRUCTURE {
@@ -4261,58 +4230,6 @@ impl Workbench {
                 cx,
             ))
     }
-}
-
-/// The menu of the log's changes browser (`VcsLogChangesBrowser.createPopupMenuActions`), with so many `commits` selected.
-fn log_changes_menu(commits: usize, can_perform: &dyn Fn(&str) -> bool, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
-    use jolt_ui::popup_menu::ActionGroups;
-    let mut entries = context_menus::diff_items(can_perform("Diff.ShowDiff"), cx);
-    entries.extend(jolt_ui::popup_menu::present(
-        ActionGroups::entries_at("Vcs.Log.ChangesBrowser.Popup", "Vcs.Log.ChangesBrowser.Popup", cx),
-        &|item| match item.id.as_ref() {
-            // `ShowChangesFromParentsAction`.
-            id if id == jolt_settings::LogOption::ChangesToParents.action() => {
-                let on = jolt_settings::LogOption::ChangesToParents.is_on(cx);
-                item.icon = if on { jolt_ui::popup_menu::MenuIcon::Checked } else { jolt_ui::popup_menu::MenuIcon::Unchecked };
-                item.set_enabled(true);
-                true
-            }
-            // `OpenRepositoryVersionAction`'s text (VcsBundle `open.repository.version.text`).
-            "Vcs.OpenRepositoryVersion" => {
-                item.text = "Open Repository Version".into();
-                item.set_enabled(can_perform(&item.id));
-                true
-            }
-            "Vcs.ShowDiffWithLocal"
-            | "Vcs.ShowDiffWithLocal.Before"
-            | "Vcs.RevertSelectedChanges"
-            | "Vcs.ApplySelectedChanges"
-            | context_menus::CREATE_PATCH
-            | context_menus::COPY_AS_PATCH => {
-                item.set_enabled(can_perform(&item.id));
-                true
-            }
-            "Vcs.EditSource" => {
-                item.set_enabled(can_perform(&item.id));
-                item.enabled
-            }
-            // `GetVersionFromRepositoryActionProvider`.
-            "Vcs.GetVersion" => {
-                item.text = "Get from Revision".into();
-                item.set_enabled(can_perform(&item.id));
-                item.enabled
-            }
-            // `GitSingleCommitEditingAction`s.
-            "Git.InMemory.Extract.Selected.Changes" | "Git.Drop.Selected.Changes" => commits == 1,
-            // `TabbedShowHistoryForRevisionAction.isVisible`: the commits' roots tell the version control system.
-            "Vcs.ShowHistoryForRevision" => {
-                item.set_enabled(can_perform(&item.id));
-                commits > 0
-            }
-            _ => true,
-        },
-    ));
-    entries
 }
 
 /// The main toolbar's popup menu (`CustomizationUtil.installToolbarCustomizationHandler` with
@@ -4479,11 +4396,10 @@ impl Render for Workbench {
         let font_size = theme.ui_font_size;
         let foreground = window_theme::foreground(theme);
 
-        let left = self.render_docked(Anchor::Left, window, cx);
-        let right = self.render_docked(Anchor::Right, window, cx);
-        let bottom = self.render_docked(Anchor::Bottom, window, cx);
-        // The island paints the editor's background: gpui clips children to a rectangle, so a
-        // background painted inside would cover the island's corners.
+        let corners = IslandCorners { window: background, gradient };
+        let left = self.render_docked(Anchor::Left, corners, window, cx);
+        let right = self.render_docked(Anchor::Right, corners, window, cx);
+        let bottom = self.render_docked(Anchor::Bottom, corners, window, cx);
         // Stretched by its row: a full height plus the island's margins would overflow the row and
         // push the bottom corners under the status bar.
         let record = self.island_bounds.clone();
@@ -4491,8 +4407,7 @@ impl Render for Workbench {
             cx.theme(),
             jolt_ui::current_theme::editor_tabs::background(cx.theme()),
             self.editors.read(cx).fills(),
-            // The tabs above the editors, in the first splits.
-            IslandCorners { window: background, gradient },
+            corners,
             self.editors.clone(),
         )
         .flex_1()

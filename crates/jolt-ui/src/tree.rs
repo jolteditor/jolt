@@ -1812,13 +1812,18 @@ impl<T: TreeId> Tree<T> {
         if top + offset < self.covered_top { top - self.covered_top } else { top }
     }
 
-    /// The same in a view that has no size yet: the row goes to its top and the renderer's control to its left.
-    fn scroll_before_shown(&self, index: usize) {
+    /// The same in a view that has no size yet: the row goes to its top and the renderer's control to its left, if the tree
+    /// scrolls sideways.
+    fn scroll_before_shown(&self, index: usize, centered: bool) {
         let Some(row) = self.rows.get(index) else { return };
         let base = self.scroll_handle.0.borrow().base_handle.clone();
-        let left = px((self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.));
         let top = px(self.row_place(index).0);
-        base.set_offset(point(-left.min(base.max_offset().x), -top.min(base.max_offset().y)));
+        let x = if self.scrolls_sideways || centered {
+            -px((self.layout.renderer_x(row.depth) - CONTROL_ROOM).max(0.)).min(base.max_offset().x)
+        } else {
+            base.offset().x
+        };
+        base.set_offset(point(x, -top.min(base.max_offset().y)));
     }
 
     /// `TreeUtil.showRowCentered`: scrolls to the rows from half a view's rows above the row, as many
@@ -2929,7 +2934,7 @@ impl<T: TreeId> Tree<T> {
                                 && let Some((index, centered)) = tree.visible_row.take()
                             {
                                 if !was_shown {
-                                    tree.scroll_before_shown(index);
+                                    tree.scroll_before_shown(index, centered);
                                 }
                                 let view = gpui::size(bounds.size.width - bar_room, bounds.size.height - horizontal_room);
                                 let room = room_under_bar(content_width.is_some_and(|width| px(width) > view.width));
@@ -3308,6 +3313,28 @@ mod tests {
 
     /// Where the reference's Settings tree scrolls by Up and Down: two more rows stay in view, and the group's name at the top
     /// takes its room.
+    /// `Tree.setHorizontalAutoScrollingEnabled`, also for a row selected before the tree shows.
+    #[gpui::test]
+    fn a_tree_stays_sideways_at_a_deep_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        for (sideways, moved) in [(true, true), (false, false)] {
+            let (tree, mut cx) = cx.add_window_view(|_, cx| {
+                let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx).scrolls_sideways(sideways);
+                tree.set_cell_width(|_, _, _| 5000.);
+                let inner = TreeNode::branch("b", vec![TreeNode::branch("c", vec![TreeNode::leaf("d")])]);
+                tree.set_roots(vec![TreeNode::branch("a", vec![inner])], cx);
+                for id in ["a", "b", "c"] {
+                    tree.set_expanded(id, true, cx);
+                }
+                tree.select_visible_path("d", cx);
+                tree
+            });
+            cx.run_until_parked_with_frame();
+            let x = tree.read_with(&cx, |tree, _| tree.scroll_handle.0.borrow().base_handle.offset().x);
+            assert_eq!(x < px(0.), moved, "{sideways}: {x:?}");
+        }
+    }
+
     #[gpui::test]
     fn moving_keeps_rows_around_below_a_header(cx: &mut gpui::TestAppContext) {
         const ROW: f32 = 25.;

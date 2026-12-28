@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::App;
 use jolt_git::Repository;
-use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuItem};
 
 /// Has the texts of the bundles.
 pub(crate) fn load_texts(cx: &mut App) {
@@ -15,6 +15,22 @@ pub(crate) fn load_texts(cx: &mut App) {
         description: Rc::new(|_| None),
         message: Rc::new(move |bundle, key| bundles.get(bundle, key).map(|text| text.to_owned().into())),
     });
+}
+
+/// Has the entries of the action groups, without those that are groups themselves.
+pub(crate) fn load_groups(cx: &mut App) {
+    let registry = jolt_actions::ActionSystem::load_bundled("Mac OS X 10.5+").registry;
+    let entries = move |group: &str, place: Option<&str>| {
+        let entry = |entry| match entry {
+            jolt_actions::MenuEntry::Action { id, text } => {
+                Some(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..MenuItem::new(id, text) }))
+            }
+            jolt_actions::MenuEntry::Separator(_) => Some(MenuEntry::Separator),
+            jolt_actions::MenuEntry::Submenu { .. } => None,
+        };
+        registry.menu_at(group, place).into_iter().filter_map(entry).collect()
+    };
+    cx.set_global(ActionGroups(Rc::new(entries)));
 }
 
 /// Runs git in a folder and gives what it printed.
