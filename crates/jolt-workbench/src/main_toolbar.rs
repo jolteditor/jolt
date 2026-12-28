@@ -1257,6 +1257,7 @@ fn combo(
     };
     let click = on_click.clone();
     combo
+        .in_row(f32::from(main_toolbar::height(theme)) as i32)
         .border(main_toolbar::icon_insets(theme))
         .least_height(f32::from(main_toolbar::button_size(theme)) as i32)
         .font_size(main_toolbar::font_size(theme))

@@ -2212,6 +2212,7 @@ fn render_pattern_field(
         .collect();
     div()
         .relative()
+        .flex_none()
         .w(px(width))
         .h(px(height))
         .map(|field| match bordered {
@@ -2349,6 +2350,7 @@ fn render_label(text: SharedString, width: f32, insets: gpui::Edges<Pixels>, cx:
     let (background, foreground) = ad_colors(cx);
     div()
         .relative()
+        .flex_none()
         .w(px(width))
         .h(px(label_height(insets, cx)))
         .bg(background)
@@ -2700,7 +2702,7 @@ impl Render for ListPopup {
         let filter = self.search.clone().map(|field| {
             let (outer, input, height) = search_geometry(cx);
             let search = crate::field_extensions::Extension::search(false);
-            div().w_full().h(px(height)).pt(outer.top).pb(outer.bottom).pl(outer.left).pr(outer.right).child(
+            div().w_full().flex_none().h(px(height)).pt(outer.top).pb(outer.bottom).pl(outer.left).pr(outer.right).child(
                 div()
                     .size_full()
                     .border_b_1()
@@ -2770,7 +2772,10 @@ impl Render for ListPopup {
                     }))
                     .child(self.list_pane(rows, cx).children(nothing))
                     .when_some(self.hint.clone(), |list, hint| {
-                        let gap = div().h(px(crate::form_layout::GRID_CELL_GAP)).bg(cx.theme().color_or("Panel.background", 0x191A1C));
+                        let gap = div()
+                            .flex_none()
+                            .h(px(crate::form_layout::GRID_CELL_GAP))
+                            .bg(cx.theme().color_or("Panel.background", 0x191A1C));
                         list.child(gap).child(render_label(hint, width, hint_insets(cx), cx))
                     })
                     .when_some(self.ad_text.clone(), |list, ad| list.child(render_ad(ad, width, window, cx))),

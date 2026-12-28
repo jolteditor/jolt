@@ -152,6 +152,7 @@ impl TitlePanel {
             cx.theme().color_or("Popup.Header.inactiveBackground", 0xEDEDED)
         };
         div()
+            .flex_none()
             .h(px(height as f32))
             .w(px(width))
             .bg(background)

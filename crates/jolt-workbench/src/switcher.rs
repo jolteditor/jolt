@@ -1106,8 +1106,11 @@ impl Switcher {
         let right = self.recent.then(|| {
             let this = cx.entity();
             let label = message("recent.files.checkbox.label", cx);
+            // `HorizontalLayout.FILL`.
+            let height = Self::header_height(cx) - HEADER_LINE;
             let check_box = CheckBox::new("switcher-only-edited", label, self.only_edited)
                 .unfocusable()
+                .stretched(height)
                 .on_toggle(move |_, _, cx| this.update(cx, |this, cx| this.toggle_only_edited(cx)));
             let shortcut =
                 ActionShortcuts::text("SwitcherRecentEditedChangedToggleCheckBox", cx).map(|text| {

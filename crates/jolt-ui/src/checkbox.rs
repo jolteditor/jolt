@@ -162,12 +162,20 @@ pub struct CheckBox {
     on_toggle: Option<ToggleHandler>,
     /// `UIUtil.ComponentStyle.SMALL`.
     small: bool,
+    /// Its height, where that isn't its preferred one.
+    stretched: Option<f32>,
 }
 
 impl CheckBox {
     /// The text in the small font (`UIUtil.applyStyle`). For one line without a part in bold or a mnemonic.
     pub fn small(mut self) -> Self {
         self.small = true;
+        self
+    }
+
+    /// Makes it as high as what it is in, as a layout that fills its height does: all of that can be clicked.
+    pub fn stretched(mut self, height: f32) -> Self {
+        self.stretched = Some(height);
         self
     }
 
@@ -208,6 +216,7 @@ impl CheckBox {
             note: None,
             on_toggle: None,
             small: false,
+            stretched: None,
         }
     }
 
@@ -413,12 +422,17 @@ impl CheckBox {
         let centered = if self.small { ICON_SIZE as i32 / 2 - metrics.height / 2 + metrics.ascent } else { BASELINE };
         // One line is shorter than the icon, which then starts at the box's top.
         let lines = 1 + self.more_lines.len();
-        let (icon_top, baseline, height) = if lines > 1 || self.multi_line_html {
+        let (icon_top, baseline, preferred) = if lines > 1 || self.multi_line_html {
             let (top, height) = Self::multi_line_layout(lines, metrics.height);
             (top as f32, top + metrics.ascent, height)
         } else {
             (0., centered, HEIGHT)
         };
+        // In a higher box both are in the middle of it less its insets, halved down.
+        let height = self.stretched.unwrap_or(preferred);
+        let middle = |height: f32| (height - INSETS.0 - INSETS.2) as i32 / 2;
+        let down = middle(height) - middle(preferred);
+        let (icon_top, baseline) = (icon_top + down as f32, baseline + down);
         let line_height = metrics.height as f32;
         let font = crate::fonts::ui_font(&theme.ui_font_family);
         let more = self.more_lines.into_iter().enumerate().map(|(index, line)| {

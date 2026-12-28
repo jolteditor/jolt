@@ -319,8 +319,11 @@ impl Section {
         let theme = cx.theme();
         let info = current_theme::window::info_foreground(theme);
         let specimens = cx.try_global::<Specimens>().cloned().unwrap_or_default();
+        // The texts are whole points wide and high, as Swing has everything at whole points: what comes after them is, too.
+        let (font, size) = (jolt_ui::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+        let line_height = (size * 1.6).round();
         let separator = jolt_ui::titled_separator::TitledSeparator::new(self.title.clone()).render(width, window, cx);
-        let note = self.note.map(|note| div().w(px(width)).text_color(info).child(note));
+        let note = self.note.map(|note| div().w(px(width)).line_height(line_height).text_color(info).child(note));
         let one = specimens.shows_one();
         let shown = self.specimens.into_iter().map(|specimen| {
             let Specimen { name, element, kind, mouse, focus: own_focus, then_mouse, typed } = specimen;
@@ -347,7 +350,9 @@ impl Section {
                 None => holder.child(element),
             };
             // As wide as the specimen, not as its name: the mouse goes to the middle.
-            let name = div().text_color(info).when(one, |name| name.invisible()).child(name);
+            let name_width =
+                jolt_ui::text_metrics::java_string_width(&name, &font, size, window).min(px(if width > 0. { width } else { f32::MAX }));
+            let name = div().w(name_width).line_height(line_height).text_color(info).when(one, |name| name.invisible()).child(name);
             div().flex().flex_col().items_start().gap(px(4.)).child(holder).child(name)
         });
         div()

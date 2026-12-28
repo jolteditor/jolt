@@ -64,6 +64,8 @@ pub struct ToolbarCombo {
     highlight: Option<Hsla>,
     border: Edges<Pixels>,
     least_height: i32,
+    /// The height of the row it is in the middle of.
+    row: Option<i32>,
     width: Option<i32>,
     enabled: bool,
     popup_shown: bool,
@@ -99,6 +101,7 @@ impl ToolbarCombo {
             highlight: None,
             border: Edges::default(),
             least_height: 0,
+            row: None,
             width: None,
             enabled: true,
             popup_shown: false,
@@ -161,6 +164,12 @@ impl ToolbarCombo {
     /// The empty border around it, which belongs to it: the mouse is over the button there too.
     pub fn border(mut self, border: Edges<Pixels>) -> Self {
         self.border = border;
+        self
+    }
+
+    /// Puts it in the middle of a flex row this high, at whole points (`HorizontalLayout`).
+    pub fn in_row(mut self, height: i32) -> Self {
+        self.row = Some(height);
         self
     }
 
@@ -497,6 +506,7 @@ impl RenderOnce for ToolbarCombo {
             .flex_none()
             .w(px((width + border.left + border.right) as f32))
             .h(px((height + border.top + border.bottom) as f32))
+            .when_some(self.row, |whole, row| whole.self_start().mt(px(((row - height - border.top - border.bottom) / 2) as f32)))
             .group(group)
             .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(inner.child(content))

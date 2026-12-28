@@ -252,8 +252,9 @@ impl Gallery {
             .border_color(current_theme::window::separator(theme))
             .child("Theme:")
             .child(self.themes.clone())
-            .child(compact)
-            .child(simplified)
+            // With a point more they are at a whole one, in the middle of the box's 30.
+            .child(div().pt(px(1.)).child(compact))
+            .child(div().pt(px(1.)).child(simplified))
             .child(div().flex_1().text_right().truncate().text_color(current_theme::window::info_foreground(theme)).child(said))
             .into_any_element()
     }
@@ -383,6 +384,34 @@ mod tests {
                 assert_eq!(gallery.tree.read(cx).selected(), Some(&Node::Page(page.id)));
             });
         }
+    }
+
+    /// Swing has every component at a whole point, and halves its room in whole numbers. At a half point it is blurred on a 1x screen,
+    /// and what follows is off, too.
+    #[gpui::test]
+    fn everything_is_at_whole_points(cx: &mut TestAppContext) {
+        let (gallery, mut cx) = gallery(cx);
+        let cx = &mut cx;
+        let mut wrong = std::collections::BTreeSet::new();
+        for width in [1400., 1187.] {
+            cx.simulate_resize(gpui::size(px(width), px(3000.)));
+            for page in PAGES {
+                gallery.update(cx, |gallery, cx| gallery.show(page, cx));
+                cx.run_until_parked_with_frame();
+                let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+                for quad in quads {
+                    let points = |length: gpui::ScaledPixels| f64::from(length) / f64::from(scale);
+                    let (origin, size) = (quad.bounds.origin.map(points), quad.bounds.size.map(points));
+                    let off = [origin.x, origin.y].map(|at| at.fract() != 0.);
+                    // A field is drawn from half points to half points, and the smallest boxes are parts of drawings.
+                    let is_field = off == [true, true];
+                    if off != [false, false] && !is_field && size.width > 3. && size.height > 3. {
+                        wrong.insert(format!("{}: {size:?} at {origin:?}, {width} wide", page.id));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[gpui::test]

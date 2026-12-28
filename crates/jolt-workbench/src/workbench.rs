@@ -3698,32 +3698,24 @@ impl Workbench {
         // `ComboContentLayout`'s label, no wider than the room beside the toolbar: its text is cut to all of that, with the
         // arrow (`myComboIconPoint`) staying after the whole text.
         const ICONS_GAP: Pixels = px(3.);
+        const ARROW: i32 = 16;
         let left = label_insets.left;
+        // A `JLabel`'s text, as high as the header.
+        let metrics = jolt_ui::FontMetrics::new(&theme.ui_font_family, title_size, FontWeight::SEMIBOLD, cx);
+        let label_height = f32::from(header_height) as i32;
+        let text_top = metrics.top_for_baseline(metrics.label_baseline(0, label_height));
+        let line_height = metrics.line_height();
+        let label = move |text: SharedString| div().absolute().top(text_top).line_height(line_height).whitespace_nowrap().child(text);
         let title = if is_project {
             div().h_full().w_full().relative().child(jolt_ui::size_aware::with_allocation(move |bounds, window, _| {
                 let room = bounds.size.width - left - ICONS_GAP;
                 let text = jolt_ui::text_metrics::clip_string(&title, f32::from(room), &title_font, title_size, window);
-                div()
-                    .size_full()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .pl(left)
-                    .child(div().flex_none().whitespace_nowrap().child(text))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .left(left + title_width + ICONS_GAP)
-                            .child(icon(general::CHEVRON_DOWN)),
-                    )
+                let arrow_top = px((label_height / 2 - ARROW / 2 + 1) as f32);
+                let arrow = div().absolute().top(arrow_top).left(left + title_width + ICONS_GAP).child(icon(general::CHEVRON_DOWN));
+                div().size_full().relative().overflow_hidden().child(label(text.into()).left(left)).child(arrow)
             }))
         } else {
-            div().w(title_width).child(title)
+            div().relative().flex_none().w(title_width).h(header_height).child(label(title).left_0())
         };
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
@@ -3807,7 +3799,7 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .map(|label| match is_project {
-                                true => label.flex_shrink(1.).min_w_0().w(left + title_width + ICONS_GAP + px(16.)),
+                                true => label.flex_shrink(1.).min_w_0().w(left + title_width + ICONS_GAP + px(ARROW as f32)),
                                 false => label.flex_none().pl(left).pr(label_insets.right),
                             })
                             .font_weight(FontWeight::SEMIBOLD)

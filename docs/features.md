@@ -1650,7 +1650,7 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 - **Checked:** normal and compact against the reference, dark: main window, Git log, Commit window; Settings | Appearance, Editor
   Appearance and Keymap; Find and Replace bars; Merge, Rebase, Pull, Push, Reset, Stash, New Tag, Update Project, Remotes; Find in
   Files; compact only: Search Everywhere, Recent Files, Branches, File Structure. Light, compact: main window, Appearance, Reset,
-  Merge, Replace bar, a context menu, the Copy dialog with its lists.
+  Merge, Replace bar, a context menu, the Copy dialog with its lists, the main toolbar's widgets in a window that isn't active.
 - **Not checked:** themes without islands, a custom font, 1x screens, Windows and Linux.
 
 #### View modes

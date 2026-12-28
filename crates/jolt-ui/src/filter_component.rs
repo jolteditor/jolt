@@ -145,12 +145,18 @@ impl RenderOnce for FilterComponent {
         let focus_color = theme.color_chain(&["Component.focusedBorderColor", "Component.focusColor"], 0x3574F0);
         let group: SharedString = format!("filter-{:?}", self.id).into();
         let height = metrics.height as f32;
+        // The labels' widths are whole, as in Swing, so that the icon is at a whole point.
+        let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size);
+        let name = Self::name_text(&self.name, self.value.is_some());
+        let name_width = java_string_width(&name, &font, size, window);
+        let value = self.value.map(|value| (value.to_string(), java_string_width(&value, &font, size, window)));
         // Whether the mouse is over the component (`setOnHoverForeground`).
         let hover_state = window.use_keyed_state(SharedString::from(format!("{group}-hovered")), cx, |_, _| false);
         let is_hovered = *hover_state.read(cx) && self.enabled;
-        let text = |text: String, color, hovered| {
+        let text = |text: String, width, color, hovered| {
             div()
                 .flex_none()
+                .w(width)
                 .h(px(height))
                 .line_height(px(height))
                 .whitespace_nowrap()
@@ -268,8 +274,8 @@ impl RenderOnce for FilterComponent {
             .when(focused, |component| {
                 component.child(div().absolute().inset_0().rounded(px(ARC_SIZE / 2.)).border(px(BORDER_SIZE)).border_color(focus_color))
             })
-            .child(text(Self::name_text(&self.name, self.value.is_some()), name_color, hovered_name))
-            .children(self.value.map(|value| text(value.to_string(), value_color, hovered_value)))
+            .child(text(name, name_width, name_color, hovered_name))
+            .children(value.map(|(value, width)| text(value, width, value_color, hovered_value)))
             .child(div().flex_none().w(px(GAP_BEFORE_ARROW)))
             .child(button)
             // `showPopupMenuOnClick`: a middle click or one with Shift (`UIUtil.isCloseClick`) clears the filter.

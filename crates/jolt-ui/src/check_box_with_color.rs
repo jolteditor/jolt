@@ -97,8 +97,11 @@ impl Render for CheckBoxWithColor {
                 })
                 .ok();
             });
+        // `BoxLayout`: the middles at the same point, each half rounded down.
+        let top = (CheckBox::height(1, cx) / 2.).floor() - (SIZE / 2.).floor();
         // `MyColorButton`, which never takes the focus.
         let color = div()
+            .mt(px(top))
             .id("color")
             .debug_selector(|| "color".into())
             .flex_none()
@@ -113,7 +116,7 @@ impl Render for CheckBoxWithColor {
                     this.choose(window, cx);
                 }
             }));
-        div().flex().flex_none().items_center().child(check).child(color)
+        div().flex().flex_none().items_start().child(check).child(color)
     }
 }
 

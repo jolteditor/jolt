@@ -284,7 +284,7 @@ fn loaded(height: f32, over: impl IntoElement, cx: &App) -> gpui::Div {
     let label = div().mt(metrics.top_for_baseline(metrics.ascent)).line_height(metrics.line_height()).child("What is being loaded");
     let label = label.font(fonts::ui_font(&theme.ui_font_family)).text_size(theme.ui_font_size);
     let label = label.text_color(current_theme::window::foreground(theme));
-    div().relative().w(px(300.)).h(px(height)).child(label).child(over)
+    div().relative().flex().w(px(300.)).h(px(height)).child(label).child(over)
 }
 
 pub fn loading(_: &mut Window, cx: &mut App) -> Content {

@@ -362,7 +362,12 @@ impl Widget {
 
     /// What it shows, in the color of what is around it.
     fn content(&self, height: i32, metrics: &FontMetrics, window: &Window, cx: &App) -> gpui::AnyElement {
-        let text = |text: SharedString| text_at_baseline(text, metrics.string_y(height), metrics);
+        // `TextPanel.getPreferredSize`, a whole width.
+        let (font, size) = (jolt_ui::fonts::ui_font(&cx.theme().ui_font_family), font(cx).0);
+        let text = |text: SharedString| {
+            let width = jolt_ui::text_metrics::java_string_width(&text, &font, size, window);
+            div().flex_none().w(width).child(text_at_baseline(text, metrics.string_y(height), metrics))
+        };
         match self {
             Self::Position(position) => text(position.clone()).into_any_element(),
             Self::ColumnMode => text(ui_message("status.bar.column.status.text", cx).into()).into_any_element(),

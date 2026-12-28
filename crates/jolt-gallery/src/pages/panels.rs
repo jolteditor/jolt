@@ -36,7 +36,7 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
     let selected = kept(0);
     Content::new(move |_, cx| {
         let theme = cx.theme();
-        let height = px(38.);
+        let height = current_theme::tool_window::header_height(theme);
         let background = current_theme::tool_window::background(theme);
         let header = |tab: ContentTab| div().h(height).bg(background).flex().items_center().child(tab);
         let names = ["Log", "Console", "Update Info: 24 Dec", "Repositories", "Pull Requests"];

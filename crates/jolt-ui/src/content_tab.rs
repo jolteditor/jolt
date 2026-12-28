@@ -11,8 +11,8 @@
 //! it, and the button that closes or unpins the tab.
 
 use gpui::{
-    App, ClickEvent, ElementId, IntoElement, MouseUpEvent, ParentElement as _, RenderOnce, SharedString, Styled, Window, div, prelude::*,
-    px,
+    App, ClickEvent, ElementId, IntoElement, MouseUpEvent, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*, px,
 };
 
 use crate::current_theme::tool_window;
@@ -141,16 +141,34 @@ impl ContentTab {
     }
 }
 
-/// A title, with its counter if it is an HTML table.
-fn titled(title: SharedString, table: bool, counter: Option<SharedString>, foreground: gpui::Hsla, theme: &crate::Theme) -> gpui::Div {
+/// How wide a text is in an HTML table's cell.
+fn cell_width(text: &str, size: Pixels, window: &Window, theme: &crate::Theme) -> Pixels {
+    px(crate::text_metrics::java_text_width(text, &crate::fonts::ui_font(&theme.ui_font_family), size, window).ceil())
+}
+
+/// A title, with its counter if it is an HTML table. Its parts are whole points wide, as the label's preferred size is.
+fn titled(
+    title: SharedString,
+    table: bool,
+    counter: Option<SharedString>,
+    foreground: gpui::Hsla,
+    size: Pixels,
+    window: &Window,
+    theme: &crate::Theme,
+) -> gpui::Div {
+    let font = crate::fonts::ui_font(&theme.ui_font_family);
+    let title_width =
+        if table { cell_width(&title, size, window, theme) } else { crate::text_metrics::java_string_width(&title, &font, size, window) };
     div()
         .flex()
+        .flex_none()
         .whitespace_nowrap()
         .when(table, |title| title.px(px(TABLE_BORDER)))
-        .child(div().text_color(foreground).child(title))
+        .child(div().flex_none().w(title_width).text_color(foreground).child(title))
         .children(counter.map(|counter| {
             let color = crate::current_theme::window::info_foreground(theme);
-            div().pl(COUNTER_GAP).text_color(color).child(counter)
+            let width = COUNTER_GAP + cell_width(&counter, size, window, theme);
+            div().flex_none().w(width).pl(COUNTER_GAP).text_color(color).child(counter)
         }))
 }
 
@@ -164,16 +182,15 @@ pub fn counted_row(title: SharedString, count: usize, window: &Window, cx: &App)
     let theme = cx.theme();
     let height = f32::from(crate::current_theme::list::row_height(theme));
     let left = f32::from(crate::popup_window::content_left(theme));
-    let font = crate::fonts::ui_font(&theme.ui_font_family);
-    let width_of = |text: &str| crate::text_metrics::java_text_width(text, &font, theme.ui_font_size, window).ceil();
+    let width_of = |text: &str| f32::from(cell_width(text, theme.ui_font_size, window, theme));
     let counter = counter_text(count);
     let number = counter.as_ref().map_or(0., |counter| f32::from(COUNTER_GAP) + width_of(counter));
     let width = 2. * (left + TABLE_BORDER) + width_of(&title) + number;
-    let render = move |selected: bool, _: &mut Window, cx: &mut App| {
+    let render = move |selected: bool, window: &mut Window, cx: &mut App| {
         let theme = cx.theme();
         let metrics = crate::FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let foreground = theme.color_or(if selected { "List.selectionForeground" } else { "List.foreground" }, 0xD1D3D9);
-        titled(title.clone(), true, counter.clone(), foreground, theme)
+        titled(title.clone(), true, counter.clone(), foreground, theme.ui_font_size, window, theme)
             .absolute()
             .left(px(left))
             .top(metrics.top_for_baseline(metrics.label_baseline(0, height as i32)))
@@ -266,7 +283,7 @@ impl RenderOnce for ContentTab {
             .pl(insets.left)
             .pr(insets.right + px(icons))
             .when(!self.simplified, |tab| tab.child(islands_tab::pill(height, false, self.active, self.selected, None, group, theme)))
-            .child(titled(title, self.table, self.counter, foreground, theme).relative())
+            .child(titled(title, self.table, self.counter, foreground, tool_window::header_font_size(theme), window, theme).relative())
             .children(arrow)
             .children(close)
             .children(self.close_clicks)
