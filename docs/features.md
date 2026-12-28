@@ -4301,12 +4301,11 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Missing: what the menu offers for a problem in a file: an inspection's options, and Jolt has no settings for inspections.
   - Checked against the reference in Islands Light and Dark: the banners with a gear, with and without a cross; the menu's place.
 - **Inline banners** (`inline_banner.rs` in `jolt-ui`), so far only in the gallery:
-  - Works: information, with less weight too, success, warnings, errors and neutral ones; a text that wraps, with links that open in the
-    browser; another icon or none; links and buttons under the text; links that don't fit in a menu, "More", as are all but two of more
+  - Works: information, with less weight too, success, warnings, errors and neutral ones, and with a lock for what needs another edition
+    of a product; a text that wraps, with links that open in the browser; another icon or none; links and buttons under the text; links that don't fit in a menu, "More", as are all but two of more
     than three; buttons at the top right to close it, to configure it and with a list of options, with tooltips and their looks under the
     mouse and once clicked.
-  - Missing: the look that promotes a product.
-  - Checked against the reference in Islands Light and Dark: 44 pictures without differences; where the menu and the list open. Not
+  - Checked against the reference in Islands Light and Dark: 46 pictures without differences; where the menu and the list open. Not
     checked: the menu and the list on screen; 1x and fractional scales.
 - **Shimmering labels** (`shimmer_label.rs` in `jolt-ui`), so far only in the gallery:
   - Works: a light that passes over the text once a second while what it says goes on, beginning anew each time that starts; an icon

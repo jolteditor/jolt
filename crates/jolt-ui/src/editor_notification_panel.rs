@@ -36,7 +36,7 @@ const LABEL_RIGHT: f32 = 20.;
 /// the left is as wide.
 const LINKS_GAP: f32 = 16.;
 
-/// `EditorNotificationPanel.Status`, but for the one that promotes a product.
+/// `EditorNotificationPanel.Status`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Info,
@@ -45,6 +45,8 @@ pub enum Status {
     Success,
     Warning,
     Error,
+    /// Says that something needs another edition of a product: information with a lock.
+    Promo,
     /// Without an icon.
     NeutralMuted,
 }
@@ -78,6 +80,8 @@ impl Status {
             Self::Error => {
                 (Some("expui/status/error.svg"), (or("errorBackground", 0xFFF7F7, 0x402929), or("errorBorderColor", 0xFAD4D8, 0x5E3838)))
             }
+            // `AllIcons.Ultimate.Lock`.
+            Self::Promo => (Some("expui/ultimate/lock.svg"), info()),
             Self::NeutralMuted => {
                 (None, (or("neutralMutedBackground", 0xF7F8F9, 0x26282C), or("neutralMutedBorderColor", 0xE9EAEE, 0x33353B)))
             }

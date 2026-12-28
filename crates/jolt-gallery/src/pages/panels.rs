@@ -334,6 +334,7 @@ pub fn inline_banners(_: &mut Window, _: &mut App) -> Content {
                     of_status("Success", Status::Success),
                     of_status("Warning", Status::Warning),
                     of_status("Error", Status::Error),
+                    of_status("Promo", Status::Promo),
                     of_status("Neutral", Status::NeutralMuted),
                 ],
             ),
