@@ -5293,6 +5293,11 @@ Apache 2.0.
     name. Characters that no branch can have vanish while typing, and a name that can't be one is told in a balloon.
   - The name's field suggests branches, the ones pushed to lately first, unless they are what the dialog proposes anyway.
   - "Set upstream" beside the field makes the branch track the new target. The row says "New", "Upstream" or both.
+  - A banner warns when the target has commits that the branch lacks, and how many. The dialog asks the remote each time, without
+    asking for a password. Commits that aren't fetched yet can be fetched there first: "Fetch" is the main button then, and a small
+    window shows git's progress over the dialog. If that fails a row tells why, with "Retry", and pushing is allowed again.
+  - The banner's links show both branches in the log, or go on to Update Project.
+  - Force Push asks first, and tells how many commits it replaces. "Don't warn about this target" is kept for each target.
   - Fetch shows in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
@@ -5300,14 +5305,20 @@ Apache 2.0.
   - Pull's dialog, lists and tooltip in both densities.
   - The Push dialog's target, light and dark: the field, its suggestions, "Set upstream", the labels, the balloon, a narrow tree, the
     list of remotes. Real pushes: to a new branch, to another one with and without tracking it, to a remote defined there.
-- **Not checked:** the field when the focus goes to the changed files.
+  - Its banner, light and dark, in three sizes: diverged, not fetched, after a fetch that failed; its links, the row with "Retry", the
+    buttons and their tooltips, also for a protected branch; the window that shows the fetch; the question before a force push. In
+    Jolt only: a real force push over someone else's commit, and both links.
+- **Not checked:** the field when the focus goes to the changed files; the edges of the window that shows the fetch, on screen.
 - **Differs:**
   - Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
   - Escape in the target's field also takes a new tick of "Set upstream" back. IntelliJ then says "Upstream", but sets none.
+  - "Show divergence in Git log" filters the log's own tab, as there are no further ones yet.
+  - The window that shows the fetch takes the focus, so that Escape cancels. IntelliJ's waits for a click.
 - **Missing:**
   - Edit Source does nothing.
   - A remote's own rules for where to push (`remote.<name>.push` in git's settings) don't change the proposed target.
-  - No warning when the target has commits that the branch lacks, and no number of them.
+  - IntelliJ's advanced settings for the check of the remote, for the question before a force push and for `--force-with-lease`; Jolt
+    does all three.
   - Push, pull and update can't be cancelled.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.

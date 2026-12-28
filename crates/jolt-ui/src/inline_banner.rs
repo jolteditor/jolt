@@ -26,7 +26,7 @@ use crate::link_label::LinkLabel;
 use crate::list_popup::ListEntry;
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use crate::selectable_text::{Selectable, SelectableKind};
-use crate::text_metrics::centered;
+use crate::text_metrics::{TEXT_PANE_CARET_WIDTH, centered};
 use crate::wrapped_text::{self, Run, WrappedText};
 use crate::{ActiveTheme as _, icon};
 
@@ -255,7 +255,7 @@ impl RenderOnce for InlineBanner {
         let left = INSET + if icon_path.is_some() { ICON + GAP } else { 0. };
         let room = self.width - left - INSET;
         let buttons = [self.closes, self.gear.is_some(), self.menu.is_some()].iter().filter(|shown| **shown).count();
-        let text_width = room - buttons as f32 * BUTTON_ROOM.0;
+        let text_width = room - buttons as f32 * BUTTON_ROOM.0 - TEXT_PANE_CARET_WIDTH;
         let text_height = wrapped_text::height(&wrapped_text::layout(&runs, text_width, size, false, window, cx));
         let text_height = text_height.max(BUTTON_ROOM.1);
         let open = Rc::new(|url: &SharedString, _: &mut Window, cx: &mut App| cx.open_url(url));

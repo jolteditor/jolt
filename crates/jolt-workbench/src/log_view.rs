@@ -694,6 +694,15 @@ impl GitLogView {
         self.apply_filters(cx);
     }
 
+    /// No filter but one by these branches.
+    pub(crate) fn show_branches_only(&mut self, branches: Vec<String>, cx: &mut Context<Self>) {
+        self.filter.set.branch = Some(branches);
+        (self.filter.set.user, self.filter.set.date, self.filter.set.paths) = (None, None, None);
+        self.text_filter.update(cx, |field, cx| field.set_text("", cx));
+        self.applied_filter.clear();
+        self.apply_filters(cx);
+    }
+
     /// The log's tab name (`VcsLogTabsUtil.generateDisplayName`): VcsLogBundle `vcs.log.tab.name`,
     /// then the filters' presentation after a colon (`ContentUtilEx.getFullName`), shortened to 150
     /// characters. The text filter shows quoted (`VcsLogTextFilter.getDisplayText`); when its text

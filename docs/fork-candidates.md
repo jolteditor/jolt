@@ -264,6 +264,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, `ValuesKind::Several`'s `tip` in `push_dialog.rs`.
 - **Fork:** leave the empty one out.
 
+### The push dialog glues the lines of a fetch's error together
+
+- **IntelliJ:** the row that tells why a fetch failed (`PushController.createFetchErrorNode`) has git's message with its line breaks, for
+  which Swing draws nothing: "Could not read from remote repository.Please make sure you have the correct access rightsand the
+  repository exists."
+- **Jolt:** `PushDialog::row_cell` leaves the line breaks out.
+- **Fork:** a space for each, or the first line only and the rest in a tooltip.
+
 ### The push dialog's speed search marks no matches, and matches its "..." row by a class name
 
 - **IntelliJ:** `PushLog`'s renderer (`CheckboxTreeCellRenderer`) runs its text renderer's

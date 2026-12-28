@@ -6,15 +6,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{AsyncWindowContext, Context, Entity, SharedString, Window};
-use jolt_ui::progress_dialog::ProgressDialog;
+use jolt_ui::progress_dialog::{ProgressDialog, UPDATES};
 
 use super::Workbench;
-
-/// `DEFAULT_PROGRESS_THROTTLE`, in `doShowModalIndicator`: how often the panel shows how far the work is.
-const UPDATES: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Default)]
 struct Shown {

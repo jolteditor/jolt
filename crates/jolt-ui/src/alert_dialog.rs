@@ -121,9 +121,24 @@ pub fn open_window<V: Render + 'static>(
     build: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static,
     cx: &mut App,
 ) -> gpui::Task<anyhow::Result<gpui::WindowHandle<V>>> {
+    // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the root pane's border on the window in a
+    // dark theme.
+    let corners = (crate::popup_window::PopupCornerType::RoundedWindow, Some(crate::popup_window::default_border(cx)));
+    open_undecorated(initial_bounds(size, parent, cx), corners, focus, build, cx)
+}
+
+/// Opens the window of a modal dialog without a title bar (`DialogWrapper.setUndecorated`), with these corners and this border of the
+/// window's.
+pub(crate) fn open_undecorated<V: Render + 'static>(
+    bounds: Bounds<gpui::Pixels>,
+    (corner, border): (crate::popup_window::PopupCornerType, Option<gpui::Hsla>),
+    focus: bool,
+    build: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<V>>> {
     let window_options = WindowOptions {
         focus,
-        window_bounds: Some(WindowBounds::Windowed(initial_bounds(size, parent, cx))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         // Undecorated, with a popup's border (`setUndecorated`, `PopupBorder`).
         titlebar: None,
         window_decorations: Some(gpui::WindowDecorations::Client),
@@ -138,10 +153,7 @@ pub fn open_window<V: Render + 'static>(
     let modal = crate::dialog::ModalGuard::new();
     cx.open_window(window_options, move |window, cx| {
         crate::owned_window::decorate_window_header(window, cx);
-        // `WindowRoundedCornersManager.configure`: rounded and shadowed by the runtime, the
-        // root pane's border on the window in a dark theme.
-        let border = crate::popup_window::default_border(cx);
-        crate::popup_window::configure(window, crate::popup_window::PopupCornerType::RoundedWindow, Some(border), cx);
+        crate::popup_window::configure(window, corner, border, cx);
         let dialog = build(window, cx);
         modal.hold_for(&dialog, cx);
         crate::dialog::enter_modal(window, &dialog, cx);

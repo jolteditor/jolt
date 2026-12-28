@@ -104,6 +104,7 @@ pub(crate) use quick_switch::{is_compact, is_enabled as is_quick_switch_enabled}
 mod patches;
 mod problems;
 mod process_balloons;
+mod pushing;
 mod quick_switch;
 mod repository_browser;
 mod scratches;
@@ -1915,69 +1916,6 @@ impl Workbench {
                     });
                 })
                 .detach();
-            },
-            cx,
-        );
-    }
-
-    /// `VcsPushAction`: the Push dialog for the project's repository (`VcsPushDialog`); Push, or
-    /// its Force Push option, pushes in the background (`GitPushOperation`) and reports the result
-    /// (`GitPushResultNotification`).
-    fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.push_branch(None, window, cx);
-    }
-
-    /// The Push dialog for `source`, or else what is checked out (`GitPushBranchAction`, `VcsPushAction`).
-    pub(crate) fn push_branch(&mut self, source: Option<crate::push_dialog::PushSource>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        // `DvcsUtil.getShortRepositoryName`: the root's path in the project, or its folder's name.
-        let name = repository
-            .root()
-            .strip_prefix(&self.root)
-            .ok()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
-        let root = self.root.clone();
-        let content = cx.new(|cx| crate::push_dialog::PushDialog::new(repository.clone(), root, source, window, cx));
-        let content_size = content.read(cx).preferred_size();
-        let options_width = content.read(cx).options_width(window, cx);
-        let focus = content.read(cx).focus(cx);
-        let (allowed, force_allowed, options) = (content.clone(), content.clone(), content.clone());
-        let south_additional = jolt_ui::dialog::SouthAdditional {
-            width: options_width,
-            height: 0.,
-            render: std::rc::Rc::new(move |_, cx| options.update(cx, |dialog, cx| dialog.render_options(cx))),
-        };
-        // `ComplexPushAction`: Push, with Force Push behind its arrow; on macOS the default action
-        // goes last.
-        let push = jolt_ui::dialog::DialogButton::default("\u{1B}Push")
-            .enabled_when(move |cx| allowed.read(cx).can_push(cx))
-            .option("Force Push", move |cx| force_allowed.read(cx).can_force_push(cx));
-        let options = jolt_ui::dialog::DialogOptions {
-            content_border: false,
-            content_min_size: Some(crate::push_dialog::PushDialog::minimum_size()),
-            south_additional: Some(south_additional),
-            buttons: vec![jolt_ui::dialog::DialogButton::new("Cancel"), push],
-            help: Some("Vcs.Push.Dialog"),
-            focus: Some(focus),
-            place: Some(jolt_settings::window_state::dialog_place(&self.root, "Vcs.Push.Dialog.v2", window, cx)),
-            ..jolt_ui::dialog::DialogOptions::new(format!("Push Commits to {name}"), content.clone(), content_size)
-        };
-        let workbench = cx.weak_entity();
-        let handle = window.window_handle();
-        jolt_ui::dialog::DialogWrapper::open(
-            options,
-            window,
-            move |closed, cx| {
-                let force = match closed {
-                    jolt_ui::dialog::DialogResult::Button(1) => false,
-                    jolt_ui::dialog::DialogResult::Option(1, 0) => true,
-                    _ => return,
-                };
-                let Some(request) = content.read(cx).request(cx) else { return };
-                crate::push_operation::Push { repository, request: std::sync::Arc::new(request), force, window: handle, workbench }
-                    .start(cx);
             },
             cx,
         );

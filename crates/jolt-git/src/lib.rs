@@ -43,6 +43,7 @@ mod progress;
 mod random_changes;
 #[cfg(test)]
 mod random_rewriting;
+mod remote_commits;
 mod rewriting;
 mod signatures;
 mod tags;

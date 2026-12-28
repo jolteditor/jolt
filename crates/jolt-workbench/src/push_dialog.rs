@@ -8,6 +8,10 @@
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/PushTargetTextField.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/RepositoryWithBranchPanel.java
 // - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/VcsLinkedTextComponent.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/SimplePushAction.java
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/ForcePushAction.kt
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/FetchBeforePushAction.kt
+// - platform/dvcs-impl/src/com/intellij/dvcs/push/ui/PushDivergenceRules.kt
 // - platform/dvcs-api/src/com/intellij/dvcs/push/PushSettings.java
 // - plugins/git4idea/backend/src/push/GitPushSupport.java
 // - plugins/git4idea/backend/src/push/GitPushTarget.java
@@ -18,7 +22,8 @@
 //! The Push dialog (`VcsPushDialog`) for a project's one Git repository: the push log (`PushLog`),
 //! a tree of the current branch's target and the commits a push sends beside the selected
 //! commits' changes, the push options in the south panel (`GitPushOptionsPanel`), and Push, an
-//! option button whose option is Force Push.
+//! option button whose option is Force Push. Where the target has commits that the source lacks a banner says so, and where
+//! they have to be fetched to be known, the button is Fetch.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -30,17 +35,22 @@ use gpui::{
     ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, point, px, size,
 };
 use jolt_editor::{Editor, EditorEvent, FieldValues, ValuesKind};
-use jolt_git::{Commit, Ref, RefKind, Repository, ref_name};
+use jolt_git::{Commit, Progress, Ref, RefKind, Repository, ref_name};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::balloon::Position;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment, FragmentLink, TEXT_BORDER, fragments_width};
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::current_theme::tree;
-use jolt_ui::dialog::ConfirmDialog;
+use jolt_ui::dialog::{ConfirmDialog, DialogButton, DialogButtonOption, DialogResult, DialogWrapper};
+use jolt_ui::editor_notification_panel::Status;
 use jolt_ui::icons::general;
+use jolt_ui::inline_banner::InlineBanner;
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, PopupWindow};
+use jolt_ui::notification_balloon::escape_html;
+use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::progress_dialog::{ProgressDialog, ProgressWindow};
 use jolt_ui::text_icon::TextIcon;
 use jolt_ui::tool_window_balloon::MessageType;
 use jolt_ui::tree::{CellState, NodeEditor, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
@@ -49,7 +59,9 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 use crate::changes_tree::with_view_options;
 use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details;
-use crate::main_menu::git_message;
+use crate::main_menu::{control_text, git_message, message};
+use crate::push_divergence::{self, PushDivergence, dvcs_message};
+use crate::push_targets;
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
@@ -99,6 +111,8 @@ const FIELD_BORDER: f32 = 1.;
 const UPSTREAM_BORDER: (f32, f32) = (5., 10.);
 /// Where a component's balloon points at most (`PopupUtil.showBalloonForComponent`).
 const BALLOON_X: f32 = 10.;
+/// `myDivergenceBannerHolder`'s border: over the banner, and at its sides.
+const BANNER_BORDER: (f32, f32) = (10., 12.);
 
 /// Where a push goes (`GitPushTarget`): a remote's branch, new when the remote doesn't have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,6 +260,37 @@ enum RowLink {
     Branch,
     /// "...", for more commits.
     More,
+    /// "Retry", after a fetch failed.
+    Retry,
+}
+
+/// What the dialog's button and its options do (`Vcs.Push.Actions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PushAction {
+    Push,
+    ForcePush,
+    /// Fetches the target's commits, to know them before a push.
+    Fetch,
+}
+
+/// What the dialog was closed for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PushOutcome {
+    Push {
+        force: bool,
+    },
+    /// The commits of these branches are to be shown in the log.
+    ShowInLog(Vec<String>),
+    UpdateProject,
+}
+
+/// Something git does for the dialog, which ends with it.
+struct Running(Progress);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// The field that the target's branch is edited in (`PushTargetTextField`).
@@ -262,6 +307,8 @@ enum PushNode {
     Repository,
     Commit(usize),
     More,
+    /// Why the fetch failed (`FetchErrorNode`).
+    FetchError,
 }
 
 pub(crate) struct PushDialog {
@@ -290,6 +337,15 @@ pub(crate) struct PushDialog {
     commits: Option<Vec<Commit>>,
     /// Which loading of the commits is the last one.
     loading: u64,
+    /// What the target has that the source lacks, as far as is known.
+    divergence: Option<PushDivergence>,
+    /// Whether the remote is asked (`GitIncomingRemoteCheckStrategy`).
+    asks_remote: bool,
+    remote_check: Option<Running>,
+    /// Why the target's commits couldn't be fetched.
+    fetch_error: Option<String>,
+    fetching: Option<(ProgressWindow, Running)>,
+    outcome: Option<PushOutcome>,
     visible: usize,
     /// The link that the pointer is on.
     hovered_link: Option<RowLink>,
@@ -362,7 +418,7 @@ impl PushDialog {
             tree.set_search_text(move |node: &PushNode| match node {
                 PushNode::Repository => name.clone(),
                 PushNode::Commit(index) => texts.borrow().get(*index).cloned().unwrap_or_default(),
-                PushNode::More => "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned(),
+                PushNode::More | PushNode::FetchError => "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned(),
             });
             // `PushLog`'s tree: what `CommitNode.getTooltip` tells about a commit, over its text.
             let commit_of = |view: &gpui::WeakEntity<Self>, node: &PushNode, cx: &App| {
@@ -402,6 +458,7 @@ impl PushDialog {
         let tag_mode_width = tag_mode.read(cx).preferred_width(window, cx);
         tag_mode.update(cx, |combo, _| combo.set_width(tag_mode_width));
         let root_for_settings = root.clone();
+        let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
         let mut dialog = Self {
             repository,
             root,
@@ -422,6 +479,12 @@ impl PushDialog {
             remotes_popup: None,
             commits: None,
             loading: 0,
+            divergence: None,
+            asks_remote: options.auto_fetch || options.check_remote,
+            remote_check: None,
+            fetch_error: None,
+            fetching: None,
+            outcome: None,
             visible: VISIBLE_COMMITS,
             hovered_link: None,
             this: cx.weak_entity(),
@@ -432,7 +495,7 @@ impl PushDialog {
             push_tags,
             tag_mode,
             tag_mode_width,
-            protected: cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default().protected_branches,
+            protected: options.protected_branches,
             show_details: jolt_settings::ProjectProperties::get(&root_for_settings, SHOW_DETAILS_KEY)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
@@ -472,9 +535,234 @@ impl PushDialog {
         self.target.is_some() && self.source.is_some() && self.tree.read(cx).editing().is_none()
     }
 
-    /// `ForcePushAction`: allowed unless the target branch is protected.
-    pub fn can_force_push(&self, cx: &App) -> bool {
-        self.can_push(cx) && self.target.as_ref().is_some_and(|target| !target.is_protected(&self.protected))
+    fn is_protected(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.is_protected(&self.protected))
+    }
+
+    /// `PushDivergenceRules.isFetchRequired`: a push would fail for commits that aren't fetched. Once fetching them has failed the
+    /// remote is to decide.
+    fn is_fetch_required(&self) -> bool {
+        matches!(self.divergence, Some(PushDivergence::FetchRequired { .. })) && self.fetch_error.is_none()
+    }
+
+    /// `ComplexPushAction.update`: what the button does, and then its options.
+    fn actions(&self) -> &'static [PushAction] {
+        match self.is_fetch_required() {
+            true => &[PushAction::Fetch, PushAction::Push, PushAction::ForcePush],
+            false => &[PushAction::Push, PushAction::ForcePush],
+        }
+    }
+
+    /// `PushActionBase.isEnabled`. A protected branch can't be pushed to by force.
+    fn is_enabled(&self, action: PushAction, cx: &App) -> bool {
+        let is_possible = match action {
+            PushAction::Push => !self.is_fetch_required(),
+            PushAction::ForcePush => !self.is_fetch_required() && !self.is_protected(),
+            PushAction::Fetch => self.is_fetch_required(),
+        };
+        is_possible && self.can_push(cx)
+    }
+
+    /// `PushActionBase.getDescription`.
+    fn description(&self, action: PushAction, cx: &App) -> Option<SharedString> {
+        let text = match action {
+            PushAction::Fetch => dvcs_message("action.fetch.before.push.description", &[], cx),
+            _ if self.is_fetch_required() => dvcs_message("action.push.fetch.first.description", &[], cx),
+            PushAction::Push => return None,
+            PushAction::ForcePush => {
+                // `CommonBundle.settingsTitle`.
+                const PATH: &str = "push.dialog.prohibited.branch.configurable.path";
+                let page = message("messages.GitBundle", PATH, &["Settings"], cx);
+                let configure = dvcs_message("action.force.push.is.prohibited.settings.link", &[&page], cx);
+                match self.target.as_ref().filter(|_| self.is_protected()) {
+                    Some(target) => {
+                        let is_prohibited = dvcs_message("action.force.push.is.prohibited.description", &[&target.branch], cx);
+                        format!("{is_prohibited}<br/>{configure}")
+                    }
+                    None => configure,
+                }
+            }
+        };
+        Some(text.into())
+    }
+
+    /// The dialog's button, an option button (`ComplexPushAction`).
+    pub fn button(this: &Entity<Self>, cx: &App) -> DialogButton {
+        fn label(action: PushAction, cx: &App) -> SharedString {
+            let id = match action {
+                PushAction::Push => return control_text("messages.DvcsBundle", "action.push", &[], cx),
+                PushAction::ForcePush => "Vcs.Push.Force",
+                PushAction::Fetch => "Vcs.Push.Fetch",
+            };
+            ActionTexts::text(id, None, cx).unwrap_or_default()
+        }
+        /// With its mnemonic, which `label` has for a text of the dialog's own.
+        fn main_label(action: PushAction, cx: &App) -> SharedString {
+            match action {
+                PushAction::Fetch => {
+                    let text = ActionTexts::message("messages.ActionsBundle", "action.Vcs.Push.Fetch.text", &[], cx).unwrap_or_default();
+                    text.replacen('_', "\u{1B}", 1).into()
+                }
+                PushAction::Push | PushAction::ForcePush => label(action, cx),
+            }
+        }
+        fn main(this: &Entity<PushDialog>, cx: &App) -> PushAction {
+            this.read(cx).actions()[0]
+        }
+        // In a list, without the mnemonic.
+        let plain = |action: PushAction, cx: &App| jolt_ui::mnemonic::without_marker(&label(action, cx));
+        let (enabled, labelled, described, options) = (this.clone(), this.clone(), this.clone(), this.clone());
+        DialogButton::default(main_label(main(this, cx), cx))
+            .enabled_when(move |cx| enabled.read(cx).is_enabled(main(&enabled, cx), cx))
+            .label_when(move |cx| main_label(main(&labelled, cx), cx))
+            .tooltip_when(move |cx| described.read(cx).description(main(&described, cx), cx))
+            .options_when(move |cx| {
+                let this = options.read(cx);
+                let option = |action: &PushAction| {
+                    DialogButtonOption::new(plain(*action, cx), this.is_enabled(*action, cx), this.description(*action, cx))
+                };
+                this.actions()[1..].iter().map(option).collect()
+            })
+    }
+
+    /// Does what the dialog's button does, or one of its options: whether the dialog may close for it.
+    pub fn perform(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.outcome.is_some() {
+            return true;
+        }
+        let Some(&action) = self.actions().get(index).filter(|action| self.is_enabled(**action, cx)) else { return false };
+        match action {
+            PushAction::Push => self.outcome = Some(PushOutcome::Push { force: false }),
+            PushAction::ForcePush => self.confirm_force_push(window, cx),
+            PushAction::Fetch => self.fetch_target(window, cx),
+        }
+        self.outcome.is_some()
+    }
+
+    pub fn take_outcome(&mut self) -> Option<PushOutcome> {
+        self.outcome.take()
+    }
+
+    /// `ForcePushAction.confirmForcePush`: asks, unless told not to for this target.
+    fn confirm_force_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const FORCED: PushOutcome = PushOutcome::Push { force: true };
+        let Some(target) = self.target.clone() else { return };
+        if push_targets::is_forced_silently(&self.root, &target) {
+            self.outcome = Some(FORCED);
+            return;
+        }
+        let name = format!("'{}'", escape_html(&target.branch));
+        let question = match self.divergence.as_ref().map_or(0, PushDivergence::remote_commits) {
+            0 => dvcs_message("action.force.push.to.confirmation.text", &[&name], cx),
+            count => dvcs_message("action.force.push.to.confirmation.text.with.commits", &[&name, &count.to_string()], cx),
+        };
+        let options = jolt_ui::alert_dialog::AlertOptions {
+            title: dvcs_message("force.push.dialog.title", &[], cx).into(),
+            message: format!("<html>{question}</html>").into(),
+            options: vec![control_text("messages.DvcsBundle", "action.force.push", &[], cx), "Cancel".into()],
+            default: 0,
+            icon: jolt_ui::alert_dialog::AlertIcon::Warning,
+            do_not_ask: Some(dvcs_message("action.force.push.don.t.warn.about.this.target", &[], cx).into()),
+            help: None,
+        };
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let answered = move |chosen: Option<usize>, never_again: bool, cx: &mut App| {
+            if chosen != Some(0) {
+                return;
+            }
+            let forced = this.update(cx, |this, _| {
+                if never_again {
+                    push_targets::force_silently(&this.root, &target);
+                }
+                this.outcome = Some(FORCED);
+            });
+            if forced.is_ok() {
+                handle.update(cx, |_, window, cx| DialogWrapper::close_window(DialogResult::Button(1), window, cx)).ok();
+            }
+        };
+        jolt_ui::alert_dialog::AlertDialog::show_checked(options, window, answered, cx);
+    }
+
+    /// `PushController.fetchRemoteCommits`: fetches the target, then loads the commits again. If that fails the commits stay, with
+    /// the reason under them.
+    fn fetch_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone().filter(|_| matches!(self.divergence, Some(PushDivergence::FetchRequired { .. }))) else {
+            return;
+        };
+        let progress = Progress::default();
+        let cancel = progress.clone();
+        let title = dvcs_message("push.divergence.fetch.progress", &[], cx);
+        let shown = ProgressWindow::open(title, move |_| cancel.cancel(), window, cx);
+        let (told, git) = (shown.dialog().downgrade(), progress.clone());
+        cx.spawn(async move |_, cx| {
+            // `GitFetchSupportImpl.withIndicator`: GitBundle `git.fetch.progress` over git's last line.
+            let tell = |dialog: &mut ProgressDialog, cx: &mut Context<ProgressDialog>| {
+                dialog.update("Fetching\u{2026}", git.line(), None, cx);
+            };
+            while told.update(cx, tell).is_ok() {
+                cx.background_executor().timer(jolt_ui::progress_dialog::UPDATES).await;
+            }
+        })
+        .detach();
+        self.fetching = Some((shown, Running(progress.clone())));
+        cx.notify();
+        let (repository, fetched_target) = (self.repository.clone(), target.clone());
+        let task = cx.background_spawn(async move {
+            let fetched = repository.fetch_branch(&target.remote, &target.branch, &progress).unwrap_or(Ok(()));
+            (fetched, repository.refs())
+        });
+        cx.spawn(async move |this, cx| {
+            let (fetched, refs) = task.await;
+            let ended = |this: &mut Self, cx: &mut Context<Self>| {
+                if let Some((shown, _)) = this.fetching.take() {
+                    shown.close(cx);
+                }
+                if let Ok(refs) = refs {
+                    this.refs = refs;
+                }
+                match fetched {
+                    Ok(()) => this.load_commits(cx),
+                    // The one that failed may not be the target any more.
+                    Err(_) if this.target.as_ref() != Some(&fetched_target) => {}
+                    Err(error) => {
+                        this.fetch_error = Some(error.presentable());
+                        this.rebuild(cx);
+                    }
+                }
+                cx.notify();
+            };
+            this.update(cx, ended).ok();
+        })
+        .detach();
+    }
+
+    /// Closes the dialog, to do something else than to push.
+    fn leave_for(this: &gpui::WeakEntity<Self>, outcome: PushOutcome, window: &mut Window, cx: &mut App) {
+        if this.update(cx, |this, _| this.outcome = Some(outcome)).is_ok() {
+            DialogWrapper::close_window(DialogResult::Cancel, window, cx);
+        }
+    }
+
+    /// `createDivergenceBanner`, in its border: `width` is the dialog's.
+    fn render_banner(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        let divergence = self.divergence.as_ref()?;
+        let source = self.source.as_ref().filter(|source| source.is_branch()).and_then(PushSource::branch);
+        let can_force_push = !self.is_protected() && matches!(divergence, PushDivergence::Diverged { .. });
+        let text = push_divergence::banner_text(divergence, source, can_force_push, self.fetch_error.is_some(), cx);
+        let (top, side) = BANNER_BORDER;
+        let mut banner = InlineBanner::new("push-divergence", Status::Warning, text, width - 2. * side).without_close_button();
+        if let PushDivergence::Diverged { log_branches, .. } = divergence
+            && !log_branches.is_empty()
+        {
+            // `GitVcs`'s display name.
+            let show = dvcs_message("push.divergence.banner.show.in.log", &["Git"], cx);
+            let (this, branches) = (cx.weak_entity(), log_branches.clone());
+            banner = banner.link(show, move |window, cx| Self::leave_for(&this, PushOutcome::ShowInLog(branches.clone()), window, cx));
+        }
+        let this = cx.weak_entity();
+        let update = dvcs_message("push.divergence.banner.update.project", &[], cx);
+        let banner = banner.link(update, move |window, cx| Self::leave_for(&this, PushOutcome::UpdateProject, window, cx));
+        Some(div().flex_none().pt(px(top)).px(px(side)).child(banner).into_any_element())
     }
 
     /// The push the dialog sets up, with the tag mode saved for next time (`GitPusher.push`).
@@ -491,7 +779,10 @@ impl PushDialog {
             set_upstream: source.is_branch() && (target.new_branch && tracked.is_none() || target.sets_upstream),
             tracked_target: tracked == Some(target.remote_branch()),
             current_source: self.current_source,
-            expected_hash: PushTarget::commit_of(&target.remote, &target.branch, &self.refs).unwrap_or_default(),
+            expected_hash: match &self.divergence {
+                Some(divergence) => divergence.remote_tip().to_owned(),
+                None => PushTarget::commit_of(&target.remote, &target.branch, &self.refs).unwrap_or_default(),
+            },
             source,
             target,
             tag_mode,
@@ -500,6 +791,9 @@ impl PushDialog {
 
     /// `PushController.loadCommitsFromMap`: the outgoing commits, read in the background.
     fn load_commits(&mut self, cx: &mut Context<Self>) {
+        // `MyRepoModel.startLoading`.
+        (self.divergence, self.fetch_error, self.remote_check) = (None, None, None);
+        cx.notify();
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
         // `PushLog.setBusyLoading`.
         self.tree.update(cx, |tree, cx| tree.set_busy(true, cx));
@@ -507,15 +801,12 @@ impl PushDialog {
         let loading = self.loading;
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            repository.outgoing_commits(
-                &source.revision(),
-                &format!("refs/remotes/{}", target.remote_branch()),
-                &target.remote,
-                target.new_branch,
-            )
+            let known = format!("refs/remotes/{}", target.remote_branch());
+            let commits = repository.outgoing_commits(&source.revision(), &known, &target.remote, target.new_branch).ok()?;
+            Some((commits, push_divergence::detect(&repository, &source, &target, None)))
         });
         cx.spawn(async move |this, cx| {
-            let commits = task.await.unwrap_or_default();
+            let (commits, divergence) = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 if this.loading != loading {
                     return;
@@ -526,17 +817,39 @@ impl PushDialog {
                     .map(|commit| format!("{}({})", commit.hash.chars().take(8).collect::<String>(), commit.subject))
                     .collect();
                 // The rows of the commits are new ones: with those that were selected the selection goes, back to the repository
-                // if it has any (`selectIfNothingSelected`).
+                // if it has any (`selectIfNothingSelected`), without the tree scrolling to it.
                 if !this.is_repository_selected(cx) {
-                    let selected = (!commits.is_empty()).then_some(PushNode::Repository);
-                    this.tree.update(cx, |tree, cx| tree.select(selected, cx));
+                    let selected = if commits.is_empty() { Vec::new() } else { vec![PushNode::Repository] };
+                    this.tree.update(cx, |tree, cx| tree.select_many(selected, cx));
                 }
                 this.commits = Some(commits);
+                this.divergence = divergence;
                 this.tree.update(cx, |tree, cx| tree.set_busy(false, cx));
                 this.rebuild(cx);
                 // The selected repository's row now stands for its commits.
                 if this.is_repository_selected(cx) {
                     this.selection_changed(cx);
+                }
+                this.check_remote(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `PushController.startRemoteCheck`: asks the remote for commits of the target that aren't fetched, once the ones to push
+    /// show.
+    fn check_remote(&mut self, cx: &mut Context<Self>) {
+        let (Some(source), Some(target)) = (self.source.clone(), self.target.clone().filter(|_| self.asks_remote)) else { return };
+        let (repository, progress, loading) = (self.repository.clone(), Progress::default(), self.loading);
+        self.remote_check = Some(Running(progress.clone()));
+        let task = cx.background_spawn(async move { push_divergence::detect(&repository, &source, &target, Some(&progress)) });
+        cx.spawn(async move |this, cx| {
+            let divergence = task.await;
+            this.update(cx, |this, cx| {
+                if this.loading == loading {
+                    this.divergence = divergence;
+                    cx.notify();
                 }
             })
             .ok();
@@ -554,6 +867,7 @@ impl PushDialog {
             if commits.len() > self.visible {
                 children.push(TreeNode::leaf(PushNode::More));
             }
+            children.extend(self.fetch_error.as_ref().map(|_| TreeNode::leaf(PushNode::FetchError)));
         }
         let root =
             if children.is_empty() { TreeNode::leaf(PushNode::Repository) } else { TreeNode::branch(PushNode::Repository, children) };
@@ -587,6 +901,7 @@ impl PushDialog {
     fn follow_link(&mut self, link: RowLink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
             RowLink::More => self.show_more(cx),
+            RowLink::Retry => self.fetch_target(window, cx),
             RowLink::Remote if self.remotes.is_empty() => self.define_remote(window, cx),
             RowLink::Remote => self.choose_remote(window, cx),
             RowLink::Branch => {
@@ -982,6 +1297,16 @@ impl PushDialog {
             PushNode::More => {
                 cell.append(Fragment::new(COMMIT_INDENT, foreground)).append(self.link(RowLink::More, "...", selected, theme))
             }
+            // `createFetchErrorNode`: the text before the link (`VcsLinkedTextComponent.render`), on one line.
+            PushNode::FetchError => {
+                // Swing draws nothing for the line breaks (docs/fork-candidates.md).
+                let error = self.fetch_error.as_deref().unwrap_or_default().replace('\n', "");
+                let text = dvcs_message("push.divergence.fetch.failed", &[&error, ""], cx);
+                let retry = dvcs_message("push.divergence.fetch.retry", &[], cx);
+                cell.append(Fragment::new(COMMIT_INDENT, foreground))
+                    .append(Fragment::new(format!("{text} "), foreground))
+                    .append(self.link(RowLink::Retry, retry, selected, theme))
+            }
         }
     }
 
@@ -1152,8 +1477,9 @@ impl PushDialog {
     }
 }
 
-impl Render for PushDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PushDialog {
+    fn render_in(&mut self, room: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let banner = self.render_banner(room.width.into(), cx);
         let border = cx.theme().color_or("Borders.color", 0x26282C);
         let changes = self.render_changes(window, cx);
         let balloons = self.balloons.render(&cx.entity(), window, cx);
@@ -1164,9 +1490,16 @@ impl Render for PushDialog {
             .size_full()
             .flex()
             .flex_col()
+            .children(banner)
             .child(div().flex_1().min_h_0().border_b_1().border_color(border).child(splitter))
             .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
             .children(balloons)
+    }
+}
+
+impl Render for PushDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        jolt_ui::size_aware(cx.processor(Self::render_in))
     }
 }
 
@@ -1393,6 +1726,153 @@ mod tests {
         cx.run_until_parked_with_frame();
         assert_eq!(state(cx), is("one/main", "", 1, false));
         assert!(!request(cx).set_upstream && request(cx).tracked_target);
+    }
+
+    /// `main` tracks `origin/work`, where someone else has pushed two commits, the second of which isn't fetched. `main` has one of
+    /// its own.
+    fn diverged_project() -> (tempfile::TempDir, tempfile::TempDir, Repository) {
+        use crate::test_support::{commit, git, repository};
+        let (folder, repository) = repository(&[("a.txt", "a")]);
+        let root = repository.root();
+        jolt_settings::ProjectProperties::keep_in_memory(root);
+        let others = tempfile::tempdir().expect("a folder");
+        git(others.path(), &["init", "-q", "--bare", "remote"]);
+        let remote = others.path().join("remote").to_string_lossy().into_owned();
+        git(root, &["remote", "add", "origin", &remote]);
+        git(root, &["push", "-q", "-u", "origin", "main:work"]);
+        git(others.path(), &["clone", "-q", "-b", "work", &remote, "clone"]);
+        let clone = others.path().join("clone");
+        for setting in ["user.name=O", "user.email=o@example.org", "commit.gpgsign=false"] {
+            let (key, value) = setting.split_once('=').expect("a value");
+            git(&clone, &["config", key, value]);
+        }
+        commit(&clone, &[("b.txt", "b")], "theirs");
+        git(&clone, &["push", "-q", "origin", "work"]);
+        git(root, &["fetch", "-q", "origin"]);
+        commit(&clone, &[("b.txt", "bb")], "theirs, later");
+        git(&clone, &["push", "-q", "origin", "work"]);
+        commit(root, &[("a.txt", "ours")], "ours");
+        (folder, others, repository)
+    }
+
+    #[gpui::test]
+    fn commits_that_the_target_has_are_told_of(cx: &mut gpui::TestAppContext) {
+        use crate::test_support::git;
+        let (_folder, _others, repository) = diverged_project();
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::test_support::load_texts(cx);
+        });
+        let root = repository.root().to_owned();
+        let hash = |revision: &str| git(&root, &["rev-parse", revision]);
+        let known = hash("origin/work");
+
+        // What is known without asking.
+        let source = PushSource::Branch("main".into());
+        let target = PushTarget::named("origin", "work", &repository.refs().unwrap());
+        let one = PushDivergence::Diverged {
+            remote_commits: 1,
+            remote_tip: known.clone(),
+            log_branches: vec!["main".into(), "origin/work".into()],
+        };
+        assert_eq!(push_divergence::detect(&repository, &source, &target, None), Some(one));
+        // Nothing to push, or nothing there that the source lacks.
+        let first = PushSource::Detached(hash("main~1"));
+        assert_eq!(push_divergence::detect(&repository, &first, &target, None), None);
+        let new = PushTarget::named("origin", "new", &repository.refs().unwrap());
+        assert_eq!(push_divergence::detect(&repository, &source, &new, None), None);
+
+        let (dialog, mut cx) = {
+            let (repository, root) = (repository.clone(), root.clone());
+            cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, window, cx))
+        };
+        let cx = &mut cx;
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked_with_frame();
+        let enabled = |cx: &gpui::VisualTestContext| {
+            dialog.read_with(cx, |this, cx| {
+                let actions = this.actions().iter();
+                actions.map(|action| (*action, this.is_enabled(*action, cx))).collect::<Vec<_>>()
+            })
+        };
+        let banner = |cx: &gpui::VisualTestContext| {
+            dialog.read_with(cx, |this, cx| {
+                let divergence = this.divergence.as_ref()?;
+                Some(push_divergence::banner_text(divergence, Some("a<b"), true, this.fetch_error.is_some(), cx))
+            })
+        };
+        let perform = |index: usize, cx: &mut gpui::VisualTestContext| {
+            let done = cx.update(|window, cx| dialog.update(cx, |this, cx| this.perform(index, window, cx)));
+            cx.run_until_parked_with_frame();
+            done
+        };
+        // What the banner says in the other cases.
+        cx.update(|_, cx| {
+            let diverged = |count| PushDivergence::Diverged { remote_commits: count, remote_tip: known.clone(), log_branches: Vec::new() };
+            let text = |divergence, branch, can_force| push_divergence::banner_text(&divergence, branch, can_force, false, cx);
+            assert_eq!(
+                text(diverged(1), Some("main"), false),
+                "Push will be rejected, branch 'main' has diverged from the remote: 1 remote commit is not in your local branch. The \
+                 target branch is protected, so update the project first."
+            );
+            assert_eq!(
+                text(diverged(3), None, true),
+                "Push will be rejected, the remote branch has diverged: 3 remote commits are not in the pushed commits. To keep them, \
+                 update the project first. To replace them, use Force Push."
+            );
+        });
+        // The remote has told of the other one.
+        let required = Some(PushDivergence::FetchRequired { remote_tip: known });
+        assert_eq!(dialog.read_with(cx, |this, _| this.divergence.clone()), required);
+        let fetch_first = [(PushAction::Fetch, true), (PushAction::Push, false), (PushAction::ForcePush, false)];
+        assert_eq!(enabled(cx), fetch_first);
+        assert_eq!(
+            banner(cx).as_deref(),
+            Some(
+                "Push will be rejected, branch 'a&lt;b' has diverged from the remote, and there are unfetched remote commits. Fetch \
+                 them to review them before a force push."
+            )
+        );
+        assert!(!perform(1, cx));
+        assert!(!perform(0, cx), "it stays for that");
+        let two = PushDivergence::Diverged {
+            remote_commits: 2,
+            remote_tip: hash("origin/work"),
+            log_branches: vec!["main".into(), "origin/work".into()],
+        };
+        assert_eq!(dialog.read_with(cx, |this, _| this.divergence.clone()), Some(two));
+        let known = [(PushAction::Push, true), (PushAction::ForcePush, true)];
+        assert_eq!(enabled(cx), known);
+        assert!(banner(cx).is_some_and(|text| text.contains("2 remote commits")));
+        assert_eq!(dialog.read_with(cx, |this, cx| this.request(cx).expect("a request").expected_hash), hash("origin/work"));
+
+        // A force push is asked about.
+        assert!(!perform(1, cx));
+        let question = *cx.windows().last().expect("the question");
+        let mut question = gpui::VisualTestContext::from_window(question, cx);
+        question.dispatch_action(jolt_ui::dialog::ConfirmDialog);
+        assert_eq!(dialog.update(cx, |this, _| this.take_outcome()), Some(PushOutcome::Push { force: true }));
+        push_targets::force_silently(&root, &target);
+        assert!(perform(1, cx));
+        assert_eq!(dialog.update(cx, |this, _| this.take_outcome()), Some(PushOutcome::Push { force: true }));
+
+        // Where fetching fails the remote is to decide.
+        git(&root, &["remote", "set-url", "origin", "nowhere"]);
+        dialog.update(cx, |this, _| this.divergence.clone_from(&required));
+        assert_eq!(enabled(cx), fetch_first);
+        assert!(!perform(0, cx));
+        assert_eq!(enabled(cx), known);
+        assert!(banner(cx).is_some_and(|text| text.starts_with("Push may be rejected")));
+        let (error, commits) = dialog.read_with(cx, |this, cx| {
+            let text = this.row_cell(&PushNode::FetchError, 0., false, cx).main_text(usize::MAX);
+            (text, this.commits.as_ref().map(Vec::len))
+        });
+        assert!(error.starts_with("   Fetch failed: 'nowhere'") && error.ends_with("  Retry"), "{error}");
+        assert_eq!(commits, Some(1));
+        // Until the target is another.
+        dialog.update(cx, |this, cx| this.set_target(new, cx));
+        cx.run_until_parked_with_frame();
+        assert_eq!((banner(cx), dialog.read_with(cx, |this, _| this.fetch_error.clone())), (None, None));
     }
 
     #[gpui::test]

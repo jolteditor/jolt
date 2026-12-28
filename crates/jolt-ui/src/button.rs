@@ -685,6 +685,7 @@ pub struct OptionButton {
     focus: Option<FocusHandle>,
     /// `optionTooltipText`, of both of its parts.
     tooltip: Option<SharedString>,
+    main_tooltip: Option<SharedString>,
     /// Where the arrow is, told as it draws.
     arrow_place: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// See [`Self::main_width`].
@@ -753,6 +754,7 @@ impl OptionButton {
             on_arrow: None,
             focus: None,
             tooltip: None,
+            main_tooltip: None,
             arrow_place: Default::default(),
             main_width: None,
             laid_out_height: None,
@@ -768,6 +770,12 @@ impl OptionButton {
 
     pub fn tooltip(mut self, tooltip: Option<SharedString>) -> Self {
         self.tooltip = tooltip;
+        self
+    }
+
+    /// The tooltip of the part left of the arrow, over the button's (`BasicOptionButtonUI.updateTooltip`).
+    pub fn main_tooltip(mut self, tooltip: Option<SharedString>) -> Self {
+        self.main_tooltip = tooltip;
         self
     }
 
@@ -949,11 +957,11 @@ impl RenderOnce for OptionButton {
             }
         }
         // The parts aren't focusable, and the button itself gets no presses.
-        let tooltip = self.tooltip.map(crate::help_tooltip::HelpTooltip::new);
-        let parts = [(main, "main-tooltip"), (arrow, "arrow-tooltip")].map(|(part, key)| {
+        let main_tooltip = self.main_tooltip.or_else(|| self.tooltip.clone());
+        let parts = [(main, "main-tooltip", main_tooltip), (arrow, "arrow-tooltip", self.tooltip)].map(|(part, key, tooltip)| {
             let part = part.on_any_mouse_down(|_, window, _| window.prevent_default());
-            match &tooltip {
-                Some(tooltip) => tooltip.clone().install_on(part, (id.clone(), key), window, cx),
+            match tooltip {
+                Some(tooltip) => crate::help_tooltip::HelpTooltip::new(tooltip).install_on(part, (id.clone(), key), window, cx),
                 None => part,
             }
         });

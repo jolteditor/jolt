@@ -114,6 +114,7 @@ mod project_widget;
 mod projects_window;
 mod pull_dialog;
 mod push_dialog;
+mod push_divergence;
 mod push_operation;
 mod push_targets;
 mod quick_definition;

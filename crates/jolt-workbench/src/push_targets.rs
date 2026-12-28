@@ -3,8 +3,10 @@
 // - plugins/git4idea/backend/src/push/GitPushTargetCompletionProvider.kt
 // - plugins/git4idea/backend/src/push/GitPushOperation.java (recordRecentPushTargets)
 // - plugins/git4idea/shared/src/git4idea/config/GitVcsSettings.java (getRecentPushTargets, addRecentPushTarget)
+// - platform/dvcs-api/src/com/intellij/dvcs/push/PushSettings.java (FORCE_PUSH_TARGETS)
 
-//! The branches suggested for a push: those pushed to before, kept for each project, and those of the remotes.
+//! What each project keeps of where it pushed to: the branches suggested for a push, those pushed to before and those of the
+//! remotes, and the ones that a force push doesn't ask about.
 
 use std::path::Path;
 
@@ -18,6 +20,7 @@ use crate::push_dialog::{PushRequest, PushTarget};
 
 /// Where they are kept.
 const RECENT_KEY: &str = "git.recent.push.targets";
+const FORCE_KEY: &str = "git.force.push.targets";
 /// `GitVcsSettings.RECENT_PUSH_TARGETS_LIMIT`, for each repository.
 const RECENT_LIMIT: usize = 10;
 /// `GitRemote.ORIGIN`.
@@ -31,6 +34,31 @@ struct RecentTarget {
     source: String,
     remote: String,
     branch: String,
+}
+
+/// `ForcePushTargetInfo`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ForceTarget {
+    remote: String,
+    branch: String,
+}
+
+fn force_targets(project: &Path) -> Vec<ForceTarget> {
+    ProjectProperties::get(project, FORCE_KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
+}
+
+/// `containsForcePushTarget`: whether a force push to it goes without a question.
+pub(crate) fn is_forced_silently(project: &Path, target: &PushTarget) -> bool {
+    force_targets(project).iter().any(|known| known.remote == target.remote && known.branch == target.branch)
+}
+
+/// `addForcePushTarget`.
+pub(crate) fn force_silently(project: &Path, target: &PushTarget) {
+    if !is_forced_silently(project, target) {
+        let mut targets = force_targets(project);
+        targets.push(ForceTarget { remote: target.remote.clone(), branch: target.branch.clone() });
+        ProjectProperties::set(project, FORCE_KEY, serde_json::to_value(targets).unwrap_or_default());
+    }
 }
 
 fn stored(project: &Path) -> Vec<RecentTarget> {

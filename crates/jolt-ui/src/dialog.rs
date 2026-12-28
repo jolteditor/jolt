@@ -247,6 +247,8 @@ pub struct DialogButton {
     enabled: Option<std::rc::Rc<EnabledCheck>>,
     /// The options of an `OptionAction`, which make the button a `JBOptionButton`.
     options: Vec<DialogButtonOption>,
+    /// The options as the content's state has them, over `options`.
+    options_now: Option<std::rc::Rc<OptionsCheck>>,
     /// The text as the content's state sets it (`setOKButtonText`), over `label`.
     text: Option<std::rc::Rc<LabelCheck>>,
     /// Shown but not working yet (`crate::unported`).
@@ -254,7 +256,7 @@ pub struct DialogButton {
     /// Where the button is, told as it draws.
     bounds: Option<ButtonBounds>,
     /// `Action.SHORT_DESCRIPTION`.
-    tooltip: Option<SharedString>,
+    tooltip: Option<std::rc::Rc<TooltipCheck>>,
     /// `FOCUSED_ACTION`.
     is_focused: bool,
 }
@@ -263,12 +265,21 @@ pub struct DialogButton {
 pub type ButtonBounds = std::rc::Rc<std::cell::Cell<gpui::Bounds<Pixels>>>;
 
 type LabelCheck = dyn Fn(&App) -> SharedString;
+type TooltipCheck = dyn Fn(&App) -> Option<SharedString>;
+type OptionsCheck = dyn Fn(&App) -> Vec<DialogButtonOption>;
 
-/// One of an option button's options: its text and whether it is enabled.
+/// One of an option button's options: its text, whether it is enabled and what it does.
 #[derive(Clone)]
 pub struct DialogButtonOption {
     pub label: SharedString,
     enabled: Option<std::rc::Rc<EnabledCheck>>,
+    tooltip: Option<SharedString>,
+}
+
+impl DialogButtonOption {
+    pub fn new(label: impl Into<SharedString>, enabled: bool, tooltip: Option<SharedString>) -> Self {
+        Self { label: label.into(), enabled: Some(std::rc::Rc::new(move |_| enabled)), tooltip }
+    }
 }
 
 type EnabledCheck = dyn Fn(&App) -> bool;
@@ -310,6 +321,7 @@ impl DialogButton {
             default: false,
             enabled: None,
             options: Vec::new(),
+            options_now: None,
             text: None,
             unported: false,
             bounds: None,
@@ -325,8 +337,18 @@ impl DialogButton {
     /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
     /// enabled while `enabled` holds.
     pub fn option(mut self, label: impl Into<SharedString>, enabled: impl Fn(&App) -> bool + 'static) -> Self {
-        self.options.push(DialogButtonOption { label: label.into(), enabled: Some(std::rc::Rc::new(enabled)) });
+        self.options.push(DialogButtonOption { label: label.into(), enabled: Some(std::rc::Rc::new(enabled)), tooltip: None });
         self
+    }
+
+    /// Takes its options from `options` as the content's state changes (`JBOptionButton.setOptions`).
+    pub fn options_when(mut self, options: impl Fn(&App) -> Vec<DialogButtonOption> + 'static) -> Self {
+        self.options_now = Some(std::rc::Rc::new(options));
+        self
+    }
+
+    fn options(&self, cx: &App) -> Vec<DialogButtonOption> {
+        self.options_now.as_ref().map_or_else(|| self.options.clone(), |options| options(cx))
     }
 
     /// Enabled while `enabled` holds, as the content's state changes.
@@ -348,9 +370,19 @@ impl DialogButton {
     }
 
     /// What it does, in a tooltip (`Action.SHORT_DESCRIPTION`).
-    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(text.into());
+    pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.tooltip_when(move |_| Some(text.clone()))
+    }
+
+    /// The same as the content's state changes.
+    pub fn tooltip_when(mut self, text: impl Fn(&App) -> Option<SharedString> + 'static) -> Self {
+        self.tooltip = Some(std::rc::Rc::new(text));
         self
+    }
+
+    fn tooltip_text(&self, cx: &App) -> Option<SharedString> {
+        self.tooltip.as_ref().and_then(|text| text(cx))
     }
 
     /// Has it take the focus on macOS, if the content doesn't (`FOCUSED_ACTION`). Elsewhere that stays with the default button
@@ -909,9 +941,10 @@ impl DialogWrapper {
     fn show_options(&mut self, index: usize, arrow: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(button) = self.buttons.get(index) else { return };
         let (position, style) = crate::button::OptionButton::list_place(&button.text(cx), arrow, window, cx);
-        let entries = crate::button::OptionButton::list_entries(button.options.iter().enumerate().map(|(option, entry)| {
+        let entries = crate::button::OptionButton::list_entries(button.options(cx).into_iter().enumerate().map(|(option, entry)| {
             let enabled = entry.enabled.as_ref().is_none_or(|enabled| enabled(cx));
-            crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label.clone()).enabled(enabled)
+            let item = crate::list_popup::ListItem::new(SharedString::from(option.to_string()), entry.label).enabled(enabled);
+            crate::list_popup::ListItem { tooltip: entry.tooltip, ..item }
         }));
         crate::popup_menu::ContextMenu::show_list_styled(
             self,
@@ -933,7 +966,7 @@ impl DialogWrapper {
     fn show_next_options(&mut self, _: &ShowOptions, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.buttons.len();
         let first = self.options_shown.map_or(0, |shown| shown + 1);
-        let has_options = |index: &usize| !self.buttons[*index].options.is_empty() && self.buttons[*index].is_enabled(cx);
+        let has_options = |index: &usize| !self.buttons[*index].options(cx).is_empty() && self.buttons[*index].is_enabled(cx);
         self.options_shown = (0..count).map(|by| (first + by) % count).find(has_options);
         if let Some(index) = self.options_shown
             && let Some(arrow) = self.option_arrows.get(&index).map(|arrow| arrow.get())
@@ -1153,7 +1186,7 @@ impl Render for DialogWrapper {
                     .focus_handle(self.button_focus[index].clone())
                     .enabled(button.is_enabled(cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Left(index), window, cx)));
-                let element = match button.tooltip.clone() {
+                let element = match button.tooltip_text(cx) {
                     Some(tooltip) => tipped(("dialog-left-button-tooltip", index), tooltip, element).into_any_element(),
                     None => element.into_any_element(),
                 };
@@ -1173,7 +1206,7 @@ impl Render for DialogWrapper {
             .flat_map(|(position, &index)| {
                 let button = &self.buttons[index];
                 let gap = (position > 0).then(|| div().w(px(BUTTON_GAP)).flex_none().into_any_element());
-                let element = if button.options.is_empty() {
+                let element = if button.options(cx).is_empty() {
                     let element = Button::new(("dialog-button", index), button.text(cx))
                         .focus_handle(self.button_focus[self.left_buttons.len() + index].clone());
                     let element = if button.unported { element.unported() } else { element };
@@ -1181,7 +1214,7 @@ impl Render for DialogWrapper {
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)));
-                    match button.tooltip.clone() {
+                    match button.tooltip_text(cx) {
                         Some(tooltip) => tipped(("dialog-button-tooltip", index), tooltip, element).into_any_element(),
                         None => element.into_any_element(),
                     }
@@ -1191,6 +1224,7 @@ impl Render for DialogWrapper {
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
                         .tooltip(crate::button::OptionButton::default_tooltip(cx))
+                        .main_tooltip(button.tooltip_text(cx))
                         .arrow_place(self.option_arrows.entry(index).or_default().clone())
                         .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
                         .on_arrow({
@@ -1280,7 +1314,7 @@ impl Render for DialogWrapper {
 
 /// A button's preferred width: an option button's with its arrow.
 fn button_width(button: &DialogButton, window: &impl crate::text_metrics::TextSource, cx: &App) -> f32 {
-    if button.options.is_empty() {
+    if button.options(cx).is_empty() {
         Button::width(&button.text(cx), window, cx)
     } else {
         crate::button::OptionButton::width(&button.text(cx), window, cx)
