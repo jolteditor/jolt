@@ -30,6 +30,7 @@ use std::ops::Range;
 use crate::clipboard::system_selection;
 use crate::mouse_drag::MouseDrag;
 use crate::scrollbar::{Axis, ScrollRange, Scrollbar};
+use crate::text_drag;
 use gpui::{
     App, AppContext as _, Bounds, Context, CursorStyle, Edges, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -372,6 +373,8 @@ pub struct TextField {
     pressed: Option<Point<Pixels>>,
     /// A press that goes on selecting, and where what it selects starts.
     drag: Option<(MouseDrag, usize)>,
+    /// The caret and the selection's other end, while the caret shows where dragged text would go.
+    dragged_over: Option<(usize, Option<usize>)>,
     /// The middle button went down here.
     middle_pressed: bool,
     /// What it last told the system is selected.
@@ -454,6 +457,7 @@ impl TextField {
             area: Bounds::default(),
             pressed: None,
             drag: None,
+            dragged_over: None,
             middle_pressed: false,
             shared: (0, 0),
             undo: Vec::new(),
@@ -1290,6 +1294,57 @@ impl TextField {
         }
     }
 
+    /// Lets text that is dragged be dropped on `element`: the field, or a component around it such as its border.
+    pub fn takes_drops<E: InteractiveElement>(field: &Entity<Self>, element: E) -> E {
+        let (over, dropped) = (field.downgrade(), field.downgrade());
+        element.on_mouse_move(move |event, _, cx| _ = over.update(cx, |field, cx| field.text_dragged_over(event.position, cx))).on_mouse_up(
+            MouseButton::Left,
+            move |event, window, cx| {
+                dropped.update(cx, |field, cx| field.drop_text(event, window, cx)).ok();
+            },
+        )
+    }
+
+    /// `JTextComponent.setDropLocation`: the caret goes where the text would.
+    fn text_dragged_over(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.enabled || self.read_only || text_drag::dragged(cx).is_none() {
+            return;
+        }
+        let this = cx.weak_entity();
+        text_drag::is_over(cx.entity_id(), move |cx| _ = this.update(cx, Self::drag_left), cx);
+        let index = self.index_at(position);
+        if self.dragged_over.is_none() {
+            self.dragged_over = Some((self.caret, self.anchor));
+        } else if index == self.caret {
+            return;
+        }
+        self.move_to(index, false, cx);
+    }
+
+    /// The dragged text is elsewhere, or nowhere anymore: what was selected is again.
+    fn drag_left(&mut self, cx: &mut Context<Self>) {
+        if let Some((caret, anchor)) = self.dragged_over.take() {
+            self.move_to(caret, false, cx);
+            self.anchor = anchor;
+        }
+    }
+
+    /// The text goes to where it was dropped, selected, and the focus with it.
+    fn drop_text(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.enabled || self.read_only {
+            return;
+        }
+        let Some(drag) = text_drag::take(cx) else { return };
+        self.dragged_over = None;
+        let index = self.index_at(event.position);
+        self.replace(index, index, &drag.text, cx);
+        self.anchor = Some(index.min(self.caret));
+        window.focus(&self.focus_handle, cx);
+        if drag.moves(event.modifiers) {
+            window.defer(cx, move |window, cx| (drag.remove)(window, cx));
+        }
+    }
+
     /// Escape takes the text away while there is one, as in every search field (`SearchTextField.toClearTextOnEscape`).
     pub fn clear_on_escape(&mut self) {
         self.clears_on_escape = true;
@@ -1322,6 +1377,9 @@ impl TextField {
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let is_inside = self.covers(event.position);
+        if !is_inside {
+            self.drag_left(cx);
+        }
         let Some((drag, _)) = &mut self.drag else { return };
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
@@ -1387,7 +1445,8 @@ impl Render for TextField {
         let empty_text_color = theme.color_or("Component.infoForeground", 0x73767C);
         let focus_handle = self.focus_handle.clone();
         // The caret blinks while the field has the focus, except in one that can't be typed into (`DefaultCaret.focusGained`).
-        let blinks = focused && !self.read_only;
+        let shows_caret = focused || self.dragged_over.is_some();
+        let blinks = shows_caret && !self.read_only;
         if blinks && !self.blinking {
             self.start_blink(cx);
         } else if !blinks && self.blinking {
@@ -1420,7 +1479,7 @@ impl Render for TextField {
                 .size_full()
                 .overflow_hidden()
                 .when(enabled, |field| {
-                    field
+                    Self::takes_drops(&cx.entity(), field)
                         .key_context("Editor")
                         .track_focus(&self.focus_handle)
                         // `BasicTextUI`: the text cursor.
@@ -1636,7 +1695,7 @@ impl Render for TextField {
                                     row.paint(point(x, top), metrics.line_height(), window, cx);
                                 }
                             }
-                            if focused && caret_visible && !caret_hidden {
+                            if shows_caret && caret_visible && !caret_hidden {
                                 // `DefaultCaret.paint`: the line's rectangle from `modelToView`, as tall
                                 // as the font (`FontMetrics.getHeight`), a pixel wide.
                                 window.paint_quad(fill(
@@ -1909,6 +1968,67 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         cx.update(|_, cx| assert_eq!(system_selection::read(cx).as_deref(), Some("two")));
+    }
+
+    /// Starts to drag `text` from elsewhere, whose place there is told when it is moved.
+    fn drag_text(text: &str, stays: bool, cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::Cell<bool>> {
+        let removed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let remove = removed.clone();
+        cx.update(|_, cx| {
+            let source = cx.new(|_| ()).downgrade();
+            text_drag::TextDrag::start(text.into(), source.into(), 0..text.len(), stays, move |_, _| remove.set(true), cx);
+        });
+        removed
+    }
+
+    /// What fields in the reference do with text dragged over them, away from them and dropped.
+    #[gpui::test]
+    fn takes_dropped_text(cx: &mut TestAppContext) {
+        let (field, mut cx) = line("hello world", cx);
+        let cx = &mut cx;
+        cx.update(|window, cx| window.blur(cx));
+        field.update(cx, |field, cx| field.select_range(2, 5, cx));
+        let shown = |cx: &VisualTestContext| {
+            let (_, caret, selection) = state(&field, cx);
+            (field.read_with(cx, |field, _| field.text().to_string()), caret, selection)
+        };
+        cx.run_until_parked_with_frame();
+        let removed = drag_text("one\ntwo", false, cx);
+        drag((60., 64.), cx);
+        let at = state(&field, cx).1;
+        assert!((3..11).contains(&at) && at != 5, "{at}");
+        assert_eq!(shown(cx), ("hello world".into(), at, (at, at)));
+        drag((60., 150.), cx);
+        assert_eq!(shown(cx), ("hello world".into(), 5, (2, 5)), "it left");
+        drag((60., 64.), cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked_with_frame();
+        assert_eq!(shown(cx), ("hello world".into(), 5, (2, 5)), "Escape");
+        release((60., 64.), cx);
+        assert!(!removed.get());
+
+        let removed = drag_text("one\ntwo", false, cx);
+        drag((60., 64.), cx);
+        release((60., 64.), cx);
+        cx.run_until_parked_with_frame();
+        let text = format!("{}one two{}", &"hello world"[..at], &"hello world"[at..]);
+        assert_eq!(shown(cx), (text, at + 7, (at, at + 7)));
+        assert!(removed.get());
+        cx.update(|window, cx| assert!(field.read(cx).is_focused(window)));
+
+        // Over the border, and text that has to stay where it is.
+        let removed = drag_text("X", true, cx);
+        drag((3., 64.), cx);
+        assert_eq!(state(&field, cx).1, 0);
+        release((3., 64.), cx);
+        assert!(shown(cx).0.starts_with("Xhello"));
+        assert!(!removed.get());
+
+        field.update(cx, |field, _| field.set_read_only(true));
+        drag_text("Y", true, cx);
+        drag((3., 64.), cx);
+        release((3., 64.), cx);
+        assert!(shown(cx).0.starts_with("Xhello"));
     }
 
     #[gpui::test]

@@ -273,7 +273,11 @@ impl RenderOnce for BorderedField {
             .children(extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
                 field_extensions::render_holder((id.clone(), index.to_string()), extension, *holder)
             }))
-            .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| TextField::press(&field, event, window, cx));
+            .on_mouse_down(gpui::MouseButton::Left, {
+                let field = field.clone();
+                move |event, window, cx| TextField::press(&field, event, window, cx)
+            });
+        let element = TextField::takes_drops(&field, element);
         let element = match &self.history {
             Some(history) => SearchHistory::install(history, element),
             None => element,

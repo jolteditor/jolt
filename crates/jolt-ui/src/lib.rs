@@ -131,6 +131,7 @@ pub mod table;
 pub mod table_header;
 pub mod table_sorting;
 pub mod text_area;
+pub mod text_drag;
 pub mod text_effect;
 pub mod text_field;
 pub mod text_icon;

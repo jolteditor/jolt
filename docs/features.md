@@ -624,8 +624,11 @@ chooses its viewer with one.
   ⌥↑, what is remembered, the list's place. Not checked: the list on screen.
   The completion of a path to a file on the Git page, light: the same entries, order, size and selection as in the reference, for a
   folder with hidden, ignored and linked files. Not checked: Windows' hidden files.
-- **Missing:** dropping text dragged from an editor or another program (gpui tells only of files); field tooltips (but for the
-  settings' search).
+- **Works:** text dragged from an editor of the same window can be dropped in a field (`text_drag.rs`), where the caret shows the place.
+  It goes there selected, with the focus, and away from the editor unless it is copied (⌘, Ctrl elsewhere). Checked against five steps of
+  each kind of field in the reference, and in the app with the find bar.
+- **Missing:** dropping text dragged from another window or program (gpui tells only of files); field tooltips (but for the settings'
+  search).
 
 #### Combo boxes
 

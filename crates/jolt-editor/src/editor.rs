@@ -5162,7 +5162,7 @@ impl Frame {
             window.set_cursor_style(gpui::CursorStyle::PointingHand, hit);
         }
         if !self.thumbnail && self.embedded.is_none() {
-            if let Some(style) = drag_text::cursor(window, cx) {
+            if let Some(style) = jolt_ui::text_drag::cursor(window, cx) {
                 window.set_window_cursor_style(style);
             }
             let (editor, hit) = (self.entity.clone(), text.clone());

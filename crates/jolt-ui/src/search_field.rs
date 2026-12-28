@@ -16,6 +16,7 @@ use gpui::{AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedS
 use crate::ActiveTheme as _;
 use crate::field_extensions::{self, Extension};
 use crate::search_history::SearchHistory;
+use crate::text_field::TextField;
 use crate::text_metrics::FontMetrics;
 
 /// The component's border insets (`DarculaTextBorder.getBorderInsets`): the box is drawn this far in.
@@ -70,7 +71,7 @@ pub struct SearchFieldWithExtension {
     placeholder: SharedString,
     history: Option<gpui::Entity<SearchHistory>>,
     extension: Vec<AnyElement>,
-    editor: Option<gpui::Entity<crate::text_field::TextField>>,
+    editor: Option<gpui::Entity<TextField>>,
     /// Run after the clear icon empties the field (`SearchTextField.onFieldCleared`).
     on_clear: Option<ClearHandler>,
     background: Option<gpui::Hsla>,
@@ -119,7 +120,7 @@ impl SearchFieldWithExtension {
 
     /// The field's text editor (`SearchTextField.getTextEditor`): typed into in the text area, the
     /// placeholder showing while it is empty, and the clear icon after the text while it isn't.
-    pub fn editor(mut self, editor: gpui::Entity<crate::text_field::TextField>) -> Self {
+    pub fn editor(mut self, editor: gpui::Entity<TextField>) -> Self {
         self.editor = Some(editor);
         self
     }
@@ -245,9 +246,8 @@ impl RenderOnce for SearchFieldWithExtension {
             .size_full()
             .p(px(BORDER_INSET))
             .when_some(pressed, |field, editor| {
-                field.on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
-                    crate::text_field::TextField::press(&editor, event, window, cx)
-                })
+                TextField::takes_drops(&editor, field)
+                    .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| TextField::press(&editor, event, window, cx))
             })
             .child(
                 div()

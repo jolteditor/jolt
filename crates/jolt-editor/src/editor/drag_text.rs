@@ -5,9 +5,10 @@
 
 //! Dragging the selected text to another place, or to another editor of the window.
 
-use gpui::{Entity, MouseUpEvent, Subscription, WeakEntity, canvas};
+use gpui::{MouseUpEvent, canvas};
 use jolt_ui::drag_image::{DragLook, DragWindow};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::text_drag::{self, TextDrag};
 
 use super::carets::Change;
 use super::*;
@@ -23,31 +24,6 @@ pub(super) struct Kept {
     /// Where on the window.
     point: Point<Pixels>,
     dragged: bool,
-}
-
-/// The text being dragged, whichever editor the mouse is over.
-struct TextDrag {
-    source: WeakEntity<Editor>,
-    range: (usize, usize),
-    text: String,
-    /// It can't be taken away from where it is: a viewer's, or a protected file's (`isCopy`).
-    stays: bool,
-    /// The editors it has been over, whose carets show where it would go.
-    over: Vec<WeakEntity<Editor>>,
-    image: Option<Entity<DragImage>>,
-    _keys: Subscription,
-}
-
-#[derive(Default)]
-struct Dragging(Option<TextDrag>);
-
-impl gpui::Global for Dragging {}
-
-/// Keeps the outline's window open, `offset` from the mouse.
-struct DragImage {
-    window: Option<std::rc::Rc<DragWindow>>,
-    offset: Point<Pixels>,
-    size: gpui::Size<Pixels>,
 }
 
 /// `createOutlineImage`.
@@ -73,17 +49,6 @@ impl Render for Outline {
         )
         .size_full()
     }
-}
-
-/// Whether a drop copies the text (`UIUtil.isControlKeyDown`).
-fn copies(modifiers: gpui::Modifiers) -> bool {
-    if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control }
-}
-
-/// The pointer while text is dragged.
-pub(super) fn cursor(window: &Window, cx: &App) -> Option<gpui::CursorStyle> {
-    let drag = cx.try_global::<Dragging>()?.0.as_ref()?;
-    Some(if drag.stays || copies(window.modifiers()) { gpui::CursorStyle::DragCopy } else { gpui::CursorStyle::Arrow })
 }
 
 /// The changes that put `text`, `pasted` at `to`, there with the caret before it and it selected, and that remove it from where it was.
@@ -152,7 +117,7 @@ impl Editor {
         let Some(kept) = self.kept else { return false };
         if event.pressed_button != Some(MouseButton::Left) {
             self.kept = None;
-            Self::end_text_drag(cx);
+            text_drag::end(cx);
             return true;
         }
         if !kept.dragged && event.position != kept.point {
@@ -161,13 +126,7 @@ impl Editor {
             self.caret_animation.borrow_mut().motion.is_dragged = true;
             self.start_text_drag(kept, window, cx);
         }
-        let image = cx.default_global::<Dragging>().0.as_ref().and_then(|drag| drag.image.clone());
-        if let Some(image) = image {
-            let (window_of, offset, size) = image.read_with(cx, |image, _| (image.window.clone(), image.offset, image.size));
-            if let Some(image) = window_of {
-                image.place(window, Bounds::new(event.position + offset, size), cx);
-            }
-        }
+        text_drag::move_image(event.position, window, cx);
         true
     }
 
@@ -178,22 +137,34 @@ impl Editor {
         let image = outline.map(|outline| {
             let look = DragLook { opacity: 1., shadow: false, radius: None };
             let content = cx.new(|_| Outline);
-            cx.new(|cx| DragImage {
-                window: DragWindow::open_at(content, outline, look, window, cx),
-                offset: outline.origin - kept.point,
-                size: outline.size,
-            })
-        });
-        let keys = cx.intercept_keystrokes(|event, _, cx| {
-            if event.keystroke.key == "escape" {
-                Self::end_text_drag(cx);
-                cx.stop_propagation();
-            }
+            (DragWindow::open_at(content, outline, look, window, cx), outline)
         });
         let text = self.document.text(start, end);
         let (source, stays) = (cx.weak_entity(), self.viewer || self.is_write_protected());
-        let drag = TextDrag { over: vec![source.clone()], source, range: (start, end), text, stays, image, _keys: keys };
-        cx.default_global::<Dragging>().0 = Some(drag);
+        let remove = {
+            let (source, text) = (source.clone(), text.clone());
+            move |window: &mut Window, cx: &mut App| {
+                source.update(cx, |source, cx| source.remove_dragged_out((start, end), text.clone(), window, cx)).ok();
+            }
+        };
+        TextDrag::start(text, source.into(), start..end, stays, remove, cx);
+        self.is_over(cx);
+        if let Some((image, outline)) = image {
+            text_drag::set_image(image, outline, kept.point, cx);
+        }
+    }
+
+    /// Its caret shows where dragged text would go, until the drag ends.
+    fn is_over(&self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let ended = move |cx: &mut App| {
+            let hide = |editor: &mut Self, cx: &mut Context<Self>| {
+                editor.drop_caret = None;
+                cx.notify();
+            };
+            this.update(cx, hide).ok();
+        };
+        text_drag::is_over(cx.entity_id(), ended, cx);
     }
 
     /// `visibleSelectionOutline`: around the parts of the selection in view, on the window.
@@ -224,11 +195,10 @@ impl Editor {
 
     /// `dragOver`: the dragged text is over this editor, whose caret goes there.
     pub(super) fn text_dragged_over(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let Some(drag) = cx.try_global::<Dragging>().and_then(|dragging| dragging.0.as_ref()) else { return };
-        if !drag.over.contains(&this) {
-            cx.global_mut::<Dragging>().0.as_mut().unwrap().over.push(this);
+        if text_drag::dragged(cx).is_none() {
+            return;
         }
+        self.is_over(cx);
         let at = self.place_under(event.position, window, cx).place;
         self.show_drop_caret(at, cx);
         // `ScrollType.RELATIVE`.
@@ -243,23 +213,23 @@ impl Editor {
 
     /// `handleDrop`: the text goes to this editor, then away from where it was unless it is copied (`exportDone`).
     pub(super) fn drop_text(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer || event.button != MouseButton::Left || cx.try_global::<Dragging>().is_none_or(|dragging| dragging.0.is_none()) {
+        if self.viewer || event.button != MouseButton::Left || text_drag::dragged(cx).is_none() {
             return;
         }
         let at = self.place_under(event.position, window, cx).place;
         let to = self.char_index(at);
-        let drag = Self::take_text_drag(cx).unwrap();
+        let drag = text_drag::take(cx).unwrap();
         self.drop_caret = None;
-        let Some(source) = drag.source.upgrade() else { return };
-        let (start, end) = drag.range;
+        let source = drag.source.upgrade().and_then(|source| source.downcast::<Self>().ok());
+        let (start, end) = (drag.range.start, drag.range.end);
         // The other half of a split shows the same text.
-        let own = source == cx.entity() || Arc::ptr_eq(&source.read(cx).document, &self.document);
+        let own = source.is_some_and(|source| source == cx.entity() || Arc::ptr_eq(&source.read(cx).document, &self.document));
         if own && (start..end).contains(&to) {
             return;
         }
-        let removes = !drag.stays && !copies(event.modifiers);
+        let removes = drag.moves(event.modifiers);
         // The drag ends here, although the file may have to be made writable first.
-        let (range, text) = (drag.range, drag.text);
+        let (range, text, remove) = ((start, end), drag.text, drag.remove);
         let put = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.secondary.clear();
             this.desired_x = None;
@@ -274,7 +244,7 @@ impl Editor {
             this.in_named_command(name, |this| this.replace_at_carets(changes, false, cx));
             this.scroll_to_caret(cx);
             if !own && removes {
-                window.defer(cx, move |window, cx| source.update(cx, |source, cx| source.remove_dragged_out(range, text, window, cx)));
+                window.defer(cx, move |window, cx| remove(window, cx));
             }
         };
         self.request_writing(true, put, window, cx);
@@ -301,29 +271,9 @@ impl Editor {
             self.without_scrolling(|this| this.set_caret(kept.at, false, cx));
         }
         // After the editor under the mouse, which may be painted later, has taken the text.
-        cx.defer(|cx| Self::end_text_drag(cx));
+        cx.defer(text_drag::end);
         cx.notify();
         true
-    }
-
-    fn end_text_drag(cx: &mut App) {
-        Self::take_text_drag(cx);
-    }
-
-    fn take_text_drag(cx: &mut App) -> Option<TextDrag> {
-        let drag = cx.default_global::<Dragging>().0.take()?;
-        let over = drag.over.clone();
-        cx.defer(move |cx| {
-            for editor in over {
-                editor
-                    .update(cx, |editor, cx| {
-                        editor.drop_caret = None;
-                        cx.notify();
-                    })
-                    .ok();
-            }
-        });
-        Some(drag)
     }
 }
 
