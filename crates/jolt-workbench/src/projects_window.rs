@@ -411,7 +411,8 @@ impl ProjectsWindow {
 }
 
 impl Render for ProjectsWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::project_sidebar::fit(window, cx);
         div().size_full().children(self.front()).children(self.empty.clone())
     }
 }

@@ -4612,38 +4612,38 @@ impl Render for Workbench {
                     )
                     .child(shown)
             }))
-            .child(
-                div().flex().flex_1().min_h_0().child(self.sidebar.clone()).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_h_0()
-                                .pb(bottom_gap)
-                                .when(left_stripe.is_none(), |row| row.pl(left_side - project_sidebar::width(cx)))
-                                .when(right_stripe.is_none(), |row| row.pr(right_side))
-                                .children(left_stripe)
-                                .child(
-                                    div()
-                                        .relative()
-                                        .flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(docked)
-                                        // The balloons, at the bottom right of the tool window pane.
-                                        .child(self.notifications.clone()),
-                                )
-                                .children(right_stripe),
-                        )
-                        .children(status_bar),
-                ),
-            )
+            .child(project_sidebar::beside_list(
+                self.sidebar.clone(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .pb(bottom_gap)
+                            .when(left_stripe.is_none(), |row| row.pl(left_side - project_sidebar::width(cx)))
+                            .when(right_stripe.is_none(), |row| row.pr(right_side))
+                            .children(left_stripe)
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(docked)
+                                    // The balloons, at the bottom right of the tool window pane.
+                                    .child(self.notifications.clone()),
+                            )
+                            .children(right_stripe),
+                    )
+                    .children(status_bar),
+                cx,
+            ))
             .children(self.render_stripe_drag_overlay(window, cx))
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())

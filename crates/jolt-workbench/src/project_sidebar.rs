@@ -22,6 +22,7 @@ use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::press::Releases;
 use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon};
 
 use crate::cloning::{CloneState, Cloning};
@@ -49,9 +50,13 @@ impl SidebarState {
     }
 }
 
-/// How wide the list is open and folded.
+/// How wide the list is open, until its edge is dragged, and folded.
 const WIDTH: f32 = 278.;
 const RAIL_WIDTH: f32 = 50.;
+/// The least width that has room for the list's buttons in the toolbar, after the window's buttons or the main menu's.
+const LEAST_WIDTH: f32 = 200.;
+/// The part of the window that it can take at most.
+const MOST: f32 = 0.5;
 /// The room between the open list and the window's edges.
 const EDGE: f32 = 6.;
 /// The room at the sides of the lines in the list, and in them.
@@ -67,9 +72,13 @@ const HEADER_HEIGHT: f32 = 34.;
 
 /// The property the state is stored under.
 const PROPERTY: &str = "projects.sidebar";
+const WIDTH_PROPERTY: &str = "projects.sidebar.width";
 
 struct Settings {
     state: SidebarState,
+    /// How wide the open list is, if the window has room for it.
+    width: f32,
+    window_width: f32,
     /// The debug port leaves the list and its button out of the window, for comparing the rest with IntelliJ.
     is_left_out: bool,
 }
@@ -79,7 +88,9 @@ impl gpui::Global for Settings {}
 fn load(cx: &mut App) {
     if !cx.has_global::<Settings>() {
         let stored = AppProperties::get(PROPERTY).and_then(|state| SidebarState::named(state.as_str()?));
-        cx.set_global(Settings { state: stored.unwrap_or(SidebarState::Open), is_left_out: false });
+        let width = AppProperties::get(WIDTH_PROPERTY).and_then(|width| width.as_f64()).map_or(WIDTH, |width| width as f32);
+        let state = stored.unwrap_or(SidebarState::Open);
+        cx.set_global(Settings { state, width, window_width: f32::INFINITY, is_left_out: false });
     }
 }
 
@@ -116,12 +127,47 @@ pub(crate) fn is_folded(cx: &App) -> bool {
 }
 
 /// The room the list takes at the window's left.
-pub(crate) fn width(cx: &App) -> Pixels {
+pub fn width(cx: &App) -> Pixels {
     px(match state(cx) {
-        Some(SidebarState::Open) => WIDTH,
+        Some(SidebarState::Open) => open_width(cx),
         Some(SidebarState::Folded) => RAIL_WIDTH,
         _ => 0.,
     })
+}
+
+fn open_width(cx: &App) -> f32 {
+    cx.try_global::<Settings>().map_or(WIDTH, |settings| settings.width.min(settings.window_width * MOST).max(LEAST_WIDTH).round())
+}
+
+/// The list leaves room for the rest of the `window`. Call it before anything is laid out beside the list.
+pub(crate) fn fit(window: &Window, cx: &mut App) {
+    let width = f32::from(window.viewport_size().width);
+    if cx.try_global::<Settings>().is_some_and(|settings| settings.window_width != width) {
+        cx.global_mut::<Settings>().window_width = width;
+    }
+}
+
+/// The list at the left of `rest`. Dragging the edge of the open one changes its width, and a double click there gives it the
+/// width it had at first.
+pub(crate) fn beside_list(sidebar: Entity<ProjectSidebar>, rest: impl IntoElement, cx: &App) -> Div {
+    let edge = (state(cx) == Some(SidebarState::Open)).then(|| {
+        let edge = open_width(cx);
+        let moved = |drag: &DividerDrag, window: &mut Window, cx: &mut App| {
+            let is_centered = drag.by == DividerMove::Centered;
+            cx.global_mut::<Settings>().width = if is_centered { WIDTH } else { (drag.at.x - drag.bounds.left()).into() };
+            // What it came to within the limits.
+            let width = open_width(cx);
+            cx.global_mut::<Settings>().width = width;
+            if drag.by != DividerMove::Dragged {
+                AppProperties::set(WIDTH_PROPERTY, width.into());
+            }
+            window.refresh();
+        };
+        // As around the edge of a docked tool window.
+        let zone = edge - MOUSE_ZONE / 2.0..edge + MOUSE_ZONE / 2. + 1.;
+        DividerZone::new("project-sidebar-edge", false, zone.clone(), moved).centered_by_clicks_on(zone)
+    });
+    div().relative().flex().flex_1().min_h_0().child(sidebar).child(rest).children(edge)
 }
 
 /// What the main toolbar has of the list.
@@ -139,7 +185,7 @@ impl ToolbarPart {
     pub(crate) fn new(has_menus: bool, cx: &App) -> Self {
         match state(cx) {
             Some(SidebarState::Open) if has_menus => Self::None,
-            Some(SidebarState::Open) => Self::Header(WIDTH),
+            Some(SidebarState::Open) => Self::Header(open_width(cx)),
             Some(_) => Self::Toggle,
             None => Self::None,
         }

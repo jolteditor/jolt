@@ -78,6 +78,19 @@ fn one_window(cx: &mut TestAppContext) {
     click(1., cx);
     assert_eq!(open(cx), ["a", "B", "c"]);
 
+    // Its edge can be dragged, as far as there is room for the list's buttons and for the project.
+    let edge = |x: f32| gpui::point(gpui::px(x), gpui::px(400.));
+    let least = gpui::px(200.);
+    let half = window.update(cx, |_, window, _| window.viewport_size().width / 2.).expect("it is open");
+    for (from, to, width) in [(278., 320., gpui::px(320.)), (320., 20., least), (200., 5000., half)] {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(edge(from), gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(edge(to), gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(edge(to), gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(cx.read(jolt_workbench::sidebar_width), width);
+    }
+
     // The focus is where it was in each.
     let text = |root: &Path| std::fs::read_to_string(root.join("text.txt")).expect("the file");
     window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[1].join("text.txt"), cx)).expect("it is open");

@@ -636,7 +636,7 @@ impl Render for NoProject {
                 };
                 div().flex_none().opacity(opacity).on_mouse_down(MouseButton::Right, cx.listener(show_menu)).child(row)
             }))
-            .child(div().flex().flex_1().min_h_0().child(self.sidebar.clone()).child(middle))
+            .child(project_sidebar::beside_list(self.sidebar.clone(), middle, cx))
             .children(self.context_menu.render(window))
             .child(self.menu_bar.clone())
             .children(self.floating_menu_bar.clone().map(|bar| div().absolute().top_0().left_0().w_full().child(bar)))

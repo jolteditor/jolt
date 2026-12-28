@@ -314,7 +314,7 @@ impl DividerZone {
 
     /// A double click on the `line` moves the divider to the middle. The zone around it takes no clicks (`OnePixelDivider`'s
     /// `MyMouseAdapter` has no `mouseClicked`).
-    pub(crate) fn centered_by_clicks_on(mut self, line: Range<f32>) -> Self {
+    pub fn centered_by_clicks_on(mut self, line: Range<f32>) -> Self {
         self.line = Some(line);
         self
     }
