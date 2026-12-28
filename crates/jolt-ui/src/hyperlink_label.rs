@@ -4,7 +4,7 @@
 // - platform/platform-api/src/com/intellij/ui/HighlightableComponent.java
 
 //! A link that is a component of highlighted text (`HyperlinkLabel`), as banners show: the text
-//! has two pixels on each side, and its underline is two pixels below the baseline.
+//! has two pixels on each side, and its underline is two pixels below the baseline. There can be other text beside the link.
 
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
@@ -20,13 +20,17 @@ const TEXT_OFFSET: f32 = 2.;
 const TEXT_END: f32 = 2.;
 /// From the baseline to the underline (`paintComponent`).
 const UNDERLINE_OFFSET: i32 = 2;
+/// `startTag` and `finishTag`.
+const TAGS: [&str; 2] = ["<hyperlink>", "</hyperlink>"];
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct HyperlinkLabel {
     id: ElementId,
+    before: SharedString,
     text: SharedString,
+    after: SharedString,
     font_size: Option<Pixels>,
     text_offset: f32,
     on_click: Option<ClickHandler>,
@@ -34,7 +38,28 @@ pub struct HyperlinkLabel {
 
 impl HyperlinkLabel {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), font_size: None, text_offset: TEXT_OFFSET, on_click: None }
+        Self {
+            id: id.into(),
+            before: SharedString::default(),
+            text: text.into(),
+            after: SharedString::default(),
+            font_size: None,
+            text_offset: TEXT_OFFSET,
+            on_click: None,
+        }
+    }
+
+    /// `setTextWithHyperlink`: a text of which the part in `<hyperlink>` is the link.
+    pub fn within(id: impl Into<ElementId>, text: &str) -> Self {
+        let [before, link, after] = Self::parts(text).map(|part| SharedString::from(part.to_owned()));
+        Self { before, after, ..Self::new(id, link) }
+    }
+
+    /// What is before the link of [`Self::within`], the link, and what is after it.
+    fn parts(text: &str) -> [&str; 3] {
+        let (before, rest) = text.split_once(TAGS[0]).unwrap_or(("", text));
+        let (link, after) = rest.split_once(TAGS[1]).unwrap_or((rest, ""));
+        [before, link, after]
     }
 
     /// A font size other than a label's.
@@ -64,6 +89,11 @@ impl HyperlinkLabel {
         text_offset + Self::text_width(text, font_size, window, cx) + TEXT_END
     }
 
+    /// The preferred width of [`Self::within`]. Each part's width is a whole number of its own.
+    pub fn width_within(text: &str, font_size: Pixels, window: &Window, cx: &App) -> f32 {
+        Self::parts(text).map(|part| Self::text_width(part, font_size, window, cx)).iter().sum::<f32>() + TEXT_OFFSET + TEXT_END
+    }
+
     fn text_width(text: &str, font_size: Pixels, window: &Window, cx: &App) -> f32 {
         java_string_width(text, &crate::fonts::ui_font(&cx.theme().ui_font_family), font_size, window).into()
     }
@@ -72,7 +102,8 @@ impl HyperlinkLabel {
 impl RenderOnce for HyperlinkLabel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let font_size = self.font_size.unwrap_or(cx.theme().ui_font_size);
-        let text_width = Self::text_width(&self.text, font_size, window, cx);
+        let [before_width, text_width, after_width] =
+            [&self.before, &self.text, &self.after].map(|part| Self::text_width(part, font_size, window, cx));
         let theme = cx.theme();
         // `CustomTextAttributes`.
         let color = theme.color_or("Link.activeForeground", 0x548AF7);
@@ -81,12 +112,29 @@ impl RenderOnce for HyperlinkLabel {
         let metrics = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx);
         let baseline = metrics.label_baseline(0, metrics.height);
         let group = SharedString::from(format!("hyperlink-{:?}", self.id));
+        let label = |text: SharedString| {
+            div()
+                .absolute()
+                .left_0()
+                .top(metrics.top_for_baseline(baseline))
+                .line_height(metrics.line_height())
+                .whitespace_nowrap()
+                .font(crate::fonts::ui_font(&theme.ui_font_family))
+                .text_size(font_size)
+                .child(text)
+        };
+        // The component has no color of its own, so it is the panel's.
+        let foreground = theme.color_chain(&["Panel.foreground", "Label.foreground"], 0xD1D3D9);
+        let beside = |text: SharedString, left: f32| (!text.is_empty()).then(|| label(text).left(px(left)).text_color(foreground));
+        let link_left = self.text_offset + before_width;
+        let before = beside(self.before, self.text_offset);
+        let after = beside(self.after, link_left + text_width);
         // Only the text is the link (`isOnLink`).
         let link = div()
             .id(self.id.clone())
             .group(group.clone())
             .absolute()
-            .left(px(self.text_offset))
+            .left(px(link_left))
             .top_0()
             .w(px(text_width))
             .h_full()
@@ -95,17 +143,7 @@ impl RenderOnce for HyperlinkLabel {
             .hover(|style| style.text_color(hovered))
             .active(|style| style.text_color(pressed))
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(metrics.top_for_baseline(baseline))
-                    .line_height(metrics.line_height())
-                    .whitespace_nowrap()
-                    .font(crate::fonts::ui_font(&theme.ui_font_family))
-                    .text_size(font_size)
-                    .child(self.text),
-            )
+            .child(label(self.text))
             .child(
                 div()
                     .id("underline")
@@ -130,6 +168,25 @@ impl RenderOnce for HyperlinkLabel {
             }
             None => link,
         };
-        div().relative().flex_none().w(px(self.text_offset + text_width + TEXT_END)).h(px(metrics.height as f32)).child(link)
+        div()
+            .relative()
+            .flex_none()
+            .w(px(link_left + text_width + after_width + TEXT_END))
+            .h(px(metrics.height as f32))
+            .children(before)
+            .child(link)
+            .children(after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HyperlinkLabel;
+
+    #[test]
+    fn the_link_is_the_tagged_part_of_a_text() {
+        assert_eq!(HyperlinkLabel::parts("Powered by <hyperlink>software</hyperlink>"), ["Powered by ", "software", ""]);
+        assert_eq!(HyperlinkLabel::parts("<hyperlink>a</hyperlink> b"), ["", "a", " b"]);
+        assert_eq!(HyperlinkLabel::parts("no tags"), ["", "no tags", ""]);
     }
 }

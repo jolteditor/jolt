@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::dialog::DialogPlace;
-use crate::documentation_pane::{Block, OpenLink, Page, PlainRow, Span, TextKind};
+use crate::documentation_pane::{Block, OpenLink, Page, PageLook, PlainRow, Span, TableLook, TextKind};
 use crate::popup_menu::ActionTexts;
 use crate::scrollbar::{self, Scrollbar};
 use crate::title_panel::TitlePanel;
@@ -185,7 +185,7 @@ fn bold(text: &str) -> Block {
 fn page(cx: &App) -> Vec<Block> {
     // `UIUtil.getLabelBackground`.
     let background = cx.theme().color_or("Label.background", 0x191A1C);
-    let mut rows = vec![PlainRow::Header(COLUMNS.map(bold).into(), background)];
+    let mut rows = vec![PlainRow::Header(COLUMNS.map(bold).into(), Some(background))];
     for (title, expressions) in SECTIONS {
         rows.extend([PlainRow::Blank, PlainRow::Title(bold(title))]);
         rows.extend(expressions.iter().map(|(expression, matches)| PlainRow::Cells(vec![text(expression), text(matches)])));
@@ -194,7 +194,9 @@ fn page(cx: &App) -> Vec<Block> {
     let link = Span { text: LINK.0.into(), link: Some(LINK.1.into()), ..Span::default() };
     let more = Block::Text(TextKind::Plain, spans(MORE).into_iter().chain([link]).collect());
     let heading = Block::Text(TextKind::Heading(2), spans(HEADING));
-    vec![heading, Block::PlainTable(rows), text(LEFT_OUT), more]
+    // `cellpadding="1" cellspacing="0"`, and `align="left"` in the header.
+    let look = TableLook { padding: 1., spacing: 0., widths: None, centered_header: false };
+    vec![heading, Block::PlainTable(look, rows), text(LEFT_OUT), more]
 }
 
 fn message(key: &str, cx: &App) -> SharedString {
@@ -354,7 +356,8 @@ impl Render for RegexHelp {
         let (_, background, _) = crate::editor_hint::info_colors(cx);
         // The bar at the side takes its room from the text on systems where it always shows.
         let bar = if self.bars[0].read(cx).takes_space(cx) { f32::from(scrollbar::THICKNESS) } else { 0. };
-        let page = Page::new(&self.page, BORDER, size.width - bar, background, window, cx);
+        let look = PageLook { border: gpui::Edges::all(BORDER), background, font: None };
+        let page = Page::new(&self.page, &look, size.width - bar, window, cx);
         let open: OpenLink = Rc::new(|link, _, cx| cx.open_url(link));
         let page = page.render(&self.scroll, &self.text_focus, &open, window, cx);
         let [vertical, horizontal] = &self.bars;
@@ -505,7 +508,10 @@ mod tests {
         let mut cx = window(cx);
         cx.update(|window, cx| {
             let blocks = page(cx);
-            let sized = |width: f32| Page::new(&blocks, BORDER, width, gpui::black(), window, cx).size();
+            let sized = |width: f32| {
+                let look = PageLook { border: gpui::Edges::all(BORDER), background: gpui::black(), font: None };
+                Page::new(&blocks, &look, width, window, cx).size()
+            };
             let (wide, narrow, narrowest) = (sized(700.), sized(400.), sized(100.));
             assert_eq!((wide.width, narrow.width), (700., 400.));
             // It breaks lines, and then it is wider than its pane.

@@ -11,6 +11,15 @@ pub const UI_FONT_FAMILY: &str = "Inter";
 /// The family name of the bundled editor font.
 pub const EDITOR_FONT_FAMILY: &str = "JetBrains Mono";
 
+/// The family of Java's logical font `Font.SANS_SERIF`.
+pub const SANS_SERIF: &str = if cfg!(target_os = "macos") {
+    "Lucida Grande"
+} else if cfg!(target_os = "windows") {
+    "Arial"
+} else {
+    "sans-serif"
+};
+
 /// The family of Java's logical font `Font.MONOSPACED`.
 pub const MONOSPACED: &str = if cfg!(target_os = "macos") {
     "Menlo"

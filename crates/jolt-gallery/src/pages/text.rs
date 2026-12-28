@@ -2,13 +2,14 @@
 
 use std::rc::Rc;
 
-use gpui::{App, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
+use gpui::{App, AppContext as _, FontWeight, ParentElement as _, SharedString, Styled as _, Window, canvas, div, px};
 use jolt_ui::badge::{Badge, BadgeColor};
 use jolt_ui::bookmark_icon::{BookmarkIcon, BookmarkIconSize};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::html::{self, HtmlStyle};
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::shortcut_text::ShortcutsCell;
+use jolt_ui::software_list::{Software, SoftwareList};
 use jolt_ui::text_effect::{self, Effect, Metrics};
 use jolt_ui::text_icon::TextIcon;
 use jolt_ui::wrapped_text::{Run, WrappedText};
@@ -19,6 +20,29 @@ use crate::specimen::{Specimen, draggable, section, still};
 
 const LONG: &str = "Text goes on the next line where it doesn't fit. A word longer than a line, such as \
                     aVeryLongNameOfSomethingInAProgramThatNobodyWouldWrite, breaks only if asked to.";
+
+pub fn software_list(_: &mut Window, cx: &mut App) -> Content {
+    let software = |name: &str, version: &str, license: &str| Software {
+        name: name.into(),
+        version: version.into(),
+        license: license.into(),
+        url: "https://jolteditor.com".into(),
+    };
+    let software = [
+        software("gpui", "0.3.0", "Apache-2.0"),
+        software("Inter", "3.019", "OFL-1.1"),
+        software("wasmtime", "52.0.0", "Apache-2.0 WITH LLVM-exception"),
+        software("zeroize", "1.8.2", "Apache-2.0 OR MIT"),
+        software("zstd", "", "BSD-3-Clause"),
+    ];
+    // More than fit.
+    let long: Vec<_> = software.iter().cycle().take(100).cloned().collect();
+    let [few, many] = [&software[..], &long].map(|software| cx.new(|cx| SoftwareList::new(software, cx)));
+    Content::new(move |_, _| {
+        let sized = |list: &gpui::Entity<SoftwareList>, height: f32| div().w(px(726.)).h(px(height)).child(list.clone());
+        vec![section("In the About dialog", vec![still("A few", sized(&few, 180.)), still("Many", sized(&many, 240.))])]
+    })
+}
 
 pub fn text(_: &mut Window, _: &mut App) -> Content {
     Content::new(|window, cx| {

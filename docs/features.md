@@ -120,6 +120,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Navigation bar](#navigation-bar) | The path to the current file or symbol, with each step's contents a click away | Partial |
 | [Status bar](#status-bar) | Widgets, encoding and line separator | Partial |
 | [Notifications](#notifications) | Balloons for events and errors | Partial |
+| [About](#about) | The version, the build and the system, and what Jolt is made with | Partial |
 | [Crash reports](#crash-reports) | What happened, a report for GitHub, and a restart | Partial |
 | [Log file](#log-file) | What Jolt logs, and Show Log in Finder | Partial |
 | [Opening from outside](#opening-from-outside) | The `jolt` command, the Finder and the Dock, and one Jolt for all of them | Partial |
@@ -1180,6 +1181,25 @@ Settings are one.
 - **Differs:** over a button the mouse is always an arrow (see fork-candidates). A middle click on the line for older ones leaves no gap.
 - **Missing:** the Notifications tool window is empty, so the line for older ones can't open it yet; the balloon's Settings opens an
   empty page.
+
+#### About
+
+- **Works** (`AboutDialog`, `crates/jolt/src/about.rs`):
+  - The version, when it was built (canary with the time), its commit, the system and its architecture. "Built from source"
+    without a commit where nothing is known of the build. The build's date and commit come from the packaging workflow.
+  - From the application's menu on macOS, Help elsewhere, and Find Action. There is only one at a time.
+  - The texts can be selected and copied. Copy and Close, or ⌘C (Ctrl+C) on a button, copies them with the whole commit, the
+    graphics card, the number of cores and on Linux the desktop.
+  - The link to the open-source software opens a table with the name, version and license of each crate in the program and its
+    plugins, and of the fonts and other files (`jolt_ui::software_list`). The build script lists the crates.
+- **Differs:** no build number, runtime, plugins or registry values, of which Jolt has none or lists none. Each license in an
+  expression has its own link, to its text at spdx.org.
+- **Checked** against the reference, light and dark, with the reference's texts: sizes, places, texts, colors, the hovered link, which
+  component has the focus, and the table's rows at the start, in the middle and at the end.
+- **Checked** in Jolt on Ubuntu (Wayland): from the Help menu, as the first dialog, the table, its keys and what is copied.
+- **Missing:** on Linux the table has gpui's fallback font in place of the desktop's sans-serif font, so its header isn't bold, and it
+  takes about a second to open.
+- **Not checked:** on Windows, both dialogs.
 
 #### Crash reports
 

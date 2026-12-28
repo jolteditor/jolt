@@ -4,6 +4,7 @@
 // Without it, Windows opens a console window beside Jolt's. Development builds keep it for the log.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod about;
 mod crash;
 #[cfg(feature = "debug-port")]
 mod debug_port;
@@ -12,6 +13,7 @@ mod log_file;
 mod menus;
 mod opening;
 mod start;
+mod system;
 mod terminal;
 mod updates;
 

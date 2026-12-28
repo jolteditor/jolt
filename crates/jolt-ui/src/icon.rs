@@ -151,6 +151,13 @@ fn render_icon(path: &SharedString, area: gpui::Size<Pixels>, style: Style, wind
     render_svg(path, area, style, |cx| icon_svg(path, style, cx), window, cx)
 }
 
+/// A drawing that isn't one of the bundled icons, such as the application's own (`AppUIUtil.loadApplicationIcon`), sharp at the
+/// size it shows at. `name` tells it from others.
+pub fn drawing(name: &'static str, svg: &'static [u8], size: Pixels, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let area = gpui::size(size, size);
+    render_svg(&name.into(), area, Style::default(), |_| Some(svg.to_vec()), window, cx)
+}
+
 /// What `svg` draws, `area` large, with the style's badge; kept for `path` and the style.
 fn render_svg(
     path: &SharedString,

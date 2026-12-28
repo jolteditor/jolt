@@ -20,6 +20,8 @@ pub const COMMIT: &str = match option_env!("JOLT_COMMIT") {
     Some(commit) => commit,
     None => "an unknown commit",
 };
+/// When the package was built, in seconds since 1970.
+const BUILD_TIME: Option<&str> = option_env!("JOLT_BUILD_TIME");
 /// Before the folders of projects on the command line, all of which are opened: those of the version before.
 pub const REOPEN: &str = "--reopen";
 
@@ -31,6 +33,16 @@ const CLEAN_UP_DELAY: Duration = Duration::from_secs(5);
 
 pub fn is_canary() -> bool {
     Channel::of(&VERSION.parse().expect("the version is a semantic one")) == Channel::Canary
+}
+
+/// When this was built; nobody knows of a build from source.
+pub fn build_time() -> Option<i64> {
+    BUILD_TIME?.parse().ok()
+}
+
+/// The commit it was built from as it is shown, if that is known.
+pub fn short_commit() -> Option<&'static str> {
+    option_env!("JOLT_COMMIT").map(|commit| &commit[..commit.len().min(COMMIT_LENGTH)])
 }
 
 /// The name of the `.desktop` file and of the macOS bundle.
@@ -67,7 +79,7 @@ pub fn command() -> &'static str {
 
 /// What the settings page tells of this version; `check` is there if Jolt updates itself.
 fn describe(updated_by: Option<SharedString>, updates_itself: bool, cx: &mut App) {
-    let build = option_env!("JOLT_COMMIT").map(|commit| format!("Built from {}", &commit[..commit.len().min(COMMIT_LENGTH)]));
+    let build = short_commit().map(|commit| format!("Built from {commit}"));
     cx.set_global(UpdateService {
         version: format!("{} {VERSION}", product()).into(),
         build: build.unwrap_or_else(|| "Built from source".into()).into(),

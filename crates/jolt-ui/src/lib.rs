@@ -121,6 +121,7 @@ pub mod size_aware;
 pub mod slider;
 pub mod sliding_panel;
 pub use size_aware::size_aware;
+pub mod software_list;
 pub mod speed_search;
 pub mod spinner;
 pub mod spinning_icon;
@@ -172,7 +173,7 @@ pub use action_button::{
 pub struct PerformAction {
     pub id: gpui::SharedString,
 }
-pub use icon::{Icon, IconRow, icon, icon_of_size, icon_row, png_image, scratch_icon};
+pub use icon::{Icon, IconRow, drawing, icon, icon_of_size, icon_row, png_image, scratch_icon};
 pub use jolt_icons::expui as icons;
 pub use jolt_theme::{Insets, Size};
 pub use text_metrics::FontMetrics;

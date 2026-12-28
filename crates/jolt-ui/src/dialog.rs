@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::help_tooltip::tipped;
 use crate::help_topics::HelpTopics;
 use crate::{ActiveTheme, button};
 
@@ -228,6 +229,8 @@ pub struct DialogButton {
     unported: bool,
     /// Where the button is, told as it draws.
     bounds: Option<ButtonBounds>,
+    /// `Action.SHORT_DESCRIPTION`.
+    tooltip: Option<SharedString>,
 }
 
 /// Where a dialog's button is in its window.
@@ -243,6 +246,8 @@ pub struct DialogButtonOption {
 }
 
 type EnabledCheck = dyn Fn(&App) -> bool;
+/// What a key does while a button of the dialog has the focus: the result to close with, if the key is for that.
+pub type SouthKey = dyn Fn(&gpui::Keystroke) -> Option<DialogResult>;
 /// What is wrong with the dialog's input, read as it renders (`setErrorText`).
 pub type ErrorCheck = dyn Fn(&App) -> Option<SharedString>;
 /// The content's preferred size, read as the dialog renders (`pack` after the content changes).
@@ -274,11 +279,20 @@ pub type CloseCheck = dyn Fn(DialogResult, &mut Window, &mut App) -> bool;
 
 impl DialogButton {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: false, enabled: None, options: Vec::new(), text: None, unported: false, bounds: None }
+        Self {
+            label: label.into(),
+            default: false,
+            enabled: None,
+            options: Vec::new(),
+            text: None,
+            unported: false,
+            bounds: None,
+            tooltip: None,
+        }
     }
 
     pub fn default(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), default: true, enabled: None, options: Vec::new(), text: None, unported: false, bounds: None }
+        Self { default: true, ..Self::new(label) }
     }
 
     /// Adds an option, chosen from the popup under the button's arrow (`OptionAction.getOptions`),
@@ -303,6 +317,12 @@ impl DialogButton {
     /// Keeps where the button is in `bounds`, for a balloon at it.
     pub fn bounds_in(mut self, bounds: ButtonBounds) -> Self {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// What it does, in a tooltip (`Action.SHORT_DESCRIPTION`).
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -396,6 +416,7 @@ pub struct DialogWrapper {
     options_shown: Option<usize>,
     error: Option<std::rc::Rc<ErrorCheck>>,
     before_close: Option<std::rc::Rc<CloseCheck>>,
+    south_key: Option<std::rc::Rc<SouthKey>>,
     keep_place: Option<KeptPlace>,
     /// The south panel's width with its insets, the least the dialog's can be.
     min_width: Pixels,
@@ -525,6 +546,10 @@ pub struct DialogOptions {
     pub place: Option<DialogPlace>,
     /// Whether it blocks the other windows (`IdeModalityType.IDE`).
     pub modal: bool,
+    /// Whether the user can change its size (`setResizable`).
+    pub resizable: bool,
+    /// The shortcuts of the south panel (`registerCustomShortcutSet` with it).
+    pub south_key: Option<std::rc::Rc<SouthKey>>,
 }
 
 impl DialogOptions {
@@ -551,6 +576,8 @@ impl DialogOptions {
             before_close: None,
             place: None,
             modal: true,
+            resizable: true,
+            south_key: None,
         }
     }
 
@@ -620,13 +647,14 @@ impl DialogWrapper {
         };
         let window_size = options.initial_size.map_or(window_size, |initial| initial.map(px).max(&min_size));
         // Centered over the parent window (`DialogWrapperPeerImpl.setLocationRelativeTo`,
-        // `Window.setLocationRelativeTo`): half the room left, halved with a shift, so rounded down.
+        // `Window.setLocationRelativeTo`): half the room left, or half of what the dialog is larger, without its fraction.
         let screen = || cx.primary_display().map(|display| display.visible_bounds()).unwrap_or_default();
         let parent_bounds = parent.map_or_else(screen, |parent| parent.bounds());
+        let beside = |room: Pixels| px((f32::from(room) / 2.).trunc());
         let mut bounds = Bounds::new(
             point(
-                parent_bounds.origin.x + ((parent_bounds.size.width - window_size.width) / 2.).floor(),
-                parent_bounds.origin.y + ((parent_bounds.size.height - window_size.height) / 2.).floor(),
+                parent_bounds.origin.x + beside(parent_bounds.size.width - window_size.width),
+                parent_bounds.origin.y + beside(parent_bounds.size.height - window_size.height),
             ),
             window_size,
         );
@@ -656,6 +684,7 @@ impl DialogWrapper {
             window_min_size: Some(min_size),
             display_id: display.map(|display| display.id()),
             is_minimizable: false,
+            is_resizable: options.resizable,
             kind: crate::owned_window::kind(),
             ..Default::default()
         };
@@ -675,6 +704,7 @@ impl DialogWrapper {
             error,
             before_close,
             place,
+            south_key,
             ..
         } = options;
         let has_south = south.is_some();
@@ -712,6 +742,7 @@ impl DialogWrapper {
                 options_shown: None,
                 error,
                 before_close,
+                south_key,
                 keep_place,
                 min_width: px(south_width + 2. * south_insets.side),
                 size: window_size,
@@ -870,6 +901,11 @@ impl DialogWrapper {
         if closes_window(&event.keystroke, cx) {
             cx.stop_propagation();
             return self.close(DialogResult::Cancel, window, cx);
+        }
+        let in_south = self.button_focus.iter().any(|button| button.is_focused(window));
+        if let Some(result) = self.south_key.as_ref().filter(|_| in_south).and_then(|key| key(&event.keystroke)) {
+            cx.stop_propagation();
+            return self.close(result, window, cx);
         }
         let next = match event.keystroke.key.as_str() {
             "left" => false,
@@ -1090,11 +1126,14 @@ impl Render for DialogWrapper {
                     let element = Button::new(("dialog-button", index), button.text(cx))
                         .focus_handle(self.button_focus[self.left_buttons.len() + index].clone());
                     let element = if button.unported { element.unported() } else { element };
-                    element
+                    let element = element
                         .default_button(button.default)
                         .enabled(button.is_enabled(cx))
-                        .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)))
-                        .into_any_element()
+                        .on_click(cx.listener(move |this, _, window, cx| this.close(DialogResult::Button(index), window, cx)));
+                    match button.tooltip.clone() {
+                        Some(tooltip) => tipped(("dialog-button-tooltip", index), tooltip, element).into_any_element(),
+                        None => element.into_any_element(),
+                    }
                 } else {
                     crate::button::OptionButton::new(("dialog-button", index), button.text(cx))
                         .focus_handle(self.button_focus[self.left_buttons.len() + index].clone())

@@ -394,10 +394,10 @@ pub fn border_width(window: &Window, cx: &App) -> Pixels {
     if border(window, cx).is_some() { px(1.) } else { px(0.) }
 }
 
-/// `installLinuxResizeHandler`: the zones along the edges of a window without a frame of the system's, which resize it. They
-/// go last in the window's root.
+/// `installLinuxResizeHandler`: the zones along the edges of a window without a frame of the system's, which resize it, if it
+/// is one that can be resized. They go last in the window's root.
 pub fn resize_handler(minimum: gpui::Size<Pixels>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-    let fixed = resizable_sides(window, cx)?;
+    let fixed = resizable_sides(window, cx).filter(|_| window.is_resizable())?;
     let mouse = window.use_keyed_state("window-resize-mouse", cx, |_, _| crate::window_mouse::WindowMouse::default());
     Some(crate::window_mouse::resize_zones_but(fixed, &mouse, minimum.map(f32::from)))
 }

@@ -184,7 +184,7 @@ fn banner(text: &str) -> String {
 /// `logEssentialInfoAboutIde`.
 fn log_essential_info() {
     log::info!("version: {} {} ({})", updates::product(), updates::VERSION, updates::COMMIT);
-    log::info!("OS: {} ({}), {}", std::env::consts::OS, system_version().unwrap_or_else(|| "-".into()), std::env::consts::ARCH);
+    log::info!("OS: {}, {}", crate::system::name(), crate::system::architecture());
     log::info!("PID: {}", std::process::id());
     log::info!("timezone: {}", chrono::Local::now().offset());
     if cfg!(all(unix, not(target_os = "macos"))) {
@@ -200,32 +200,6 @@ fn log_essential_info() {
     log::info!("settings: {}", shown(jolt_settings::config_dir()));
     log::info!("caches: {}", shown(jolt_settings::caches_dir()));
     log::info!("CPU cores: {}", std::thread::available_parallelism().map_or(0, usize::from));
-}
-
-#[cfg(target_os = "macos")]
-fn system_version() -> Option<String> {
-    let text = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
-    let value = text.split_once("<key>ProductVersion</key>")?.1.split_once("<string>")?.1;
-    Some(value.split_once("</string>")?.0.to_owned())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn system_version() -> Option<String> {
-    let release = fs::read_to_string("/etc/os-release").ok()?;
-    let name = release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))?.trim_matches('"').to_owned();
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    Some(format!("{name}, {}", kernel.trim()))
-}
-
-#[cfg(windows)]
-fn system_version() -> Option<String> {
-    let mut version = windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: it fills in the structure, whose size is set.
-    let status = unsafe { windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
-    (status >= 0).then(|| format!("{}.{}.{}", version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber))
 }
 
 /// `ShowLogAction.showLog`: the file manager with the log selected.
@@ -275,10 +249,5 @@ mod tests {
         };
         assert_eq!(record(log::Level::Info, "said"), "2026-01-02 03:04:05,006 [   1234]   INFO - jolt::menus - said\n");
         assert_eq!(record(log::Level::Warn, "two\nlines"), "2026-01-02 03:04:05,006 [   1234]   WARN - jolt::menus - two\nlines\n");
-    }
-
-    #[test]
-    fn the_system_tells_its_version() {
-        assert!(system_version().is_some_and(|version| version.contains(|letter: char| letter.is_ascii_digit())));
     }
 }

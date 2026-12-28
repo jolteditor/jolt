@@ -690,6 +690,21 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Appearance
 
+### The list of open-source software has its own font and colors
+
+- **IntelliJ:** the page behind About's "open-source software" asks for a list of system fonts, "Segoe UI" first, at 14 points. On macOS Swing
+  finds none of them and takes Java's default, Lucida Grande. The names' and licenses' colors are two blues that no other link has
+  (`LibraryLicensesListGenerator`, `AboutDialog.showOssInfo`).
+- **Jolt:** the same (`crates/jolt-ui/src/software_list.rs`).
+- **Fork:** the UI's font and link color, and a search field over the 400 rows.
+
+### A table's columns don't move by the last pixels they give up
+
+- **IntelliJ:** where a table's columns have more width than fits, Swing takes a share from each in whole pixels, and what is still
+  missing one by one from the first column on, without moving the columns after it. So the column after it is a pixel too far right.
+- **Jolt:** the same (`plain_table` in `crates/jolt-ui/src/documentation_pane.rs`).
+- **Fork:** columns side by side.
+
 ### The overlay scroll bar's thumb never hides in a modal dialog
 
 - **IntelliJ:** `MacScrollBarAnimationBehavior` hides the overlay thumb 700 ms after it moved, in a

@@ -22,6 +22,7 @@ const IN_APP_MENU: &[&str] = if cfg!(target_os = "macos") { &["Exit", "About", "
 /// Actions Jolt can run so far.
 const IMPLEMENTED: &[&str] = &[
     "Exit",
+    "About",
     "ShowSettings",
     "CheckForUpdate",
     "CreateLauncherScript",
@@ -461,6 +462,7 @@ fn perform(id: &str, cx: &mut App) {
                 .map(|project| (project.name, project.root));
             jolt_settings::open(project, cx);
         }
+        "About" => crate::about::show(cx),
         "CheckForUpdate" => jolt_workbench::check_for_updates(cx),
         "ShowLog" => crate::log_file::show(cx),
         "CreateLauncherScript" => crate::terminal::show_instructions(cx),
@@ -702,27 +704,21 @@ fn set_menus(cx: &mut App) {
         return;
     }
     use gpui::MenuItem;
-    let mut menus = vec![
-        Menu::new("Jolt").items([
-            MenuItem::action(
-                if jolt_ui::unported::enabled() { "About Jolt (unported)" } else { "About Jolt" },
-                PerformAction { id: "About".into() },
-            )
-            .disabled(true),
-            MenuItem::action("Check for Updates…", PerformAction { id: "CheckForUpdate".into() })
-                .disabled(!jolt_workbench::updates_itself(cx)),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Hide Jolt", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action("Quit Jolt", Quit),
-        ]),
-    ];
+    let product = crate::updates::product();
+    let mut menus = vec![Menu::new(product).items([
+        MenuItem::action(format!("About {product}"), PerformAction { id: "About".into() }),
+        MenuItem::action("Check for Updates…", PerformAction { id: "CheckForUpdate".into() }).disabled(!jolt_workbench::updates_itself(cx)),
+        MenuItem::separator(),
+        MenuItem::action("Settings…", PerformAction { id: "ShowSettings".into() }),
+        MenuItem::separator(),
+        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::separator(),
+        MenuItem::action(format!("Hide {product}"), Hide),
+        MenuItem::action("Hide Others", HideOthers),
+        MenuItem::action("Show All", ShowAll),
+        MenuItem::separator(),
+        MenuItem::action(format!("Quit {product}"), Quit),
+    ])];
     menus.extend(main_menus(cx).into_iter().map(|menu| Menu::new(menu.text).items(native_items(&menu.entries))));
     cx.set_menus(menus);
     check_active_layout(&main_menu_groups(cx), cx);

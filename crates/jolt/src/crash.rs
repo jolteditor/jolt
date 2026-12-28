@@ -71,7 +71,7 @@ impl Crash {
 
     /// The text that the dialog shows, and that goes into a report.
     fn details(&self) -> String {
-        let system = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+        let system = format!("{}, {}", crate::system::name(), crate::system::architecture());
         let details = format!(
             "{}\n    at {}, thread {}\n\n{} {} ({})\n{system}\n\n{}",
             self.message,

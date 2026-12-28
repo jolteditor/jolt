@@ -398,8 +398,15 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
                 ],
             ),
             section(
-                "In banners",
-                vec![control("Hyperlink label", HyperlinkLabel::new("hyperlink", "Reload project").on_click(pressed("Reload project")))],
+                "In banners and texts",
+                vec![
+                    control("Hyperlink label", HyperlinkLabel::new("hyperlink", "Reload project").on_click(pressed("Reload project"))),
+                    control(
+                        "Within a text",
+                        HyperlinkLabel::within("hyperlink-within", "Powered by <hyperlink>open-source software</hyperlink>")
+                            .on_click(pressed("open-source software")),
+                    ),
+                ],
             ),
             section(
                 "Drop-down link",

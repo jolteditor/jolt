@@ -106,6 +106,7 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-canary\.[0-9]+)?$ ]] || { echo "::error::$version is no version of Jolt"; exit 1; }
           echo "JOLT_VERSION=$version" >> "$GITHUB_ENV"
           echo "JOLT_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "JOLT_BUILD_TIME=$(date +%s)" >> "$GITHUB_ENV"
       - name: Install system libraries
         if: runner.os == 'Linux'
         run: |
