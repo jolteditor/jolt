@@ -29,6 +29,7 @@ use crate::copied_rows::CopiesRows;
 use crate::list_filter::ListFilter;
 use crate::list_selection::{self, KeyMove, ListSelection, RowShape, TABLE_KEY_CONTEXT, TableKey, Viewport};
 use crate::mouse_drag::MouseDrag;
+use crate::row_dragging::{self, RowDragging, RowOwner};
 use crate::scrollbar::{self, Scrollbar};
 use crate::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use crate::type_ahead::TypeAhead;
@@ -96,6 +97,10 @@ pub struct ListSelectionChanged(pub Option<usize>);
 /// A row was double-clicked (`DoubleClickListener`).
 pub struct RowDoubleClicked(pub usize);
 
+/// An item was dropped on another, and the owner of the items exchanges them ([`JbList::set_row_dragging`]). The other place is selected
+/// by then.
+pub struct ItemsExchanged(pub usize, pub usize);
+
 /// What a renderer draws (`getListCellRendererComponent`).
 pub struct ListRow {
     /// Its place among the rows that show, and how many those are.
@@ -148,6 +153,7 @@ pub struct JbList {
     /// The press that goes on, which selects the row it is dragged to.
     drag: Option<MouseDrag>,
     click: crate::press::Click,
+    row_dragging: RowDragging,
     filter: Option<Filter>,
     search: Option<Search>,
     /// What an item says, to copy and to type (`itemToText`).
@@ -200,6 +206,7 @@ struct Search {
 
 impl EventEmitter<ListSelectionChanged> for JbList {}
 impl EventEmitter<RowDoubleClicked> for JbList {}
+impl EventEmitter<ItemsExchanged> for JbList {}
 
 impl Focusable for JbList {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -222,6 +229,7 @@ impl JbList {
             multiple: false,
             drag: None,
             click: Default::default(),
+            row_dragging: RowDragging::default(),
             filter: None,
             search: None,
             text: None,
@@ -330,6 +338,12 @@ impl JbList {
 
     fn list_background(&self, theme: &crate::Theme) -> gpui::Hsla {
         self.background.map_or_else(|| theme.color_or("List.background", 0x2B2D30), |background| background(theme))
+    }
+
+    /// Lets the user drag a row onto another one, whose places [`ItemsExchanged`] has the owner exchange (`RowsDnDSupport.install`).
+    /// Where two can't, it says so (`EditableModel.canExchangeRows`).
+    pub fn set_row_dragging(&mut self, may_exchange: impl Fn(usize, usize, &App) -> bool + 'static) {
+        self.row_dragging.set(may_exchange);
     }
 
     /// Whether something is typed (`isPopupActive`).
@@ -849,9 +863,9 @@ impl JbList {
         let content = (self.renderer)(&list_row, window, cx)(window, cx);
         let colors = self.row_colors(&list_row, cx);
         let row_index = row;
+        let element = row_dragging::draggable(self, row, div().id(("jb-list-row", row)), window, cx);
         let theme = cx.theme();
-        div()
-            .id(("jb-list-row", row))
+        element
             .flex_none()
             .h(px(self.row_height(cx)))
             .w_full()
@@ -915,7 +929,7 @@ impl JbList {
         let Some(row) = self.row_at(event.position, cx) else { return };
         let (toggle, extend) = (event.modifiers.secondary(cx), event.modifiers.shift);
         self.click.press(event);
-        self.drag = (!toggle && !extend).then(|| MouseDrag::new(event.position));
+        self.drag = (!toggle && !extend && !self.row_dragging.is_on()).then(|| MouseDrag::new(event.position));
         // A press scrolls to nothing.
         let before = self.selection.clone();
         if self.multiple {
@@ -1040,6 +1054,43 @@ impl JbList {
     }
 }
 
+impl RowOwner for JbList {
+    fn row_dragging(&self) -> &RowDragging {
+        &self.row_dragging
+    }
+
+    fn row_dragging_mut(&mut self) -> &mut RowDragging {
+        &mut self.row_dragging
+    }
+
+    fn takes_rows(&self) -> bool {
+        self.enabled
+    }
+
+    fn rows_view(&self) -> (gpui::Bounds<gpui::Pixels>, ScrollHandle) {
+        (self.scroll.bounds(), self.scroll.clone())
+    }
+
+    fn row_under(&self, position: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
+        self.row_at(position, cx)
+    }
+
+    fn row_extent(&self, row: usize, cx: &App) -> (f32, f32) {
+        let (viewport, height) = (self.viewport(cx), self.row_height(cx));
+        (viewport.inset + row as f32 * height - viewport.offset, height)
+    }
+
+    fn row_sides(&self, cx: &App) -> (gpui::Pixels, gpui::Pixels) {
+        let insets = crate::current_theme::list::insets(cx.theme());
+        (insets.left, insets.right)
+    }
+
+    fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>) {
+        cx.emit(ItemsExchanged(self.item(row), self.item(other)));
+        self.select(Some(other), cx);
+    }
+}
+
 impl CopiesRows for JbList {
     fn copied_rows(&self, _: &App) -> Vec<String> {
         self.selection.rows().filter(|&row| row < self.row_count()).filter_map(|row| self.row_text(row)).collect()
@@ -1133,21 +1184,29 @@ impl Render for JbList {
             })
             .size_full();
         let popup = if self.search.is_some() { self.render_search_popup(self.scroll.bounds().origin, window, cx) } else { None };
+        let pane = match row_dragging::drop_line(self, cx) {
+            Some(line) => div().relative().size_full().child(pane).child(line).into_any_element(),
+            None => pane,
+        };
         let (border_kind, scale) = (self.border, window.scale_factor());
-        let framed = |list: gpui::Stateful<gpui::Div>| {
-            list.map(|list| match border_kind {
-                ListBorder::All => list.border_1().border_color(border),
-                ListBorder::BelowToolbar => list.border_1().border_t_0().border_color(border),
-                ListBorder::None => list.relative(),
-                ListBorder::Default => list.relative().p(px(1.)),
-            })
-            .bg(background)
-            .child(pane)
-            .children(status)
-            // `JBColor.border()` in a `drawRect` with the default stroke.
-            .children(
-                (border_kind == ListBorder::Default).then(|| crate::java2d::RectOutline::new(scale).elements(border)).into_iter().flatten(),
-            )
+        let framed = |list: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>| {
+            row_dragging::droppable(self, list, cx)
+                .map(|list| match border_kind {
+                    ListBorder::All => list.border_1().border_color(border),
+                    ListBorder::BelowToolbar => list.border_1().border_t_0().border_color(border),
+                    ListBorder::None => list.relative(),
+                    ListBorder::Default => list.relative().p(px(1.)),
+                })
+                .bg(background)
+                .child(pane)
+                .children(status)
+                // `JBColor.border()` in a `drawRect` with the default stroke.
+                .children(
+                    (border_kind == ListBorder::Default)
+                        .then(|| crate::java2d::RectOutline::new(scale).elements(border))
+                        .into_iter()
+                        .flatten(),
+                )
         };
         if self.search.is_some() {
             let host = cx.entity();
@@ -1155,10 +1214,10 @@ impl Render for JbList {
                 |_, _, _| {},
                 move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx),
             );
-            let list = Self::with_speed_search_keys(framed(list), cx);
+            let list = Self::with_speed_search_keys(framed(list, cx), cx);
             return self.with_table_keys(list.child(input.absolute().top_0().left_0().size_full()).children(popup), cx);
         }
-        let Some(filter) = &self.filter else { return self.with_table_keys(framed(list), cx) };
+        let Some(filter) = &self.filter else { return self.with_table_keys(framed(list, cx), cx) };
         let (this, host) = (cx.weak_entity(), cx.entity());
         let clear = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.hide_search(cx)));
         let field = filter.state.is_holding().then(|| {
@@ -1174,7 +1233,7 @@ impl Render for JbList {
         });
         let input =
             gpui::canvas(|_, _, _| {}, move |_, _, window, cx| crate::ide_scale::handle_input(window, &focus, SpeedSearchInput(host), cx));
-        let pane = framed(div().id("jb-list-pane").size_full());
+        let pane = framed(div().id("jb-list-pane").size_full(), cx);
         Self::with_speed_search_keys(list, cx)
             .on_action(cx.listener(Self::paste_into_filter))
             .relative()
@@ -1358,6 +1417,42 @@ mod tests {
         assert_eq!(after("home f", &list, cx), [1]);
         assert_eq!(after(SELECT_ALL, &list, cx), [1, 2]);
         assert_eq!(after(SELECT_ALL, &list, cx), [1]);
+    }
+
+    #[gpui::test]
+    fn a_dragged_row_changes_places(cx: &mut TestAppContext) {
+        let (list, mut cx) = shown(|list| list.with_multiple_selection(), cx);
+        let cx = &mut cx;
+        list.update(cx, |list, _| list.set_row_dragging(|_, other, _| other != 1));
+        let exchanged = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = exchanged.clone();
+        let _subscription =
+            cx.update(|_, cx| cx.subscribe(&list, move |_, event: &ItemsExchanged, _| seen.borrow_mut().push((event.0, event.1))));
+        cx.run_until_parked_with_frame();
+        let at = |row: f32, cx: &VisualTestContext| {
+            list.read_with(cx, |list, cx| {
+                let (view, height) = (list.scroll.bounds(), list.row_height(cx));
+                gpui::point(view.left() + px(20.), view.top() + px((row + 0.5) * height))
+            })
+        };
+        let drag = |row: f32, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(at(row, cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked_with_frame();
+            list.read_with(cx, |list, _| (list.row_dragging.line(), list.selection.rows().collect::<Vec<_>>()))
+        };
+        let count = list.read_with(cx, |list, _| list.row_count());
+        assert!(count > 3);
+        cx.simulate_mouse_down(at(0., cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+        drag(0.3, cx);
+        assert_eq!(drag(2., cx), (Some((2, true)), vec![0]), "a press that goes on selects no others");
+        assert_eq!(drag(1., cx).0, None);
+        // The room below the rows belongs to the last one.
+        assert_eq!(drag(count as f32 + 0.2, cx).0, Some((count - 1, true)));
+        assert_eq!(drag(2., cx).0, Some((2, true)));
+        cx.simulate_mouse_up(at(2., cx), gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(*exchanged.borrow(), [(0, 2)]);
+        assert_eq!(list.read_with(cx, |list, _| list.selection.rows().collect::<Vec<_>>()), [2]);
     }
 
     #[gpui::test]

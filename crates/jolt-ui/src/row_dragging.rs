@@ -56,6 +56,11 @@ impl RowDragging {
         self.may_exchange = Some(Rc::new(may_exchange));
     }
 
+    /// Whether rows can be dragged at all (`setDragEnabled`), with whatever key. A press on them then selects no others as it goes on.
+    pub(crate) fn is_on(&self) -> bool {
+        self.may_exchange.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn line(&self) -> Option<(usize, bool)> {
         self.line
@@ -74,13 +79,17 @@ pub(crate) trait RowOwner: 'static + Sized {
     fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize>;
     /// A row's top in the view and its height (`getCellBounds`).
     fn row_extent(&self, row: usize, cx: &App) -> (f32, f32);
+    /// The room left and right of the rows in the view.
+    fn row_sides(&self, _: &App) -> (Pixels, Pixels) {
+        Default::default()
+    }
     /// `exchangeRows` and `setSelectedRow`.
     fn exchange_rows(&mut self, row: usize, other: usize, cx: &mut Context<Self>);
 }
 
 /// Whether a press on a row that goes on drags it.
 pub(crate) fn drags<T: RowOwner>(owner: &T, window: &Window, cx: &App) -> bool {
-    owner.row_dragging().may_exchange.is_some() && owner.takes_rows() && UiSettings::may_drag(window, cx)
+    owner.row_dragging().is_on() && owner.takes_rows() && UiSettings::may_drag(window, cx)
 }
 
 /// Lets a row be dragged.
@@ -101,7 +110,7 @@ pub(crate) fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Di
 
 /// Lets the rows be dropped on the table or the list.
 pub(crate) fn droppable<T: RowOwner>(owner: &T, element: Stateful<Div>, cx: &mut Context<T>) -> Stateful<Div> {
-    if owner.row_dragging().may_exchange.is_none() {
+    if !owner.row_dragging().is_on() {
         return element;
     }
     let id = cx.entity_id();
@@ -178,6 +187,7 @@ pub(crate) fn drop_line<T: RowOwner>(owner: &T, cx: &App) -> Option<AnyElement> 
     let (row, below) = owner.row_dragging().line.filter(|_| cx.has_active_drag())?;
     let (top, height) = owner.row_extent(row, cx);
     let top = if below { top + height - LINE } else { top };
-    let line = div().w(owner.rows_view().0.size.width).h(px(LINE)).bg(drop_target::border_color(cx));
-    Some(div().absolute().left_0().top(px(top)).child(gpui::deferred(line)).into_any_element())
+    let (left, right) = owner.row_sides(cx);
+    let line = div().w(owner.rows_view().0.size.width - left - right).h(px(LINE)).bg(drop_target::border_color(cx));
+    Some(div().absolute().left(left).top(px(top)).child(gpui::deferred(line)).into_any_element())
 }

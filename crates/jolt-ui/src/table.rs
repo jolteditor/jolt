@@ -1460,9 +1460,7 @@ impl Table {
         }
         // The menu shortcut key toggles (`BasicTableUI`'s `isMenuShortcutKeyDown`).
         let toggle = event.modifiers.secondary(cx);
-        // Dragging a row selects no others.
-        let drags = row_dragging::drags(self, window, cx);
-        self.selecting = (!drags).then(|| Selecting { toggle, drag: MouseDrag::new(event.position) });
+        self.selecting = (!self.row_dragging.is_on()).then(|| Selecting { toggle, drag: MouseDrag::new(event.position) });
         self.click.press(event);
         if self.multiple {
             self.change_selection(place, toggle, event.modifiers.shift, cx);

@@ -429,8 +429,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - Space ticks the focused check box; in the reference it did nothing.
 - **Checked** against the reference: the line in both Islands themes, its place at each row; the rows that a drag in one-row and
   several-row tables selects, inside the table, beside it and below it.
-- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply; dragging rows of lists, none of which has Up and Down
-  buttons yet.
+- **Missing:** File Nesting's default rules, which IntelliJ's plugins supply.
 - **Not checked:** dragging rows with a real mouse; the page keys in each table (a unit test has the reference's rows and scroll
   places).
 
@@ -593,8 +592,11 @@ chooses its viewer with one.
     combo boxes that aren't editable have it too (`copied_rows.rs`). A view with a Copy of its own keeps that. The settings' pages, the
     Keymap page's actions and the commit inspections copy their paths, the branches popup a branch's whole name.
   - In a list without a speed search typing goes to the next row that starts with it (`type_ahead.rs`).
+  - A row dragged onto another one changes places with it (`JbList::set_row_dragging`, `RowsDnDSupport`), as in tables. No list in Jolt
+    has rows to put in order yet.
 - **Checked:** the keys that lists, tables, trees and combo boxes take, against a list of all input maps in the reference (the
-  gallery prints Jolt's with `--inputs`); what is copied, in unit tests.
+  gallery prints Jolt's with `--inputs`); what is copied, in unit tests; the line of a dragged row in both Islands themes, its place at each
+  row, and that such a press selects no others.
 - **Differs:** ⌘C on a stash copies its text; IntelliJ copies the label's HTML. With several commit inspections selected all are copied;
   IntelliJ copies the last one that was selected.
 

@@ -9,7 +9,7 @@ use jolt_ui::check_box_list::{CheckBoxList, CheckItem, ItemChecked};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
 use jolt_ui::elements_chooser::{Element, ElementsChooser};
-use jolt_ui::jb_list::{self, JbList};
+use jolt_ui::jb_list::{self, ItemsExchanged, JbList};
 use jolt_ui::lcr_row::{Align, LcrRow, RowState};
 use jolt_ui::table::{self, CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::table_sorting::Sorting;
@@ -105,6 +105,7 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
         cx,
     );
     let empty = branches(0, |list, _| list.empty_text("No branches"), cx);
+    let dragged = dragged_branches(cx);
     let elements = [("Classes", "class"), ("Functions", "function"), ("Variables", "variable")];
     let elements = elements.map(|(text, icon)| Element {
         text: text.into(),
@@ -180,6 +181,8 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
                     focusable("With badges", sized(240., 154., &badges)),
                 ],
             ),
+            section("Rows to drag", vec![draggable("Regular", sized(240., 150., &dragged)).mouse_at(30., 34.).then_mouse_at(30., 80.)])
+                .note("Drag a row onto another one and the two change places."),
             section(
                 "Rows of cells",
                 vec![
@@ -262,6 +265,21 @@ fn sorted_commits(dated: bool, by: Option<(usize, bool)>, cx: &mut App) -> Entit
         },
         cx,
     )
+}
+
+/// Branches in an order that dragging changes.
+fn dragged_branches(cx: &mut App) -> Entity<JbList> {
+    let order = Rc::new(RefCell::new([0, 1, 2, 4]));
+    let (shown, text) = (order.clone(), order.clone());
+    let list = cx.new(|cx| {
+        let height = f32::from(current_theme::list::row_height(cx.theme()));
+        let list = JbList::new(4, height, move |row, _, cx| jb_list::paint_text(BRANCHES[shown.borrow()[row.item]], row, cx), cx);
+        let mut list = list.with_text(move |item| BRANCHES[text.borrow()[item]].to_owned()).with_panel_rows().with_first_selected(cx);
+        list.set_row_dragging(|_, _, _| true);
+        list
+    });
+    cx.subscribe(&list, move |_, ItemsExchanged(row, other), _| order.borrow_mut().swap(*row, *other)).detach();
+    list
 }
 
 /// The commits in an order that dragging changes.
