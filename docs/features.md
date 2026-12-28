@@ -1153,8 +1153,7 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   - Rows as high as what they show (`Tree::set_renderer_size`), and cells for them with an icon, a prefix and texts that go on in
     further lines where the view is too narrow (`multiline_cell.rs`). Nothing in Jolt uses them yet; in IntelliJ the messages of a
     build do.
-- **Missing:** that setting itself, on the Advanced Settings page; a row that is edited as high as its field, where rows have heights
-  of their own.
+- **Missing:** that setting itself, on the Advanced Settings page.
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
   the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's; cells with several
   lines at three widths in both Islands themes (the same pixels), and where lines break at six widths, in a unit test.
@@ -1190,6 +1189,8 @@ Settings are one.
     of several selected rows of a list or a table one stays so.
   - Matching as `SpeedSearchComparator(false, true)`, from the selected row down, wrapping;
     centering the match when hidden.
+  - In the trees of the color schemes, live templates and inlay hints it finds what is in collapsed nodes too, and expands those
+    (`set_search_expands`).
   - Each tree's texts: Project view names; changes trees' `getTextPresentation`; push tree
     repository names and `shortHash(subject)`.
   - Highlights: Project view names, all text in changes trees; none in the push tree and the
@@ -1205,7 +1206,6 @@ Settings are one.
 - **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**
   - IME candidate window placement (checked only against gpui's request).
-  - Searching collapsed rows (no ported tree uses it in IntelliJ).
   - Against the reference on screen: the staging area's and rollback dialog's trees. What they search in is the same by reading both sides.
 - **None, as in IntelliJ:** the Unstash list, Git Remotes and file nesting tables, and the log
   table (`vcs.log.speedsearch` is off by default).
@@ -2517,7 +2517,9 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
     scrolls, and the hint in a file without regions.
   - Arrows, placeholders, the hover popup and the settings page against the reference, light. Only text smoothing differs.
   - Rust, Go and Python servers, typing beside folds, undo, split, wrapped lines, dark drawing.
-- **Not checked:** dark against the reference; several carets in folded text; folding in very large files with wrapped lines.
+  - Dark: arrows and placeholders, folded and open, with and without the mouse over the gutter. Only text smoothing differs.
+- **Not checked:** the hover popup in dark; several carets in folded text; folding in very large files with
+  wrapped lines.
 
 #### Soft wraps
 
@@ -3983,6 +3985,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - ↑, ↓, Page Up, Page Down, ⌃Home and ⌃End scroll it, Home and End go to the first and last line; Escape and a click elsewhere
     close it.
   - Tab and ⇧Tab go round its links, with a dotted line around the one chosen, and scroll to it. Enter opens it.
+  - The mouse over a link underlines all of it, also from the icon after one that opens in the browser.
   - A drag on its text selects, also over several paragraphs and cells, and ⌘C and ⌘A copy and select all of it.
   - The ⋮ menu, here and in the popup shown on hover: Show on Mouse Move, Adjust Font Size…, Restore Size. Beside
     completion's list also Show Automatically During Completion. Both switches leave the menu open, and the list too.
