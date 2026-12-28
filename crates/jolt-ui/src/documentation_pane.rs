@@ -1511,7 +1511,7 @@ impl Page {
         let headings = PLAIN_HEADINGS.map(|heading| (heading * size / PLAIN_HEADINGS_FOR).floor());
         let text = cx.theme().color_or("Label.foreground", 0xD1D3D9);
         // Code is in a `tt` there.
-        let code_font = gpui::font(crate::fonts::MONOSPACED);
+        let code_font = gpui::font(crate::fonts::monospaced(cx));
         let style = Style { plain: true, headings, text, code_font, code_text: text, code_size: style.size, ..style };
         let mut layout = Layout::new(&style, blocks, window, cx);
         let least = blocks.iter().map(|block| layout.least_width(block)).fold(0., f32::max);

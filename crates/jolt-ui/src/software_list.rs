@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, Edges, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::documentation_pane::{Block, OpenLink, Page, PageLook, PlainRow, Span, TableLook, TextKind};
@@ -35,11 +35,14 @@ const LICENSE_COLOR: u32 = 0x779DBD;
 const DARK_LICENSE_COLOR: u32 = 0x5676A0;
 /// `body {font-size: 14pt}`.
 const FONT_SIZE: f32 = 14.;
-/// `body {font-family: "Segoe UI", Tahoma, …, sans-serif}`: Swing finds none of them on macOS and takes its own default.
-const FONT: &str = if cfg!(target_os = "windows") { "Segoe UI" } else { fonts::SANS_SERIF };
 /// `JBUI.Borders.empty(0, 5, 5, 5)`.
 const BORDER: Edges<f32> = Edges { top: 0., right: 5., bottom: 5., left: 5. };
 const LICENSES: &str = "https://spdx.org/licenses/";
+
+/// `body {font-family: "Segoe UI", Tahoma, …, sans-serif}`: Swing finds none of them on macOS and Linux and takes its own default.
+fn font(cx: &App) -> SharedString {
+    if cfg!(target_os = "windows") { "Segoe UI".into() } else { fonts::sans_serif(cx) }
+}
 
 /// What a program is made with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +79,7 @@ impl SoftwareList {
         {
             return page.clone();
         }
-        let look = PageLook { border: BORDER, background, font: Some((FONT.into(), px(FONT_SIZE))) };
+        let look = PageLook { border: BORDER, background, font: Some((font(cx), px(FONT_SIZE))) };
         let page = Rc::new(Page::new(&self.page, &look, f32::from(width), window, cx));
         self.placed = Some((width, background, page.clone()));
         page

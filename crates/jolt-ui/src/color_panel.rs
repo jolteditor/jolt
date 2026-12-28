@@ -50,8 +50,8 @@ impl Focusable for ColorPanel {
     }
 }
 
-fn font() -> gpui::Font {
-    gpui::font(crate::fonts::MONOSPACED)
+fn font(cx: &App) -> gpui::Font {
+    gpui::font(crate::fonts::monospaced(cx))
 }
 
 /// A gray that can be read on a color, and one that can be read less well: the text of an enabled and of a disabled field
@@ -82,7 +82,7 @@ impl ColorPanel {
 
     /// Its width (`getPreferredSize`).
     pub fn width(window: &Window, cx: &App) -> f32 {
-        let m = f32::from(crate::text_metrics::java_string_width("m", &font(), cx.theme().ui_font_size / MULTIPLIER, window));
+        let m = f32::from(crate::text_metrics::java_string_width("m", &font(cx), cx.theme().ui_font_size / MULTIPLIER, window));
         COLUMNS as f32 * m + 2. * FIELD_INSETS
     }
 
@@ -169,7 +169,7 @@ impl Render for ColorPanel {
         });
         let (text, dimmed) = text_grays(on);
         let style = TextFieldStyle {
-            font: font(),
+            font: font(cx),
             font_size: theme.ui_font_size / MULTIPLIER,
             color: hsla(text),
             selection: hsla(dimmed),

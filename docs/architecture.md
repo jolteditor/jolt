@@ -142,6 +142,8 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | `wayland-mouse-position` | On Wayland, a window that the pointer isn't over no longer takes its place in another window for its own, with tooltips and hover styles nobody asked for |
 | `linux-fixed-size-windows` | On Linux, a window that isn't resizable keeps its size, and tiling window managers leave it floating |
 | `wayland-resize-at-opening` | On Wayland, a size asked for while the window opens isn't lost. The first dialog asks for the height of the title bar it finds that it has to draw |
+| `cache-glyph-advances` | `TextSystem::advance` keeps what it has looked up. On Linux it read the font's tables for each character that Jolt measures |
+| `generic-font-family` | `TextSystem::generic_font_family`: which family is the desktop's sans-serif or monospace font |
 | `open-dialog-folder` | `PathPromptOptions::directory`: the folder that the system's open dialog starts in |
 | gpui's pull request [871](https://github.com/zed-industries/gpui/pull/871) | On Wayland, closing a popup closes the popups opened from it first. In the other order the desktop ends the app |
 | gpui's pull request [1019](https://github.com/zed-industries/gpui/pull/1019) | `WindowKind::AnchoredPopup` on macOS and Windows. Jolt doesn't open such popups there yet |

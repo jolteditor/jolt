@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{App, FontFeatureTag, Pixels, px};
+use gpui::{App, FontFeatureTag, GenericFontFamily, Pixels, SharedString, px};
 
 /// The family name of the bundled UI font. The New UI uses Inter at 13 (`LafManagerImpl.useInterFont`).
 pub const UI_FONT_FAMILY: &str = "Inter";
@@ -11,23 +11,27 @@ pub const UI_FONT_FAMILY: &str = "Inter";
 /// The family name of the bundled editor font.
 pub const EDITOR_FONT_FAMILY: &str = "JetBrains Mono";
 
-/// The family of Java's logical font `Font.SANS_SERIF`.
-pub const SANS_SERIF: &str = if cfg!(target_os = "macos") {
-    "Lucida Grande"
-} else if cfg!(target_os = "windows") {
-    "Arial"
-} else {
-    "sans-serif"
-};
+/// The family of Java's logical font `Font.SANS_SERIF`. On Linux Java asks fontconfig, which has the desktop's.
+pub fn sans_serif(cx: &App) -> SharedString {
+    if cfg!(target_os = "macos") {
+        "Lucida Grande".into()
+    } else if cfg!(target_os = "windows") {
+        "Arial".into()
+    } else {
+        cx.text_system().generic_font_family(GenericFontFamily::SansSerif).unwrap_or(UI_FONT_FAMILY.into())
+    }
+}
 
-/// The family of Java's logical font `Font.MONOSPACED`.
-pub const MONOSPACED: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(target_os = "windows") {
-    "Courier New"
-} else {
-    "monospace"
-};
+/// The family of Java's logical font `Font.MONOSPACED`. On Linux Java asks fontconfig too.
+pub fn monospaced(cx: &App) -> SharedString {
+    if cfg!(target_os = "macos") {
+        "Menlo".into()
+    } else if cfg!(target_os = "windows") {
+        "Courier New".into()
+    } else {
+        cx.text_system().generic_font_family(GenericFontFamily::Monospace).unwrap_or(EDITOR_FONT_FAMILY.into())
+    }
+}
 
 /// `JBUIScale.DEF_SYSTEM_FONT_SIZE`, which `computeSystemFontDataForMacOs` changes: what `getFontScale` is relative to.
 pub const SYSTEM_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13. } else { 12. };
