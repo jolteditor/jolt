@@ -108,6 +108,7 @@ mod undoing;
 mod unwrapping;
 mod usage_example;
 pub mod view_state;
+mod whitespaces;
 mod word_completion;
 pub(crate) mod writing;
 use caret_state::CaretState;
@@ -5398,6 +5399,7 @@ impl Frame {
                 styles = highlighting::recolored(styles, selected, color);
             }
             let (styles, wrap_signs, sign_color) = self.wrap_signs(styles, first..last, cx);
+            let mut whitespaces = self.whitespaces(!embedded && decorations.whitespaces, settings.space_regions);
             for line in first..last {
                 let display = self.display_line(line, text_area.size.width);
                 let shaped = self.shape_line(line, &display, &styles, window);
@@ -5421,49 +5423,18 @@ impl Frame {
                     continue;
                 }
                 self.paint_effects(&self.diagnostics, &styles, line, line_top(line), text_x, x_for_column, window, cx);
-                if !embedded && decorations.whitespaces {
-                    let source =
-                        self.document.line_slice(line, display.first_column, display.first_column + display.starts.len().saturating_sub(1));
-                    let leading = source.chars().take_while(|c| c.is_whitespace()).count();
-                    let trailing = source.trim_end().chars().count();
-                    for (i, ch) in source.chars().enumerate() {
-                        if !matches!(ch, ' ' | '\t') {
-                            continue;
-                        }
-                        let col = display.first_column + i;
-                        let start = x + display.x_past_hints(col, &shaped, &self.metrics);
-                        let end = x + display.x_for_column(col + 1, &shaped, &self.metrics);
-                        let top = line_top(line);
-                        let pos = Position { line, column: col };
-                        let selected = selections.iter().any(|&(a, b)| a <= pos && pos < b);
-                        let region = if i >= trailing {
-                            2
-                        } else if i < leading {
-                            0
-                        } else {
-                            1
-                        };
-                        if decorations.whitespaces
-                            && (settings.space_regions[region] || selected && settings.space_regions[3])
-                            && let Some(color) = self.scheme.color("WHITESPACES").map(hsla)
-                        {
-                            // EditorPainter.drawWhitespaces centres each dot on the actual character advance.
-                            let mid = top + line_height / 2.;
-                            if ch == ' ' {
-                                window.paint_quad(fill(
-                                    Bounds::new(point(((start + end) / 2.).floor(), mid.floor()), size(px(1.), px(1.))),
-                                    color,
-                                ));
-                            } else {
-                                let arrow = self.shape("→".into(), self.font_size, color, window);
-                                let x = end - px(self.metrics.space_width / 4.) - arrow.width;
-                                arrow.paint(point(x, top), line_height, TextAlign::Left, None, window, cx).ok();
-                            }
-                        }
-                    }
-                }
                 let baseline = f32::from(line_top(line)) as i32 + self.metrics.ascent;
                 shaped.paint(x, baseline, &text_metrics, window, cx);
+                if let Some(marks) = &mut whitespaces {
+                    let last = display.first_column + display.starts.len().saturating_sub(1);
+                    let text = self.document.line_slice(line, display.first_column, last);
+                    let sides = |column: usize| {
+                        let start = x + display.x_past_hints(column, &shaped, &self.metrics);
+                        (start, x + display.x_for_column(column + 1, &shaped, &self.metrics))
+                    };
+                    let row = (line, display.first_column, &text[..]);
+                    self.paint_whitespaces(marks, row, sides, line_top(line), &selections, self.text_clip(text_area), window);
+                }
                 if let Some(style) = &self.hint_style {
                     for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {
                         let (left, top) = (f32::from(text_x + left), f32::from(line_top(line)));
@@ -5494,6 +5465,9 @@ impl Frame {
                     let left = x + display.x_for_column(col, &shaped, &self.metrics) + hints + in_tab;
                     carets.push(self.drawn_caret(Position { line, column: col }, left, (&display, &shaped, &styles)));
                 }
+            }
+            if let Some(marks) = whitespaces {
+                marks.paint_dots(self.text_clip(text_area), window, cx);
             }
             // An embedded editor's placeholder while it is empty (`EditorImpl.setPlaceholder`),
             // in the grayed text color.

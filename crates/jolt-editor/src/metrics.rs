@@ -45,6 +45,8 @@ pub struct EditorMetrics {
     /// Baseline offset from the top of a line.
     pub ascent: i32,
     pub descent: i32,
+    /// The width of an a, which `EditorView.getCharHeight` gives for the height of the letters.
+    pub char_height: i32,
     /// How high an H is.
     pub cap_height: i32,
     /// The width of a space, the column width of a monospaced font.
@@ -75,6 +77,8 @@ impl EditorMetrics {
         let space_width = text_system.advance(id, size, ' ').map(|a| f32::from(a.width)).unwrap_or(f32::from(size) * 0.6);
         let stub_width = text_system.advance(id, size, 'M').map_or(space_width, |advance| f32::from(advance.width));
         let space_width = Some(space_width + letter_spacing).filter(|width| *width > 0.).unwrap_or(1.);
+        // `FontMetrics.charWidth`.
+        let char_height = text_system.advance(id, size, 'a').map_or(0, |advance| (f32::from(advance.width) + 0.5) as i32);
         let cap_height = text_system.typographic_bounds(id, size, 'H').map_or(0, |bounds| f32::from(bounds.size.height) as i32);
         let bold_italic = text_system.resolve_font(&gpui::font(family.clone()).bold().italic());
         let letter_width = text_system.advance(bold_italic, size, 'W').map_or(space_width, |a| f32::from(a.width) + letter_spacing);
@@ -82,6 +86,7 @@ impl EditorMetrics {
             line_height,
             ascent,
             descent: line_height - ascent,
+            char_height,
             cap_height,
             space_width,
             letter_width,

@@ -2559,14 +2559,14 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - Joiners between letters or emoji, and spaces before a combining mark, stay as they are.
   - The caret goes past a name in one step; a click goes to the nearer side; the block caret covers all of it.
   - Tabs end at the same stops whatever is before them: names, wide characters or hints.
-- **Checked:** all kinds of names, brackets beside each other, tabs after names, Chinese and accents, and colored and italic code
-  against the reference, light; clicks at 120 places with the bar and at 321 with the block caret; selections; wrapped lines.
+- **Checked:** all kinds of names, brackets beside each other, tabs after names, Chinese and accents
+  against the reference, in both themes, also with spaces shown and selected; colored and italic code in light; clicks at 120 places with the bar and at 321 with the block caret; selections; wrapped lines.
 - **Differs:** Java draws emoji smaller, and an accent over a wide space elsewhere. Kana beside each other are kerned by the system,
   up to 0.8 points a pair, IntelliJ's aren't.
 - **Missing:**
   - The advanced setting that turns the names off (`editor.show.special.chars`): there is no Advanced Settings page yet.
   - Text that runs from right to left isn't laid out so, and there is no banner about it.
-- **Not checked:** dark, letter spacing, comparisons, lines too long to lay out at once.
+- **Not checked:** letter spacing, comparisons, lines too long to lay out at once.
 
 #### Inlay hints
 
@@ -2635,13 +2635,19 @@ What the language servers tell about a declaration, in a row of its own above it
     - Their menu: Configure Sticky Lines…, Disable for the language, Disable. Over the line numbers it is the gutter's menu.
     - Editor > General > Sticky Lines: on or off, how many, in which languages, and a link to their colors.
     - In C, C#, C++, CSS, Go, HTML, Java, JavaScript, JSON, PHP, Python, Ruby, Rust, TypeScript, XML and YAML.
+  - White space (`editor/whitespaces.rs`): dots for spaces, lines for tabs and boxes for ideographic spaces, which grow with the font.
+    Each of the regions before, in and after the text and the selected ones is shown or not.
 - **Checked** against the reference, by pixels: JSON, XML, YAML and HTML at 30 scroll places, and Java by eye; hovering, clicks,
   selections, the guides of the caret and of braces, keys and the wheel; folded and wrapped lines, scrolled sideways; nine levels;
   five window sizes; splits; the dark theme; the menu, the notification and the settings page with its link.
 - **Differs:**
   - The languages IntelliJ's community edition lacks go by its rules for Java. CSS rules stick, for which the reference has no support.
   - Markdown isn't among the page's languages: IntelliJ lists it, but nothing of it sticks.
-- **Missing:** the picture of a dragged tab has no sticky lines.
+  - A space's dot whose middle is at a pixel's edge can be a device pixel beside IntelliJ's, which sums the widths up otherwise.
+- **Checked** for white space, by pixels, in both themes: at 13, 17 and 20 points, selected, in wrapped lines and beside folded text.
+- **Missing:**
+  - The picture of a dragged tab has no sticky lines.
+  - The advanced setting that draws tabs as arrows (`editor.tab.painting`).
 - **Not checked:** the order in which Find Action lists their actions; the menu's window edges on screen.
 
 #### Breadcrumbs of the editor

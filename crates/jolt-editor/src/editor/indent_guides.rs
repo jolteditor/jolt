@@ -149,8 +149,8 @@ impl Frame {
             } else {
                 plain
             };
-            // `getIndentGuideShift`: half a tab arrow's gap, which is 5 pixels at the default font size.
-            let gap = (5. * f32::from(self.font_size) / DEFAULT_FONT_SIZE).round().max(1.);
+            // `getIndentGuideShift`: half the gap after a tab's line.
+            let gap = super::whitespaces::tab_gap(self.font_size);
             let left = text_x + px((self.metrics.space_width * guide.level as f32).trunc() - (gap / 2.).trunc());
             for part in guide.parts {
                 let (top, bottom) = (line_top(part.start), line_top(part.end));

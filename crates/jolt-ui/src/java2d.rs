@@ -445,11 +445,12 @@ pub(crate) fn rasterize(svg: String, width: i32, height: i32, cx: &mut App) -> O
     image
 }
 
-/// `Graphics.drawLine` across or down with the default stroke and hints, no antialiasing: the points' own pixels too at 1x, and half a
-/// pixel to all sides of the points above it (its square caps).
-pub fn draw_line(from: Point<Pixels>, to: Point<Pixels>, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+/// `Graphics.drawLine` across or down with a `BasicStroke` of a width and the default hints, no antialiasing: half the stroke to all
+/// sides of the points (its square caps), or at 1x of the middles of their pixels.
+pub fn draw_line(from: Point<Pixels>, to: Point<Pixels>, stroke: f32, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
     let scale = window.scale_factor();
-    let (before, after) = if normalizes(scale) { (0., 1.) } else { (-0.5, 0.5) };
+    let middle = if normalizes(scale) { 0.5 } else { 0. };
+    let (before, after) = (middle - stroke / 2., middle + stroke / 2.);
     let edge = |v: Pixels, by: f32| px(filled_edge((f32::from(v) + by) * scale) / scale);
     let first = point(edge(from.x.min(to.x), before), edge(from.y.min(to.y), before));
     let last = point(edge(from.x.max(to.x), after), edge(from.y.max(to.y), after));
@@ -509,11 +510,14 @@ pub fn draw_polyline(points: &[(f32, f32)], color: Hsla, clip: Bounds<Pixels>, w
 }
 
 /// `Graphics.drawRect` in the same way: its right and bottom lines go through the rectangle's far sides.
-pub fn draw_rect(rectangle: Bounds<Pixels>, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+pub fn draw_rect(rectangle: Bounds<Pixels>, stroke: f32, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+    if rectangle.size.width < px(0.) || rectangle.size.height < px(0.) {
+        return;
+    }
     let (near, far) = (rectangle.origin, rectangle.bottom_right());
     let (top_right, bottom_left) = (point(far.x, near.y), point(near.x, far.y));
     for (from, to) in [(near, top_right), (near, bottom_left), (top_right, far), (bottom_left, far)] {
-        draw_line(from, to, color, clip, window);
+        draw_line(from, to, stroke, color, clip, window);
     }
 }
 

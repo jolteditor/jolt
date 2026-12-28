@@ -81,7 +81,7 @@ pub fn paint_wheel(bounds: Bounds<Pixels>, image: Option<Arc<RenderImage>>, [hue
     let (x, y) = ((middle + reach * angle.cos()) as i32 as f32, (middle - reach * angle.sin()) as i32 as f32);
     let mark = part(bounds, x - MARK, y - MARK, 2. * MARK, 2. * MARK);
     window.paint_quad(gpui::fill(mark, gpui::white()));
-    java2d::draw_rect(mark, gpui::black(), bounds, window);
+    java2d::draw_rect(mark, 1., gpui::black(), bounds, window);
 }
 
 /// `ColorPreviewComponent.paintComponent`.
@@ -90,8 +90,8 @@ pub fn paint_preview(bounds: Bounds<Pixels>, color: Color, window: &mut Window) 
     let whole = part(bounds, PREVIEW_INSET, 0., width, height);
     window.paint_quad(gpui::fill(whole, gpui::white()));
     window.paint_quad(gpui::fill(whole, hsla(color)));
-    java2d::draw_rect(part(bounds, PREVIEW_INSET, 0., width - 1., height - 1.), gpui::black(), bounds, window);
-    java2d::draw_rect(part(bounds, PREVIEW_INSET + 1., 1., width - 3., height - 3.), gpui::white(), bounds, window);
+    java2d::draw_rect(part(bounds, PREVIEW_INSET, 0., width - 1., height - 1.), 1., gpui::black(), bounds, window);
+    java2d::draw_rect(part(bounds, PREVIEW_INSET + 1., 1., width - 3., height - 3.), 1., gpui::white(), bounds, window);
 }
 
 /// `SlideComponent.paintComponent`, its arrow at `pointer`.
@@ -108,8 +108,8 @@ pub fn paint_slider(bounds: Bounds<Pixels>, pointer: i32, vertical: bool, window
     let gradient =
         java2d::gradient_paint(turned(along_bar, thick), turned(-end, 0.), gpui::white(), turned(length - end, 0.), gpui::black());
     window.paint_quad(gpui::fill(rectangle(0.), gradient));
-    java2d::draw_rect(rectangle(0.), shade(150), bounds, window);
-    java2d::draw_rect(rectangle(1.), shade(250), bounds, window);
+    java2d::draw_rect(rectangle(0.), 1., shade(150), bounds, window);
+    java2d::draw_rect(rectangle(1.), 1., shade(250), bounds, window);
     let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let mut arrow = |shift: f32, across: f32, color: Color| {
         let corner = |along: f32, across: f32| {
@@ -132,11 +132,11 @@ pub fn paint_recent(bounds: Bounds<Pixels>, left: f32, colors: &[Color], window:
     window.paint_quad(gpui::fill(part(bounds, left, 0., width, height), gpui::white()));
     let at = |x: f32, y: f32| bounds.origin + point(px(left + x), px(y));
     let middle = (height as i32 / 2) as f32;
-    java2d::draw_line(at(1., middle), at(width - 3., middle), gray(), bounds, window);
-    java2d::draw_rect(part(bounds, left + 1., 1., width - 3., height - 3.), gray(), bounds, window);
+    java2d::draw_line(at(1., middle), at(width - 3., middle), 1., gray(), bounds, window);
+    java2d::draw_rect(part(bounds, left + 1., 1., width - 3., height - 3.), 1., gray(), bounds, window);
     for column in 1..COLUMNS {
         let x = (1 + column * CELL) as f32;
-        java2d::draw_line(at(x, 1.), at(x, height - 3.), gray(), bounds, window);
+        java2d::draw_line(at(x, 1.), at(x, height - 3.), 1., gray(), bounds, window);
     }
     for (index, color) in colors.iter().enumerate() {
         let (column, row) = (index as i32 % COLUMNS, index as i32 / COLUMNS);
