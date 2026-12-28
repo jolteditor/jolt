@@ -51,7 +51,7 @@ use std::sync::{Arc, RwLock};
 pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use file_history::FileRevision;
 pub use progress::Progress;
-pub use rewriting::{RebaseAction, RebaseEntry, Rewritten};
+pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
 

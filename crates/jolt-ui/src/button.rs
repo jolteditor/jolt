@@ -689,6 +689,9 @@ pub struct OptionButton {
     arrow_place: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// See [`Self::main_width`].
     main_width: Option<f32>,
+    /// As [`Button`]'s.
+    laid_out_height: Option<f32>,
+    focusable: bool,
 }
 
 /// How an option button's list looks and where it is, as far as the button's owner can change that.
@@ -752,6 +755,8 @@ impl OptionButton {
             tooltip: None,
             arrow_place: Default::default(),
             main_width: None,
+            laid_out_height: None,
+            focusable: true,
         }
     }
 
@@ -821,6 +826,18 @@ impl OptionButton {
         Button::width(label, window, cx) + Self::arrow_width(cx)
     }
 
+    /// Whether the button takes the focus (`setFocusable`).
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// As tall as its layout has room for ([`Button::laid_out_height`]).
+    pub fn laid_out_height(mut self, height: f32) -> Self {
+        self.laid_out_height = Some(height);
+        self
+    }
+
     /// Where its options show, given the arrow's bounds, and the list's look ([`OptionList::place`]).
     pub fn list_place(
         label: &str,
@@ -843,7 +860,8 @@ const LINE_WIDTH: f32 = 1.;
 
 impl RenderOnce for OptionButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = take_focus(&self.id, self.focus.clone(), self.enabled, window, cx);
+        let focus = take_focus(&self.id, self.focus.clone(), self.focusable && self.enabled, window, cx);
+        let height = self.laid_out_height.unwrap_or_else(|| self::height(cx));
         let main_width = self.main_width.unwrap_or_else(|| Button::width(&self.label, window, cx));
         let arrow_width = Self::arrow_width(cx);
         let width = main_width + arrow_width;
@@ -859,7 +877,7 @@ impl RenderOnce for OptionButton {
         let text_width = f32::from(java_string_width(&label, &font, size, window));
         // The main part lays its text out as a button of its own.
         let text_x = INSETS + (((main_width - 2. * INSETS) as i32) / 2 - (text_width as i32) / 2) as f32;
-        let baseline = metrics.label_baseline(INSETS as i32, (height(cx) - 2. * INSETS) as i32);
+        let baseline = metrics.label_baseline(INSETS as i32, (height - 2. * INSETS) as i32);
         // `separatorColor`: the default button's own, else the option button's or the border's.
         let separator = if self.default && self.enabled {
             theme.color_or("Button.Split.default.separatorColor", 0x83ACFC)
@@ -872,7 +890,7 @@ impl RenderOnce for OptionButton {
         // focus width; the chevron centered in it, stroked over a default button.
         let arrow_x = main_width;
         let (rect_x, rect_y) = (arrow_x, 1. + FOCUS_WIDTH);
-        let (rect_width, rect_height) = (arrow_width - 1. - FOCUS_WIDTH, crate::button::height(cx) - 2. * (1. + FOCUS_WIDTH));
+        let (rect_width, rect_height) = (arrow_width - 1. - FOCUS_WIDTH, height - 2. * (1. + FOCUS_WIDTH));
         let chevron = {
             let icon = crate::icon("expui/general/chevronDown.svg");
             if !self.enabled {
@@ -890,17 +908,17 @@ impl RenderOnce for OptionButton {
             Some((true, ..)) => cx.theme().color_or("Button.default.focusedBorderColor", 0x537699),
             _ => colors.border,
         };
-        let body = body_layers(width - 2. * INSETS, height(cx) - 2. * INSETS, colors.fill, border, ring, cx);
+        let body = body_layers(width - 2. * INSETS, height - 2. * INSETS, colors.fill, border, ring, cx);
         let id = self.id;
         let mut main =
-            div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(height(cx)));
+            div().id(gpui::ElementId::Name(format!("{id:?}-main").into())).absolute().left_0().top_0().w(px(main_width)).h(px(height));
         let mut arrow = div()
             .id(gpui::ElementId::Name(format!("{id:?}-arrow").into()))
             .absolute()
             .left(px(arrow_x))
             .top_0()
             .w(px(arrow_width))
-            .h(px(height(cx)));
+            .h(px(height));
         // The keyboard presses the main part (Space) and opens the options (Down).
         let mut keyboard_click: Option<SharedClick> = None;
         let mut press: Option<SharedClick> = None;
@@ -942,7 +960,7 @@ impl RenderOnce for OptionButton {
         let underline = self.mnemonic.filter(|_| self.enabled).and_then(|index| {
             crate::mnemonic::button_line(&self.label, index, (text_x, baseline as f32), (&font, size, colors.text), window, cx)
         });
-        let mut button = div().id(id.clone()).relative().flex_none().w(px(width)).h(px(height(cx)));
+        let mut button = div().id(id.clone()).relative().flex_none().w(px(width)).h(px(height));
         button = press_with_letter(button, &id, (&self.label, self.mnemonic), focus.as_ref(), press, window, cx);
         button = match focus {
             Some(focus) => with_focus(button, focus, on_down),
@@ -973,7 +991,7 @@ impl RenderOnce for OptionButton {
                     .left(px(main_width))
                     .top(px(separator_inset))
                     .w(px(LINE_WIDTH))
-                    .h(px(height(cx) - 2. * separator_inset))
+                    .h(px(height - 2. * separator_inset))
                     .bg(separator),
             )
             .child(

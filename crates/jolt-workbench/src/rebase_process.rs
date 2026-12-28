@@ -17,7 +17,11 @@ use gpui::{AnyWindowHandle, App, AppContext as _, Global, Task, WeakEntity, Wind
 use jolt_git::{RebaseEntry, Repository, Rewritten, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
-use crate::workbench::{Workbench, notify};
+use crate::main_menu::git_message;
+use crate::workbench::{Workbench, hide_notifications, notify};
+
+/// `GitNotificationIdsHolder.REBASE_STOPPED_ON_EDITING`.
+const STOPPED_FOR_EDITING: &str = "git.rebase.stopped.for.editing";
 
 /// What to do: start a rebase with its arguments, or go on with the one in progress.
 #[derive(Clone, Debug)]
@@ -49,6 +53,8 @@ impl Global for SavedChanges {}
 /// What a step came to.
 enum Outcome {
     Done,
+    /// At a commit that is to be edited; the local changes stay stashed.
+    StoppedToEdit,
     Conflicts,
     Failed(String),
 }
@@ -72,7 +78,8 @@ pub(crate) fn run(
             let base = if let RebaseStep::Edit { base, .. } = &step { base.as_deref() } else { None };
             let rewritten = matches!(outcome, Outcome::Done).then(|| {
                 let first_new = repository.commits_after(base).ok().and_then(|commits| commits.into_iter().next());
-                Some(Rewritten { old_head: old_head?, new_head: repository.head()?, first_new, commits: Default::default() })
+                let (commits, branches) = Default::default();
+                Some(Rewritten { old_head: old_head?, new_head: repository.head()?, first_new, commits, branches })
             });
             (outcome, saved, rewritten.flatten())
         })
@@ -120,6 +127,8 @@ fn execute(repository: &Repository, step: &RebaseStep, already_saved: bool) -> (
         RebaseStep::Skip => repository.rebase_skip(),
     };
     match result {
+        // `GitRebaseProblemDetector.hasStoppedForEditing`: git is done without the rebase being so.
+        Ok(()) if repository.state() == jolt_git::RepositoryState::Rebasing => (Outcome::StoppedToEdit, saved),
         Ok(()) => {
             if saved && repository.stash_pop().is_err() {
                 return (Outcome::Failed("Local changes couldn't be restored after the rebase: they remain in the stash.".into()), false);
@@ -166,7 +175,19 @@ fn report(
             workbench.update(cx, |this, cx| this.perform_vcs_action("Git.Rebase.Abort", window, cx)).ok();
         })
     };
+    if matches!(outcome, Outcome::Done | Outcome::StoppedToEdit) {
+        hide_notifications(window, STOPPED_FOR_EDITING, cx);
+    }
     match outcome {
+        // `showStoppedForEditingMessage`.
+        Outcome::StoppedToEdit => {
+            let title = git_message("rebase.notification.editing.title", cx);
+            let mut notification = Notification::new(crate::update_process::IMPORTANT, title, "", NotificationType::Information);
+            notification.display_id = Some(STOPPED_FOR_EDITING.into());
+            notification.sticky = true;
+            notification.actions = vec![continue_action, abort_action];
+            notify(window, notification, cx);
+        }
         Outcome::Done if matches!(step, RebaseStep::Edit { .. }) => {}
         // `notifySuccess`: `GitSuccessfulRebase.formatMessage`, a minor notification.
         Outcome::Done => {

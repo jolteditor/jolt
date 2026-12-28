@@ -69,9 +69,14 @@ impl SpecificFilesDialog {
                 }
             }
             ChangesTreeEvent::Perform(id) => this.perform(id, cx),
-            ChangesTreeEvent::ContextMenu(position) => {
-                show_dialog_menu(|this| &mut this.menu, *position, Self::menu_entries, |this, id, cx| this.perform(id, cx), cx)
-            }
+            ChangesTreeEvent::ContextMenu(position) => show_dialog_menu(
+                cx.entity_id(),
+                |this| &mut this.menu,
+                *position,
+                Self::menu_entries,
+                |this, id, cx| this.perform(id, cx),
+                cx,
+            ),
             // The toolbar follows the selection.
             ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             _ => {}

@@ -75,7 +75,7 @@ impl DecoratorButton {
 }
 
 /// `CommonActionsPanel.getCommonShortcut`: the keys that press the button from the component.
-fn presses(button: DecoratorButton, stroke: &gpui::Keystroke, cx: &App) -> bool {
+pub fn presses(button: DecoratorButton, stroke: &gpui::Keystroke, cx: &App) -> bool {
     let mac = cfg!(target_os = "macos");
     let is =
         |key: &'static str| gpui::Keystroke::parse(key).is_ok_and(|other| other.key == stroke.key && other.modifiers == stroke.modifiers);
@@ -123,6 +123,20 @@ impl ExtraAction {
     }
 }
 
+/// What follows the buttons.
+enum Extra {
+    Action(ExtraAction),
+    /// A `JSeparator` 20 pixels high.
+    Separator,
+    /// A component of its own, this wide and high (`CustomComponentAction`).
+    Custom(f32, f32, CustomItem),
+}
+
+type CustomItem = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// `AnActionButtonSeparator.SEPARATOR_HEIGHT`.
+const SEPARATOR_HEIGHT: f32 = 20.;
+
 /// A key as tooltips and menus show it.
 pub(crate) fn key_text(key: &gpui::Keystroke) -> SharedString {
     let held = &key.modifiers;
@@ -137,7 +151,9 @@ pub struct ToolbarDecorator {
     buttons: Vec<(DecoratorButton, bool, Handler)>,
     /// The Add button's popup, and whether its icon tells of it.
     add_popup: Option<(BoundsHandler, bool)>,
-    extras: Vec<ExtraAction>,
+    extras: Vec<Extra>,
+    /// At the toolbar's right end.
+    end: Option<AnyElement>,
     bottom_border: bool,
 }
 
@@ -150,7 +166,7 @@ impl ToolbarDecorator {
 
     /// The buttons for a component that is elsewhere (see [`Self::actions_panel`]).
     pub fn buttons_only(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), content: None, buttons: Vec::new(), add_popup: None, extras: Vec::new(), bottom_border: true }
+        Self { id: id.into(), content: None, buttons: Vec::new(), add_popup: None, extras: Vec::new(), end: None, bottom_border: true }
     }
 
     /// A button, `enabled` as its updater says, running `handler`
@@ -199,7 +215,25 @@ impl ToolbarDecorator {
 
     /// The same with a shortcut, or with a popup.
     pub fn extra_action(mut self, action: ExtraAction) -> Self {
-        self.extras.push(action);
+        self.extras.push(Extra::Action(action));
+        self
+    }
+
+    /// A line between the actions.
+    pub fn separator(mut self) -> Self {
+        self.extras.push(Extra::Separator);
+        self
+    }
+
+    /// A component of its own among the actions, which makes a lower toolbar as high as it is.
+    pub fn custom(mut self, width: f32, height: f32, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.extras.push(Extra::Custom(width, height, Rc::new(render)));
+        self
+    }
+
+    /// A component at the right end, as high as the toolbar (`getActionsPanel().add(EAST)`).
+    pub fn at_end(mut self, element: impl IntoElement) -> Self {
+        self.end = Some(element.into_any_element());
         self
     }
 
@@ -234,7 +268,9 @@ impl ToolbarDecorator {
         let mut buttons = self.buttons;
         buttons.sort_by_key(|(button, ..)| *button as u8);
         // `CommonActionsPanel`: the toolbar's border cleared, so its buttons start at its edges.
-        let mut toolbar = ActionToolbar::new(self.id.clone()).insets_x(0., 0.).height(action_toolbar::BUTTON_HEIGHT);
+        let custom = |extra: &Extra| if let Extra::Custom(_, height, _) = extra { *height } else { 0. };
+        let height = self.extras.iter().map(custom).fold(action_toolbar::BUTTON_HEIGHT, f32::max);
+        let mut toolbar = ActionToolbar::new(self.id.clone()).insets_x(0., 0.).height(height);
         let add_bounds = Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
         let mut keys: Vec<(DecoratorButton, Handler)> = Vec::new();
         let mut extra_keys: Vec<(gpui::Keystroke, BoundsHandler)> = Vec::new();
@@ -266,6 +302,20 @@ impl ToolbarDecorator {
             toolbar = toolbar.button(action);
         }
         for (index, extra) in self.extras.into_iter().enumerate() {
+            let extra = match extra {
+                Extra::Action(extra) => extra,
+                Extra::Separator => {
+                    toolbar = toolbar.custom(crate::titled_separator::VERTICAL_WIDTH, move |_, cx| {
+                        let line = crate::titled_separator::vertical_separator(SEPARATOR_HEIGHT, cx);
+                        div().h(px(height)).flex().items_center().child(line).into_any_element()
+                    });
+                    continue;
+                }
+                Extra::Custom(width, _, render) => {
+                    toolbar = toolbar.custom(width, move |window, cx| render(window, cx));
+                    continue;
+                }
+            };
             let id = ElementId::NamedInteger(self.id.clone(), (count + index) as u64);
             let help = HelpTooltip::new(extra.text).shortcut(extra.shortcut.as_ref().map(key_text));
             let mut action = ActionButton::new(id, extra.icon).disabled(!extra.enabled).help(help);
@@ -285,12 +335,20 @@ impl ToolbarDecorator {
         );
         let panel = div()
             .flex_none()
-            .h(px(action_toolbar::BUTTON_HEIGHT + TOOLBAR_LINE))
+            .h(px(height + TOOLBAR_LINE))
             .border_b(px(TOOLBAR_LINE))
             .border_color(border)
             .relative()
             .child(record.absolute().size_full())
-            .child(toolbar);
+            .child(match self.end {
+                Some(end) => div()
+                    .size_full()
+                    .flex()
+                    .child(div().flex_1().min_w_0().child(toolbar))
+                    .child(div().flex_none().child(end))
+                    .into_any_element(),
+                None => toolbar.into_any_element(),
+            });
         let press = move |stroke: &gpui::Keystroke, window: &mut Window, cx: &mut App| {
             if let Some((_, press)) = keys.iter().find(|(button, _)| presses(*button, stroke, cx)).cloned() {
                 press(&ClickEvent::default(), window, cx);

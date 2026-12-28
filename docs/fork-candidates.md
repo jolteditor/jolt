@@ -2874,6 +2874,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same.
 - **Fork:** shorten it as the others do.
 
+### A row of the rebase dialog grows by a pixel once its message was edited
+
+- **IntelliJ:** after editing, the row gets a fixed height of 22 (`GitRebaseCommitsTableView.removeEditor`), where the table's
+  rows are 21 high. Pressing anywhere on the empty edge around the message field starts changing its height, not only at the lower edge,
+  where the pointer shows it (`HeightResizeMouseListener`).
+- **Jolt:** the same (`CELL_HEIGHT` in `crates/jolt-workbench/src/interactive_rebase/cells.rs`, `message_editor.rs`).
+- **Fork:** give the row its height back, and start only where the pointer shows it.
+
 ### Rebase's --root forgets a commit typed
 
 - **IntelliJ:** `--root` makes the upstream field one that isn't edited (`GitRebaseDialog.updateUpstreamField`). It shows the branch its

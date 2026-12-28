@@ -5123,6 +5123,13 @@ pub(crate) fn notify(window: &Window, notification: Notification, cx: &mut App) 
     target.balloons.update(cx, |balloons, cx| balloons.notify(notification, cx)).ok();
 }
 
+/// Hides the window's notifications with this id.
+pub(crate) fn hide_notifications(window: &Window, display_id: &str, cx: &mut App) {
+    if let Some(target) = window_notifications(window, cx) {
+        target.balloons.update(cx, |balloons, cx| balloons.expire_id(display_id, cx)).ok();
+    }
+}
+
 fn window_notifications(window: &Window, cx: &App) -> Option<WindowNotifications> {
     let window_id = window.window_handle().window_id();
     cx.try_global::<WindowBalloons>().and_then(|windows| windows.0.get(&window_id).cloned())

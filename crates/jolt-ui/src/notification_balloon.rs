@@ -601,6 +601,13 @@ impl NotificationBalloons {
         ids.into_iter().for_each(|id| self.remove(id, cx));
     }
 
+    /// Hides the notifications with this id (`VcsNotifier.hideAllNotificationsById`).
+    pub fn expire_id(&mut self, display_id: &str, cx: &mut Context<Self>) {
+        let has_id = |notification: &Notification| notification.display_id.as_ref().is_some_and(|id| id.as_ref() == display_id);
+        let ids: Vec<_> = self.balloons.iter().filter(|it| has_id(&it.notification)).map(|balloon| balloon.id).collect();
+        ids.into_iter().for_each(|id| self.remove(id, cx));
+    }
+
     /// Shows the whole text of each balloon, as the arrow does, or shortens it again.
     pub fn expand_all(&mut self, expanded: bool, cx: &mut Context<Self>) {
         for balloon in &mut self.balloons {

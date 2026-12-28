@@ -190,7 +190,7 @@ impl ToolbarState {
 /// and background, at `bounds` on the screen, in a popup window that takes no focus.
 fn show_auto_popup(
     state: &Entity<ToolbarState>,
-    items: Vec<Item>,
+    (items, insets_x): (Vec<Item>, (f32, f32)),
     bounds: Bounds<Pixels>,
     toolbar: Bounds<Pixels>,
     expand: Bounds<Pixels>,
@@ -207,8 +207,8 @@ fn show_auto_popup(
     if let Some(allowed) = crate::popup_window::allowed_bounds(owner, cx) {
         crate::help_tooltip::move_to_fit(&mut bounds, allowed);
     }
-    let view =
-        cx.new(|_| PopupToolbar { items, state: state.downgrade(), owner: owner.window_handle(), owner_origin: owner.bounds().origin });
+    let (owner_window, owner_origin) = (owner.window_handle(), owner.bounds().origin);
+    let view = cx.new(|_| PopupToolbar { items, insets_x, state: state.downgrade(), owner: owner_window, owner_origin });
     state.update(cx, |state, _| state.popup = Some(OverflowPopup { view: view.clone(), window: None, bounds, toolbar, expand }));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -251,6 +251,8 @@ fn show_auto_popup(
 /// `PopupToolbar`: the toolbar in the popup. Its actions run in the toolbar's own window.
 struct PopupToolbar {
     items: Vec<Item>,
+    /// The insets of its toolbar's border at the left and the right (`setBorder(myParent.border)`).
+    insets_x: (f32, f32),
     state: gpui::WeakEntity<ToolbarState>,
     owner: AnyWindowHandle,
     owner_origin: Point<Pixels>,
@@ -271,12 +273,11 @@ impl Render for PopupToolbar {
             .map(|item| item.render_in(height, window, cx))
             .collect();
         let background = cx.theme().color_or("Panel.background", 0x191A1C);
-        let insets = insets(cx.theme());
         let content = div()
             .id("toolbar-popup")
             .size_full()
-            .pl(px(insets.left))
-            .pr(px(insets.right))
+            .pl(px(self.insets_x.0))
+            .pr(px(self.insets_x.1))
             .flex()
             .items_center()
             .children(items)
@@ -509,7 +510,8 @@ impl RenderOnce for ActionToolbar {
             // toolbar's holds the actions that don't fit, at its left with its bottom on this
             // one's.
             let shown: Vec<Item> = if vertical { left[visible..].to_vec() } else { left.to_vec() };
-            let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets.left + popup_insets.right;
+            let popup_insets_x = if vertical { (popup_insets.left, popup_insets.right) } else { (inset_left, inset_right) };
+            let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets_x.0 + popup_insets_x.1;
             let popup_size = gpui::size(px(popup_width), px(if vertical { popup_height } else { height }));
             let popup_origin = match vertical {
                 true => point(on_screen.left(), on_screen.bottom() - popup_size.height),
@@ -566,7 +568,7 @@ impl RenderOnce for ActionToolbar {
                                 let expand = Bounds::new(origin + expand.origin, expand.size);
                                 show_auto_popup(
                                     &hover,
-                                    shown.clone(),
+                                    (shown.clone(), popup_insets_x),
                                     Bounds::new(popup_origin, popup_size),
                                     on_screen,
                                     expand,

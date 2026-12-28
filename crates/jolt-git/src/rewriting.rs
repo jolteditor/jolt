@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{Error, Repository, Result, UpdateFailure, rebase_outcome};
+use crate::{Commit, Error, Repository, Result, UpdateFailure, rebase_outcome};
 
 /// What becomes of a commit (`GitRebaseEntry.Action`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub enum RebaseAction {
     /// Its changes go into the commit before it.
     Fixup,
     Drop,
+    /// Not a commit, but a branch by its full name, which goes to what the entries before it make (`rebase.updateRefs`).
+    UpdateRef,
 }
 
 impl RebaseAction {
@@ -33,6 +35,7 @@ impl RebaseAction {
             Self::Edit => "edit",
             Self::Fixup => "fixup",
             Self::Drop => "drop",
+            Self::UpdateRef => "update-ref",
         }
     }
 }
@@ -53,6 +56,15 @@ pub struct Rewritten {
     pub first_new: Option<String>,
     /// What the commits that were rewritten are now.
     pub commits: HashMap<String, String>,
+    pub branches: Vec<MovedBranch>,
+}
+
+/// Another branch that went along with its commit, by its full name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedBranch {
+    pub name: String,
+    pub from: String,
+    pub to: String,
 }
 
 /// A commit as it is stored.
@@ -122,11 +134,17 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect())
     }
 
+    /// The same with what they are.
+    pub fn commits_to_rebase(&self, base: Option<&str>) -> Result<Vec<Commit>> {
+        let range = base.map_or_else(|| "HEAD".to_owned(), |base| format!("{base}..HEAD"));
+        self.log_with(&["--reverse", "--topo-order", "--no-merges", &range])
+    }
+
     /// Makes the commits after `base` anew by `entries`, the oldest first, and moves the branch there. Nothing has happened if that
     /// needs git's rebase, for which it gives `None`.
     pub fn rewrite(&self, base: Option<&str>, entries: &[RebaseEntry]) -> Result<Option<Rewritten>> {
         let old_head = self.head().ok_or_else(|| Error("HEAD has no commit".to_owned()))?;
-        let made = match self.make_commits(base, entries) {
+        let made = match self.make_commits(base, &self.with_branches(entries)?) {
             Ok(made) => made,
             Err(Obstacle::NeedsGit) => return Ok(None),
             Err(Obstacle::Failed(error)) => return Err(error),
@@ -137,8 +155,13 @@ impl Repository {
             Err(MoveFailure::LocalChanges) => return Ok(None),
             Err(MoveFailure::Error(error)) => return Err(error),
         }
-        self.update_refs(&made.commits)?;
-        Ok(Some(Rewritten { old_head, new_head, first_new: made.first_new, commits: made.commits }))
+        let branches = self.branches_along()?.into_iter().filter_map(|(name, from)| {
+            let (_, to) = made.branches.iter().find(|(branch, to)| *branch == name && *to != from)?;
+            Some(MovedBranch { name, from, to: to.clone() })
+        });
+        let branches = branches.collect::<Vec<_>>();
+        self.move_branches(&branches)?;
+        Ok(Some(Rewritten { old_head, new_head, first_new: made.first_new, commits: made.commits, branches }))
     }
 
     /// Gives a commit that `HEAD` has another message. The commits after it are made anew, merges included; no file changes.
@@ -155,7 +178,7 @@ impl Repository {
             if hash == commit {
                 let message = self.clean_message(message)?;
                 if message == source.message {
-                    return Ok(Rewritten { new_head: old_head.clone(), old_head, first_new: None, commits: made });
+                    return Ok(Rewritten { new_head: old_head.clone(), old_head, first_new: None, commits: made, branches: Vec::new() });
                 }
                 (source.message, source.encoding) = (message, None);
             }
@@ -168,15 +191,20 @@ impl Repository {
         }
         let new_head = made.get(&old_head).cloned().ok_or_else(|| Error(format!("HEAD doesn't have commit {commit}")))?;
         self.move_head(&old_head, &new_head, "reword commit").map_err(MoveFailure::into_error)?;
-        self.update_refs(&made)?;
-        Ok(Rewritten { first_new: made.get(commit).cloned(), old_head, new_head, commits: made })
+        let branches = self.branches_along()?.into_iter().filter_map(|(name, from)| {
+            let to = made.get(&from)?.clone();
+            Some(MovedBranch { name, from, to })
+        });
+        let branches = branches.collect::<Vec<_>>();
+        self.move_branches(&branches)?;
+        Ok(Rewritten { first_new: made.get(commit).cloned(), old_head, new_head, commits: made, branches })
     }
 
     /// Takes a rewriting back (`GitCommitEditingOperationResult.Complete.undo`). It is refused where local changes are in the way.
     pub fn undo_rewriting(&self, rewritten: &Rewritten) -> Result<()> {
         self.move_head(&rewritten.new_head, &rewritten.old_head, "undo rewriting commits").map_err(MoveFailure::into_error)?;
-        let back = rewritten.commits.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
-        self.update_refs(&back)
+        let back = |branch: &MovedBranch| MovedBranch { name: branch.name.clone(), from: branch.to.clone(), to: branch.from.clone() };
+        self.move_branches(&rewritten.branches.iter().map(back).collect::<Vec<_>>())
     }
 
     /// Has git rebase the commits after `base` by `entries` (`GitCommitEditingOperation.rebase`). It can stop at conflicts, and goes
@@ -215,25 +243,38 @@ impl Repository {
         };
         std::fs::remove_dir_all(&folder).ok();
         std::fs::create_dir_all(&folder).map_err(|error| Error(format!("cannot make {}: {error}", folder.display())))?;
-        let branches = self.moving_branches()?;
         let mut list = String::new();
-        let mut branches_here = Vec::new();
-        for entry in entries {
-            // A branch goes along with the commit it is on, after what goes into that.
-            if entry.action != RebaseAction::Fixup {
-                branches_here.drain(..).for_each(|branch| list.push_str(&format!("update-ref {branch}\n")));
-            }
+        for entry in self.with_branches(entries)? {
             list.push_str(&format!("{} {}\n", entry.action.command(), entry.commit));
-            branches_here.extend(branches.iter().filter(|(_, commit)| *commit == entry.commit).map(|(branch, _)| branch.clone()));
             if let RebaseAction::Reword(message) = &entry.action {
                 write(&entry.commit, message.as_bytes())?;
             }
         }
-        branches_here.iter().for_each(|branch| list.push_str(&format!("update-ref {branch}\n")));
         write("list", list.as_bytes())?;
         write("head", self.head().unwrap_or_default().as_bytes())?;
         write(LIST_EDITOR, b"cp \"$(dirname \"$0\")/list\" \"$1\"\n")?;
         write(MESSAGE_EDITOR, MESSAGE_EDITOR_TEXT.as_bytes())
+    }
+
+    /// The entries with those for the branches that go along, unless they have some already: after the commit that a branch is on, and
+    /// after what goes into that.
+    fn with_branches(&self, entries: &[RebaseEntry]) -> Result<Vec<RebaseEntry>> {
+        if entries.iter().any(|entry| entry.action == RebaseAction::UpdateRef) {
+            return Ok(entries.to_vec());
+        }
+        let branches = self.branches_along()?;
+        let mut all = Vec::with_capacity(entries.len());
+        let mut here = Vec::new();
+        for entry in entries {
+            if entry.action != RebaseAction::Fixup {
+                all.append(&mut here);
+            }
+            all.push(entry.clone());
+            let on_it = branches.iter().filter(|(_, commit)| *commit == entry.commit);
+            here.extend(on_it.map(|(branch, _)| RebaseEntry { commit: branch.clone(), action: RebaseAction::UpdateRef }));
+        }
+        all.append(&mut here);
+        Ok(all)
     }
 
     /// Forgets the plan once its rebase has ended.
@@ -245,7 +286,8 @@ impl Repository {
     }
 
     fn make_commits(&self, base: Option<&str>, entries: &[RebaseEntry]) -> std::result::Result<Made, Obstacle> {
-        let hashes: Vec<String> = entries.iter().map(|entry| entry.commit.clone()).collect();
+        let is_commit = |entry: &&RebaseEntry| entry.action != RebaseAction::UpdateRef;
+        let hashes: Vec<String> = entries.iter().filter(is_commit).map(|entry| entry.commit.clone()).collect();
         let mut wanted = hashes.clone();
         wanted.extend(base.map(str::to_owned));
         let mut sources = self.sources(&wanted)?;
@@ -364,9 +406,14 @@ impl Repository {
         Ok(())
     }
 
-    /// The local branches that go along when their commits are rebased (`rebase.updateRefs`), with those: not one that a working tree
-    /// is on.
-    fn moving_branches(&self) -> Result<Vec<(String, String)>> {
+    /// Whether the commits whose messages say so go into the ones they are for when git makes a rebase's list.
+    pub fn arranges_fixups(&self) -> bool {
+        self.is_set("rebase.autoSquash")
+    }
+
+    /// The local branches that go along when their commits are rebased (`rebase.updateRefs`), by their full names, with those: not
+    /// one that a working tree is on.
+    pub fn branches_along(&self) -> Result<Vec<(String, String)>> {
         if !self.is_set("rebase.updateRefs") {
             return Ok(Vec::new());
         }
@@ -379,11 +426,9 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(branch).collect())
     }
 
-    fn update_refs(&self, commits: &HashMap<String, String>) -> Result<()> {
-        for (branch, old) in self.moving_branches()? {
-            if let Some(new) = commits.get(&old) {
-                self.run(self.git().args(["update-ref", "-m", "rewrite commits", &branch, new, &old]))?;
-            }
+    fn move_branches(&self, branches: &[MovedBranch]) -> Result<()> {
+        for MovedBranch { name, from, to } in branches {
+            self.run(self.git().args(["update-ref", "-m", "rewrite commits", name, to, from]))?;
         }
         Ok(())
     }
@@ -432,6 +477,8 @@ struct Made {
     head: Option<String>,
     first_new: Option<String>,
     commits: HashMap<String, String>,
+    /// Where the branches that go along are to be, by their full names.
+    branches: Vec<(String, String)>,
 }
 
 struct Maker<'a> {
@@ -443,6 +490,12 @@ struct Maker<'a> {
 
 impl Maker<'_> {
     fn take(&mut self, entry: &RebaseEntry) -> std::result::Result<(), Obstacle> {
+        if entry.action == RebaseAction::UpdateRef {
+            self.finish_pending()?;
+            let head = self.made.head.clone().ok_or(Obstacle::NeedsGit)?;
+            self.made.branches.push((entry.commit.clone(), head));
+            return Ok(());
+        }
         let mut source = self.source(&entry.commit)?;
         if source.parents.len() > 1 {
             return Err(Obstacle::NeedsGit);
@@ -466,7 +519,7 @@ impl Maker<'_> {
                 self.pending = Some(pending);
                 return Ok(());
             }
-            RebaseAction::Pick | RebaseAction::Reword(_) => {}
+            RebaseAction::Pick | RebaseAction::Reword(_) | RebaseAction::UpdateRef => {}
         }
         self.finish_pending()?;
         let mut unchanged = source.parents.first() == self.made.head.as_ref();
@@ -694,6 +747,7 @@ mod tests {
         // The same without git's rebase, down to the first commit.
         let all = repository.commits_after(None).unwrap();
         assert_eq!(all.len(), 5);
+        assert_eq!(repository.commits_to_rebase(None).unwrap().into_iter().map(|commit| commit.hash).collect::<Vec<_>>(), all);
         let actions = [Reword("start".into()), Pick, Pick, Pick, Pick];
         let rewritten = repository.rewrite(None, &plan(&all, &actions)).unwrap().unwrap();
         assert_eq!(git(path, &["log", "--reverse", "--format=%s"]).replace('\n', " "), "start lines # first it's four");
@@ -701,6 +755,16 @@ mod tests {
         repository.undo_rewriting(&rewritten).unwrap();
         assert_eq!(git(path, &["rev-parse", "at-two"]), git(path, &["rev-parse", "HEAD~1"]));
         assert_eq!(repository.commits_after(None).unwrap(), all);
+        // The branch of a commit that is dropped goes to the one before it, or to where its line is.
+        let base = &all[1];
+        let mut entries = plan(&all[2..], &[Pick, Drop, Pick]);
+        let rewritten = repository.rewrite(Some(base), &entries).unwrap().unwrap();
+        assert_eq!((log(path).as_str(), git(path, &["rev-parse", "at-two"])), ("lines # first four", git(path, &["rev-parse", "HEAD~1"])));
+        repository.undo_rewriting(&rewritten).unwrap();
+        assert_eq!(git(path, &["rev-parse", "at-two"]), all[3]);
+        entries.insert(0, RebaseEntry { commit: "refs/heads/at-two".into(), action: RebaseAction::UpdateRef });
+        repository.rewrite(Some(base), &entries).unwrap().unwrap();
+        assert_eq!(git(path, &["rev-parse", "at-two"]), *base);
     }
 
     #[test]

@@ -92,7 +92,7 @@ impl RollbackDialog {
             ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
             ChangesTreeEvent::InclusionChanged => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) => {
-                show_browser_menu(|this| &mut this.menu, *position, !this.changes.is_empty(), Self::show_diff, cx)
+                show_browser_menu(cx.entity_id(), |this| &mut this.menu, *position, !this.changes.is_empty(), Self::show_diff, cx)
             }
             _ => {}
         })

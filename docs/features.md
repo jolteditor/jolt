@@ -4901,7 +4901,7 @@ Apache 2.0.
 - **Differs:**
   - Undo Commit is disabled for a branch's first commit, where IntelliJ fails, and brings the message back only when it worked.
 - **Missing:**
-  - Disabled: Show Repository at Revision, Interactively Rebase from Here.
+  - Disabled: Show Repository at Revision.
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
   - Go to Ref and graph options do nothing.
@@ -5157,7 +5157,8 @@ Apache 2.0.
 
 - **Works:**
   - Push; its Diff opens a diff window. Of a branch, up to a commit, or of a detached HEAD.
-  - The Push dialog lists 20 commits, and more after each click on "…". Addresses in them are links. Enter pushes.
+  - The Push dialog lists 20 commits, and more after each click on "…". Addresses in them are links. Enter pushes. With several
+    commits selected it lists the files of all of them.
   - Fetch shows in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
@@ -5177,12 +5178,12 @@ Apache 2.0.
 - **Checked** against the reference: every layout of Rebase, dark, light and compact; two wrong fields; the lists with a long branch
   name; the help popup and its button's tooltip.
 - **Not checked:** the menu of the popup's link; the popup's edges on screen.
-- **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); the interactive
-  rebase editor and `--interactive`.
+- **Missing:** the conflicts dialog and merge tool (conflicts stay unresolved); `--interactive` in the Rebase dialog.
 
 #### Editing commits
 
-`rewriting.rs` in `jolt-git`; `workbench/commit_editing.rs` and `new_commit_message_dialog.rs` in `jolt-workbench`.
+`rewriting.rs` in `jolt-git`; `workbench/commit_editing.rs`, `new_commit_message_dialog.rs`, `interactive_rebase.rs` and
+`rebase_todo.rs` in `jolt-workbench`.
 
 - **Works:**
   - Edit Commit Message (F2 in the log, also from the notification of a commit), for any commit of the current branch, below merges
@@ -5191,6 +5192,15 @@ Apache 2.0.
   - Squash Commits: the others go into the oldest one, whose new message a dialog asks for. The log then goes to it.
   - Fixup and Squash Into, also in a file's history: the Commit window gets the message `fixup! …` or `squash! …`, and takes all
     changes if none is ticked. What was written there before goes into the message history.
+  - Interactively Rebase from Here: a dialog with the commits from the selected one on.
+    - Pick, Stop to Edit, Reword, Squash, Fixup and Drop, as buttons, in the menu and by keys; several commits at once.
+    - Moving by buttons, keys or dragging. Undo and redo; "Reset" goes back to the start.
+    - Messages are edited in the list, by F2 or a double click. ⌘Enter applies one, Escape asks first. The field's lower edge can be
+      dragged.
+    - The files and details of the selected commits, with comparisons. "View Git Commands" lists what git would get.
+    - `fixup!`, `squash!` and `amend!` commits start in their places with git's `rebase.autoSquash`, and branches on the way move
+      along with `rebase.updateRefs`.
+    - A stop to edit gives a notification with "Continue" and "Abort".
   - The commits after the edited ones are made anew without touching the files, keeping authors, dates and signing. Where that
     doesn't work (conflicts, local changes in the way) git's own rebase does it, with local changes put aside; at a conflict it can be
     continued or aborted.
@@ -5202,11 +5212,20 @@ Apache 2.0.
   in between, light and dark; the question for a first commit, light. In Jolt only, in a repository made for it: each action with its
   undo; a drop with local changes in the same file and with a conflict; Undo refused for local changes; the notification that goes
   after a commit from outside; another message for the first commit; dropping without being asked again.
+- **Checked** for the rebase dialog against the reference: opened, each action, several commits, the message field and its height, hover,
+  speed search, menu, tooltips, the list of Fixup, Git Commands and both questions; three sizes, with the popup of the buttons that don't
+  fit; light and dark. Dragging rows is only checked in Jolt, as the reference takes no simulated drag. Carried out in Jolt only: the
+  actions at once with Undo, a stop to edit, a conflict that was aborted, local changes in a file it touches and in another, a branch
+  that moves along.
 - **Not checked** on screen: the message dialog's error after the branch has moved, against the reference; signing.
 - **Differs:**
   - Drop and Squash are disabled during a merge, a rebase, a cherry-pick or a revert. IntelliJ starts, and git then refuses.
   - Fixup and Squash Into use the Commit window; IntelliJ opens a dialog for that commit.
-- **Missing:** "Commit and Rebase…"; the interactive rebase dialog.
+  - In the rebase dialog, a message is a step that undo takes back, and closing the dialog asks about it, also while it is still being
+    typed. IntelliJ loses a message edited by a double click without a question.
+  - Backspace in the rebase dialog's speed search edits the search. IntelliJ drops the commit.
+  - When there are other commits by the time a rebase starts, it doesn't. IntelliJ asks about an invalid `git-rebase-todo` file.
+- **Missing:** "Commit and Rebase…".
 
 #### Stash
 

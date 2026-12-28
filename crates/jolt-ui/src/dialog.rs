@@ -467,11 +467,22 @@ pub struct SouthInsets {
     pub top: f32,
     pub side: f32,
     pub bottom: f32,
+    /// Whether a line goes over it, from side to side.
+    pub line: bool,
+}
+
+impl SouthInsets {
+    /// That of a dialog whose content goes to its edges (`DialogStyle.COMPACT`).
+    pub const COMPACT: Self = Self { top: SOUTH_TOP, side: INSET_X, bottom: INSET_Y, line: true };
+
+    fn line_height(self) -> f32 {
+        if self.line { 1. } else { 0. }
+    }
 }
 
 impl Default for SouthInsets {
     fn default() -> Self {
-        Self { top: SOUTH_TOP, side: INSET_X, bottom: INSET_Y }
+        Self { top: SOUTH_TOP, side: INSET_X, bottom: INSET_Y, line: false }
     }
 }
 
@@ -991,7 +1002,7 @@ pub fn show_native_title(window: &Window) {
 fn window_size_for(content: Size<f32>, border: bool, south: Option<Size<f32>>, insets: SouthInsets, cx: &App) -> Size<Pixels> {
     let (inset_x, inset_y) = if border { (INSET_X, INSET_Y) } else { (0., 0.) };
     let south = south.map_or(size(0., if border { INSET_Y } else { 0. }), |south| {
-        size(south.width + 2. * insets.side, insets.top + button::height(cx).max(south.height) + insets.bottom)
+        size(south.width + 2. * insets.side, insets.line_height() + insets.top + button::height(cx).max(south.height) + insets.bottom)
     });
     let width = (content.width + 2. * inset_x).max(south.width);
     let height = title_bar_height(cx) + inset_y + content.height + south.height;
@@ -1166,6 +1177,7 @@ impl Render for DialogWrapper {
             .collect();
         let options_popup = self.options_popup.render(window);
         let south_insets = self.south_insets;
+        let line = theme.color_chain(&["DialogWrapper.southPanelDivider", "OnePixelDivider.background"], 0x26282C);
         let south_height = button::height(cx).max(self.south_size().map_or(0., |south| south.height));
         div()
             .key_context(KEY_CONTEXT)
@@ -1212,7 +1224,8 @@ impl Render for DialogWrapper {
                 div()
                     .flex_none()
                     .flex()
-                    .min_h(px(south_insets.top + south_height + south_insets.bottom))
+                    .min_h(px(south_insets.line_height() + south_insets.top + south_height + south_insets.bottom))
+                    .when(south_insets.line, |south| south.border_t_1().border_color(line))
                     .pt(px(south_insets.top))
                     .pb(px(south_insets.bottom))
                     .px(px(south_insets.side))

@@ -37,7 +37,7 @@ const LEAST_TEXT: (f32, f32) = (200., 100.);
 /// Between the heading's row and the text's, with its `BottomGap.SMALL`.
 const HEADING_GAP: f32 = COMPONENT_GAP + SMALL_ROW_GAP + COMPONENT_GAP;
 /// `createSouthPanel`'s border, with `V_COMPONENT_GAP`.
-const SOUTH: SouthInsets = SouthInsets { top: 3., side: SIDE, bottom: 8. + 3. };
+const SOUTH: SouthInsets = SouthInsets { top: 3., side: SIDE, bottom: 8. + 3., line: false };
 
 /// What the user chose; closing the dialog leaves the update for later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

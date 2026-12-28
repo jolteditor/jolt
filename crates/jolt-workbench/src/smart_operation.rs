@@ -346,7 +346,7 @@ impl Question {
             ChangesTreeEvent::Perform(id) => this.perform(id, cx),
             ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) if !this.original.is_empty() => {
-                show_dialog_menu(|this| &mut this.menu, *position, Self::menu_entries, Self::perform, cx)
+                show_dialog_menu(cx.entity_id(), |this| &mut this.menu, *position, Self::menu_entries, Self::perform, cx)
             }
             _ => {}
         })

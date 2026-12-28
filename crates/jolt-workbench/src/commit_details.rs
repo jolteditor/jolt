@@ -316,17 +316,25 @@ fn date_and_time(time: i64) -> (String, String) {
         .unwrap_or_default()
 }
 
+/// Where the panel shows, whose background is that of the trees there (`getCommitDetailsBackground`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    ToolWindow,
+    Dialog,
+}
+
 /// The panel for `details` in `width`, and its height. `scroll` is the pane it is in, and `open` follows its links.
 pub fn render(
     details: &Details,
     refs: &RefsState,
     width: f32,
+    pane: Pane,
     scroll: &gpui::ScrollHandle,
     open: &OpenLink,
     window: &Window,
     cx: &App,
 ) -> (AnyElement, f32) {
-    render_in(details, refs, width, None, true, scroll, open, window, cx)
+    render_in(details, refs, width, None, true, pane, scroll, open, window, cx)
 }
 
 /// The panel as a scroll pane shows it straight in its viewport (`ViewportLayout` stretches a
@@ -340,6 +348,7 @@ pub fn render_in(
     width: f32,
     viewport: Option<f32>,
     refs_set: bool,
+    pane: Pane,
     scroll: &gpui::ScrollHandle,
     open: &OpenLink,
     window: &Window,
@@ -350,7 +359,10 @@ pub fn render_in(
     let foreground = theme.color_chain(&["EditorPane.foreground", "Label.foreground"], 0xD1D3D9);
     let link = theme.color_or("Link.activeForeground", 0x71A1FE);
     let gray = jolt_ui::color_util::gray();
-    let background = theme.color_chain(&["VersionControl.Log.Commit.detailsBackground", "ToolWindow.background"], 0x191A1C);
+    let background = match pane {
+        Pane::ToolWindow => theme.color_or("ToolWindow.background", 0x191A1C),
+        Pane::Dialog => jolt_ui::current_theme::tree::background(theme),
+    };
     // `FontUtil.getCommitMessageFont`, the editor's, and `getCommitMetadataFont`, the label's;
     // Swing's text views lay them out with integer metrics.
     let editor_family = theme.editor_font().family;

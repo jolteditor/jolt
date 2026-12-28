@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Size, Styled as _, Window, div, point, px, size,
+    App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Render, SharedString, Size, Styled as _, Window, div, point, px, size,
 };
 use jolt_settings::ProjectProperties;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
@@ -796,9 +796,10 @@ pub(crate) fn with_view_options(button: ActionButton, tree: &Entity<ChangesTree>
     })
 }
 
-/// The popup menu of a changes browser in a dialog (`ChangesBrowserBase.createPopupMenuActions`), of which `view` is the content: Show
+/// The popup menu of a changes browser in a dialog (`ChangesBrowserBase.createPopupMenuActions`): Show
 /// Diff, and Show Diff in a New Tab, which shows the same comparison over a dialog (`DiffManagerImpl.showDiffBuiltin`).
 pub(crate) fn show_browser_menu<V: 'static>(
+    dialog: EntityId,
     menu: fn(&mut V) -> &mut ContextMenu,
     position: Point<Pixels>,
     can_show_diff: bool,
@@ -806,11 +807,12 @@ pub(crate) fn show_browser_menu<V: 'static>(
     cx: &mut Context<V>,
 ) {
     let entries = move |_: &V, cx: &App| diff_items(can_show_diff, cx);
-    show_dialog_menu(menu, position, entries, move |view, _, cx| show_diff(view, cx), cx);
+    show_dialog_menu(dialog, menu, position, entries, move |view, _, cx| show_diff(view, cx), cx);
 }
 
-/// Shows a popup menu in the dialog of which `view` is the content.
+/// Shows a popup menu of a view in the dialog whose content is `dialog`.
 pub(crate) fn show_dialog_menu<V: 'static>(
+    dialog: EntityId,
     menu: fn(&mut V) -> &mut ContextMenu,
     position: Point<Pixels>,
     entries: impl FnOnce(&V, &App) -> Vec<MenuEntry> + 'static,
@@ -820,7 +822,7 @@ pub(crate) fn show_dialog_menu<V: 'static>(
     let view = cx.entity();
     // The event comes while the dialog's window is being updated.
     cx.defer(move |cx| {
-        let Some(window) = DialogWrapper::window_of(view.entity_id(), cx) else { return };
+        let Some(window) = DialogWrapper::window_of(dialog, cx) else { return };
         let entries = entries(view.read(cx), cx);
         let shown = window.update(cx, |_, window, cx| {
             view.update(cx, |view, cx| {

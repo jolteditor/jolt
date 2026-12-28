@@ -39,6 +39,15 @@ pub fn horizontal_separator(cx: &App) -> gpui::Div {
     div().h(px(SEPARATOR_HEIGHT as f32)).w_full().flex_none().pt(px(1.)).child(div().h(px(1.)).w_full().bg(color))
 }
 
+/// A vertical one's preferred width; its line is its second column.
+pub(crate) const VERTICAL_WIDTH: f32 = SEPARATOR_HEIGHT as f32;
+
+/// A vertical `JSeparator`, `height` high.
+pub(crate) fn vertical_separator(height: f32, cx: &App) -> gpui::Div {
+    let color = cx.theme().color_or("Separator.separatorColor", 0x33353B);
+    div().w(px(VERTICAL_WIDTH)).h(px(height)).flex_none().pl(px(1.)).child(div().w(px(1.)).h_full().bg(color))
+}
+
 pub struct TitledSeparator {
     title: SharedString,
 }

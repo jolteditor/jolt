@@ -1337,11 +1337,23 @@ impl Table {
     /// when the column has that already.
     fn packed_width(&self, place: usize, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let column = self.order[place];
+        let expanded = self.expanded_column_width(column, window, cx);
+        self.spacing() + if self.widths[place] >= expanded { self.header_cell_width(column, window, cx) } else { expanded }
+    }
+
+    /// `JBTable.getExpandedColumnWidth`: as wide as the column's name and all its cells ([`Self::set_cell_width`]).
+    fn expanded_column_width(&self, column: usize, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         let name = self.header_cell_width(column, window, cx);
         let width = self.cell_width.clone();
         let cells = (0..self.row_count).filter_map(|row| width.as_ref().map(|width| width(row, column, window, cx)));
-        let expanded = cells.fold(name, f32::max).ceil();
-        self.spacing() + if self.widths[place] >= expanded { name } else { expanded }
+        cells.fold(name, f32::max).ceil()
+    }
+
+    /// Makes a column no wider than all that is in it now, and `gap` more.
+    pub fn fit_column(&mut self, column: usize, gap: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self.expanded_column_width(column, window, cx) + gap;
+        (self.columns[column].preferred_width, self.columns[column].max_width) = (width, width);
+        cx.notify();
     }
 
     /// A column's name's renderer's preferred width (`getPreferredHeaderWidth`).

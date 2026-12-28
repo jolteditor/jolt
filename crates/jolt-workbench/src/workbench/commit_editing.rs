@@ -3,10 +3,11 @@
 // - plugins/git4idea/backend/src/rebase/GitAutoSquashCommitAction.kt
 // - plugins/git4idea/backend/src/rebase/GitCommitFixupBySubjectAction.kt
 // - plugins/git4idea/backend/src/rebase/GitCommitSquashBySubjectAction.kt
+// - plugins/git4idea/backend/src/rebase/GitInteractiveRebaseAction.kt
 // - plugins/git4idea/backend/src/rebase/GitRewordAction.kt
 // - plugins/git4idea/backend/src/rebase/GitRewordService.kt
 // - plugins/git4idea/backend/src/rebase/GitSingleCommitEditingAction.kt
-// - plugins/git4idea/backend/src/rebase/GitSquashedCommitsMessage.kt
+// - plugins/git4idea/backend/src/rebase/interactive/GitInteractiveRebaseUsingLog.kt
 // - plugins/git4idea/backend/src/rebase/log/GitCommitEditingActionBase.kt
 // - plugins/git4idea/backend/src/rebase/log/GitCommitEditingNotifications.kt
 // - plugins/git4idea/backend/src/rebase/log/GitCommitEditingOperationResult.kt
@@ -32,17 +33,17 @@ use super::applying::ask;
 use super::*;
 use crate::change_diff::short_hash;
 use crate::editor_area::SaveReason;
+use crate::interactive_rebase::InteractiveRebaseDialog;
 use crate::log_data::WholeLog;
 use crate::main_menu::message;
 use crate::new_commit_message_dialog::{NewCommitMessageDialog, NewMessage};
 use crate::rebase_process::{self, RebaseStep};
+use crate::rebase_todo::{TodoModel, squashed_message};
 
 const GIT: &str = "messages.GitBundle";
 /// `GitDropLogAction.MAX_COMMITS_IN_NOTIFICATION`, and how much of their subjects it shows.
 const MAX_DROPPED_SHOWN: usize = 10;
 const SHOWN_SUBJECT: usize = 40;
-/// `GitSquashedCommitsMessage.REBASE_SQUASH_SEPARATOR`.
-const SEPARATOR: &str = "\n\n\n";
 
 /// What the log's menu does with commits (`GitCommitEditingActionBase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub(crate) enum Editing {
     SquashInto,
     Drop,
     Squash,
+    /// The commit and all after it, by a list to edit.
+    Rebase,
 }
 
 impl Editing {
@@ -62,13 +65,14 @@ impl Editing {
             "Git.Squash.Into.Commit" => Self::SquashInto,
             "Git.Drop.Commits" => Self::Drop,
             "Git.Squash.Commits" => Self::Squash,
+            "Git.Interactive.Rebase" => Self::Rebase,
             _ => return None,
         })
     }
 
     /// Whether it is for one commit (`GitSingleCommitEditingAction`).
     fn is_single(self) -> bool {
-        matches!(self, Self::Reword | Self::Fixup | Self::SquashInto)
+        matches!(self, Self::Reword | Self::Fixup | Self::SquashInto | Self::Rebase)
     }
 
     /// `getFailureTitle`.
@@ -79,6 +83,15 @@ impl Editing {
             Self::SquashInto => "rebase.log.create.squash.commit.action.failure.title",
             Self::Drop => "rebase.log.drop.action.failure.title",
             Self::Squash => "rebase.log.squash.action.failure.title",
+            Self::Rebase => "rebase.log.interactive.action.failure.title",
+        }
+    }
+
+    /// The title where making the commits anew doesn't work.
+    fn rewriting_failure_title(self) -> &'static str {
+        match self {
+            Self::Rebase => "in.memory.rebase.log.interactive.failed.title",
+            _ => self.failure_title(),
         }
     }
 
@@ -91,6 +104,11 @@ impl Editing {
             Self::Squash => {
                 ["rebase.log.squash.undo.progress.title", "rebase.log.squash.undo.impossible.title", "rebase.log.squash.undo.failed.title"]
             }
+            Self::Rebase => [
+                "in.memory.rebase.log.interactive.action.progress.indicator.undo.title",
+                "in.memory.rebase.log.interactive.action.notification.undo.not.allowed.title",
+                "in.memory.rebase.log.interactive.action.notification.undo.failed.title",
+            ],
             _ => [
                 "rebase.log.reword.action.progress.indicator.undo.title",
                 "rebase.log.reword.action.notification.undo.not.allowed.title",
@@ -120,7 +138,7 @@ impl Editing {
         let operation = match self {
             Self::Reword if is_head && state == RepositoryState::Rebasing => return None,
             Self::Reword => "rebase.log.action.operation.reword.name",
-            Self::Drop | Self::Squash => "rebase.log.action.operation.rebase.name",
+            Self::Drop | Self::Squash | Self::Rebase => "rebase.log.action.operation.rebase.name",
             Self::Fixup | Self::SquashInto => return None,
         };
         let key = match state {
@@ -174,47 +192,14 @@ fn why_not_linear(log: &WholeLog, commits: &[Commit], cx: &App) -> Option<String
     Some(message(GIT, "rebase.log.multiple.commit.editing.action.specific.commit.not.in.head", &[&missing.hash], cx))
 }
 
-/// `GitSquashedCommitsMessage`: what a commit's message says about the one that it is to go into.
-fn autosquash_target(message: &str) -> Option<&str> {
-    let subject = message.lines().next()?;
-    ["fixup! ", "squash! ", "amend! "].iter().find_map(|prefix| subject.strip_prefix(prefix)).filter(|target| !target.is_empty())
-}
-
-/// `prettySquash`: the messages after one another, each once, without the subjects that only say into which of them they go.
-fn squashed_message(messages: &[&str]) -> String {
-    let subjects: HashSet<&str> = messages
-        .iter()
-        .filter(|message| autosquash_target(message).is_none())
-        .map(|message| message.lines().next().unwrap_or_default())
-        .collect();
-    let mut shown: Vec<&str> = Vec::new();
-    for message in messages {
-        let is_part = autosquash_target(message).is_some_and(|target| subjects.contains(target));
-        let message = if is_part { message.split_once('\n').map_or("", |(_, body)| body.trim()) } else { message };
-        if (!is_part || !message.is_empty()) && !shown.contains(&message) {
-            shown.push(message);
-        }
-    }
-    shown.join(SEPARATOR)
-}
-
 /// What to do with all commits after `base`, the oldest first, to make one of `squashed`, the newest first: the others go to the
 /// oldest of them (`GitRebaseTodoModel.unite`).
 fn squash_plan(all: &[String], squashed: &[Commit], message: &str) -> Vec<RebaseEntry> {
-    let is_squashed = |commit: &String| squashed.iter().any(|it| it.hash == *commit);
-    let entry = |commit: &String, action| RebaseEntry { commit: commit.clone(), action };
-    let mut plan = Vec::with_capacity(all.len());
-    let mut parts = all.iter().filter(|commit| is_squashed(commit));
-    let root = parts.next();
-    for commit in all {
-        if Some(commit) == root {
-            plan.push(entry(commit, RebaseAction::Reword(message.to_owned())));
-            plan.extend(parts.by_ref().map(|part| entry(part, RebaseAction::Fixup)));
-        } else if !is_squashed(commit) {
-            plan.push(entry(commit, RebaseAction::Pick));
-        }
-    }
-    plan
+    let mut model = TodoModel::of_commits(all);
+    let is_squashed = |index: &usize| squashed.iter().any(|it| it.hash == all[*index]);
+    let root = model.unite(&(0..all.len()).filter(is_squashed).collect::<Vec<_>>());
+    model.reword(root, message.to_owned());
+    model.entries()
 }
 
 /// A notification that goes once the branch is somewhere else.
@@ -305,6 +290,7 @@ impl Workbench {
                     let Some(commit) = commits.into_iter().next() else { return };
                     match editing {
                         Editing::Reword => this.reword(repository, commit, window, cx),
+                        Editing::Rebase => this.rebase_from(repository, commit, window, cx),
                         Editing::Fixup => this.commit_into("fixup", &commit, window, cx),
                         _ => this.commit_into("squash", &commit, window, cx),
                     }
@@ -463,7 +449,7 @@ impl Workbench {
         let plan = move |all: &[String]| {
             let is_dropped = |hash: &String| commits.iter().any(|commit| commit.hash == *hash);
             let action = |hash: &String| if is_dropped(hash) { RebaseAction::Drop } else { RebaseAction::Pick };
-            all.iter().map(|hash| RebaseEntry { commit: hash.clone(), action: action(hash) }).collect()
+            Ok(all.iter().map(|hash| RebaseEntry { commit: hash.clone(), action: action(hash) }).collect())
         };
         self.rewrite(repository, base, plan, progress, report, |_, _, _| {}, window, cx);
     }
@@ -500,7 +486,7 @@ impl Workbench {
             edits_again: false,
         };
         let progress = message(GIT, "rebase.log.squash.progress.indicator.title", &[], cx);
-        let plan = move |all: &[String]| squash_plan(all, &commits, &text);
+        let plan = move |all: &[String]| Ok(squash_plan(all, &commits, &text));
         // `focusCommitWhenReady`.
         let go_to = move |this: &mut Self, rewritten: &Rewritten, cx: &mut Context<Self>| {
             if let Some(hash) = rewritten.commits.get(&root).cloned() {
@@ -511,6 +497,67 @@ impl Workbench {
         self.rewrite(repository, base, plan, progress, report, go_to, window, cx);
     }
 
+    /// `interactivelyRebaseUsingLog`: shows the commits from `commit` on, the oldest first, and does what the user makes of the list.
+    fn rebase_from(&mut self, repository: Repository, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let base = commit.parents.first().cloned();
+        let progress = message(GIT, "rebase.progress.indicator.preparing.title", &[], cx);
+        let work = {
+            let (repository, base) = (repository.clone(), base.clone());
+            move || {
+                let commits = repository.commits_to_rebase(base.as_deref())?;
+                let model = TodoModel::new(&commits, repository.arranges_fixups(), &repository.branches_along()?);
+                Ok((commits, model))
+            }
+        };
+        let task = self.run_in_background(progress, String::new(), work, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let read: jolt_git::Result<_> = task.await;
+            this.update_in(cx, |this, window, cx| {
+                let (commits, model) = match read {
+                    Ok(read) => read,
+                    Err(error) => {
+                        let title = message(GIT, Editing::Rebase.failure_title(), &[], cx);
+                        return notify_error(window, "git.rebase.failed", &title, &error.presentable(), cx);
+                    }
+                };
+                let (workbench, handle, root) = (cx.weak_entity(), window.window_handle(), this.root.clone());
+                let shown = commits.iter().map(|commit| commit.hash.clone()).collect::<Vec<_>>();
+                let git = repository.clone();
+                let done = move |entries: Vec<RebaseEntry>, cx: &mut App| {
+                    let run = |_: gpui::AnyView, window: &mut Window, cx: &mut App| {
+                        workbench.update(cx, |this, cx| this.rebase_by_list(git, base, shown, entries, window, cx)).ok();
+                    };
+                    handle.update(cx, run).ok();
+                };
+                InteractiveRebaseDialog::show(repository, &root, commits, model, window, done, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Does what the list says, unless there are other commits now than those that it was made from.
+    fn rebase_by_list(
+        &mut self,
+        repository: Repository,
+        base: Option<String>,
+        shown: Vec<String>,
+        entries: Vec<RebaseEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let report = Report {
+            editing: Editing::Rebase,
+            title: message(GIT, "in.memory.rebase.log.interactive.action.notification.successful", &[], cx),
+            content: String::new(),
+            edits_again: false,
+        };
+        let progress = message(GIT, "rebase.progress.indicator.title", &[], cx);
+        let changed = message(GIT, "rebase.log.reword.action.notification.undo.not.allowed.repository.changed.message", &[], cx);
+        let plan = move |all: &[String]| if *all == shown { Ok(entries) } else { Err(jolt_git::Error(changed)) };
+        self.rewrite(repository, base, plan, progress, report, |_, _, _| {}, window, cx);
+    }
+
     /// Makes the commits after `base` anew as `plan` tells for them, the oldest first, with git's rebase where that is needed
     /// (`executeInMemoryWithFallback`), and reports it.
     #[allow(clippy::too_many_arguments)]
@@ -518,7 +565,7 @@ impl Workbench {
         &mut self,
         repository: Repository,
         base: Option<String>,
-        plan: impl FnOnce(&[String]) -> Vec<RebaseEntry> + Send + 'static,
+        plan: impl FnOnce(&[String]) -> jolt_git::Result<Vec<RebaseEntry>> + Send + 'static,
         progress: String,
         report: Report,
         done: impl FnOnce(&mut Self, &Rewritten, &mut Context<Self>) + 'static,
@@ -529,7 +576,7 @@ impl Workbench {
         let task = {
             let (repository, base) = (repository.clone(), base.clone());
             let work = move || {
-                let entries = plan(&repository.commits_after(base.as_deref())?);
+                let entries = plan(&repository.commits_after(base.as_deref())?)?;
                 Ok((repository.rewrite(base.as_deref(), &entries)?, entries))
             };
             self.run_in_background(progress, String::new(), work, cx)
@@ -571,6 +618,7 @@ impl Workbench {
         notification.display_id = Some("git.commit.edit.success".into());
         let handle = notification.handle.clone();
         self.expire_with_head(handle.clone(), rewritten.new_head.clone(), rewritten.first_new.clone());
+        let rewritten_anything = rewritten.new_head != rewritten.old_head;
         let workbench = cx.weak_entity();
         let undo = {
             let workbench = workbench.clone();
@@ -581,8 +629,10 @@ impl Workbench {
         };
         let text = |key: &str| message(GIT, key, &[], cx);
         let undo = NotificationAction::expiring(text("action.NotificationAction.GitRewordOperation.text.undo"), undo);
-        // It goes once it is undone.
-        notification.actions.push(NotificationAction { expire: false, ..undo });
+        if rewritten_anything {
+            // It goes once it is undone.
+            notification.actions.push(NotificationAction { expire: false, ..undo });
+        }
         if report.edits_again {
             let again = move |window: &mut Window, cx: &mut App| _ = workbench.update(cx, |this, cx| this.reword_head(window, cx));
             let text = text("action.NotificationAction.GitRewordOperation.text.edit.again");
@@ -689,7 +739,7 @@ impl Workbench {
 
 fn tell_failure(editing: Editing, error: &jolt_git::Error, window: &Window, cx: &mut App) {
     // `GitRebaseProcess.showFatalError`'s.
-    notify_error(window, "git.rebase.failed", &message(GIT, editing.failure_title(), &[], cx), &error.presentable(), cx);
+    notify_error(window, "git.rebase.failed", &message(GIT, editing.rewriting_failure_title(), &[], cx), &error.presentable(), cx);
 }
 
 /// `GitCommitSuccessNotificationRewordProvider`: a commit's notification offers to change its message for as long as it is the last one.
@@ -711,16 +761,6 @@ mod tests {
 
     use super::*;
     use crate::test_support::{commit, git, load_texts, repository};
-
-    #[test]
-    fn the_messages_of_squashed_commits_are_put_together() {
-        assert_eq!(squashed_message(&["two\n\nmore", "one"]), "two\n\nmore\n\n\none");
-        assert_eq!(squashed_message(&["one", "one"]), "one");
-        // What goes into one of them says only what is new.
-        assert_eq!(squashed_message(&["fixup! one", "squash! one\n\nalso this\n", "one"]), "also this\n\n\none");
-        assert_eq!(squashed_message(&["fixup! zero", "one"]), "fixup! zero\n\n\none");
-        assert_eq!(squashed_message(&["fixup! fixup! one", "one"]), "fixup! fixup! one\n\n\none");
-    }
 
     #[test]
     fn squashed_commits_go_to_the_oldest() {

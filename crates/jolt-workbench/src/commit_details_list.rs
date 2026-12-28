@@ -40,6 +40,8 @@ pub(crate) struct CommitDetailsList {
     panels: Vec<Details>,
     refs_states: Vec<RefsState>,
     requested: usize,
+    /// Whether they show without references and signatures ([`Self::show_only`]).
+    is_plain: bool,
     /// The selected commits, whose details may still load.
     shown: Vec<String>,
     /// Whether a change of the selection has left it empty (`onEmptySelection`), which turns the
@@ -65,6 +67,7 @@ impl CommitDetailsList {
             panels: Vec::new(),
             refs_states: Vec::new(),
             requested: 0,
+            is_plain: false,
             shown: Vec::new(),
             selection_emptied: false,
             signatures: Default::default(),
@@ -74,6 +77,34 @@ impl CommitDetailsList {
             scrollbar: jolt_ui::scrollbar::for_handle(&scroll, cx),
             scroll,
         }
+    }
+
+    /// `CommitDetailsListPanel.setCommits`: the messages, authors and hashes of commits, as a dialog shows them.
+    pub(crate) fn show_only(&mut self, commits: &[Commit], cx: &mut Context<Self>) {
+        self.is_plain = true;
+        self.shown = commits.iter().map(|commit| commit.hash.clone()).collect();
+        let details = |commit: &Commit| Details {
+            message: self.message_text(&commit.hash, &commit.message, cx),
+            hash: commit.hash.clone(),
+            author: commit.author.clone(),
+            author_email: commit.author_email.clone(),
+            author_time: commit.author_time,
+            git: jolt_git::CommitDetails {
+                committer: commit.committer.clone(),
+                committer_email: commit.committer_email.clone(),
+                commit_time: commit.commit_time,
+                message: commit.message.clone(),
+            },
+            branches: Vec::new(),
+            tags: Vec::new(),
+            containing: None,
+            containing_expanded: false,
+            signature: None,
+            containing_shown: false,
+        };
+        self.panels = commits.iter().map(details).collect();
+        self.refs_states.resize_with(self.panels.len(), Default::default);
+        cx.notify();
     }
 
     /// The details of the `selected` commits. Those loaded before show at once
@@ -164,7 +195,8 @@ impl CommitDetailsList {
     }
 
     fn message_text(&self, hash: &str, message: &str, cx: &App) -> MessageText {
-        MessageText::new(message, &PrefixLinks::of(hash, cx), &self.commits_by_hash, &self.project_root, cx)
+        let links = if self.is_plain { Default::default() } else { PrefixLinks::of(hash, cx) };
+        MessageText::new(message, &links, &self.commits_by_hash, &self.project_root, cx)
     }
 
     /// Finds the commits that the hashes in the messages stand for, which are links then (`doResolveHashes`).
@@ -268,7 +300,8 @@ impl CommitDetailsList {
             let open: OpenLink = std::rc::Rc::new(move |link, _, cx| {
                 view.update(cx, |this, cx| this.follow_link(index, link, cx)).ok();
             });
-            let (panel, panel_height) = commit_details::render(details, refs, width, &self.scroll, &open, window, cx);
+            let pane = if self.is_plain { commit_details::Pane::Dialog } else { commit_details::Pane::ToolWindow };
+            let (panel, panel_height) = commit_details::render(details, refs, width, pane, &self.scroll, &open, window, cx);
             list = list.child(panel);
             height += panel_height;
         }

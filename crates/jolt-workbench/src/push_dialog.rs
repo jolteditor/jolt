@@ -17,7 +17,6 @@
 //! option button whose option is Force Push.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -32,18 +31,14 @@ use jolt_ui::colored_text::{ColoredCell, Fragment, FragmentLink, TEXT_BORDER, fr
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::current_theme::tree;
 use jolt_ui::icons::general;
-use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
-use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_icon::TextIcon;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 
-use crate::change_diff::ChangeRequest;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_browser_menu, with_view_options};
+use crate::changes_tree::with_view_options;
+use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details;
-use crate::log_changes::{CommitChanges, LogChange, zip_changes};
-use crate::stage_tree::{self, Place};
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
@@ -64,6 +59,8 @@ const REPOSITORY_IPAD: f32 = 10.;
 /// The commits a repository row shows before its "..." row
 /// (`PushController.DEFAULT_CHILDREN_PRESENTATION_NUMBER`).
 const VISIBLE_COMMITS: usize = 20;
+/// The changes' text without a commit.
+const NO_COMMITS: &str = "No commits selected";
 /// `createSouthOptionsPanel`'s insets (`ins 0 20 0 0`).
 const OPTIONS_LEFT: f32 = 20.;
 /// `GitPushOptionsPanel.calcStrutWidth(8, myPushTags, myPushTagsMode)`: 8 less the combo's left
@@ -228,16 +225,10 @@ pub(crate) struct PushDialog {
     more_hovered: bool,
     this: gpui::WeakEntity<Self>,
     tree: Entity<Tree<PushNode>>,
-    changes_tree: Entity<ChangesTree>,
-    /// `PushLog.myChangesLoadingPane`.
-    changes_loading: Entity<LoadingDecorator>,
-    menu: ContextMenu,
+    changes: Entity<CommitChangesBrowser>,
     /// The commits' texts for the tree's speed search (`CommitNode`'s `toString`: the short hash and
     /// the subject in parentheses).
     commit_search_texts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-    commit_changes: HashMap<String, Vec<LogChange>>,
-    /// The shown changes, merged over the selected commits.
-    shown_changes: Vec<LogChange>,
     selection: u64,
     push_tags: bool,
     tag_mode: Entity<ComboBox>,
@@ -290,6 +281,7 @@ impl PushDialog {
                 }
             };
             let mut tree = Tree::new(layout, renderer, cx).style(TreeStyle::Wide);
+            tree.set_multiple_selection(true);
             tree.leave_enter_to_dialog();
             let measured = view.clone();
             tree.set_cell_width(move |row, window, cx| measured.upgrade().map_or(0., |view| view.read(cx).row_width(row, window, cx)));
@@ -324,27 +316,10 @@ impl PushDialog {
             _ => {}
         })
         .detach();
-        // `PushLogChangesBrowser`'s tree, empty until commits are selected.
-        let options = ChangesTreeOptions {
-            kind: TreeKind::Browser,
-            project: root.clone(),
-            icon: crate::log_view::commit_file_icon,
-            inclusion: None,
-            // `ChangesBrowserBase` registers Show Diff's shortcut on itself.
-            actions: &["Diff.ShowDiff", "Diff.ShowStandaloneDiff"],
-            opens: true,
-        };
-        let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
-        changes_tree.update(cx, |tree, cx| tree.set_empty_text(Some("No commits selected".into()), cx));
-        cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
-            ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
-            ChangesTreeEvent::ContextMenu(position) => {
-                show_browser_menu(|this| &mut this.menu, *position, !this.shown_changes.is_empty(), Self::show_diff, cx)
-            }
-            _ => {}
-        })
-        .detach();
+        // Its `PushLogChangesBrowser`.
+        let (repo, project, dialog_id) = (repository.clone(), root.clone(), cx.entity_id());
+        let changes = cx.new(|cx| CommitChangesBrowser::new(repo, project, dialog_id, NO_COMMITS.into(), cx));
+        cx.observe(&changes, |_, _, cx| cx.notify()).detach();
         // `GitPushOptionsPanel`: the saved tag mode checks the box and picks the mode.
         let saved = jolt_settings::ProjectProperties::get(&root, TAG_MODE_KEY).and_then(|value| value.as_str().map(str::to_owned));
         let saved_index = saved.as_deref().and_then(|argument| TAG_MODES.iter().position(|(_, a)| *a == argument));
@@ -372,12 +347,8 @@ impl PushDialog {
             more_hovered: false,
             this: cx.weak_entity(),
             tree,
-            changes_tree,
-            changes_loading: cx.new(|cx| LoadingDecorator::new(LoadingPlace::Middle, cx).delay(DEFAULT_DELAY)),
-            menu: ContextMenu::default(),
+            changes,
             commit_search_texts,
-            commit_changes: HashMap::new(),
-            shown_changes: Vec::new(),
             selection: 0,
             push_tags,
             tag_mode,
@@ -470,7 +441,7 @@ impl PushDialog {
                 this.tree.update(cx, |tree, cx| tree.set_busy(false, cx));
                 this.rebuild(cx);
                 // The selected repository's row now stands for its commits.
-                if this.tree.read(cx).selected() == Some(&PushNode::Repository) {
+                if this.is_repository_selected(cx) {
                     this.selection_changed(cx);
                 }
             })
@@ -505,7 +476,7 @@ impl PushDialog {
         self.more_hovered = false;
         self.rebuild(cx);
         // `PushLog.setChildren`.
-        if self.tree.read(cx).selected() == Some(&PushNode::Repository) {
+        if self.is_repository_selected(cx) {
             self.selection_changed(cx);
         }
     }
@@ -515,61 +486,49 @@ impl PushDialog {
         self.tree.update(cx, |_, cx| cx.notify());
     }
 
+    fn is_repository_selected(&self, cx: &App) -> bool {
+        self.tree.read(cx).selection().contains(&&PushNode::Repository)
+    }
+
+    /// The one commit that is selected, if it is that alone.
+    fn single_commit(&self, cx: &App) -> Option<&Commit> {
+        match self.tree.read(cx).selection()[..] {
+            [PushNode::Commit(index)] => self.commits.as_ref()?.get(*index),
+            _ => None,
+        }
+    }
+
+    /// `collectSelectedCommitNodes`: the selected commits, or all in the tree with the repository's row, the oldest first
+    /// (`getSortedRows`).
+    fn selected_commits(&self, cx: &App) -> Vec<Commit> {
+        let commits = self.commits.as_deref().unwrap_or_default();
+        if self.is_repository_selected(cx) {
+            return commits.iter().take(self.visible).rev().cloned().collect();
+        }
+        let selected = self.tree.read(cx).selection().into_iter().rev();
+        let of_row = |node: &PushNode| match node {
+            PushNode::Commit(index) => commits.get(*index).cloned(),
+            _ => None,
+        };
+        selected.filter_map(of_row).collect()
+    }
+
     /// `PushLog.onSelectionChanges`: the selected commits' changes, merged, in the browser; the
     /// repository row stands for its commits in the tree.
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         self.selection += 1;
-        let generation = self.selection;
-        let commits = self.commits.clone().unwrap_or_default();
-        // `collectSelectedCommitNodes`: the commits oldest first.
-        let selected: Vec<Commit> = match self.tree.read(cx).selected() {
-            Some(PushNode::Repository) => commits.iter().take(self.visible).rev().cloned().collect(),
-            Some(PushNode::Commit(index)) => commits.get(*index).cloned().into_iter().collect(),
-            _ => Vec::new(),
-        };
+        let selected = self.selected_commits(cx);
         self.load_details(cx);
-        if selected.is_empty() {
-            self.show_changes(None, cx);
-            self.changes_loading.update(cx, |loading, cx| loading.stop(cx));
-            return;
-        }
-        // The changes shown stay until the others are there, and an empty tree says nothing meanwhile
-        // (`AsyncChangesTree.isEmptyTextVisible`).
-        self.changes_tree.update(cx, |tree, cx| tree.set_empty_text(None, cx));
-        self.changes_loading.update(cx, |loading, cx| loading.start(cx));
-        let missing: Vec<Commit> = selected.iter().filter(|commit| !self.commit_changes.contains_key(&commit.hash)).cloned().collect();
-        let repository = self.repository.clone();
-        let task = cx.background_spawn(async move {
-            let read = |commit: &Commit| CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default().own;
-            missing.into_iter().map(|commit| (read(&commit), commit.hash)).collect::<Vec<_>>()
+        self.changes.update(cx, |changes, cx| match selected.is_empty() {
+            true => changes.clear(NO_COMMITS.into(), cx),
+            false => changes.show(selected, cx),
         });
-        cx.spawn(async move |this, cx| {
-            let loaded = task.await;
-            this.update(cx, |this, cx| {
-                for (changes, hash) in loaded {
-                    this.commit_changes.insert(hash, changes);
-                }
-                if this.selection != generation {
-                    return;
-                }
-                let changes: Vec<LogChange> =
-                    selected.iter().flat_map(|commit| this.commit_changes.get(&commit.hash).cloned().unwrap_or_default()).collect();
-                let zipped = zip_changes(changes);
-                this.show_changes(Some(zipped), cx);
-                this.changes_loading.update(cx, |loading, cx| loading.stop(cx));
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// `PushLog.updateDetailsPanel`: the details of a single selected commit, else none.
     fn load_details(&mut self, cx: &mut Context<Self>) {
         let generation = self.selection;
-        let commit = match self.tree.read(cx).selected() {
-            Some(PushNode::Commit(index)) => self.commits.as_ref().and_then(|commits| commits.get(*index)).cloned(),
-            _ => None,
-        };
+        let commit = self.single_commit(cx).cloned();
         self.details = None;
         let Some(commit) = commit else { return };
         let repository = self.repository.clone();
@@ -634,8 +593,9 @@ impl PushDialog {
         let (width, height) = self.details_viewport.get();
         // Without hashes and prefixes its links are all addresses.
         let open: jolt_ui::documentation_pane::OpenLink = std::rc::Rc::new(|link, _, cx| cx.open_url(link));
-        let (panel, _) =
-            commit_details::render_in(details, &self.details_refs, width, Some(height), false, &self.details_scroll, &open, window, cx);
+        let (refs, scroll) = (&self.details_refs, &self.details_scroll);
+        let pane = commit_details::Pane::Dialog;
+        let (panel, _) = commit_details::render_in(details, refs, width, Some(height), false, pane, scroll, &open, window, cx);
         div()
             .relative()
             .size_full()
@@ -652,35 +612,6 @@ impl PushDialog {
             .into_any_element()
     }
 
-    /// `ShowDiffAction` in the changes browser (`ChangesBrowserBase.showDiff`): the selected changes, or all of them from the
-    /// selected one on, in a diff window.
-    fn show_diff(&mut self, cx: &mut Context<Self>) {
-        let (chain, index) = {
-            let (files, index) = self.changes_tree.read(cx).selection_or_all(cx);
-            let changes: HashMap<PathBuf, &LogChange> = self.shown_changes.iter().map(|change| (change.as_change().path, change)).collect();
-            let changes = files.into_iter().filter_map(|file| changes.get(&file.path));
-            let request = |change: &&LogChange| ChangeRequest::compared(self.repository.root(), change);
-            (changes.map(request).collect::<Vec<_>>(), index)
-        };
-        if !chain.is_empty() {
-            crate::diff_window::open(chain, index, &self.root, cx.entity_id(), cx);
-        }
-    }
-
-    /// Shows the selected commits' changes, or the browser's empty text without commits: "No commits selected", or "No
-    /// differences" when they change nothing.
-    fn show_changes(&mut self, changes: Option<Vec<LogChange>>, cx: &mut Context<Self>) {
-        let empty: SharedString = if changes.is_some() { "No differences".into() } else { "No commits selected".into() };
-        self.shown_changes = changes.unwrap_or_default();
-        let shown: Vec<_> = self.shown_changes.iter().map(LogChange::as_change).collect();
-        let build = move |place: &Place, grouping| stage_tree::commit_changes(&shown, place, grouping);
-        self.changes_tree.update(cx, |tree, cx| {
-            tree.set_nodes(Place::new(self.repository.root(), &self.root), build, cx);
-            tree.expand_all(cx);
-            tree.set_empty_text(Some(empty), cx);
-        });
-        cx.notify();
-    }
     /// A row's icon and text, without its node's indent and the label of a new branch (`CustomRenderedTreeNode.render`).
     fn row_cell(&self, node: &PushNode, row_height: f32, selected: bool, cx: &App) -> ColoredCell {
         let theme = cx.theme();
@@ -813,27 +744,18 @@ impl PushDialog {
     /// Expand All and Collapse All at the right) over its tree.
     fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let border = theme.color_or("Borders.color", 0x26282C);
-        let (has_rows, change_selected) = {
-            let tree = self.changes_tree.read(cx);
-            (tree.has_rows(cx), !tree.selected_files(cx).is_empty())
-        };
-        let has_changes = !self.shown_changes.is_empty();
-        let single_commit = matches!(self.tree.read(cx).selected(), Some(PushNode::Commit(_)));
-        let expand = cx.weak_entity();
-        let collapse = cx.weak_entity();
+        let change_selected = self.changes.read(cx).has_selection(cx);
+        let tree = self.changes.read(cx).tree().clone();
+        let has_rows = tree.read(cx).has_rows(cx);
+        let single_commit = self.single_commit(cx).is_some();
+        let (expand, collapse) = (tree.downgrade(), tree.downgrade());
         let toggle = cx.weak_entity();
         let toolbar = ActionToolbar::new("push-changes-toolbar")
-            .button(
-                ActionButton::new("push-diff", "expui/vcs/diff.svg")
-                    .action("Diff.ShowDiff", None)
-                    .disabled(!(change_selected || has_changes))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_diff(cx))),
-            )
+            .button(CommitChangesBrowser::diff_button(&self.changes, cx))
             .separator()
             .button(with_view_options(
                 ActionButton::new("push-group-by", "expui/general/show.svg").action("ChangesView.GroupBy", None),
-                &self.changes_tree,
+                &tree,
             ))
             .button(
                 ActionButton::new("push-edit-source", "expui/general/edit.svg")
@@ -858,30 +780,22 @@ impl PushDialog {
             .spacer()
             .button(ActionButton::new("push-expand", general::EXPAND_ALL).action("ExpandAll", None).disabled(!has_rows).on_click(
                 move |_, _, cx| {
-                    expand.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.expand_all(cx))).ok();
+                    expand.update(cx, |tree, cx| tree.expand_all(cx)).ok();
                 },
             ))
             .button(ActionButton::new("push-collapse", general::COLLAPSE_ALL).action("CollapseAll", None).disabled(!has_rows).on_click(
                 move |_, _, cx| {
-                    collapse.update(cx, |this, cx| this.changes_tree.update(cx, |tree, cx| tree.collapse_all(cx))).ok();
+                    collapse.update(cx, |tree, cx| tree.collapse_all(cx)).ok();
                 },
             ));
-        // `hideViewerBorder`: the scroll pane keeps only its top line.
-        let browser = div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().border_t_1().border_color(border).child(self.changes_tree.clone()))
-            .child(self.changes_loading.clone());
+        let browser = CommitChangesBrowser::render(&self.changes, toolbar, window, cx);
         // The details under the changes while they show for one commit.
         match self.details.as_ref().filter(|_| self.show_details && single_commit) {
             Some(details) => {
                 Splitter::new("push-details-splitter", true, DETAILS_PROPORTION, browser, self.render_details(details, window, cx))
                     .into_any_element()
             }
-            None => browser.into_any_element(),
+            None => browser,
         }
     }
 }
@@ -904,7 +818,6 @@ impl Render for PushDialog {
                 changes,
             )))
             .child(div().flex_none().h(px(OPTIONS_PANEL_HEIGHT)))
-            .children(self.menu.render(window))
     }
 }
 

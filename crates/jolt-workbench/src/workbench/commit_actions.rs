@@ -199,6 +199,7 @@ impl Workbench {
                     item.set_enabled(can_edit && is_head);
                 }
                 "Git.Reword.Commit" => item.set_enabled(can_edit(Editing::Reword)),
+                "Git.Interactive.Rebase" => item.set_enabled(can_edit(Editing::Rebase)),
                 "Git.Fixup.To.Commit" => item.set_enabled(can_edit(Editing::Fixup)),
                 "Git.Squash.Into.Commit" => item.set_enabled(can_edit(Editing::SquashInto)),
                 // `CompareRevisionsFromLogAction`: two commits.
