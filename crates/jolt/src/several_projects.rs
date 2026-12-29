@@ -1088,11 +1088,14 @@ fn new_worktree(cx: &mut TestAppContext) {
         list.simulate_mouse_down(place, gpui::MouseButton::Right, Default::default());
         list.simulate_mouse_up(place, gpui::MouseButton::Right, Default::default());
         settle(cx);
+        let marked = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar).iter().position(|line| line.ends_with(" (menu)"));
+        assert_eq!(marked(cx), Some(row + 1));
         // The menu has its keys from the window that it is over.
         VisualTestContext::from_window(window, cx).simulate_keystrokes("up enter");
         settle(cx);
         let question = cx.windows().last().and_then(|front| front.downcast::<jolt_ui::alert_dialog::AlertDialog>());
         assert!(question.is_some());
+        assert_eq!(marked(cx), None);
         press(keys, cx);
     };
     delete("fix/one-two", "escape", cx);

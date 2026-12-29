@@ -502,6 +502,8 @@ pub struct Tree<T: TreeId> {
     before_lead: usize,
     anchor: Option<T>,
     hovered: Option<T>,
+    /// The row that an open menu is for, where a right click doesn't select. It is painted as if hovered.
+    menu_row: Option<T>,
     /// `setEnabled`: a disabled tree takes no mouse and no keys, and looks the same.
     enabled: bool,
     layout: TreeLayout,
@@ -740,6 +742,7 @@ impl<T: TreeId> Tree<T> {
             before_lead: 0,
             anchor: None,
             hovered: None,
+            menu_row: None,
             enabled: true,
             layout,
             style: TreeStyle::Default,
@@ -1244,6 +1247,11 @@ impl<T: TreeId> Tree<T> {
 
     fn is_separator(&self, id: &T) -> bool {
         self.separators.as_ref().is_some_and(|separator| separator(id))
+    }
+
+    /// For the owner's next frame, which shows the menu.
+    pub fn set_menu_row(&mut self, row: Option<T>) {
+        self.menu_row = row;
     }
 
     pub fn hover_painting(mut self, on: bool) -> Self {
@@ -2700,7 +2708,7 @@ impl<T: TreeId> Tree<T> {
         // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
         let background = if selected {
             Some(highlight)
-        } else if hovered && self.hover_painting {
+        } else if (hovered || self.menu_row.as_ref() == Some(&row.id)) && self.hover_painting {
             Some(tree::hover_background(theme))
         } else {
             None

@@ -722,13 +722,42 @@ fn remote_in(text: &str) -> Option<String> {
         if !key.trim().eq_ignore_ascii_case("url") {
             continue;
         }
-        let url = value.trim().trim_matches('"').to_owned();
+        let url = setting_value(value);
         if name == "origin" {
             return Some(url);
         }
         first.get_or_insert(url);
     }
     first
+}
+
+/// What git reads from the text after a setting's `=`: without quotes and a comment at its end, and with its escapes undone, as in
+/// `C:\\work` for `C:\work`.
+fn setting_value(text: &str) -> String {
+    let mut value = String::new();
+    let mut is_quoted = false;
+    // Spaces at the end count only in quotes.
+    let mut kept = 0;
+    let mut chars = text.trim_start().chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' => is_quoted = !is_quoted,
+            '#' | ';' if !is_quoted => break,
+            '\\' => match chars.next() {
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some('b') => _ = value.pop(),
+                Some(other) => value.push(other),
+                None => break,
+            },
+            _ => value.push(char),
+        }
+        if is_quoted || !char.is_whitespace() {
+            kept = value.len();
+        }
+    }
+    value.truncate(kept);
+    value
 }
 
 /// A path as git writes it. Other systems than Windows allow a backslash in a name.
@@ -2400,6 +2429,10 @@ mod tests {
         assert_eq!(remote_in(&format!("{other}{origin}")).as_deref(), Some("git@example.com:lab/app.git"));
         assert_eq!(remote_in(other).as_deref(), Some("https://example.com/fork.git"));
         assert_eq!(remote_in("[core]\n\tbare = false\n"), None);
+        // What git writes for `C:\work\near #1.git`, and what it reads from a line with a comment.
+        let folder = "[remote \"near\"]\n\turl = \"C:\\\\work\\\\near #1.git\"\n";
+        assert_eq!(remote_in(folder).as_deref(), Some("C:\\work\\near #1.git"));
+        assert_eq!(remote_in("[remote \"near\"]\n\turl = ../near.git  # ours\n").as_deref(), Some("../near.git"));
     }
 
     #[test]

@@ -363,6 +363,8 @@ pub struct ProjectSidebar {
     /// Typing in the folded list goes to the project that has the text.
     search: SpeedSearch,
     menu: ContextMenu,
+    /// The line that the open menu is for.
+    menu_item: Option<Item>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -434,6 +436,7 @@ impl ProjectSidebar {
             is_open: false,
             search: SpeedSearch::new(Comparator::DEFAULT),
             menu: ContextMenu::default(),
+            menu_item: None,
             _subscriptions: subscriptions,
         };
         let expanded: Vec<_> = this.expanded.iter().cloned().map(Item::Project).collect();
@@ -726,8 +729,8 @@ impl ProjectSidebar {
         known.or_else(|| self.branch_of_worktree(root)).unwrap_or_else(|| name_of(root))
     }
 
-    /// The list, for the debug port: a line for each, as the open one has them. While it searches, with a mark after the one that Enter
-    /// opens.
+    /// The list, for the debug port: a line for each, as the open one has them. A menu's line is marked, and while it searches, the one
+    /// that Enter opens.
     pub fn describe(&self, cx: &App) -> Vec<String> {
         let lead = self.tree.read(cx).selected();
         let front = self.front_line(cx);
@@ -747,6 +750,7 @@ impl ProjectSidebar {
                 Item::Clone(id) => line.extend(self.clone_row(*id).map(|row| format!("\t{}", row.status))),
                 Item::Place | Item::More | Item::MoreWorktrees(_) => {}
             }
+            line += if self.menu.is_open() && self.menu_item.as_ref() == Some(&item) { " (menu)" } else { "" };
             line + if self.found.is_some() && lead == Some(&item) { " <" } else { "" }
         };
         let head = match &self.found {
@@ -809,7 +813,7 @@ impl ProjectSidebar {
     fn on_tree(&mut self, _: &Entity<Tree<Item>>, event: &TreeEvent<Item>, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TreeEvent::Activated(item) => self.open_item(item, window, cx),
-            TreeEvent::ContextMenu { id: Some(item), position } => self.show_menu(item, *position, window, cx),
+            TreeEvent::ContextMenu { id: Some(item), position } => self.show_line_menu(item, *position, window, cx),
             TreeEvent::ExpansionChanged(item) => {
                 self.expansion_changed(item, cx);
                 cx.notify();
@@ -982,7 +986,14 @@ impl ProjectSidebar {
         crate::forget_project(root, cx);
     }
 
+    /// The menu of a line of the list, which shows that it is for that one.
+    fn show_line_menu(&mut self, item: &Item, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_menu(item, position, window, cx);
+        self.menu_item = Some(item.clone());
+    }
+
     pub(crate) fn show_menu(&mut self, item: &Item, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_item = None;
         match item {
             Item::Project(root) if self.row(root).is_some() => self.show_row_menu(root.clone(), position, window, cx),
             Item::Project(root) => self.show_closed_menu(root.clone(), position, window, cx),
@@ -1146,6 +1157,8 @@ impl Render for ProjectSidebar {
         }
         let is_field_gone = !self.is_open && (self.found.is_some() || self.field.read(cx).is_focused(window));
         let is_gone = matches!(state(cx), None | Some(SidebarState::Hidden));
+        self.menu_item.take_if(|_| !self.menu.is_open());
+        self.tree.update(cx, |tree, _| tree.set_menu_row(self.menu_item.clone()));
         if is_gone && self.focus.is_focused(window) || is_field_gone {
             cx.defer_in(window, move |this, window, cx| {
                 this.end_search(cx);
@@ -1173,7 +1186,10 @@ impl Render for ProjectSidebar {
             .on_drop(|files: &gpui::ExternalPaths, _, cx| projects_window::open_dropped(files, cx))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| this.show_state_menu(event.position, window, cx)),
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.menu_item = None;
+                    this.show_state_menu(event.position, window, cx);
+                }),
             )
             .children(content)
             .child(canvas(|_, _, _| {}, move |_, _, window, cx| typed(window, cx)).absolute().size_0())

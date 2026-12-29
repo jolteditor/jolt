@@ -1840,7 +1840,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     its computer and collapses that, Right expands it. It differs where the lines stand for what the window can show
     (`Tree::show_opened`): one click opens, the project in front is highlighted, and the line that the keys are at has a ring.
   - A project: its icon, name and branch. Click shows it; ✕, middle click and Shift+click close it;
-    right click has Close, Close Others, Pin, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it
+    right click has Close, Close Others, Pin, Copy Path and Reveal, and the line stays marked while that menu is open. Resting on it shows its folder, branch and changed files, or that it
     isn't loaded or is in safe mode.
   - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
     Remove from List in its menu take it out of the recent projects.
@@ -1892,9 +1892,10 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
   the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
   folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden. The search field
-  and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too).
-- **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method. The
-  list as a tree, with closed projects and worktrees in it, on Windows and Linux.
+  and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too). The list as
+  a tree with worktrees, its menus and the search field also in Windows 11, with a real mouse and keyboard.
+- **Not checked:** popups with real focus on the Mac's screen. The search field on Linux, and with an input method. The list as a tree,
+  with closed projects and worktrees in it, on Linux.
 
 #### New Worktree and Delete Worktree
 
@@ -1960,8 +1961,9 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
 - **Checked:** on macOS, dark and light, the three ways of the list, windows 620 and 1280 wide, with projects open, all closed and
   before the first one; the clicks, menu and keys above.
-- **Not checked:** Windows and Linux, where the screens before the table were; dropping a real folder on macOS; popups with real focus on
-  the Mac's screen.
+  In Windows 11 the bars, the table before the first project and with worktrees, and both links of the Changes column.
+- **Not checked:** Linux, where the screens before the table were; dropping a real folder on macOS; popups with real focus on the Mac's
+  screen.
 
 #### Clone Repository
 

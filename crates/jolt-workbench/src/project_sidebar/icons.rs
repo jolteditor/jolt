@@ -1,5 +1,6 @@
 //! The folded list: the projects' icons.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
@@ -25,12 +26,16 @@ use crate::projects_window;
 const CELL: (f32, f32) = (36., 34.);
 const CELL_ICON: i32 = 24;
 
-/// A project's place.
-fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::Stateful<Div> {
+/// A project's place. That of an open menu looks as if hovered.
+fn cell(id: (&'static str, usize), in_front: bool, has_menu: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let hover = tree::hover_background(theme);
     let cell = div().id(ElementId::from(id)).relative().flex_none().w(px(CELL.0)).h(px(CELL.1));
     let cell = cell.flex().items_center().justify_center().rounded(toolbar_theme::button_radius(theme));
-    if in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
+    if in_front {
+        cell.bg(tree::selection_background(theme, true))
+    } else {
+        cell.when(has_menu, |cell| cell.bg(hover)).hover(move |style| style.bg(hover))
+    }
 }
 
 /// Around the cell that the keys are at.
@@ -59,7 +64,7 @@ impl ProjectSidebar {
         let cells = self.icons().into_iter().enumerate();
         let cells: Vec<_> = cells.filter_map(|(at, item)| self.render_cell(at, &item, lead.as_ref() == Some(&item), window, cx)).collect();
         let is_lead = lead == Some(Item::Place);
-        let place = cell(("place", 0), self.shows_home, cx.theme())
+        let place = cell(("place", 0), self.shows_home, self.menu_item == Some(Item::Place), cx.theme())
             .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
             .child(icon(LAPTOP).size(px(16.)))
             .children(is_lead.then(|| lead_ring(cx.theme())));
@@ -129,7 +134,7 @@ impl ProjectSidebar {
         let corner = cell.origin + self.scroll.offset() + gpui::point(cell.size.width / 4., cell.size.height - px(1.));
         let list = self.scroll.bounds();
         let position = gpui::point(corner.x, corner.y.clamp(list.top(), list.bottom()));
-        self.show_menu(&cells[at], position, window, cx);
+        self.show_line_menu(&cells[at], position, window, cx);
     }
 
     fn render_cell(&self, at: usize, item: &Item, is_lead: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -153,7 +158,7 @@ impl ProjectSidebar {
             Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), row.in_front, card::clone_card(row)))?,
             Item::Place | Item::More | Item::MoreWorktrees(_) => return None,
         };
-        let cell = cell(("project", at), in_front, theme).child(avatar);
+        let cell = cell(("project", at), in_front, self.menu_item.as_ref() == Some(item), theme).child(avatar);
         let cell = cell.children(is_lead.then(|| lead_ring(theme)));
         let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
         let cell = cell
@@ -166,7 +171,7 @@ impl ProjectSidebar {
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.show_menu(&shown, event.position, window, cx);
+                    this.show_line_menu(&shown, event.position, window, cx);
                 }),
             )
             .child(Releases::closing("close-clicks", move |_, _, cx| {
