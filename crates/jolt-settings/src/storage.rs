@@ -1190,7 +1190,7 @@ mod tests {
         use jolt_editor::charset::Charset;
 
         let folder = tempfile::tempdir().expect("a folder");
-        let folder = folder.path().canonicalize().expect("its path");
+        let folder = dunce::canonicalize(folder.path()).expect("its path");
         let write = |path: &str, text: &str| {
             let path = folder.join(path);
             std::fs::create_dir_all(path.parent().expect("a folder")).expect("it is made");
