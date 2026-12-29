@@ -675,6 +675,19 @@ actions has the small one in its corner, the changes in the Push dialog the big 
   and those of the grayed text, for which the reference was given a picture. The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.
 
+#### Dialogs with steps
+
+`jolt_ui::wizard` (`Wizard`, `AbstractWizard`): a dialog with the buttons Previous and Next, and Create on the last step. Nothing in Jolt
+has one yet.
+
+- **Works:** the steps slide in from the side they are on; a step can say what has the focus, run something before it shows, keep Next
+  disabled, and refuse to be left with an error; steps in another order or left out; one step alone, with OK; Enter for the next step;
+  the help button and F1; the buttons' places and sizes on macOS, and on Windows and Linux.
+- **Missing:** a picture beside the steps (`Step.getIcon`), which no step in the platform has.
+- **Checked:** the gallery's Dialogs with steps page against the reference in Islands Light and Dark, 4 pictures each: only letters up to a
+  device pixel off. The places on Windows and Linux against the same layout built in the reference on macOS. The order, the errors' way
+  and the keys by a test. **Not checked:** on real Windows and Linux.
+
 #### Loading skeleton
 
 `jolt_ui::editor_skeleton` (`EditorSkeleton`, `EditorSkeletonNew`): blocks in place of an editor that takes long to load. Nothing in Jolt

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, rgb,
-    size,
+    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Window,
+    div, px, rgb, size,
 };
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::Button;
@@ -23,6 +23,7 @@ use jolt_ui::progress_dialog::ProgressDialog;
 use jolt_ui::shimmer_label::ShimmerLabel;
 use jolt_ui::spinning_icon::SpinningIcon;
 use jolt_ui::titled_separator::{CollapsibleSeparator, TitledSeparator};
+use jolt_ui::wizard::{Wizard, WizardOptions, WizardStep};
 use jolt_ui::{ActiveTheme as _, FontMetrics, current_theme, fonts, icon};
 
 use super::{kept, set, text_field};
@@ -34,8 +35,10 @@ struct Message(&'static str);
 impl Render for Message {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, FontWeight::NORMAL, cx);
         let text = div().font(fonts::ui_font(&theme.ui_font_family)).text_size(theme.ui_font_size);
-        text.text_color(current_theme::window::foreground(theme)).child(self.0)
+        let text = text.text_color(current_theme::window::foreground(theme)).line_height(metrics.line_height());
+        text.flex().child(div().mt(metrics.top_for_baseline(metrics.ascent)).child(self.0))
     }
 }
 
@@ -456,6 +459,52 @@ pub fn skeleton(_: &mut Window, cx: &mut App) -> Content {
             section("Pictures", stills.collect()),
             section("As it moves", vec![still("Fades in and pulses", pane(500., 200.).child(live.clone()))])
                 .note("Starting the page over shows it from the start. It doesn't pulse with Save power on."),
+        ]
+    })
+}
+
+/// Something asked for in steps.
+pub fn wizard(window: &mut Window, cx: &mut App) -> Content {
+    let options = |steps| WizardOptions {
+        title: "New Module".into(),
+        steps,
+        step_size: size(400., 200.),
+        help: Some("new module"),
+        next: None,
+        previous: None,
+    };
+    let texts = ["Step 1", "Step 2", "Step 3"];
+    let mut wizard = |count: usize, at: usize| {
+        let steps = texts[..count].iter().map(|text| WizardStep::new(cx.new(|_| Message(text)))).collect();
+        cx.new(|cx| {
+            let mut wizard = Wizard::new(options(steps), window, cx);
+            wizard.show(at, window, cx);
+            wizard
+        })
+    };
+    let shown =
+        [("The first step", wizard(3, 0)), ("One between", wizard(3, 1)), ("The last one", wizard(3, 2)), ("Only one", wizard(1, 0))];
+    Content::new(move |_, cx| {
+        let whole = Wizard::size(size(400., 200.), cx);
+        let stills = shown.iter().map(|(name, wizard)| {
+            let pane = div().flex_none().w(px(whole.width)).h(px(whole.height)).bg(cx.theme().color_or("Panel.background", 0x191A1C));
+            still(*name, pane.child(wizard.clone()))
+        });
+        let tried = opened("A dialog", move |_, window, cx| {
+            let name = text_field("module", cx);
+            let (filled, committed, focus) = (name.clone(), name.clone(), name.focus_handle(cx));
+            let first = WizardStep::new(name).focus(focus).can_go_on(move |cx| !filled.read(cx).text().is_empty());
+            let first = first.on_commit(move |_, _, cx| match committed.read(cx).text().contains(' ') {
+                true => Err("The name has a space in it.".into()),
+                false => Ok(()),
+            });
+            let mut last = |text| WizardStep::new(cx.new(|_| Message(text)));
+            let steps = vec![first, last("The second step"), last("The last step")];
+            Wizard::open(options(steps), window, |ended, cx| say(if ended { "Went through the steps" } else { "Cancelled" }, cx), cx);
+        });
+        vec![
+            section("Steps", stills.collect()),
+            section("In a window", vec![tried]).note("The first step needs a name, without a space in it."),
         ]
     })
 }

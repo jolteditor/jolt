@@ -257,8 +257,7 @@ mod tests {
             cx.run_until_parked_with_frame();
             toolbar.read_with(cx, |toolbar, _| (toolbar.fade.shown(), toolbar.clock.is_some()))
         };
-        let mut to =
-            |x: f32, y: f32, cx: &mut gpui::VisualTestContext| cx.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
+        let to = |x: f32, y: f32, cx: &mut gpui::VisualTestContext| cx.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
         assert_eq!(visible(cx), (false, false));
         to(50., 100., cx);
         assert_eq!(visible(cx), (true, true));

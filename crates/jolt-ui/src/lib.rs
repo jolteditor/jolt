@@ -202,6 +202,7 @@ pub mod value_field;
 pub mod wheel;
 pub mod window_header;
 pub mod window_mouse;
+pub mod wizard;
 pub mod words;
 pub mod wrapped_text;
 

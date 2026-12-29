@@ -861,6 +861,11 @@ impl DialogWrapper {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn content_view(&self) -> AnyView {
+        self.content.clone()
+    }
+
     pub fn title(&self) -> &SharedString {
         &self.title
     }

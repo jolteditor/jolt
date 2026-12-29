@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(turn("Empty", 0., -30.), -30.);
     }
 
-    /// On every page but the dialogs', which stay until they are answered.
+    /// On every page but those of dialogs, which stay until they are answered.
     #[gpui::test]
     fn a_press_elsewhere_closes_every_popup(cx: &mut TestAppContext) {
         use crate::specimen::Kind;
@@ -499,7 +499,7 @@ mod tests {
             cx.set_global(Specimens::recorded());
         });
         let (mut opened, mut stay) = (0, Vec::new());
-        for page in PAGES.iter().filter(|page| page.id != "dialogs") {
+        for page in PAGES.iter().filter(|page| !["dialogs", "wizard"].contains(&page.id)) {
             cx.update(|cx| open(Some(page.id), true, cx).detach());
             cx.run_until_parked_with_frame();
             let window = cx.windows()[0];

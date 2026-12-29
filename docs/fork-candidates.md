@@ -761,6 +761,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, `Placing::place_in_order` in `crates/jolt-ui/src/action_toolbar.rs`.
 - **Fork:** center the items between the insets, leave room only on the last line, and use as many lines as it takes.
 
+### A wizard's help button is too high on Windows and Linux
+
+- **IntelliJ:** in a dialog with steps, the help button is at the top of the row of buttons, 3 pixels above their middle
+  (`AbstractWizard.createSouthPanel`, a `FlowLayout` without gaps). Cancel is at the left on macOS, unlike in other dialogs.
+- **Jolt:** the same, `Wizard::render` in `crates/jolt-ui/src/wizard.rs`.
+- **Fork:** center it, and place the buttons as in every other dialog.
+
 ### A floating toolbar can stay when the mouse has left
 
 - **IntelliJ:** a floating toolbar hides 1.5 seconds after the mouse last moved over the editor. If the mouse is over the toolbar then,
