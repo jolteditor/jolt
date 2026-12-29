@@ -889,11 +889,17 @@ impl GitLogView {
     /// is hashes, the hash filter's short hashes show instead (`getPresentation`).
     pub(crate) fn display_name(&self) -> String {
         const TAB_NAME: &str = "Log";
+        let name = self.name_of_filters();
+        if name.is_empty() { TAB_NAME.to_owned() } else { format!("{TAB_NAME}: {name}") }
+    }
+
+    /// What follows the colon, nothing without filters and options.
+    pub(crate) fn name_of_filters(&self) -> String {
         let text = &self.applied_filter;
         let has_text = !text.trim().is_empty();
         let options = self.options.text_in_tab();
         if !has_text && self.filter.set.is_empty() && options.is_empty() {
-            return TAB_NAME.to_owned();
+            return String::new();
         }
         let filters = match crate::log_filter::hashes(text).filter(|_| has_text) {
             // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
@@ -902,7 +908,7 @@ impl GitLogView {
         };
         let presentation = [options, filters.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         // `StringUtil.shortenTextWithEllipsis(presentation, 150, 20)`: three dots.
-        format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_symbol(&presentation, 150, 20, "..."))
+        jolt_ui::strings::shorten_text_with_symbol(&presentation, 150, 20, "...")
     }
 
     /// `TextFilterField.applyFilter`: the field's text becomes the filter's, unless it's the same

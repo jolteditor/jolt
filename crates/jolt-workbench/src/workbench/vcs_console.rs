@@ -19,7 +19,7 @@ use jolt_syntax::Keys;
 use jolt_ui::notification_balloon::NotificationAction;
 use regex::Regex;
 
-use super::log_tabs::VcsTab;
+use super::vcs_tabs::Shown;
 use super::*;
 use crate::clipboard_diff::CompareWithClipboard;
 use crate::console_view::{ConsoleEvent, ConsoleView};
@@ -39,7 +39,6 @@ pub(super) struct VcsConsole {
 
 pub(super) struct ConsoleTab {
     pub(super) view: Entity<ConsoleView>,
-    pub(super) pinned: bool,
     _events: [Subscription; 2],
 }
 
@@ -139,14 +138,14 @@ impl Workbench {
                 this.editors.update(cx, |editors, cx| editors.compare_with_clipboard(event.0.clone(), window, cx));
             }),
         ];
-        self.vcs_console.tab = Some(ConsoleTab { view, pinned: false, _events: events });
-        self.vcs_tabs.add_console();
+        self.vcs_console.tab = Some(ConsoleTab { view, _events: events });
+        self.vcs_tabs.tabs.add_console();
         cx.notify();
     }
 
     /// The console in front in the Git window.
     pub(super) fn shown_console(&self) -> Option<&Entity<ConsoleView>> {
-        self.vcs_console.tab.as_ref().filter(|_| self.vcs_tabs.selected() == VcsTab::Console).map(|tab| &tab.view)
+        self.vcs_console.tab.as_ref().filter(|_| self.vcs_tabs.tabs.shown() == Shown::Console).map(|tab| &tab.view)
     }
 
     /// `ShowVcsConsoleTabAction.update`: there is something in it, and it isn't in view.
@@ -165,7 +164,7 @@ impl Workbench {
             let editor = tab.view.read(cx).editor().clone();
             editor.update(cx, |editor, cx| editor.show_console_end(cx));
         }
-        self.select_vcs_tab(VcsTab::Console, cx);
+        self.select_vcs_tab(Shown::Console, cx);
         self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
         self.activate(VCS_TOOL_WINDOW, window, cx);
     }

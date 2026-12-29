@@ -46,7 +46,7 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
             tab.on_click(move |_, window, _| set(&selected, index, window)).into_any_element()
         });
         let tabs = tabs.collect();
-        let strip = strip.render(tabs, Some(selected.get()), cx);
+        let strip = strip.render(tabs, Some((selected.get(), selected.get() as u64)), cx);
         let pill = |active: bool, selected: bool, hover: Hover| {
             div().relative().w(px(90.)).h(height).child(islands_tab::pill(height, false, active, selected, None, hover, theme))
         };

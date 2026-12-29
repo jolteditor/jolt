@@ -137,6 +137,6 @@ impl Workbench {
                 .into_any_element()
         };
         let tabs = Tab::ALL.into_iter().enumerate().map(tab).collect();
-        self.problems_tab_strip.render(tabs, Tab::ALL.iter().position(|tab| *tab == selected), cx)
+        self.problems_tab_strip.render(tabs, Tab::ALL.iter().position(|tab| *tab == selected).map(|index| (index, index as u64)), cx)
     }
 }

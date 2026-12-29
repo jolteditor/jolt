@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-api/shared/src/com/intellij/openapi/vcs/VcsApplicationSettings.java
 // - platform/vcs-impl/resources/META-INF/VcsExtensions.xml
+// - platform/platform-api/src/com/intellij/ui/content/TabbedContent.java (the groups' split mode)
 // - plugins/git4idea/backend/src/index/ui/GitStageUiSettings.kt
 
 //! The options that version control has in all projects.
@@ -20,21 +21,28 @@ pub enum VcsAppOption {
     CommitAll,
     /// `CloseWindowedFloatingTwOnCommit`: a commit hides the Commit tool window that is a window of its own.
     HideWindowOnCommit,
+    /// `TabbedContent.SPLIT_PROPERTY_PREFIX`: each update's commits have a tab of their own in the Git tool window.
+    SplitUpdates,
+    /// And so has each file's history.
+    SplitHistories,
 }
 
 impl AppFlag for VcsAppOption {
-    const ALL: &'static [Self] = &[Self::CompareOnDoubleClick, Self::CommitAll, Self::HideWindowOnCommit];
+    const ALL: &'static [Self] =
+        &[Self::CompareOnDoubleClick, Self::CommitAll, Self::HideWindowOnCommit, Self::SplitUpdates, Self::SplitHistories];
 
     fn key(self) -> &'static str {
         match self {
             Self::CompareOnDoubleClick => "SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK",
             Self::CommitAll => "Git.Stage.isCommitAllEnabled",
             Self::HideWindowOnCommit => "vcs.non.modal.commit.close.in.windowed.mode",
+            Self::SplitUpdates => "tabbed.toolwindow.expanded.Update Info",
+            Self::SplitHistories => "tabbed.toolwindow.expanded.History",
         }
     }
 
     fn is_on_at_first(self) -> bool {
-        true
+        !matches!(self, Self::SplitUpdates | Self::SplitHistories)
     }
 }
 

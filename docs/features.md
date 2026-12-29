@@ -1367,6 +1367,8 @@ Settings are one.
 - **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**
   - IME candidate window placement (checked only against gpui's request).
+  - A caret in the typed text: in IntelliJ Home, End, ⌥ with the arrows, ⌘A, Delete and the other text actions act on it
+    (`TextComponentEditorAction`). In Jolt it stays at the end, and Home and End go to the first and last match.
   - Against the reference on screen: the staging area's and rollback dialog's trees. What they search in is the same by reading both sides.
 - **None, as in IntelliJ:** the Unstash list, Git Remotes and file nesting tables, and the log
   table (`vcs.log.speedsearch` is off by default).
@@ -1519,7 +1521,6 @@ the editor's bar has them for lines. The Project view uses them for files with e
   real full screen; Windows and Linux.
 - **Missing:**
   - While a floating window has the focus, the shortcuts of the main menu do nothing, only those of the window's own.
-  - Several tabs in one ("Split Group" and "Merge Group" in the tabs' menu); pinning tabs.
   - Marked: Dock Unpinned, Undock, Window, Help, Group Tabs; Speed Search in those without a tree, as Notifications and Terminal.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
@@ -4586,7 +4587,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 - **Works:**
   - Show History, from a file's menus, the main menu, the Commit window's and the staging area's trees; from a commit's file in the
-    log and from an annotation, up to that commit. It opens a tab in the Git window; several files share one.
+    log and from an annotation, up to that commit. It opens a tab in the Git window; several files share one, or have one each.
   - One or several folders, or the project's: a tab of the log with what the current branch changed there, showing only their
     changes, with the first commit selected. A tab that shows just that already comes to the front.
   - The commits that changed the file, under its earlier names too, with the graph. A stripe tells the names apart; its tooltip and
@@ -4598,6 +4599,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     Show Diff, a double click or ⌘D.
   - The menu: copying the revision, Cherry-Pick, Get, Show File at Revision, Compare with Local, Show Diff in a New Tab, Annotate,
     Show in Git Log, Revert Commit. Select in Git Log in the toolbar.
+  - Typing over the table goes to the commits whose subject, author, date or hash has the text, and marks it (`commit_table/speed_search.rs`).
+- **Checked** against the reference, dark: typing, with matches in each column and with none; Up, Down, Backspace, Escape, Page Down.
 - **Checked** against the reference: the table, with rows selected, hovered and without the focus; the header; one path and two; the
   details; the preview at both places; the options' popup and the branch filter's; the menu for one and for several commits, by
   entries and size; the lists of tabs. Light and dark, windows from 520 to 1200 points wide. A file deleted on another branch.
@@ -5248,9 +5251,12 @@ Apache 2.0.
   - A tab behind takes in new commits when it comes to the front.
   - The commits' table gets the focus with the Git window or a tab.
   - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files, in that of the Hierarchy and
-    Repositories windows their trees.
+    Repositories windows their trees, and in a file's history the commits.
   - "Update Info", a tab behind the others with the commits that an update, a pull, a merge or a push brought, named by the time. The
     ones after it share the tab, whose arrow lists them. They have no branches, and don't come back after a restart.
+  - Logs, updates and histories can each share one tab with an arrow that lists them ("Merge Tabs to 'Log' Group" in the tab's menu), or
+    have a tab each ("Split 'Log' Group"). Updates and histories share one at first, which is kept; logs have one each after a restart.
+  - Tabs that don't fit scroll, and an arrow lists those out of view.
   - The log in an editor tab (`editor_area/logs.rs`), from the arrow's popup, or with the log's filters from its toolbar and Find Action.
     - Its tab has the name of its filters, and splits, pins, sorts and moves like the others, also into a window of its own. Its
       menus open there; comparisons and the Changes window open in the frame.
@@ -5263,11 +5269,14 @@ Apache 2.0.
     update and a real pull, light.
   - In an editor tab, light and dark: without filters, with a branch and a path, a commit selected, the branches open; the new button's
     and the tab's tooltip, the tab's menu, Recent Files. In Jolt only: a restart, a window of its own, a split, comparisons.
-- **Not checked:** the tool window's further tabs in dark, and those that don't fit; a fetch while the log is in an editor tab.
-- **Differs:** a new editor tab has its name at once. IntelliJ's shows an internal number until its filters change.
+  - Merging and splitting, dark: two logs, two and three histories, three updates; the tab, its list and menu; which tab is in front
+    after, and where a further history opens; more tabs than there is room for, and the arrow's list of them.
+- **Not checked:** a fetch while the log is in an editor tab.
+- **Differs:**
+  - A new editor tab has its name at once. IntelliJ's shows an internal number until its filters change.
+  - Merging logs when some already share a tab keeps them all. IntelliJ loses those that were in it.
 - **Missing:**
   - Worktrees and Open External Git Repository Log (marked in the arrow's popup).
-  - "Merge Tabs to 'Log' Group" (marked), which puts the tabs behind one with a list.
 
 **Table and selection**
 
@@ -5316,7 +5325,7 @@ Apache 2.0.
   - "Comparing Branches…" can't be canceled.
   - The moving strip over the branches tree and the staging area's tree.
   - Rows beyond about 640,000 are drawn a little off, as gpui counts in 32-bit numbers.
-- **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`).
+- **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`). A file's history has it.
 
 **Context menu and toolbar**
 

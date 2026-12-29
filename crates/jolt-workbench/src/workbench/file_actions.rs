@@ -52,7 +52,14 @@ impl Workbench {
         }
         match tool {
             "Commit" => of(self.commit_view.read(cx).shown_tree().read(cx).tree()),
-            VCS_TOOL_WINDOW if self.shown_history(cx).is_none() => of(self.shown_log().read(cx).changes_tree().read(cx).tree()),
+            VCS_TOOL_WINDOW if self.shown_console().is_some() => None,
+            VCS_TOOL_WINDOW => match self.shown_history(cx) {
+                Some(history) => {
+                    let table = history.read(cx).table().clone();
+                    Some(Box::new(move |window, cx| table.update(cx, |table, cx| table.start_search("", window, cx))))
+                }
+                None => of(self.shown_log().read(cx).changes_tree().read(cx).tree()),
+            },
             layout::CHANGES => of(self.changes_window.read(cx).shown(cx)?.tree(cx).read(cx).tree()),
             layout::HIERARCHY => of(self.hierarchy_views.read(cx).contents().selected()?.view.read(cx).tree()),
             layout::REPOSITORIES => of(self.repository_browsers.read(cx).contents().selected()?.view.read(cx).tree()),

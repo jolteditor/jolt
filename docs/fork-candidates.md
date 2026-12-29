@@ -582,6 +582,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Layout
 
+### Choosing a tab of a tool window scrolls the others
+
+- **IntelliJ:** `ContentManagerImpl` deselects the tab in front before it selects another, and the header is laid out in between
+  (`TabContentLayout.layout`), where no selection counts as the first tab. So with more tabs than fit, choosing one that is in view
+  scrolls the tabs to the start, and then on until it is in view again: the tabs jump under the mouse.
+- **Jolt:** `ContentTabStrip::render`, which starts from the first tab when another is selected.
+- **Fork:** scroll only as far as the chosen tab needs.
+
 ### Encodings lose their underscore in the popup
 
 - **IntelliJ:** the names are the actions' texts (`ChooseFileEncodingAction.fillCharsetActions`), whose first underscore marks a

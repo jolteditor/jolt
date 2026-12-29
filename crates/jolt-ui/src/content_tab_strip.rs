@@ -31,7 +31,8 @@ const BAR_TOP: Pixels = px(1.);
 /// The last layout (`LayoutData`).
 #[derive(Default)]
 struct Layout {
-    selected: Option<usize>,
+    /// What tells the selected tab from the others.
+    selected: Option<u64>,
     hovered: bool,
     /// The tabs not entirely in view.
     hidden: Vec<usize>,
@@ -83,7 +84,8 @@ impl ContentTabStrip {
         point(area.right() + MORE_ICON_BORDER, area.bottom())
     }
 
-    pub fn render(&self, tabs: Vec<AnyElement>, selected: Option<usize>, cx: &App) -> gpui::Div {
+    /// The row of tabs. The selected one is given with what tells it from the others also when their places change.
+    pub fn render(&self, tabs: Vec<AnyElement>, selected: Option<(usize, u64)>, cx: &App) -> gpui::Div {
         let background = tool_window::background(cx.theme());
         let (bar, range) = (self.bar.bar().clone(), self.bar.bar().read(cx).range());
         let (handle, layout, count) = (self.handle.clone(), self.layout.clone(), tabs.len());
@@ -94,13 +96,18 @@ impl ContentTabStrip {
                 let mut offset = -handle.offset().x;
                 let tab = |index: usize| handle.bounds_for_item(index).map(|tab| (tab.left() - area.left(), tab.size.width));
                 let mut layout = layout.borrow_mut();
-                let changed = layout.selected != selected || layout.area.size != area.size;
+                let selected_id = selected.map(|(_, id)| id);
+                let other_selected = layout.selected != selected_id;
+                let changed = other_selected || layout.area.size != area.size;
                 if most <= px(0.) {
                     offset = px(0.);
-                } else if (layout.selected != selected || !layout.hovered)
-                    && let Some(tab) = selected.and_then(tab)
+                } else if (other_selected || !layout.hovered)
+                    && let Some(tab) = selected.and_then(|(index, _)| tab(index))
                 {
-                    offset = scrolled_to(offset, tab, area.size.width);
+                    // `ContentManagerImpl` takes the old selection away first, and with nothing selected the layout scrolls to the
+                    // first tab.
+                    let from = if other_selected { px(0.) } else { offset };
+                    offset = scrolled_to(from, tab, area.size.width);
                 }
                 offset = offset.clamp(px(0.), most.max(px(0.)));
                 let hidden: Vec<usize> = (0..if most > px(0.) { count } else { 0 })
@@ -115,7 +122,7 @@ impl ContentTabStrip {
                     window.request_animation_frame();
                 }
                 range.set(ScrollRange { content: area.size.width + most, viewport: area.size.width, offset });
-                (layout.selected, layout.area, layout.hidden) = (selected, area, hidden);
+                (layout.selected, layout.area, layout.hidden) = (selected_id, area, hidden);
                 (offset, most)
             },
             move |bounds, (offset, most), window, _| {

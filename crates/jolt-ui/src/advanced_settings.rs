@@ -3,7 +3,7 @@
 // - platform/editor-ui-api/src/com/intellij/openapi/options/advanced/AdvancedSettings.kt
 // - platform/platform-impl/src/com/intellij/openapi/options/advanced/AdvancedSettingsImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/editor/impl/CopiedFromEmptySelectionPasteMode.java
-// - platform/platform-impl/resources/META-INF/PlatformExtensions.xml (advancedSetting)
+// - platform/platform-impl/resources/intellij.platform.ide.impl.xml (advancedSetting)
 
 //! The options of Settings | Advanced Settings: small ones that components all over the app read where they need them.
 

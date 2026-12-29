@@ -263,6 +263,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
     jolt_ui::filter_component::bind_keys(cx);
+    jolt_ui::speed_search::bind_keys(commit_table::TABLE_KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(switcher::KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(recent_locations::KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(project_sidebar::KEY_CONTEXT, cx);

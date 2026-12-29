@@ -119,6 +119,7 @@ mod stripes;
 mod transfers;
 mod vcs_console;
 mod vcs_listener;
+mod vcs_tabs;
 pub(crate) use vcs_console::offer_details;
 mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
@@ -151,7 +152,7 @@ pub struct Workbench {
     pub(crate) log_view: Entity<GitLogView>,
     file_histories: Entity<crate::file_history_view::FileHistories>,
     /// The tabs of the Git tool window.
-    vcs_tabs: log_tabs::VcsTabs,
+    vcs_tabs: log_tabs::GitTabs,
     vcs_console: vcs_console::VcsConsole,
     /// When the list of the histories' tab was closed.
     history_list_closed: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
@@ -475,15 +476,14 @@ impl Workbench {
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
-        let vcs_tabs = log_tabs::VcsTabs::restored(&root, &log_view, window, cx);
+        let vcs_tabs = log_tabs::GitTabs::restored(&root, &log_view, window, cx);
         let vcs_console = vcs_console::VcsConsole::listen(&root, console_has_lines, window, cx);
         let log_data = log_view.read(cx).data().clone();
         editors.update(cx, |editors, _| editors.set_log(log_data));
-        let file_histories = cx.new(|cx| crate::file_history_view::FileHistories::new(root.clone(), cx));
+        let file_histories = cx.new(|_| crate::file_history_view::FileHistories::new(root.clone()));
         cx.observe(&file_histories, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&file_histories, window, |this, _, (view, request), window, cx| this.history_request(view, request, window, cx))
             .detach();
-        cx.subscribe(&file_histories, |this, _, _: &crate::file_history_view::NoHistories, cx| this.remove_histories_tab(cx)).detach();
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
@@ -2209,8 +2209,8 @@ impl Workbench {
         // `GearActionGroup`: Speed Search after the tool window's own actions. The options of views with a tree of their own
         // already hold it.
         let has_speed_search = items.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.text.as_ref() == "Speed Search"));
-        // `SpeedSearchAction.update`: not where nothing can be searched, as a file's history.
-        let has_nothing = tool == VCS_TOOL_WINDOW && self.shown_history(cx).is_some();
+        // `SpeedSearchAction.update`: not where nothing can be searched, as in the console.
+        let has_nothing = tool == VCS_TOOL_WINDOW && self.shown_console().is_some();
         if !has_speed_search && !has_nothing && matches!(items.last(), Some(MenuEntry::Item(_))) {
             items.push(MenuEntry::Separator);
         }

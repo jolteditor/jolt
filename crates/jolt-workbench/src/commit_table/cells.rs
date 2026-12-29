@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::Local;
@@ -23,6 +24,7 @@ use jolt_settings::LogColumn;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::tree;
 use jolt_ui::date_format::pretty_date;
+use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use super::graph_painter::{GraphMetrics, element_width, paint_graph_row};
@@ -69,6 +71,18 @@ pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {
 pub(crate) fn shown_date(commit: &Commit, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
     let time = shown_time(commit, prefer_commit_date);
     if time < 0 { String::new() } else { pretty_date(time, now) }
+}
+
+/// What a column has of a commit (`VcsLogMetadataColumn.getValue`), without the labels.
+pub(crate) fn column_text(commit: &Commit, column: LogColumn, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
+    match column {
+        LogColumn::Commit => commit.subject.clone(),
+        LogColumn::Author => author_presentation(commit),
+        LogColumn::Hash => crate::change_diff::short_hash(&commit.hash).to_owned(),
+        LogColumn::Date => shown_date(commit, prefer_commit_date, now),
+        // An icon has no text.
+        LogColumn::Signature => String::new(),
+    }
 }
 
 /// `RealCommitRendererComponent.appendText`: a commit's subject as its cell shows it.
@@ -123,6 +137,8 @@ pub(crate) struct CellData {
     pub(crate) labels: Labels,
     pub(crate) labels_on_the_left: bool,
     pub(crate) prefer_commit_date: bool,
+    /// What was typed over the table, for the texts to mark it.
+    pub(crate) searched: Option<Rc<MinusculeMatcher>>,
     pub(crate) signature: Option<Signature>,
 }
 
@@ -147,11 +163,18 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
         let labels_before_text = data.labels_on_the_left && labels_width > 0.;
         let text_x = graph_width + if labels_before_text { labels_width + RIGHT_PADDING } else { 0. };
         let row_foreground = if data.is_gray { merge_foreground } else { foreground };
-        let has_plain_subject = data.subject_matches.is_empty() && data.subject_links.is_empty();
+        let has_plain_subject = data.subject_matches.is_empty() && data.subject_links.is_empty() && data.searched.is_none();
 
         let left_pad = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right_pad = if view + 1 == count { ADDITIONAL_GAP } else { 0. };
         let text = |value: SharedString| {
+            // `VcsLogStringCellRenderer`'s own highlighting.
+            if data.searched.is_some() {
+                let color = row_foreground;
+                let fragment = if is_bold { Fragment::bold(value, color) } else { Fragment::new(value, color) };
+                let cell = ColoredCell::new(row_height(cx)).append(fragment);
+                return jolt_ui::speed_search::highlight(cell, 0, data.searched.as_deref()).into_any_element();
+            }
             div()
                 .absolute()
                 .left(px(CELL_INSET))
@@ -179,6 +202,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                         false => {
                             let fragments = subject_fragments(data, row_foreground, cx);
                             let cell = ColoredCell::new(row_height(cx)).ipad(0., 0.).append_all(fragments);
+                            let cell = jolt_ui::speed_search::highlight(cell, 0, data.searched.as_deref());
                             div()
                                 .absolute()
                                 .left(px(text_x - jolt_ui::colored_text::TEXT_BORDER))
@@ -234,9 +258,9 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                     .h_full()
                 }))
                 .into_any_element(),
-            LogColumn::Author => inner.child(text(author_presentation(commit).into())).into_any_element(),
-            LogColumn::Hash => inner.child(text(crate::change_diff::short_hash(&commit.hash).to_owned().into())).into_any_element(),
-            LogColumn::Date => inner.child(text(shown_date(commit, data.prefer_commit_date, &now).into())).into_any_element(),
+            LogColumn::Author | LogColumn::Hash | LogColumn::Date => {
+                inner.child(text(column_text(commit, data.column, data.prefer_commit_date, &now).into())).into_any_element()
+            }
             LogColumn::Signature => {
                 let cell = |signature| {
                     let (left, right) = ICON_PADDING;

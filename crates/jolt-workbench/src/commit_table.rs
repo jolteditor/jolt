@@ -18,6 +18,7 @@ pub(crate) mod cells;
 pub(crate) mod graph_painter;
 pub(crate) mod labels;
 mod signature_column;
+mod speed_search;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,7 @@ use jolt_ui::ide_tooltip::{TipText, TooltipLook};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering, PopupWindow};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
 use jolt_ui::notification_balloon::escape_html;
+use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost as _, SpeedSearchInput};
 use jolt_ui::spinning_icon::PicturesIcon;
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::strings::shorten_text_with_symbol;
@@ -425,6 +427,9 @@ pub(crate) struct CommitTable {
     more: Option<Entity<PicturesIcon>>,
     /// The popup that asks to which parent or child to go.
     relatives_popup: Option<PopupWindow>,
+    speed_search: SpeedSearch,
+    /// Whether typing over the table finds its commits.
+    is_searchable: bool,
 }
 
 impl gpui::EventEmitter<CommitTableEvent> for CommitTable {}
@@ -478,6 +483,8 @@ impl CommitTable {
             signatures: Default::default(),
             more: None,
             relatives_popup: None,
+            speed_search: SpeedSearch::new(Comparator::DEFAULT),
+            is_searchable: false,
         }
     }
 
@@ -537,6 +544,7 @@ impl CommitTable {
         if scroll {
             self.restore_scroll(snapshot, permanent_changed, cx);
         }
+        self.search_again(cx);
         cx.notify();
     }
 
@@ -660,14 +668,7 @@ impl CommitTable {
             .map(|commit| {
                 self.columns
                     .iter()
-                    .map(|column| match column {
-                        LogColumn::Commit => commit.subject.clone(),
-                        LogColumn::Author => author_presentation(commit),
-                        LogColumn::Hash => crate::change_diff::short_hash(&commit.hash).to_owned(),
-                        LogColumn::Date => shown_date(commit, self.prefer_commit_date, &now),
-                        // An icon has no text.
-                        LogColumn::Signature => String::new(),
-                    })
+                    .map(|column| cells::column_text(commit, *column, self.prefer_commit_date, &now))
                     .collect::<Vec<_>>()
                     .join(" ")
             })
@@ -1215,10 +1216,8 @@ impl CommitTable {
                 let before_the_text = if LogOption::ReferencesOnTheLeft.is_on(cx) && labels > 0. { labels::RIGHT_PADDING } else { 0. };
                 self.graph_and_message_width(index, window, cx) + before_the_text + labels
             }
-            LogColumn::Author => width(&author_presentation(commit)) + CELL_PADDING,
-            LogColumn::Hash => width(crate::change_diff::short_hash(&commit.hash)) + CELL_PADDING,
-            LogColumn::Date => width(&shown_date(commit, self.prefer_commit_date, &Local::now())) + CELL_PADDING,
             LogColumn::Signature => cells::ICON_COLUMN_WIDTH,
+            _ => width(&cells::column_text(commit, column, self.prefer_commit_date, &Local::now())) + CELL_PADDING,
         };
         left + content + right
     }
@@ -1553,6 +1552,7 @@ impl CommitTable {
             labels: if is_message { self.labels(index, column_width, window, cx) } else { Labels::default() },
             labels_on_the_left: LogOption::ReferencesOnTheLeft.is_on(cx),
             prefer_commit_date: self.prefer_commit_date,
+            searched: self.speed_search.shown_matcher(),
             signature: self.signatures.known().get(&commit.hash).cloned(),
             graph,
             graph_selected,
@@ -1763,7 +1763,8 @@ impl CommitTable {
             .collect()
     }
 
-    fn render_table(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let search_popup = self.render_search_popup(self.visible_bounds().origin, window, cx);
         let scroll = self.table_scroll.0.borrow().base_handle.clone();
         // `VcsLogUiUtil.installScrollingAndProgress`: the table in a scroll pane with a
         // `ScrollableContentBorder` along the top, its line showing only while the table is
@@ -1834,8 +1835,9 @@ impl CommitTable {
         let view = cx.entity();
         // The table's keys (`TABLE_KEY_CONTEXT`'s keymap actions, then `ScrollingUtil`'s, then
         // the table's own), each context around the one before.
-        let table = div()
-            .id("log-table-focus")
+        let table = Self::with_speed_search_keys(div().id("log-table-focus"), cx)
+            .children(search_popup)
+            .on_key_down(cx.listener(Self::search_enter))
             // `IdeTooltipManager`'s `MOUSE_EXITED`: leaving the table takes its tooltip away at once,
             // and drops one still waiting to show (`hideCurrent`'s `showRequests.tryEmit(null)`).
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
@@ -1871,14 +1873,17 @@ impl CommitTable {
                         jolt_ui::clipboard::write(text, cx);
                         true
                     }
-                    id => list_selection::scrolling_action(id).is_some_and(|action| this.perform_table_action(action, cx)),
+                    id => list_selection::scrolling_action(id).is_some_and(|action| {
+                        this.search_table_key(&list_selection::TableKey { action: action.into() }, cx)
+                            || this.perform_table_action(action, cx)
+                    }),
                 };
                 if !handled {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, key: &list_selection::TableKey, _, cx| {
-                if !this.perform_table_action(&key.action, cx) {
+                if !this.search_table_key(key, cx) && !this.perform_table_action(&key.action, cx) {
                     cx.propagate();
                 }
             }))
@@ -1947,7 +1952,13 @@ impl CommitTable {
                     };
                     view.update(cx, look).ok();
                 };
-                gpui::canvas(laid_out, |_, _, _, _| {}).absolute().size_0()
+                let input = self.can_search().then(|| (cx.entity(), self.table_focus.clone()));
+                let typed = move |_, (), window: &mut Window, cx: &mut App| {
+                    if let Some((table, focus)) = input {
+                        jolt_ui::ide_scale::handle_input(window, &focus, SpeedSearchInput(table), cx);
+                    }
+                };
+                gpui::canvas(laid_out, typed).absolute().size_0()
             })
             .children(empty)
             .children(tooltip)

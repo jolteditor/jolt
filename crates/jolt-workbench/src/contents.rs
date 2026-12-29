@@ -1,14 +1,11 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/content/impl/ContentManagerImpl.java
-// - platform/platform-impl/src/com/intellij/ui/content/impl/TabbedContentImpl.java
-// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/SelectContentTabStep.kt
 
 //! A tool window's tabs, which can be pinned and closed.
 
-use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, Render, SharedString, Subscription};
+use gpui::{App, Context, Entity, FocusHandle, Focusable, Render, SharedString, Subscription};
 use jolt_ui::content_tab_strip::ContentTabStrip;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup};
 
 /// A tab (`Content`).
 pub(crate) struct Content<V> {
@@ -52,22 +49,6 @@ impl<V> Contents<V> {
             self.selected = self.selected.saturating_sub(1);
         }
         tab
-    }
-
-    /// The title of the one tab that they share as the group of this name (`TabbedContentImpl.getDisplayName`).
-    pub fn group_title(&self, group: &str) -> SharedString {
-        self.selected().map(|tab| format!("{group}: {}", tab.title)).unwrap_or_default().into()
-    }
-
-    /// Those to choose from in a group, by their numbers (`SelectContentTabStep`).
-    pub fn list(&self, cx: &mut App) -> Entity<ListPopup> {
-        let tabs = self.tabs.iter().enumerate();
-        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title.clone()))).collect();
-        cx.new(|cx| {
-            let mut popup = ListPopup::new(None, entries, cx).with_speed_search();
-            popup.select_initially(&self.selected.to_string(), cx);
-            popup
-        })
     }
 }
 

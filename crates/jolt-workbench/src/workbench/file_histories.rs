@@ -68,7 +68,7 @@ impl Workbench {
         if let Some(target) = target {
             view.update(cx, |view, cx| view.go_to(target, cx));
         }
-        self.select_histories_tab(cx);
+        self.select_history(&view, cx);
         self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
         view.focus_handle(cx).focus(window, cx);
         cx.notify();

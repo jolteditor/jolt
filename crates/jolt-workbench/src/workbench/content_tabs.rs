@@ -116,7 +116,8 @@ impl Workbench {
                 .into_any_element()
         };
         let tabs = contents.tabs.iter().enumerate().map(tab).collect();
-        contents.strip.render(tabs, Some(selected), cx)
+        let id = contents.selected().map(|tab| (selected, tab.view.entity_id().as_u64()));
+        contents.strip.render(tabs, id, cx)
     }
 
     /// The tabs of a tool window's header, and the number of the selected one.
@@ -209,12 +210,10 @@ impl Workbench {
         }
         if let Some(group) = tab.group.as_ref() {
             let text = message("action.text.split.group", &[group]);
-            let split = MenuItem::new(format!("{PREFIX}{index}:split"), text);
-            entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..split }));
+            entries.push(item("split", text, None, true));
         }
         if let Some(group) = tab.merges_into.as_ref() {
-            let merge = MenuItem::new(format!("{PREFIX}{index}:merge"), message("action.text.merge.tabs.to.group", &[group]));
-            entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..merge }));
+            entries.push(item("merge", message("action.text.merge.tabs.to.group", &[group]), None, true));
         }
         entries.push(MenuEntry::Separator);
         entries
@@ -264,6 +263,8 @@ impl Workbench {
             "close-all" => tabs.iter().any(|tab| tab.is_closeable),
             "close-others" => tabs.iter().enumerate().any(|(other, tab)| other != index && tab.is_closeable),
             "pin" => tab.pinned.is_some(),
+            "split" => tab.group.is_some(),
+            "merge" => tab.merges_into.is_some(),
             _ => tabs.len() > 1,
         };
         if !applies {

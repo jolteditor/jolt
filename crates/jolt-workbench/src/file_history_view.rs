@@ -33,7 +33,7 @@ use crate::change_preview::ChangePreview;
 use crate::changes_tree::toggle_entry;
 use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
-use crate::contents::{Content, ContentManager, Contents};
+use crate::contents::Content;
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::go_to_ref::{GoToRefOwner, Shown};
@@ -144,6 +144,7 @@ impl FileHistoryView {
         });
         let properties = LogProperties::of_histories(project_root);
         table_properties::apply(&properties, &table, cx);
+        table.update(cx, |table, _| table.set_searchable());
         cx.observe_global_in::<LogPropertiesChanged>(window, |this, window, cx| this.follow_options(window, cx)).detach();
         cx.subscribe_in(&table, window, |this, table, event: &CommitTableEvent, window, cx| match event {
             CommitTableEvent::SelectionChanged => this.selection_changed(window, cx),
@@ -670,11 +671,9 @@ impl Render for FileHistoryView {
     }
 }
 
-/// The histories that are open, in one tab (`FileHistoryTabsManager`).
+/// The histories that are open (`FileHistoryTabsManager`).
 pub(crate) struct FileHistories {
-    contents: Contents<FileHistoryView>,
-    /// Whether the tab of all of them is pinned.
-    is_pinned: bool,
+    tabs: Vec<Content<FileHistoryView>>,
     project_root: PathBuf,
     /// The log of the project's repository, and those of others whose files' histories are open.
     logs: Vec<(PathBuf, Entity<LogData>)>,
@@ -682,33 +681,13 @@ pub(crate) struct FileHistories {
 
 /// A request of the history that asks.
 impl gpui::EventEmitter<(Entity<FileHistoryView>, HistoryRequest)> for FileHistories {}
-/// The last one was closed.
-pub(crate) struct NoHistories;
-impl gpui::EventEmitter<NoHistories> for FileHistories {}
-
-impl ContentManager for FileHistories {
-    type View = FileHistoryView;
-
-    fn contents(&self) -> &Contents<FileHistoryView> {
-        &self.contents
-    }
-
-    fn contents_mut(&mut self) -> &mut Contents<FileHistoryView> {
-        &mut self.contents
-    }
-
-    fn emptied(&mut self, cx: &mut Context<Self>) {
-        self.is_pinned = false;
-        cx.emit(NoHistories);
-    }
-}
 
 impl FileHistories {
-    pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { contents: Contents::new(cx), is_pinned: false, project_root, logs: Vec::new() }
+    pub(crate) fn new(project_root: PathBuf) -> Self {
+        Self { tabs: Vec::new(), project_root, logs: Vec::new() }
     }
 
-    /// Selects the history of a file, opening it if it isn't (`showFileHistory`).
+    /// The history of a file, opened if it isn't (`showFileHistory`).
     pub(crate) fn show(
         &mut self,
         of: HistoryOf,
@@ -716,9 +695,8 @@ impl FileHistories {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<FileHistoryView> {
-        if let Some(index) = self.contents.tabs.iter().position(|tab| *tab.view.read(cx).of() == of) {
-            self.select(index, cx);
-            return self.contents.tabs[index].view.clone();
+        if let Some(tab) = self.tabs.iter().find(|tab| *tab.view.read(cx).of() == of) {
+            return tab.view.clone();
         }
         let is_of_project = log.read(cx).repository().is_some_and(|repository| repository.root() == of.repository_root);
         let known = || self.logs.iter().find(|(root, _)| *root == of.repository_root).map(|(_, data)| data.clone());
@@ -731,18 +709,24 @@ impl FileHistories {
         let title = of.tab_name().into();
         let view = cx.new(|cx| FileHistoryView::new(of, &self.project_root, data, window, cx));
         let requests = cx.subscribe(&view, |_, view, request: &HistoryRequest, cx| cx.emit((view, request.clone())));
-        self.contents.push(Content { view: view.clone(), title, pinned: false, _events: requests });
+        self.tabs.push(Content { view: view.clone(), title, pinned: false, _events: requests });
         cx.notify();
         view
     }
 
-    pub(crate) fn is_pinned(&self) -> bool {
-        self.is_pinned
+    pub(crate) fn get(&self, id: gpui::EntityId) -> Option<&Entity<FileHistoryView>> {
+        self.tabs.iter().map(|tab| &tab.view).find(|view| view.entity_id() == id)
     }
 
-    pub(crate) fn toggle_pinned_tab(&mut self, cx: &mut Context<Self>) {
-        self.is_pinned = !self.is_pinned;
+    pub(crate) fn title(&self, id: gpui::EntityId) -> Option<SharedString> {
+        self.tabs.iter().find(|tab| tab.view.entity_id() == id).map(|tab| tab.title.clone())
+    }
+
+    /// Lets go of one, and answers it.
+    pub(crate) fn close(&mut self, id: gpui::EntityId, cx: &mut Context<Self>) -> Option<Entity<FileHistoryView>> {
+        let index = self.tabs.iter().position(|tab| tab.view.entity_id() == id)?;
         cx.notify();
+        Some(self.tabs.remove(index).view)
     }
 
     /// The name of the histories' tabs' group.
