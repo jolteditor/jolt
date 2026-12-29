@@ -57,7 +57,7 @@ fn rows_to_load(loaded: &Range<usize>, visible: Range<usize>, count: usize) -> R
 impl CommitTable {
     /// The table was laid out, maybe with other rows in view (`loadDataForVisibleRows`).
     pub(super) fn signatures_in_view(&mut self, cx: &mut Context<Self>) {
-        let rows = rows_to_load(&self.signatures.seen.rows, self.visible_rows(cx), self.rows.commits.len());
+        let rows = rows_to_load(&self.signatures.seen.rows, self.visible_rows(cx), self.rows.len());
         let is_shown = self.columns.contains(&LogColumn::Signature);
         let seen = Seen { is_shown, rows, changes: self.signatures.changes };
         if seen == self.signatures.seen {
@@ -81,9 +81,10 @@ impl CommitTable {
     fn load_signatures(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.rows.repository.clone() else { return };
         let rows = self.signatures.seen.rows.clone();
-        let hashes: HashSet<&String> = self.rows.commits.iter().take(rows.end).skip(rows.start).map(|commit| &commit.hash).collect();
+        let rows = rows.start..rows.end.min(self.rows.len());
+        let hashes: HashSet<String> = rows.map(|row| self.rows.hash(row).to_string()).collect();
         self.signatures.known.retain(|hash, _| hashes.contains(hash));
-        let missing: Vec<String> = hashes.into_iter().filter(|hash| !self.signatures.known.contains_key(*hash)).cloned().collect();
+        let missing: Vec<String> = hashes.into_iter().filter(|hash| !self.signatures.known.contains_key(hash)).collect();
         if missing.is_empty() {
             return;
         }

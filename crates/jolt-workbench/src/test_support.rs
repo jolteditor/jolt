@@ -33,6 +33,11 @@ pub(crate) fn load_groups(cx: &mut App) {
     cx.set_global(ActionGroups(Rc::new(entries)));
 }
 
+/// A hash that ends in this number.
+pub(crate) fn hash(number: usize) -> String {
+    format!("{number:040x}")
+}
+
 /// Runs git in a folder and gives what it printed.
 pub(crate) fn git(folder: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git").current_dir(folder).args(args).output().expect("git runs");

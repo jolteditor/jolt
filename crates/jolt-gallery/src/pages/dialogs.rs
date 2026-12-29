@@ -288,7 +288,7 @@ fn loaded(height: f32, over: impl IntoElement, cx: &App) -> gpui::Div {
 }
 
 pub fn loading(_: &mut Window, cx: &mut App) -> Content {
-    use LoadingPlace::{Corner, Middle};
+    use LoadingPlace::{Corner, Middle, Top};
     let mut start = |place, change: fn(LoadingDecorator) -> LoadingDecorator| {
         cx.new(|cx| {
             let mut decorator = change(LoadingDecorator::new(place, cx));
@@ -304,6 +304,7 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         ("Over a grayed picture", 120., start(Middle, |decorator| decorator.grays(true))),
         ("Too small", 40., start(Middle, |decorator| decorator)),
         ("At the end of a preview", 120., start(Corner, |decorator| decorator)),
+        ("Along the top", 120., start(Top, |decorator| decorator)),
     ];
     let tried = cx.new(|cx| LoadingDecorator::new(Middle, cx).delay(Duration::from_millis(300)));
     Content::new(move |_, cx| {
@@ -311,6 +312,7 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         let fading = |place| loaded(120., LoadingLayer::new(place, None).opacity(0.5), cx);
         shown.push(still("Fading out", fading(Middle)));
         shown.push(still("Fading out at the end", fading(Corner)));
+        shown.push(still("Fading out along the top", fading(Top)));
         let hidden = LoadingLayer::new(Middle, None).opacity(0.5).covers(true);
         shown.push(still("Fading out over a grayed picture", loaded(120., hidden, cx)));
         let button = |id: &'static str, name: &'static str, act: fn(&mut LoadingDecorator, &mut Context<LoadingDecorator>)| {

@@ -94,10 +94,11 @@ fn split_prefix(subject: &str) -> Option<(&str, &str)> {
 /// as many as `depth` commits.
 fn resolve(rows: &CommitRows, row: usize, depth: usize) -> Vec<Link> {
     let mut links = Vec::new();
-    let (mut subject, mut offset) = (rows.commits[row].subject.as_str(), 0);
+    let commit = rows.commit(row);
+    let (mut subject, mut offset) = (commit.subject.as_str(), 0);
     while let Some((prefix, rest)) = split_prefix(subject) {
         if let Some(target) = commit_below(rows, row, rest, depth) {
-            links.push((offset..offset + prefix.len(), link_to_commit(&rows.commits[target].hash)));
+            links.push((offset..offset + prefix.len(), link_to_commit(&rows.hash(target).to_string())));
         }
         offset += prefix.len() + 1;
         subject = rest;
@@ -105,14 +106,15 @@ fn resolve(rows: &CommitRows, row: usize, depth: usize) -> Vec<Link> {
     links
 }
 
-/// The first commit with this subject below `row` (`resolveHash`), before the first merge (`iterateCommits` with `DfsWalk`).
+/// The first commit with this subject below `row` (`resolveHash`), before the first merge (`iterateCommits` with `DfsWalk`), and before
+/// the first that isn't read.
 fn commit_below(rows: &CommitRows, row: usize, subject: &str, depth: usize) -> Option<usize> {
     let mut seen = HashSet::from([row]);
     let mut path = vec![row];
     let mut at = row;
     loop {
-        let commit = &rows.commits[at];
-        if seen.len() > depth.min(rows.commits.len()) || commit.parents.len() > 1 {
+        let commit = rows.known_commit(at)?;
+        if seen.len() > depth.min(rows.len()) || commit.parents.len() > 1 {
             return None;
         }
         if commit.subject == subject {
@@ -147,8 +149,9 @@ impl PrefixLinks {
         let depth = visible.len().max(SEARCHED_COMMITS);
         let is_known = |hash: &str| cx.try_global::<Self>().is_some_and(|links| links.0.contains_key(hash));
         let found: Vec<(String, Arc<[Link]>)> = visible
-            .filter(|&row| split_prefix(&rows.commits[row].subject).is_some() && !is_known(&rows.commits[row].hash))
-            .map(|row| (rows.commits[row].hash.clone(), resolve(rows, row, depth).into()))
+            .filter_map(|row| Some((row, rows.known_commit(row)?)))
+            .filter(|(_, commit)| split_prefix(&commit.subject).is_some() && !is_known(&commit.hash))
+            .map(|(row, commit)| (commit.hash.clone(), resolve(rows, row, depth).into()))
             .filter(|(_, links): &(_, Arc<[Link]>)| !links.is_empty())
             .collect();
         if found.is_empty() {
@@ -168,31 +171,35 @@ mod tests {
     use jolt_git::Commit;
 
     use super::*;
-    use crate::log_graph::EdgeKind;
+    use crate::known_commits::KnownCommits;
+    use crate::permanent_graph::GraphBuilder;
+    use crate::test_support::hash;
 
     /// Commits, newest first, by their subject and the rows of their parents, each with its row for its hash.
-    fn rows(commits: &[(&str, &[usize])]) -> CommitRows {
+    fn commits(commits: &[(&str, &[usize])]) -> Vec<Commit> {
         let commit = |(row, (subject, parents)): (usize, &(&str, &[usize]))| Commit {
-            hash: row.to_string(),
-            parents: parents.iter().map(usize::to_string).collect(),
-            author: String::new(),
-            author_email: String::new(),
-            author_time: 0,
-            committer: String::new(),
-            committer_email: String::new(),
-            commit_time: 0,
+            hash: hash(row),
+            parents: parents.iter().map(|row| hash(*row)).collect(),
             subject: subject.to_string(),
             message: subject.to_string(),
+            ..Commit::default()
         };
-        CommitRows {
-            commits: commits.iter().enumerate().map(commit).collect(),
-            graph_parents: commits.iter().map(|(_, parents)| parents.iter().map(|&row| (row, EdgeKind::Usual)).collect()).collect(),
-            ..CommitRows::default()
-        }
+        commits.iter().enumerate().map(commit).collect()
     }
 
-    fn found(rows: &CommitRows, row: usize) -> Vec<(Range<usize>, String)> {
-        resolve(rows, row, SEARCHED_COMMITS).into_iter().map(|(range, link)| (range, target_commit(&link).unwrap().to_owned())).collect()
+    fn rows(told: &[(&str, &[usize])]) -> CommitRows {
+        shown(&commits(told), commits(told))
+    }
+
+    fn shown(graph: &[Commit], known: Vec<Commit>) -> CommitRows {
+        let graph = Arc::new(GraphBuilder::of_commits(graph).finish(&Default::default()));
+        graph.visible_rows(None, &KnownCommits::new(known), &Default::default(), None, true)
+    }
+
+    /// The links in a row's subject, by the rows of the commits that they lead to.
+    fn found(rows: &CommitRows, row: usize) -> Vec<(Range<usize>, usize)> {
+        let target = |link: &SharedString| rows.row_of(target_commit(link).unwrap()).unwrap();
+        resolve(rows, row, SEARCHED_COMMITS).into_iter().map(|(range, link)| (range, target(&link))).collect()
     }
 
     #[test]
@@ -205,23 +212,25 @@ mod tests {
             ("fixup! add file 1", &[5]),
             ("fixup! ", &[]),
         ]);
-        assert_eq!(found(&rows, 2), [(0..6, "3".to_owned())]);
-        assert_eq!(found(&rows, 1), [(0..6, "2".to_owned()), (7..13, "3".to_owned())]);
-        assert_eq!(found(&rows, 0), [(7..14, "3".to_owned())], "no commit has the rest after the first");
+        assert_eq!(found(&rows, 2), [(0..6, 3)]);
+        assert_eq!(found(&rows, 1), [(0..6, 2), (7..13, 3)]);
+        assert_eq!(found(&rows, 0), [(7..14, 3)], "no commit has the rest after the first");
         assert_eq!(found(&rows, 4), [], "what it is about isn't below it");
         assert_eq!(found(&rows, 5), []);
-        assert_eq!(resolve(&rows, 1, 2), [(0..6, link_to_commit("2"))], "the other is too far");
+        assert_eq!(resolve(&rows, 1, 2), [(0..6, link_to_commit(&hash(2)))], "the other is too far");
     }
 
     #[test]
     fn a_merge_ends_the_search() {
         let merged = rows(&[("fixup! one", &[1]), ("Merge", &[2, 3]), ("one", &[]), ("two", &[])]);
         assert_eq!(found(&merged, 0), []);
-        let filtered = rows(&[("fixup! one", &[1, 2]), ("two", &[]), ("one", &[])]);
+        let told: &[(&str, &[usize])] = &[("fixup! one", &[1, 2]), ("two", &[]), ("one", &[])];
         // Its row has two edges down where commits between are hidden, but the commit isn't a merge.
-        let mut filtered = filtered;
-        filtered.commits[0].parents.truncate(1);
-        assert_eq!(found(&filtered, 0), [(0..6, "2".to_owned())]);
+        let mut known = commits(told);
+        known[0].parents.truncate(1);
+        assert_eq!(found(&shown(&commits(told), known.clone()), 0), [(0..6, 2)]);
+        known.remove(1);
+        assert_eq!(found(&shown(&commits(told), known), 0), [], "a commit on the way isn't read yet");
     }
 
     #[test]

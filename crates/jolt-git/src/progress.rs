@@ -6,8 +6,8 @@
 
 //! A git command's run that tells how far it is and that can be stopped.
 
-use std::io::Read as _;
-use std::process::{Child, Command, Output, Stdio};
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -80,17 +80,46 @@ impl Progress {
 
     /// Runs a command to its end; none once cancelled.
     pub(crate) fn output(&self, command: &mut Command) -> std::io::Result<Option<Output>> {
+        let read = |stdout: Option<ChildStdout>| {
+            let reader = thread::spawn(move || {
+                let mut bytes = Vec::new();
+                stdout.map(|mut stdout| stdout.read_to_end(&mut bytes));
+                bytes
+            });
+            move || reader.join().unwrap_or_default()
+        };
+        self.run(command, read)
+    }
+
+    /// Runs a command, telling `each` the lines it prints as they come, without their ends. What it returns has only the messages.
+    pub(crate) fn lines(&self, command: &mut Command, mut each: impl FnMut(&[u8])) -> std::io::Result<Option<Output>> {
+        let mut read = |stdout: Option<ChildStdout>| {
+            let mut stdout = BufReader::with_capacity(1 << 16, stdout?);
+            let mut line = Vec::new();
+            while let Ok(1..) = stdout.read_until(b'\n', &mut line) {
+                each(line.strip_suffix(b"\n").unwrap_or(&line));
+                line.clear();
+            }
+            Some(())
+        };
+        self.run(command, |stdout| {
+            read(stdout);
+            Vec::new
+        })
+    }
+
+    /// Runs a command. `read` takes what it prints, and gives that once it has ended.
+    fn run<R: FnOnce() -> Vec<u8>>(
+        &self,
+        command: &mut Command,
+        read: impl FnOnce(Option<ChildStdout>) -> R,
+    ) -> std::io::Result<Option<Output>> {
         if self.is_cancelled() {
             return Ok(None);
         }
         let mut child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         *locked(&self.0.child) = Some(child);
-        let stdout = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.map(|mut stdout| stdout.read_to_end(&mut bytes));
-            bytes
-        });
         let state = self.0.clone();
         let stderr = thread::spawn(move || {
             let (mut bytes, mut buffer) = (Vec::new(), [0; 4096]);
@@ -107,6 +136,7 @@ impl Progress {
         if self.is_cancelled() {
             self.cancel();
         }
+        let printed = read(stdout);
         let status = loop {
             let ended = locked(&self.0.child).as_mut().map(Child::try_wait).transpose()?.flatten();
             match ended {
@@ -119,8 +149,7 @@ impl Progress {
             // What it started may still hold the pipes.
             return Ok(None);
         }
-        let read = |reader: thread::JoinHandle<Vec<u8>>| reader.join().unwrap_or_default();
-        Ok(Some(Output { status, stdout: read(stdout), stderr: read(stderr) }))
+        Ok(Some(Output { status, stdout: printed(), stderr: stderr.join().unwrap_or_default() }))
     }
 }
 

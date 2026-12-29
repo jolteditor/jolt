@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use jolt_git::{Commit, Ref, RefKind};
+use jolt_git::{Ref, RefKind};
 
 /// `VcsLogFilterObject.ME`: the current user, in a user filter's values.
 pub(crate) const ME: &str = "*";
@@ -40,10 +40,10 @@ pub(crate) struct DateFilter {
 }
 
 impl DateFilter {
-    /// `VcsLogDateFilterImpl.matches`: by the commit's time, as Git filters, strictly after and
+    /// `VcsLogDateFilterImpl.matches`: by when it was committed, in seconds since the epoch, as Git filters, strictly after and
     /// before.
-    pub(crate) fn matches(&self, commit: &Commit) -> bool {
-        let time = commit.commit_time * 1000;
+    pub(crate) fn matches(&self, time: i64) -> bool {
+        let time = time * 1000;
         self.after.is_none_or(|after| time > after) && self.before.is_none_or(|before| time < before)
     }
 
@@ -271,14 +271,6 @@ impl User {
     }
 }
 
-/// The users of `commits`, their authors and committers (`VcsLogData.getAllUsers`).
-pub(crate) fn all_users(commits: &[Commit]) -> HashSet<User> {
-    commits
-        .iter()
-        .flat_map(|commit| [User::new(&commit.author, &commit.author_email), User::new(&commit.committer, &commit.committer_email)])
-        .collect()
-}
-
 /// `VcsUserUtil.getNameFromEmail`: the email's part before its `@`.
 fn name_from_email(email: &str) -> Option<&str> {
     email.find('@').filter(|&at| at > 0).map(|at| &email[..at])
@@ -392,22 +384,26 @@ impl UserResolver {
         users
     }
 
-    /// `VcsLogUserFilterImpl.matches`: the commit's author is one of the users a value resolves
+    /// `VcsLogUserFilterImpl.matches`: whether a commit's author is one of the users a value resolves
     /// to; a name that resolves to none matches an author of that name, or whose email starts
     /// with it and an `@`.
-    pub(crate) fn matches(&self, values: &[String], commit: &Commit) -> bool {
-        let author = User::new(&commit.author, &commit.author_email);
-        values.iter().any(|value| {
-            let users = if value == ME { self.resolve_current() } else { self.resolve(value) };
-            if !users.is_empty() {
-                users.contains(&author)
-            } else if value != ME {
-                let lower = name_to_lower_case(value);
-                name_to_lower_case(&author.name) == lower || author.email.to_lowercase().starts_with(&format!("{lower}@"))
-            } else {
-                false
+    pub(crate) fn matching(&self, values: &[String]) -> impl Fn(&User) -> bool + use<> {
+        let mut users = HashSet::new();
+        let mut names = Vec::new();
+        for value in values {
+            let of_value = if value == ME { self.resolve_current() } else { self.resolve(value) };
+            if of_value.is_empty() && value != ME {
+                names.push(name_to_lower_case(value));
             }
-        })
+            users.extend(of_value);
+        }
+        move |author| {
+            let is_named = |name: &String| {
+                name_to_lower_case(&author.name) == *name
+                    || author.email.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('@'))
+            };
+            users.contains(author) || names.iter().any(is_named)
+        }
     }
 }
 
@@ -501,19 +497,6 @@ pub(crate) fn typed_branch(before: &str) -> &str {
         }
     }
     before[start..].trim_start_matches('-')
-}
-
-/// The rows reachable from `heads` in the graph of `parents`.
-pub(crate) fn reachable(parents: &[Vec<usize>], heads: impl IntoIterator<Item = usize>) -> Vec<bool> {
-    let mut seen = vec![false; parents.len()];
-    let mut stack: Vec<usize> = heads.into_iter().collect();
-    while let Some(row) = stack.pop() {
-        if row < seen.len() && !seen[row] {
-            seen[row] = true;
-            stack.extend(parents[row].iter().copied());
-        }
-    }
-    seen
 }
 
 /// Whether recent branch values still make a filter (`createFilterFromPresentation` with
@@ -643,21 +626,6 @@ mod tests {
         assert_eq!(typed_branch("|ma"), "|ma");
     }
 
-    fn commit(author: &str, email: &str, time: i64) -> Commit {
-        Commit {
-            hash: String::new(),
-            parents: Vec::new(),
-            author: author.into(),
-            author_email: email.into(),
-            author_time: time,
-            committer: author.into(),
-            committer_email: email.into(),
-            commit_time: time,
-            subject: String::new(),
-            message: String::new(),
-        }
-    }
-
     #[test]
     fn branch_patterns_and_exclusions() {
         let existing: HashSet<String> = ["main", "feature/a", "feature/b"].iter().map(|s| s.to_string()).collect();
@@ -685,21 +653,24 @@ mod tests {
 
     #[test]
     fn users_resolve_by_name_and_email() {
-        let commits = [commit("Jane Doe", "jane@example.com", 0), commit("bob", "Bob@x.org", 0)];
-        let users = all_users(&commits);
+        let (jane, bob) = (User::new("Jane Doe", "jane@example.com"), User::new("bob", "Bob@x.org"));
+        let users = HashSet::from([jane.clone(), bob.clone()]);
         let resolver = UserResolver::new(&users, Some(User::new("jane.doe", "jane@example.com")));
-        assert!(resolver.matches(&["jane doe".into()], &commits[0]));
-        assert!(resolver.matches(&[ME.into()], &commits[0]));
-        assert!(!resolver.matches(&[ME.into()], &commits[1]));
-        assert!(resolver.matches(&["Bob".into()], &commits[1]));
+        let matches = |value: &str, user: &User| resolver.matching(&[value.to_owned()])(user);
+        assert!(matches("jane doe", &jane));
+        assert!(matches(ME, &jane));
+        assert!(!matches(ME, &bob));
+        assert!(matches("Bob", &bob));
+        let unknown = User::new("Ann", "ann.b@x.org");
+        assert!(matches("ann", &unknown) && matches("ann.b", &unknown) && !matches("ann.", &unknown));
         assert_eq!(user_names(&users), vec!["Jane Doe".to_owned(), "bob".to_owned()]);
     }
 
     #[test]
     fn dates_are_exclusive() {
         let filter = DateFilter { after: Some(1000_000), before: None };
-        assert!(!filter.matches(&commit("a", "a@a", 1000)));
-        assert!(filter.matches(&commit("a", "a@a", 1001)));
+        assert!(!filter.matches(1000));
+        assert!(filter.matches(1001));
     }
 
     #[test]

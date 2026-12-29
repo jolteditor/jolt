@@ -8,7 +8,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::{Commit, LOG_ALL, Repository, Result, literal};
+use crate::{Commit, Repository, Result, literal};
 
 /// A commit that changed a file, and the file's path in it, from the repository's root (`GitFileRevision`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,13 +39,6 @@ impl Repository {
         let arguments: Vec<&str> = std::iter::once(count.as_str()).chain(starts.iter().map(String::as_str)).collect();
         let commits = self.log_of_path(&arguments, &path)?;
         Ok(commits.into_iter().map(|(commit, status)| FileRevision::new(commit, &path, &status)).collect())
-    }
-
-    /// Every commit's hash and its parents', a line each, in the order of [`Repository::log`].
-    pub fn commit_graph(&self) -> Result<String> {
-        let mut command = self.git();
-        command.args(["log", "--format=%H %P", "--date-order"]).args(LOG_ALL);
-        self.run(&mut command).map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn path_from_root(&self, path: &Path) -> PathBuf {
@@ -191,10 +184,6 @@ mod tests {
         let all = ["back", "gone", "last", "renamed", "second", "first"].map(|subject| (subject.to_owned(), subject == "gone"));
         assert_eq!(told(&repository.full_file_history(&path, &head, None).unwrap()), all);
         assert_eq!(told(&repository.recent_file_history(&path, &head, 2).unwrap()), all[..2]);
-        let graph = repository.commit_graph().unwrap();
-        let lines: Vec<&str> = graph.lines().collect();
-        assert_eq!(lines.len(), 8);
-        assert!(lines[0].split(' ').nth(1) == lines[1].split(' ').next());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -52,7 +52,7 @@ pub(crate) struct CommitFiles<'a> {
     pub changes: &'a CommitChanges,
     pub tree: &'a ChangesTree,
     /// The commit, or the first of them.
-    pub commit: Option<&'a str>,
+    pub commit: Option<String>,
 }
 
 /// The number of the list that a change of `kind` is in ([`ChangeRequest::tag`]).
@@ -154,7 +154,7 @@ impl<'a> CommitFiles<'a> {
             Some(after) => of(after),
             None => {
                 let (path, before) = of(change.before?)?;
-                Some((path, self.commit.map_or(before, str::to_owned)))
+                Some((path, self.commit.clone().unwrap_or(before)))
             }
         }
     }

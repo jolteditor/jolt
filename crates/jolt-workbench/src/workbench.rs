@@ -141,7 +141,7 @@ pub struct Workbench {
     tool_windows: Vec<ToolWindowInfo>,
     project_view: Entity<ProjectView>,
     pub(crate) commit_view: Entity<CommitView>,
-    log_view: Entity<GitLogView>,
+    pub(crate) log_view: Entity<GitLogView>,
     /// The histories of files, and whether their tab is selected in the Git tool window rather than the log's.
     file_histories: Entity<crate::file_history_view::FileHistories>,
     history_shown: bool,

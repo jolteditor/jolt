@@ -16,12 +16,13 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, Styled as _, Window, div, px,
 };
-use jolt_git::Repository;
+use jolt_git::{Commit, Repository};
 use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTORY_PREVIEW_AT_THE_BOTTOM};
 use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupChain};
+use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
@@ -112,6 +113,8 @@ pub(crate) struct FileHistoryView {
     /// Whether the history was read to its end.
     is_read: bool,
     reading: Option<gpui::Task<()>>,
+    /// Shows that it is read.
+    progress: Entity<LoadingDecorator>,
     /// The commit to go to once the history is read.
     target: Option<Target>,
     /// The commits whose details show.
@@ -144,13 +147,17 @@ impl FileHistoryView {
             CommitTableEvent::LayoutChanged => table_properties::keep(&this.properties, table.read(cx)),
             CommitTableEvent::GraphClicked(_) => {}
             CommitTableEvent::OpenCommit(hash) => this.follow_link(hash, cx),
+            // Its commits are all read.
+            CommitTableEvent::CommitsAwaited(_) | CommitTableEvent::MoreAwaited => {}
         })
         .detach();
-        cx.subscribe(&data, |this, _, event: &LogDataEvent, cx| {
-            if matches!(event, LogDataEvent::Read) {
-                this.read(cx);
+        cx.subscribe(&data, |this, _, event: &LogDataEvent, cx| match event {
+            LogDataEvent::Read => this.read(cx),
+            LogDataEvent::Reading => {
+                this.update_progress(cx);
+                cx.notify();
             }
-            cx.notify();
+            LogDataEvent::CommitsKnown => {}
         })
         .detach();
         let details = cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx));
@@ -171,12 +178,13 @@ impl FileHistoryView {
             error: None,
             is_read: false,
             reading: None,
+            progress: log_layout::progress(cx),
             target: None,
             shown: Vec::new(),
             options_popup: None,
             data,
         };
-        if this.data.read(cx).log().commits.is_empty() {
+        if this.data.read(cx).log().graph.is_empty() {
             if !this.data.read(cx).loading() {
                 this.data.update(cx, |data, cx| data.refresh(cx));
             }
@@ -221,6 +229,7 @@ impl FileHistoryView {
             this.update(cx, |this, cx| {
                 this.reading = None;
                 this.is_read = true;
+                this.update_progress(cx);
                 match whole {
                     Ok(history) => {
                         this.error = None;
@@ -234,6 +243,13 @@ impl FileHistoryView {
             })
             .ok();
         }));
+        self.update_progress(cx);
+    }
+
+    /// See the log's.
+    fn update_progress(&mut self, cx: &mut Context<Self>) {
+        let loads = self.data.read(cx).loading() || self.reading.is_some();
+        self.progress.update(cx, |progress, cx| progress.set_loading(loads, cx));
     }
 
     fn show(&mut self, history: History, cx: &mut Context<Self>) {
@@ -243,16 +259,16 @@ impl FileHistoryView {
         self.files = files;
         self.has_graph = has_graph;
         self.log = log;
-        let was_empty = self.table.read(cx).rows().commits.is_empty();
+        let was_empty = self.table.read(cx).rows().is_empty();
         let target = self.target.as_ref().and_then(|target| match target {
             Target::Nearest(hash) => self.row_of(hash, &rows),
-            Target::Commit(hash) => rows.commits.iter().position(|commit| commit.hash == *hash),
+            Target::Commit(hash) => rows.row_of(hash),
         });
         self.table.update(cx, |table, cx| {
             table.set_rows(rows, true, true, cx);
             if let Some(row) = target {
                 table.jump_to_row(row, cx);
-            } else if was_empty && !table.rows().commits.is_empty() {
+            } else if was_empty && !table.rows().is_empty() {
                 table.jump_to_row(0, cx);
             }
         });
@@ -268,10 +284,10 @@ impl FileHistoryView {
 
     /// The row of a commit, or of the nearest one before it (`findVisibleAncestorRow`).
     fn row_of(&self, hash: &str, rows: &CommitRows) -> Option<usize> {
-        let of_commit = rows.commits.iter().position(|commit| commit.hash == hash);
-        of_commit.or_else(|| {
-            let shown = rows.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
-            self.log.graph().rows_reached_from(hash, &shown).into_iter().min()
+        let graph = &self.log.graph;
+        rows.row_of(hash).or_else(|| {
+            let reached = graph.reached_from(Some(graph.row_of(hash)?));
+            (0..rows.len()).find(|row| graph.find(&rows.hash(*row)).is_some_and(|row| reached[row]))
         })
     }
 
@@ -285,7 +301,7 @@ impl FileHistoryView {
 
     /// Goes to the commit that a link in a subject leads to (`jumpToHash`).
     fn follow_link(&mut self, hash: &str, cx: &mut Context<Self>) {
-        match self.table.read(cx).rows().commits.iter().position(|commit| commit.hash == hash) {
+        match self.table.read(cx).rows().row_of(hash) {
             Some(row) => self.table.update(cx, |table, cx| table.jump_to_row(row, cx)),
             None => cx.emit(HistoryRequest::CommitNotShown(hash.to_owned())),
         }
@@ -319,7 +335,7 @@ impl FileHistoryView {
         let table = self.table.read(cx);
         let row = table.selection().single_row()?;
         let file = self.files.get(row).filter(|file| !file.is_deleted)?;
-        let hash = table.rows().commits.get(row)?.hash.clone();
+        let hash = table.rows().hash(row).to_string();
         let after = Some(crate::log_changes::Side { hash, path: file.path.clone() });
         Some(ChangeRequest::revisions(&self.of.repository_root, &crate::log_changes::LogChange::new(None, after)))
     }
@@ -330,7 +346,7 @@ impl FileHistoryView {
         let row = table.selection().single_row()?;
         let of = AffectedFilesOf {
             repository: self.data.read(cx).repository()?.clone(),
-            commit: table.rows().commits.get(row)?.clone(),
+            commit: Commit::clone(&*table.rows().known_commit(row)?),
             file: self.files.get(row).map(|file| file.path.clone()),
         };
         Some((of, self.log.clone()))
@@ -352,14 +368,15 @@ impl FileHistoryView {
 
     fn show_details(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository(cx).cloned() else { return };
-        let commits: Vec<jolt_git::Commit> = self.table.read(cx).selected_commits().into_iter().cloned().collect();
-        let hashes: Vec<String> = commits.iter().map(|commit| commit.hash.clone()).collect();
+        let table = self.table.read(cx);
+        let hashes: Vec<String> = table.selected_hashes().map(|hash| hash.to_string()).collect();
         if hashes == self.shown && !hashes.is_empty() {
             return;
         }
-        self.shown = hashes;
-        let (log, commits) = (self.log.clone(), commits.iter().collect::<Vec<_>>());
-        self.details.update(cx, |details, cx| details.show(&commits, log, &repository, cx));
+        let known = table.rows().known.clone();
+        self.shown = hashes.clone();
+        let (log, count) = (self.log.clone(), hashes.len());
+        self.details.update(cx, |details, cx| details.show(hashes, count, &known, log, &repository, cx));
     }
 
     /// The options were changed here or in another history (`PropertiesChangeListener`).
@@ -564,8 +581,8 @@ impl Focusable for FileHistoryView {
 
 impl Render for FileHistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The table takes the height left in a column.
-        let mut table = div().size_full().flex().flex_col().child(self.table.clone()).into_any_element();
+        let table = log_layout::with_progress(&self.table, &self.progress);
+        let mut table = div().size_full().flex().flex_col().child(table).into_any_element();
         let shows_details = self.properties.is_on(HISTORY_DETAILS);
         if shows_details {
             let least = log_layout::TABLE_LEAST_HEIGHT;

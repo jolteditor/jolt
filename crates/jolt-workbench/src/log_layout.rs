@@ -8,8 +8,10 @@
 
 //! How the log and a file's history are split, and the least sizes that the dividers keep.
 
-use gpui::{Entity, IntoElement, Size};
+use gpui::prelude::*;
+use gpui::{App, Div, Entity, Size, div, px};
 use jolt_ui::action_toolbar::MINIMUM_BUTTON_SIZE;
+use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
 use jolt_ui::splitter::{DIVIDER_WIDTH, Splitter};
 
 use crate::change_preview::ChangePreview;
@@ -29,6 +31,20 @@ pub(crate) fn least_with_toolbar(height: f32) -> f32 {
 /// The least height of something at least `least` high with the commits' details below it if they show.
 pub(crate) fn least_with_details(least: f32, shows_details: bool) -> f32 {
     if shows_details { least + DIVIDER_WIDTH + DETAILS_LEAST } else { least }
+}
+
+/// A table and the strip over it while its commits are read (`VcsLogUiUtil.installProgress`).
+pub(crate) fn with_progress<V: Render>(table: &Entity<V>, progress: &Entity<LoadingDecorator>) -> Div {
+    // The table takes the height left in a column.
+    let table = div().size_full().flex().flex_col().child(table.clone());
+    // Below the line over the table, which is the border around both.
+    let progress = div().absolute().top(px(TABLE_LEAST_HEIGHT)).bottom_0().left_0().right_0().child(progress.clone());
+    div().relative().flex_1().min_h_0().w_full().child(table).child(progress)
+}
+
+/// The strip for [`with_progress`].
+pub(crate) fn progress(cx: &mut App) -> Entity<LoadingDecorator> {
+    cx.new(|cx| LoadingDecorator::new(LoadingPlace::Top, cx).delay(DEFAULT_DELAY))
 }
 
 /// `above`, at least `least` high, and the commits' details (`myDetailsSplitter`).

@@ -25,6 +25,7 @@ use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_files::{BROWSER_MENU, COPY_REVISION, CommitFiles, HISTORY, REVERT};
 use crate::commit_view::PreviewChange;
 use crate::context_menus::action_icon;
+use crate::known_commits::KnownCommits;
 use crate::loading_changes::LoadingChanges;
 use crate::log_changes::{CommitChanges, LogChange};
 use crate::log_data::WholeLog;
@@ -90,7 +91,9 @@ impl AffectedFiles {
         })
         .detach();
         let details = cx.new(|cx| CommitDetailsList::new(project.clone(), cx));
-        details.update(cx, |details, cx| details.show(&[&of.commit], log, &of.repository, cx));
+        details.update(cx, |details, cx| {
+            details.show(vec![of.commit.hash.clone()], 1, &KnownCommits::new(vec![of.commit.clone()]), log, &of.repository, cx)
+        });
         cx.subscribe(&details, |_, _, OpenCommit(hash), cx| cx.emit(ChangesContentEvent::OpenCommit(hash.clone()))).detach();
         let mut this =
             Self { of, project, changes: CommitChanges::default(), tree, details, loading: LoadingChanges::new(cx), reading: None };
@@ -138,7 +141,7 @@ impl AffectedFiles {
             root: self.of.repository.root(),
             changes: &self.changes,
             tree: self.tree.read(cx),
-            commit: Some(&self.of.commit.hash),
+            commit: Some(self.of.commit.hash.clone()),
         }
     }
 

@@ -20,7 +20,7 @@
 //! Changes commits of the current branch from the log: gives them another message, drops them or makes several one. The commits after
 //! them are made anew, which can be taken back for as long as the branch stays where it is then.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{AsyncWindowContext, WeakEntity};
@@ -173,23 +173,20 @@ pub(super) fn why_not_rewritable(log: &WholeLog, commits: &[&str], cx: &App) -> 
 
 /// `checkHeadLinearHistory`: down from the last commit there is neither a merge nor the first one before all of `commits` are found.
 fn why_not_linear(log: &WholeLog, commits: &[Commit], cx: &App) -> Option<String> {
-    let mut wanted: HashSet<&str> = commits.iter().map(|commit| commit.hash.as_str()).collect();
-    let all: HashMap<&str, &Commit> = log.commits.iter().map(|commit| (commit.hash.as_str(), commit)).collect();
-    let mut at = log.refs.head.as_deref()?;
-    while let Some(commit) = all.get(at).filter(|_| !wanted.is_empty()) {
-        let [parent] = commit.parents.as_slice() else {
-            let count = commit.parents.len().to_string();
-            return Some(message(
-                GIT,
-                "rebase.log.multiple.commit.editing.action.specific.commit.root.or.merge",
-                &[&commit.hash, &count],
-                cx,
-            ));
+    let graph = &log.graph;
+    let mut wanted: HashSet<Option<usize>> = commits.iter().map(|commit| graph.row_of(&commit.hash)).collect();
+    let mut at = graph.row_of(log.refs.head.as_deref()?);
+    while let Some(row) = at.filter(|_| !wanted.is_empty()) {
+        let parents = graph.parents(row);
+        let [parent] = parents.as_slice() else {
+            let (hash, count) = (graph.hash(row).to_string(), parents.len().to_string());
+            let key = "rebase.log.multiple.commit.editing.action.specific.commit.root.or.merge";
+            return Some(message(GIT, key, &[&hash, &count], cx));
         };
-        wanted.remove(commit.hash.as_str());
-        at = parent;
+        wanted.remove(&Some(row));
+        at = graph.find(parent);
     }
-    let missing = commits.iter().find(|commit| wanted.contains(commit.hash.as_str()))?;
+    let missing = commits.iter().find(|commit| wanted.contains(&graph.row_of(&commit.hash)))?;
     Some(message(GIT, "rebase.log.multiple.commit.editing.action.specific.commit.not.in.head", &[&missing.hash], cx))
 }
 
@@ -820,11 +817,9 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let log = view.read(cx).whole_log();
+            let all = repository.recent_commits(100).unwrap().commits;
             let commits = |subjects: &[&str]| -> Vec<Commit> {
-                subjects
-                    .iter()
-                    .map(|subject| log.commits.iter().find(|commit| commit.subject.starts_with(subject)).unwrap().clone())
-                    .collect()
+                subjects.iter().map(|subject| all.iter().find(|commit| commit.subject.starts_with(subject)).unwrap().clone()).collect()
             };
             let why_not = |editing: Editing, subjects: &[&str], state| editing.why_not(log, &commits(subjects), state, cx);
             let normal = RepositoryState::Normal;

@@ -194,6 +194,11 @@ platform/icons/src/expui/general/informationDialog.svg
 platform/icons/src/expui/general/warningDialog.svg
 platform/icons/src/expui/general/errorDialog.svg
 platform/vcs-log/impl/resources/icons/new/intelliSort.svg
+platform/vcs-log/impl/resources/icons/process/dots_1.svg
+platform/vcs-log/impl/resources/icons/process/dots_2.svg
+platform/vcs-log/impl/resources/icons/process/dots_3.svg
+platform/vcs-log/impl/resources/icons/process/dots_4.svg
+platform/vcs-log/impl/resources/icons/process/dots_5.svg
 
 # Notification balloons (NotificationsUtil.getIcon, the expand link and the balloon's buttons;
 # the New UI's mappings of General.Balloon*, Ide.Notification.*)

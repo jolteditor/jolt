@@ -65,7 +65,7 @@ impl GitLogView {
             entry => entry,
         };
         let option = |option: LogOption, enabled: bool| item(option.action(), option.is_on(cx), enabled);
-        let is_empty = self.table.read(cx).rows().commits.is_empty();
+        let is_empty = self.table.read(cx).rows().is_empty();
         let mut entries = vec![
             ListEntry::Header(log_message("action.vcs.log.show.separator", &[], cx)),
             option(LogOption::CompactReferences, true),

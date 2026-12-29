@@ -70,8 +70,7 @@ impl Render for ProgressBar {
         let theme = cx.theme();
         let (value, frame) = (self.value, frame(self.start.elapsed()));
         let (track, progress) = (track(theme), color(theme, "ProgressBar.progressColor", 0x808080, 0xA0A0A0));
-        let start: Rgba = color(theme, "ProgressBar.indeterminateStartColor", 0xC4C4C4, 0x696969).into();
-        let end: Rgba = color(theme, "ProgressBar.indeterminateEndColor", 0x808080, 0x838383).into();
+        let [start, end]: [Rgba; 2] = indeterminate_colors(theme).map(Into::into);
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -112,6 +111,12 @@ impl Render for ProgressBar {
 /// `JBUI.CurrentTheme.ProgressBar.TRACK`.
 fn track(theme: &Theme) -> Hsla {
     color(theme, "ProgressBar.trackColor", 0x55A76A, 0x4E8052)
+}
+
+/// `JBUI.CurrentTheme.ProgressBar.INDETERMINATE_START` and `INDETERMINATE_END`.
+pub(crate) fn indeterminate_colors(theme: &Theme) -> [Hsla; 2] {
+    let start = color(theme, "ProgressBar.indeterminateStartColor", 0xC4C4C4, 0x696969);
+    [start, color(theme, "ProgressBar.indeterminateEndColor", 0x808080, 0x838383)]
 }
 
 fn color(theme: &Theme, key: &str, light: u32, dark: u32) -> Hsla {

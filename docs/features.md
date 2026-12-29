@@ -4980,7 +4980,11 @@ Apache 2.0.
     author, or all columns while the Author column is hidden.
   - Cmd+D and a double click compare the selected commit. The navigation bar shows what is selected.
   - Cut-off cells show a hint (see Expanded item hints).
-  - Up to 1000 commits.
+  - All commits. The last 1000 show at once, the others as soon as they are read; the messages of older ones come once their rows
+    are in view, until then the row says "Loading…". A refresh reads what is new.
+  - A blue strip moves along the top while the log is read or filtered for longer than 300 ms, and then fades out. Three dots move
+    under the last row while more matches of a filter are looked for. It has its first ones soon, and looks further once the last
+    row is in view.
   - View Options (the eye): Compact References View, Tag Names, Long Edges, Commit Timestamp, References on the Left, Columns; My
     Commits, Merge Commits, Current Branch. The popup stays open for them. Long Edges and the highlighting are kept per project, the
     rest for all, with the file histories.
@@ -4995,6 +4999,10 @@ Apache 2.0.
   compare with and where that popup opens by click and by key, grayed commits, a selected one, the balloon. The signature column
   with good, unknown, expired, revoked, uncheckable, bad and no signatures, moved to each place, dark. Subjects with tabs, of
   two lines, and too long.
+- **Checked,** all commits: a log of 1,300 at its top, further down and at its end; where the list goes when a filter is set,
+  narrowed and cleared while it is scrolled down; the strip and the dots, light and dark. In Jolt only, 200,000 commits and 646 branches
+  and tags: read in 3 seconds behind the first ones by an unoptimised build; all selected; an old commit by its hash; a rare text; an old
+  file's history; a collapsed line.
 - **Not checked:** a long submenu moved to stay on the screen, which was asleep.
 - **Differs:** Git > Selected Directory offers .git/info/exclude while the log's table has the focus. IntelliJ takes the selected
   commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
@@ -5002,6 +5010,8 @@ Apache 2.0.
   - Dragging past the table's ends doesn't scroll it.
   - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
   - "Comparing Branches…" can't be canceled.
+  - The moving strip over the branches tree and the staging area's tree.
+  - Rows beyond about 640,000 are drawn a little off, as gpui counts in 32-bit numbers.
 - **None, as in IntelliJ:** typing over the table (speed search waits for `vcs.log.speedsearch`).
 
 **Context menu and toolbar**
@@ -5140,7 +5150,7 @@ Apache 2.0.
 
 - **Works:**
   - Applies on Enter, on leaving the field or by its clear icon (not while typing).
-  - Whole messages, case ignored unless matched, regular expressions when on.
+  - Whole messages, case ignored unless matched, regular expressions when on. What isn't in memory git searches (`log_filterer.rs`).
   - Hashes (7 to 64 hex digits) show the commits they start and those mentioning them.
   - Matches highlighted in subjects.
   - Changed filters re-measure the Author and Date columns and keep the first selected or top commit

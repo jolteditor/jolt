@@ -8,25 +8,25 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use jolt_git::{Commit, Repository};
+use jolt_git::{Commit, CommitHash, Repository};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use crate::commit_details::{self, Details, DetailsRef, LabelKey, MessageText, RefsState, SHOW_HIDE_BRANCHES};
 use crate::commit_links::{self, PrefixLinks};
 use crate::commit_signatures::{SignatureLoader, Signatures};
+use crate::known_commits::KnownCommits;
 use crate::log_data::WholeLog;
 
 /// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
 /// panel shows.
-const MAX_COMMITS_TO_LOAD: usize = 50;
-/// How many commits' details stay loaded.
-const CACHE_SIZE: usize = 1000;
+pub(crate) const MAX_COMMITS_TO_LOAD: usize = 50;
 
 /// A link to a commit was followed (`CommitMessagePanel.navigate`), by its hash.
 pub(crate) struct OpenCommit(pub(crate) String);
@@ -51,10 +51,17 @@ pub(crate) struct CommitDetailsList {
     /// The commits that hashes in messages stand for, as far as they are known, and the look-up of others.
     commits_by_hash: HashMap<String, String>,
     looks_up: Option<gpui::Task<()>>,
-    /// The details loaded so far, by hash (`CommitDetailsGetter`'s cache).
-    cache: HashMap<String, jolt_git::CommitDetails>,
     scroll: ScrollHandle,
     scrollbar: Entity<jolt_ui::scrollbar::Scrollbar>,
+}
+
+fn git_details(commit: &Commit) -> jolt_git::CommitDetails {
+    jolt_git::CommitDetails {
+        committer: commit.committer.clone(),
+        committer_email: commit.committer_email.clone(),
+        commit_time: commit.commit_time,
+        message: commit.message.clone(),
+    }
 }
 
 impl CommitDetailsList {
@@ -73,7 +80,6 @@ impl CommitDetailsList {
             signatures: Default::default(),
             commits_by_hash: HashMap::new(),
             looks_up: None,
-            cache: HashMap::new(),
             scrollbar: jolt_ui::scrollbar::for_handle(&scroll, cx),
             scroll,
         }
@@ -89,12 +95,7 @@ impl CommitDetailsList {
             author: commit.author.clone(),
             author_email: commit.author_email.clone(),
             author_time: commit.author_time,
-            git: jolt_git::CommitDetails {
-                committer: commit.committer.clone(),
-                committer_email: commit.committer_email.clone(),
-                commit_time: commit.commit_time,
-                message: commit.message.clone(),
-            },
+            git: git_details(commit),
             branches: Vec::new(),
             tags: Vec::new(),
             containing: None,
@@ -107,11 +108,19 @@ impl CommitDetailsList {
         cx.notify();
     }
 
-    /// The details of the `selected` commits. Those loaded before show at once
-    /// (`CommitDetailsGetter`'s cache, which answers within the same event); otherwise the panels
+    /// The details of the selected commits: of the first ones, by their `hashes`, of as many as are `selected`. Those `known`
+    /// show at once (`CommitDetailsGetter`'s cache, which answers within the same event); otherwise the panels
     /// empty (`setEmptySelection`) until all of them load.
-    pub(crate) fn show(&mut self, selected: &[&Commit], log: WholeLog, repository: &Repository, cx: &mut Context<Self>) {
-        let hashes: Vec<String> = selected.iter().map(|commit| commit.hash.clone()).collect();
+    pub(crate) fn show(
+        &mut self,
+        mut hashes: Vec<String>,
+        selected: usize,
+        known: &KnownCommits,
+        log: WholeLog,
+        repository: &Repository,
+        cx: &mut Context<Self>,
+    ) {
+        hashes.truncate(MAX_COMMITS_TO_LOAD);
         cx.notify();
         if hashes.is_empty() {
             // `onEmptySelection`, for a selection change that left nothing selected.
@@ -122,30 +131,24 @@ impl CommitDetailsList {
             return;
         }
         self.shown = hashes.clone();
+        self.requested = selected;
         self.signatures.stop();
         self.looks_up = None;
-        let commits: Vec<Commit> = selected.iter().take(MAX_COMMITS_TO_LOAD).map(|commit| (*commit).clone()).collect();
-        let missing: Vec<String> =
-            commits.iter().map(|commit| &commit.hash).filter(|hash| !self.cache.contains_key(*hash)).cloned().collect();
-        let repository = repository.clone();
-        if missing.is_empty() {
-            self.show_loaded(&commits, &log, &repository, cx);
-            return;
+        let parsed: Vec<CommitHash> = hashes.iter().filter_map(|hash| CommitHash::parse(hash)).collect();
+        let commits = |known: &KnownCommits| parsed.iter().map(|hash| known.get(hash)).collect::<Option<Vec<_>>>();
+        if let Some(commits) = commits(known) {
+            return self.show_loaded(&commits, &log, repository, cx);
         }
         self.panels.clear();
-        let from = repository.clone();
-        let task = cx.background_spawn(async move {
-            missing.into_iter().filter_map(|hash| repository.commit_details(&hash).ok().map(|details| (hash, details))).collect::<Vec<_>>()
-        });
+        let (known, repository) = (known.clone(), repository.clone());
         cx.spawn(async move |this, cx| {
-            let loaded = task.await;
+            let (from, to_know, wanted) = (repository.clone(), known.clone(), parsed.clone());
+            // It tells the others if one can't be read.
+            cx.background_spawn(async move { to_know.read(&wanted, Some(&from)) }).await.ok();
+            let commits: Vec<_> = parsed.iter().filter_map(|hash| known.get(hash)).collect();
             this.update(cx, |this, cx| {
-                if this.cache.len() + loaded.len() > CACHE_SIZE {
-                    this.cache.clear();
-                }
-                this.cache.extend(loaded);
                 if this.shown == hashes {
-                    this.show_loaded(&commits, &log, &from, cx);
+                    this.show_loaded(&commits, &log, &repository, cx);
                     cx.notify();
                 }
             })
@@ -156,23 +159,21 @@ impl CommitDetailsList {
 
     /// `VcsLogCommitSelectionListenerForDetails.onDetailsLoaded`: the panels kept from before keep
     /// their references' state (`rebuildPanel`), and the pane its scrolling.
-    fn show_loaded(&mut self, commits: &[Commit], log: &WholeLog, repository: &Repository, cx: &mut Context<Self>) {
-        let loaded: Vec<(&Commit, jolt_git::CommitDetails)> =
-            commits.iter().filter_map(|commit| Some((commit, self.cache.get(&commit.hash)?.clone()))).collect();
-        let containing = log.containing_branches(&loaded.iter().map(|(commit, _)| commit.hash.as_str()).collect::<Vec<_>>());
+    fn show_loaded(&mut self, commits: &[Arc<Commit>], log: &WholeLog, repository: &Repository, cx: &mut Context<Self>) {
+        let containing = log.containing_branches(&commits.iter().map(|commit| commit.hash.as_str()).collect::<Vec<_>>());
         let named = |labels: Vec<LabelKey>| -> Vec<DetailsRef> {
             labels.into_iter().map(|label| DetailsRef { color: label.color(), name: label.name }).collect()
         };
-        let panels: Vec<Details> = loaded
-            .into_iter()
+        let panels: Vec<Details> = commits
+            .iter()
             .zip(containing)
-            .map(|((commit, git), containing)| Details {
-                message: self.message_text(&commit.hash, &git.message, cx),
+            .map(|(commit, containing)| Details {
+                message: self.message_text(&commit.hash, &commit.message, cx),
                 hash: commit.hash.clone(),
                 author: commit.author.clone(),
                 author_email: commit.author_email.clone(),
                 author_time: commit.author_time,
-                git,
+                git: git_details(commit),
                 branches: named(log.refs.branches_where(|hash| hash == commit.hash)),
                 tags: named(log.refs.tags_on(&commit.hash)),
                 containing: Some(containing),
@@ -186,7 +187,6 @@ impl CommitDetailsList {
             state.set_refs(&details.branches, &details.tags);
         }
         self.panels = panels;
-        self.requested = self.shown.len();
         // `ExternalStatusesAsyncLoader.requestData`.
         let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
         let known = self.signatures.load(repository, hashes, Self::show_signatures, cx);

@@ -198,7 +198,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 Some(crate::multiline_popup::completion(names, Some(log_filters::typed_branch)))
             }
             FilterKind::User => {
-                let users = log_filters::user_names(&log_filters::all_users(&self.whole_log().commits));
+                let users = log_filters::user_names(&self.whole_log().users());
                 let names = std::iter::once(log_filters::ME_TEXT.to_owned()).chain(users).collect();
                 Some(crate::multiline_popup::completion(names, None))
             }
@@ -289,7 +289,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 // `createSpeedSearchActionGroup`: me, then every user, shown only while searching.
                 entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::OnlyWhileSearching)));
                 entries.push(ListEntry::Separator);
-                for (index, user) in log_filters::user_names(&log_filters::all_users(&self.whole_log().commits)).into_iter().enumerate() {
+                for (index, user) in log_filters::user_names(&self.whole_log().users()).into_iter().enumerate() {
                     let id = SharedString::from(format!("u{index}"));
                     entries.push(ListEntry::Item(ListItem::new(id.clone(), user.clone()).search(SearchShow::OnlyWhileSearching)));
                     steps.push((id, FilterChoice::Values(vec![user], true)));

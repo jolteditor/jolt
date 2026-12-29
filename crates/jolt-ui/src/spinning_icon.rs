@@ -83,6 +83,40 @@ impl SpinningIcon {
     }
 }
 
+/// An icon of other pictures one after another while it is shown (`AsyncProcessIcon` with its own icons).
+pub struct PicturesIcon {
+    pictures: &'static [&'static str],
+    shown: usize,
+    /// As [`SpinningIcon`]'s.
+    next: Option<Task<()>>,
+}
+
+impl PicturesIcon {
+    /// The icon that shows them all in as long as the usual one turns once (`CYCLE_LENGTH`).
+    pub fn new(pictures: &'static [&'static str]) -> Self {
+        Self { pictures, shown: 0, next: None }
+    }
+}
+
+impl Render for PicturesIcon {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const CYCLE: Duration = Duration::from_millis(125 * BARS.len() as u64);
+        if self.next.is_none() {
+            let delay = CYCLE / self.pictures.len() as u32;
+            self.next = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                this.update(cx, |this, cx| {
+                    this.shown = (this.shown + 1) % this.pictures.len();
+                    this.next = None;
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        crate::icon::icon(self.pictures[self.shown]).size(gpui::px(16.))
+    }
+}
+
 /// The icon in the right top corner of a component's visible part while something goes on in it (`myBusyIcon` of `JBList`, `JBTable` and
 /// `Tree`, placed by `AsyncProcessIcon.calculateBounds`).
 #[derive(Default)]

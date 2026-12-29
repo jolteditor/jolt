@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
@@ -64,6 +65,12 @@ pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {
     if prefer_commit_date { commit.commit_time } else { commit.author_time }
 }
 
+/// The Date column's text (`Date.getValue`), empty for a commit that isn't read yet.
+pub(crate) fn shown_date(commit: &Commit, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
+    let time = shown_time(commit, prefer_commit_date);
+    if time < 0 { String::new() } else { pretty_date(time, now) }
+}
+
 /// `RealCommitRendererComponent.appendText`: a commit's subject as its cell shows it.
 pub(crate) fn shown_subject(commit: &Commit) -> Cow<'_, str> {
     let subject = commit.subject.trim_matches(|c| c <= ' ');
@@ -100,8 +107,8 @@ pub(crate) struct CellData {
     pub(crate) view: usize,
     pub(crate) count: usize,
     pub(crate) column: LogColumn,
-    pub(crate) commit: Commit,
-    pub(crate) graph: Option<GraphRow>,
+    pub(crate) commit: Arc<Commit>,
+    pub(crate) graph: Option<Arc<GraphRow>>,
     pub(crate) graph_selected: (bool, Vec<bool>),
     pub(crate) graph_width: f32,
     pub(crate) is_head: bool,
@@ -229,10 +236,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                 .into_any_element(),
             LogColumn::Author => inner.child(text(author_presentation(commit).into())).into_any_element(),
             LogColumn::Hash => inner.child(text(crate::change_diff::short_hash(&commit.hash).to_owned().into())).into_any_element(),
-            LogColumn::Date => {
-                let time = shown_time(commit, data.prefer_commit_date);
-                inner.child(text(pretty_date(time, &now).into())).into_any_element()
-            }
+            LogColumn::Date => inner.child(text(shown_date(commit, data.prefer_commit_date, &now).into())).into_any_element(),
             LogColumn::Signature => {
                 let cell = |signature| {
                     let (left, right) = ICON_PADDING;

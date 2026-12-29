@@ -34,6 +34,12 @@ impl Animator {
         }
         Some((ms * self.frames as u128 / self.cycle_ms as u128) as usize)
     }
+
+    /// The frame of one that begins anew after each cycle (`isRepeatable`).
+    pub fn repeated_frame(&self, elapsed: Duration) -> usize {
+        let ms = elapsed.as_millis() % self.cycle_ms as u128;
+        (ms * self.frames as u128 / self.cycle_ms as u128) as usize
+    }
 }
 
 #[cfg(test)]
@@ -46,5 +52,6 @@ mod tests {
         assert_eq!(animator.interval(), Duration::from_millis(50));
         let frames = [0, 49, 50, 167, 699, 700, 900].map(|ms| animator.frame(Duration::from_millis(ms)));
         assert_eq!(frames, [Some(0), Some(0), Some(1), Some(3), Some(13), None, None]);
+        assert_eq!([699, 700, 750, 1450].map(|ms| animator.repeated_frame(Duration::from_millis(ms))), [13, 0, 1, 1]);
     }
 }

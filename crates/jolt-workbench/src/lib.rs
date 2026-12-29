@@ -76,6 +76,7 @@ mod inlay_hints;
 mod intention_preview;
 mod interactive_rebase;
 mod island;
+mod known_commits;
 mod labeled_message;
 mod language_servers;
 mod language_service_widget;
@@ -85,6 +86,7 @@ mod loading_changes;
 mod log_changes;
 mod log_data;
 mod log_filter;
+mod log_filterer;
 mod log_filters;
 mod log_graph;
 mod log_layout;
@@ -103,6 +105,7 @@ mod no_project;
 mod open_projects;
 mod parallel;
 mod partial_changes;
+mod permanent_graph;
 mod picked_commits;
 mod place_history;
 mod problems_view;
@@ -542,6 +545,14 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
         editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
     }
     Ok(format!("ok {}", diagnostics.len()))
+}
+
+/// For the debug port: shows the strip over the log of `window`, or the dots under it, or takes them away.
+pub fn debug_log_busy(window: &gpui::Window, dots: bool, on: bool, cx: &mut App) -> Result<(), String> {
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    let log = workbench.read(cx).log_view.clone();
+    log.update(cx, |log, cx| log.show_busy(dots, on, cx));
+    Ok(())
 }
 
 /// For the debug port: where the editor tabs of `window` are.

@@ -4,10 +4,8 @@
 //! The commits that hashes written in a text stand for.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
-use std::process::Stdio;
 
-use crate::{Error, LOG_ALL, Repository, Result};
+use crate::{LOG_ALL, Repository, Result, run_with_input};
 
 /// The commits among the objects in what `git cat-file` prints, by what was asked for.
 fn parse(asked: &[String], output: &str) -> HashMap<String, String> {
@@ -30,14 +28,7 @@ impl Repository {
         let input: String = hashes.iter().map(|hash| format!("{hash}^{{commit}}\n")).collect();
         let mut command = self.git();
         command.args(["cat-file", "--batch-check=%(objecttype) %(objectname)"]);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let error = |error: std::io::Error| Error(error.to_string());
-        let mut child = command.spawn().map_err(error)?;
-        let stdin = child.stdin.take();
-        // Written beside reading what it answers, which could fill its pipe before all is asked.
-        let writer = std::thread::spawn(move || stdin.map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes())));
-        let output = child.wait_with_output().map_err(error)?;
-        let _ = writer.join();
+        let output = run_with_input(&mut command, input)?;
         let mut commits = parse(hashes, &String::from_utf8_lossy(&output.stdout));
         if !commits.is_empty() {
             let unreachable = self.unreachable(commits.values())?;

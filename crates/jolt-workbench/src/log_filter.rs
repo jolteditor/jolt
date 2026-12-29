@@ -4,15 +4,12 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogFilters.kt (fromPattern, fromHash, fromPatternsList)
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogTextFilters.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogTextFilterImpl.kt
-// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/VcsLogFiltererImpl.kt (applyHashFilter)
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/util/VcsLogUtil.java (GIT_HASH_REGEX, isRegexp)
 
 //! The log's text filter: a text that isn't blank filters the commits by their whole message, and
 //! one made of hashes shows the commits they start, and those whose message mentions them, first.
 
 use std::ops::Range;
-
-use jolt_git::Commit;
 
 /// `VcsLogTextFilter`: what a commit's message must hold.
 #[derive(Debug, Clone)]
@@ -66,7 +63,8 @@ impl TextFilter {
     pub(crate) fn from_pattern(text: &str, regex_allowed: bool, match_case: bool) -> Self {
         if regex_allowed
             && is_regexp(text)
-            && let Ok(regex) = regex::RegexBuilder::new(text).case_insensitive(!match_case).build()
+            // Line by line, as git matches, which IntelliJ mostly asks; its own check takes the message as one.
+            && let Ok(regex) = regex::RegexBuilder::new(text).case_insensitive(!match_case).multi_line(true).build()
         {
             return Self::Regex(regex);
         }
@@ -74,7 +72,7 @@ impl TextFilter {
     }
 
     /// `fromPatternsList`, case ignored.
-    fn from_patterns(patterns: Vec<String>) -> Self {
+    pub(crate) fn from_patterns(patterns: Vec<String>) -> Self {
         match <[String; 1]>::try_from(patterns) {
             Ok([single]) => Self::from_pattern(&single, false, false),
             Err(patterns) => Self::Patterns { patterns, match_case: false },
@@ -82,7 +80,11 @@ impl TextFilter {
     }
 
     pub(crate) fn matches(&self, message: &str) -> bool {
-        !self.matching_ranges(message).is_empty()
+        match self {
+            // Also where what it finds is empty.
+            Self::Regex(regex) => regex.is_match(message),
+            _ => !self.matching_ranges(message).is_empty(),
+        }
     }
 
     /// `VcsLogTextFilterWithMatches.matchingRanges`: the byte ranges of the matches in `text`.
@@ -108,68 +110,24 @@ pub(crate) fn hashes(text: &str) -> Option<Vec<String>> {
     (!words.is_empty() && words.iter().all(is_hash)).then_some(words)
 }
 
-/// `TextFilterModel.setFilterText` through `VcsLogFiltererImpl`: no filter for a blank text; for
-/// hashes, the commits they start and those whose message mentions one, when there are any
-/// (`applyHashFilter`, with `vcs.log.filter.messages.by.hash`); otherwise the commits whose
-/// message has the text. Also the filter whose matches the table highlights.
-pub(crate) fn filter(commits: &[Commit], text: &str, regex: bool, match_case: bool) -> (Vec<Commit>, Option<TextFilter>) {
-    if text.trim().is_empty() {
-        return (commits.to_vec(), None);
-    }
-    if let Some(hashes) = hashes(text) {
-        let lower: Vec<String> = hashes.iter().map(|hash| hash.to_ascii_lowercase()).collect();
-        let by_text = TextFilter::from_patterns(hashes);
-        let matched: Vec<Commit> = commits
-            .iter()
-            .filter(|commit| lower.iter().any(|hash| commit.hash.starts_with(hash.as_str())) || by_text.matches(&commit.message))
-            .cloned()
-            .collect();
-        if !matched.is_empty() {
-            return (matched, Some(by_text));
-        }
-    }
-    let filter = TextFilter::from_pattern(text, regex, match_case);
-    let matched = commits.iter().filter(|commit| filter.matches(&commit.message)).cloned().collect();
-    (matched, Some(filter))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn commit(hash: &str, message: &str) -> Commit {
-        Commit {
-            hash: hash.into(),
-            parents: Vec::new(),
-            author: String::new(),
-            author_email: String::new(),
-            author_time: 0,
-            committer: String::new(),
-            committer_email: String::new(),
-            commit_time: 0,
-            subject: message.lines().next().unwrap_or_default().into(),
-            message: message.into(),
-        }
-    }
-
     #[test]
     fn matches_the_whole_message_ignoring_case() {
-        let commits = [commit("aaaaaaaa", "Fix\n\nThe Parser bug"), commit("bbbbbbbb", "Other")];
-        let (shown, _) = filter(&commits, "parser", false, false);
-        assert_eq!(shown.len(), 1);
-        assert!(filter(&commits, "parser", false, true).0.is_empty());
-        // The text is kept as typed, spaces too.
-        assert!(filter(&commits, " Other", false, false).0.is_empty());
+        let matches = |text: &str, match_case| TextFilter::from_pattern(text, false, match_case).matches("Fix\n\nThe Parser bug");
+        assert!(matches("parser", false));
+        assert!(!matches("parser", true));
+        assert!(!matches(" Fix", false), "the text is kept as typed, spaces too");
     }
 
     #[test]
-    fn hashes_show_their_commits_and_mentions() {
-        let commits = [commit("abcdef0123", "One"), commit("1234567890", "Reverts abcdef0"), commit("ffffffff00", "Two")];
-        let (shown, _) = filter(&commits, "ABCDEF0", false, false);
-        assert_eq!(shown.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(), ["One", "Reverts abcdef0"]);
-        // Too short for a hash: a text filter.
-        assert!(hashes("abcdef").is_none());
-        assert!(filter(&commits, "abcdef", false, false).0.len() == 1);
+    fn hashes_are_seven_digits_or_more() {
+        assert_eq!(hashes("ABCDEF0, 1234567"), Some(vec!["ABCDEF0".to_owned(), "1234567".to_owned()]));
+        assert_eq!(hashes("abcdef"), None);
+        assert_eq!(hashes("abcdef0 fix"), None);
+        assert!(TextFilter::from_patterns(vec!["ABCDEF0".to_owned(), "1234567".to_owned()]).matches("Reverts abcdef0"));
     }
 
     #[test]

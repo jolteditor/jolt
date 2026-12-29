@@ -3,17 +3,19 @@
 // - platform/platform-api/src/com/intellij/openapi/ui/LoadingDecorator.kt
 // - platform/platform-api/src/com/intellij/ui/components/JBLoadingPanel.kt
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewLoadingDecorator.kt (in the corner)
+// - platform/vcs-impl/shared/src/com/intellij/vcs/ui/ProgressStripe.java (at the top)
+// - platform/vcs-impl/shared/src/com/intellij/vcs/ui/ProgressStripeIcon.java
 
 //! What shows over something that is being loaded: a big spinner with a text under it in the middle (`JBLoadingPanel`), or a small one
-//! in the corner of what was there before. It waits a moment before it shows, and fades out.
+//! in the corner of what was there before, or a strip of light that moves along its top (`ProgressStripe`). It waits a moment before it shows, and fades out.
 //!
 //! A [`LoadingDecorator`] goes last into a relative element, whose content stays as it is and still gets the mouse.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Task,
-    Window, div, px,
+    AppContext as _, Bounds, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, RenderOnce, SharedString, Styled as _,
+    Task, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, size,
 };
 
 use crate::animator::Animator;
@@ -38,6 +40,12 @@ const CORNER_VEIL: f32 = 0.6;
 /// `LoadingLayer.paintComponent`: what grays the picture of what was there, `Color(200, 200, 200, 240)`.
 const GRAY: gpui::Rgba = gpui::Rgba { r: 200. / 255., g: 200. / 255., b: 200. / 255., a: 240. / 255. };
 
+/// `ProgressStripeIcon`'s `GRADIENT_HEIGHT` and `GRADIENT`: how high its strip is, and after how much its light has become its shadow.
+pub const STRIPE_HEIGHT: f32 = 3.;
+const GRADIENT: usize = 128;
+/// How the strip moves: one point for each frame, all of them in `AsyncProcessIcon.CYCLE_LENGTH`.
+const MOVING: Animator = Animator::new(2 * GRADIENT, 1000);
+
 /// `LoadingLayerAnimator`.
 const FADING: Animator = Animator::new(10, 500);
 
@@ -47,6 +55,8 @@ pub enum LoadingPlace {
     Middle,
     /// A small one at the top right, with the editor's background over the rest.
     Corner,
+    /// No spinner but a strip of light along the top.
+    Top,
 }
 
 /// What a [`LoadingDecorator`] shows, over all of its parent.
@@ -57,13 +67,14 @@ pub struct LoadingLayer {
     covers: bool,
     grays: bool,
     icon: Option<Entity<SpinningIcon>>,
+    moved: usize,
     opacity: f32,
 }
 
 impl LoadingLayer {
     /// One with a spinner of its place's size, at rest without one.
     pub fn new(place: LoadingPlace, icon: Option<Entity<SpinningIcon>>) -> Self {
-        Self { place, text: Some(LOADING.into()), covers: false, grays: false, icon, opacity: 1. }
+        Self { place, text: Some(LOADING.into()), covers: false, grays: false, icon, moved: 0, opacity: 1. }
     }
 
     pub fn text(mut self, text: Option<SharedString>) -> Self {
@@ -80,6 +91,12 @@ impl LoadingLayer {
     /// Whether what is under it is grayed (`startLoading(true)`).
     pub fn grays(mut self, grays: bool) -> Self {
         self.grays = grays;
+        self
+    }
+
+    /// How far the strip at the top has moved.
+    pub fn moved(mut self, moved: usize) -> Self {
+        self.moved = moved;
         self
     }
 
@@ -101,6 +118,9 @@ impl RenderOnce for LoadingLayer {
     fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let theme = cx.theme();
         let layer = div().absolute().top_0().left_0().size_full().overflow_hidden();
+        if self.place == LoadingPlace::Top {
+            return layer.child(div().w_full().opacity(self.opacity).child(stripe(self.moved, theme)));
+        }
         let icon = |size: i32| {
             let resting = self.icon.is_none().then(|| spinning_icon::resting(size == BIG_ICON));
             div().flex_none().size(px(size as f32)).children(resting).children(self.icon.clone())
@@ -150,9 +170,30 @@ impl RenderOnce for LoadingLayer {
     }
 }
 
+/// `ProgressStripeIcon.GradientIcon`, as wide as its parent.
+fn stripe(moved: usize, theme: &crate::Theme) -> gpui::Canvas<()> {
+    let [start, end] = crate::progress_bar::indeterminate_colors(theme);
+    let paint = move |bounds: Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut gpui::App| {
+        let half = GRADIENT as f32;
+        let mut at = moved as f32 - 2. * half;
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            while px(at) < bounds.size.width {
+                for (from, colors) in [(at, [start, end]), (at + half, [end, start])] {
+                    let part = Bounds::new(bounds.origin + point(px(from), px(0.)), size(px(half), bounds.size.height));
+                    let [first, last] = colors;
+                    window.paint_quad(fill(part, linear_gradient(90., linear_color_stop(first, 0.), linear_color_stop(last, 1.))));
+                }
+                at += 2. * half;
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).w_full().h(px(STRIPE_HEIGHT))
+}
+
 enum Phase {
     Hidden,
-    Loading,
+    /// Since then.
+    Loading(Instant),
     /// Which frame of [`FADING`] it is at.
     Fading(usize, #[allow(dead_code)] Task<()>),
 }
@@ -220,7 +261,7 @@ impl LoadingDecorator {
 
     /// Whether it shows, and isn't on its way out.
     pub fn is_loading(&self) -> bool {
-        matches!(self.phase, Phase::Loading)
+        matches!(self.phase, Phase::Loading(_))
     }
 
     /// The loading starts (`startLoading`). A wait or a loading under way goes on.
@@ -229,18 +270,23 @@ impl LoadingDecorator {
             return;
         }
         if self.delay.is_zero() {
-            self.phase = Phase::Loading;
+            self.phase = Phase::Loading(cx.background_executor().now());
             return cx.notify();
         }
         let delay = self.delay;
         self.wait = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| {
-                this.phase = Phase::Loading;
+                this.phase = Phase::Loading(cx.background_executor().now());
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// Starts or stops it.
+    pub fn set_loading(&mut self, loads: bool, cx: &mut Context<Self>) {
+        if loads { self.start(cx) } else { self.stop(cx) }
     }
 
     /// The loading is over (`stopLoading`).
@@ -249,18 +295,20 @@ impl LoadingDecorator {
         if !self.is_loading() {
             return;
         }
+        let since = cx.background_executor().now();
         let fade = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FADING.interval()).await;
                 let goes_on = this.update(cx, |this, cx| {
                     let Phase::Fading(frame, _) = &mut this.phase else { return false };
-                    *frame += 1;
-                    let goes_on = *frame < FADING.frames();
-                    if !goes_on {
-                        this.phase = Phase::Hidden;
+                    // By the time gone, as a busy application gets here late.
+                    let now = FADING.frame(cx.background_executor().now() - since);
+                    match now {
+                        Some(now) => *frame = now,
+                        None => this.phase = Phase::Hidden,
                     }
                     cx.notify();
-                    goes_on
+                    now.is_some()
                 });
                 if !goes_on.unwrap_or(false) {
                     break;
@@ -273,15 +321,22 @@ impl LoadingDecorator {
 }
 
 impl Render for LoadingDecorator {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut moved = 0;
         let (icon, opacity) = match self.phase {
             Phase::Hidden => return div().absolute(),
-            Phase::Loading => (Some(self.icon.clone()), 1.),
+            Phase::Loading(since) => {
+                if self.place == LoadingPlace::Top {
+                    moved = MOVING.repeated_frame(cx.background_executor().now() - since);
+                    window.request_animation_frame();
+                }
+                (Some(self.icon.clone()), 1.)
+            }
             // `LoadingLayerAnimator.paintNow`, with the spinner at rest (`progress.suspend`).
             Phase::Fading(frame, _) => (None, 1. - frame as f32 / FADING.frames() as f32),
         };
         let loads = self.is_loading();
-        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).opacity(opacity);
+        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).moved(moved).opacity(opacity);
         // `snapshotBg` stays when the picture goes.
         let layer = layer.covers(self.covers || self.grays && !loads).grays(self.grays && loads);
         div().absolute().top_0().left_0().size_full().child(layer)
@@ -312,7 +367,7 @@ mod tests {
         };
         let shows = |cx: &mut TestAppContext| {
             decorator.read_with(cx, |decorator, _| match decorator.phase {
-                Phase::Loading => Some(0),
+                Phase::Loading(_) => Some(0),
                 Phase::Fading(frame, _) => Some(frame + 1),
                 _ => None,
             })

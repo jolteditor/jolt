@@ -34,6 +34,7 @@
 
 pub mod ref_name;
 
+mod all_commits;
 mod checkout;
 mod cloning;
 mod file_history;
@@ -50,10 +51,12 @@ mod tags;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, RwLock};
 
+pub use all_commits::{CommitHash, LogQuery, QueryText, RecentCommits, TimedCommit};
 pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use cloning::{clone, clone_fraction, clone_name, clone_url, is_clone_url};
 pub use file_history::FileRevision;
@@ -103,6 +106,18 @@ fn git_in(folder: &Path) -> Command {
         .env("LC_ALL", "en_US.UTF-8");
     jolt_env::without_console(&mut command);
     command
+}
+
+/// Runs a command that reads `input`.
+fn run_with_input(command: &mut Command, input: String) -> Result<Output> {
+    let error = |error: std::io::Error| Error(format!("cannot run git: {error}"));
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(error)?;
+    let stdin = child.stdin.take();
+    // Written beside reading what it answers, which could fill its pipe before it has read all.
+    let writer = std::thread::spawn(move || stdin.map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes())));
+    let output = child.wait_with_output().map_err(error)?;
+    let _ = writer.join();
+    Ok(output)
 }
 
 /// A Git repository: its working tree root and its `.git` directory.
@@ -202,7 +217,7 @@ pub struct Status {
 }
 
 /// A commit as the log shows it (`VcsCommitMetadata`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Commit {
     pub hash: String,
     pub parents: Vec<String>,
@@ -222,6 +237,11 @@ pub struct Commit {
 }
 
 impl Commit {
+    /// The commits in what a [`Repository::log_command`] prints.
+    fn parse_all(records: &str) -> Vec<Self> {
+        records.split('\0').filter_map(|record| Self::parse(record.trim_start_matches('\n'))).collect()
+    }
+
     /// A commit in the format of `Repository::log_records`.
     fn parse(record: &str) -> Option<Self> {
         let fields: Vec<&str> = record.split('\x1f').collect();
@@ -815,7 +835,11 @@ impl Repository {
     }
 
     fn run(&self, command: &mut Command) -> Result<Output> {
-        let output = command.output().map_err(|error| Error(format!("cannot run git: {error}")))?;
+        Self::checked(command.output().map_err(|error| Error(format!("cannot run git: {error}")))?)
+    }
+
+    /// What a command printed, or its messages if it failed.
+    fn checked(output: Output) -> Result<Output> {
         if output.status.success() {
             Ok(output)
         } else {
@@ -1162,12 +1186,6 @@ impl Repository {
         result
     }
 
-    /// The commits reachable from the branches, tags and `HEAD`, newest first, a commit always
-    /// before its parents (`GitLogUtil.readFullDetails` order, `--date-order`).
-    pub fn log(&self, limit: usize) -> Result<Vec<Commit>> {
-        self.log_with(&[&LOG_ALL[..], &["--date-order", &format!("--max-count={limit}")]].concat())
-    }
-
     /// `GitOutgoingCommitsProvider.getOutgoingCommits`: the commits pushing `source` sends,
     /// those not in `target` yet, or for a new branch those on none of the remote's branches.
     pub fn outgoing_commits(&self, source: &str, target: &str, remote: &str, new_branch: bool) -> Result<Vec<Commit>> {
@@ -1188,23 +1206,6 @@ impl Repository {
         self.log_with(&[&format!("{from}..{to}")])
     }
 
-    /// The commits of the log that touch `paths` (relative to the root), as the log's structure
-    /// filter asks Git for them (`GitLogProvider.getGitLogParameters`: every ref, then
-    /// `--full-history --simplify-merges --` and the paths).
-    pub fn commits_touching(&self, paths: &[String]) -> Result<std::collections::HashSet<String>> {
-        let mut command = self.git();
-        command.args(["log", "--format=%H", "HEAD", "--branches", "--remotes", "--tags", "--full-history", "--simplify-merges", "--"]);
-        command.args(paths.iter().map(literal));
-        let output = match self.run(&mut command) {
-            Ok(output) => output,
-            Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => {
-                return Ok(Default::default());
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
-    }
-
     /// The commit that `revision` stands for (`GitLogUtil.collectMetadataForCommit`).
     pub fn commit_with(&self, revision: &str) -> Result<Option<Commit>> {
         Ok(self.log_with(&["--no-walk", revision, "--"])?.into_iter().next())
@@ -1212,15 +1213,17 @@ impl Repository {
 
     /// `git log` with these arguments, read into commits.
     fn log_with(&self, arguments: &[&str]) -> Result<Vec<Commit>> {
-        let records = self.log_records(arguments)?;
-        Ok(records.split('\0').filter_map(|record| Commit::parse(record.trim_start_matches('\n'))).collect())
+        Ok(Commit::parse_all(&self.log_records(arguments)?))
+    }
+
+    /// `git log` printing a record for each commit.
+    fn log_command(&self) -> Command {
+        self.command(&["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%B"])
     }
 
     /// What `git log` with these arguments prints, a record for each commit and what is told beside it.
     fn log_records(&self, arguments: &[&str]) -> Result<String> {
-        let mut command = self.git();
-        command.args(["log", "-z", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1f%B"]).args(arguments);
-        match self.run(&mut command) {
+        match self.run(self.log_command().args(arguments)) {
             Ok(output) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
             // A repository without commits has no log.
             Err(error) if error.0.contains("does not have any commits") || error.0.contains("unknown revision") => Ok(String::new()),

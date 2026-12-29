@@ -1,255 +1,195 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogData.kt
-// - platform/vcs-log/impl/src/com/intellij/vcs/log/data/ContainingBranchesGetter.kt (GraphTask)
-// - platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/facade/PermanentGraphImpl.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogRefresherImpl.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/data/MiniDetailsGetter.kt
 
 //! The log of the project's repository (`VcsLogData`), read once for every view that shows commits:
-//! the log itself and the histories of files.
+//! the log itself and the histories of files. Its last commits come first, with their messages; then the graph of all, whose
+//! messages are read as they are needed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, SharedString};
-use jolt_git::{Commit, Repository};
+use jolt_git::{Commit, CommitHash, Progress, Repository};
 
-use crate::commit_table::CommitRows;
-use crate::log_filters;
-use crate::log_graph::{self, EdgeKind, EdgesDown};
+use crate::known_commits::{KnownCommits, WaitingCommits};
+use crate::log_filters::{User, UserResolver};
 use crate::log_refs::LogRefs;
+use crate::permanent_graph::{GraphBuilder, PermanentGraph};
 
-/// How many commits are read at first.
-const FIRST_COMMITS: usize = 1000;
+/// How many commits are read at first (`VcsLogImpl`'s `recentCommitsCount`), and how many more where these don't lead to those
+/// known (`VcsLogRefresherImpl.loadRecentData`).
+const RECENT_COMMITS: usize = 1000;
+const MORE_RECENT: usize = 5;
 
-/// The commits read, newest first, and the repository's references.
+/// The commits, the newest first, and the repository's references (`DataPack`).
 #[derive(Clone, Default)]
 pub(crate) struct WholeLog {
-    pub(crate) commits: Arc<Vec<Commit>>,
+    pub(crate) graph: Arc<PermanentGraph>,
     pub(crate) refs: Arc<LogRefs>,
-    /// All commits' hashes and parents as git tells them, for a view that needs more than the commits read.
-    graph: Option<Arc<str>>,
-}
-
-/// `CollapsedGraph`'s changes to the graph, by commit: the commits collapsing hid, and the dotted
-/// edges (upper and lower commit) standing in for them.
-#[derive(Default)]
-pub(crate) struct Collapsed {
-    pub(crate) hidden: HashSet<String>,
-    pub(crate) edges: Vec<(String, String)>,
-}
-
-/// All commits with the edges between them (`PermanentGraph`), newest first.
-pub(crate) struct PermanentGraph<'a> {
-    hashes: Vec<&'a str>,
-    /// Each commit's row.
-    pub(crate) rows: HashMap<&'a str, usize>,
-    /// Each commit's parents, by row, as far as they are among these commits.
-    pub(crate) parents: Vec<Vec<usize>>,
-    /// Which of each commit's parents aren't, with their hashes.
-    not_read: Vec<Vec<(usize, &'a str)>>,
-}
-
-impl<'a> PermanentGraph<'a> {
-    fn new<P: Iterator<Item = &'a str>>(commits: impl Iterator<Item = (&'a str, P)>) -> Self {
-        let (hashes, parents): (Vec<&str>, Vec<P>) = commits.unzip();
-        let rows: HashMap<&str, usize> = hashes.iter().enumerate().map(|(row, hash)| (*hash, row)).collect();
-        let in_rows = |parents: P| {
-            let (mut read, mut not_read) = (Vec::new(), Vec::new());
-            for (index, parent) in parents.enumerate() {
-                match rows.get(parent) {
-                    Some(&row) => read.push(row),
-                    None => not_read.push((index, parent)),
-                }
-            }
-            (read, not_read)
-        };
-        let (parents, not_read) = parents.into_iter().map(in_rows).unzip();
-        Self { hashes, rows, parents, not_read }
-    }
-
-    /// The commits alone, as if none was another's parent.
-    pub(crate) fn without_edges(commits: &'a [Commit]) -> Self {
-        Self::new(commits.iter().map(|commit| (commit.hash.as_str(), std::iter::empty())))
-    }
-
-    fn of_commits(commits: &'a [Commit]) -> Self {
-        Self::new(commits.iter().map(|commit| (commit.hash.as_str(), commit.parents.iter().map(String::as_str))))
-    }
-
-    /// The one git tells (`Repository::commit_graph`).
-    fn parse(text: &'a str) -> Self {
-        Self::new(text.lines().filter_map(|line| {
-            let mut hashes = line.split_ascii_whitespace();
-            Some((hashes.next()?, hashes))
-        }))
-    }
-
-    /// The hashes of all parents of the commit in `row`.
-    pub(crate) fn parent_hashes(&self, row: usize) -> Vec<String> {
-        let mut hashes: Vec<String> = self.parents[row].iter().map(|&parent| self.hashes[parent].to_owned()).collect();
-        for &(index, hash) in &self.not_read[row] {
-            hashes.insert(index, hash.to_owned());
-        }
-        hashes
-    }
-
-    /// The commits that `hash` reaches, itself included, by row (`getContainedInBranchCondition`).
-    pub(crate) fn reached_from(&self, hash: &str) -> Vec<bool> {
-        log_filters::reachable(&self.parents, self.rows.get(hash).copied())
-    }
-
-    /// The rows of `commits`, some of these in their order, with their graph (`createVisibleGraph`); `collapsed` for a graph
-    /// whose clicks collapse, and long edges whole or only at their ends (`ActionController.setLongEdgesHidden`).
-    pub(crate) fn visible_rows(
-        &self,
-        commits: Vec<Commit>,
-        refs: &Arc<LogRefs>,
-        collapsed: Option<&Collapsed>,
-        show_long_edges: bool,
-    ) -> CommitRows {
-        let rows: HashMap<&str, usize> = commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
-        // The whole graph's layout and colors (`PermanentGraphInfo`), which the shown rows keep.
-        let (heads, head_refs) = refs.graph_heads(&self.rows);
-        let (layout, colors) = log_graph::layout_indexes(&self.parents, &heads, |row| head_refs.get(&row).cloned());
-        let shown: Vec<usize> = commits.iter().map(|commit| self.rows.get(commit.hash.as_str()).copied().unwrap_or(usize::MAX)).collect();
-        // A filtered log keeps the edges between shown commits, and joins them through hidden ones
-        // with dotted edges (`FilteredController`'s `CollapsedGraph` and `DottedFilterEdgesGenerator`).
-        let mut visible = vec![false; self.hashes.len()];
-        for &row in &shown {
-            if let Some(visible) = visible.get_mut(row) {
-                *visible = true;
-            }
-        }
-        // What collapsing hid isn't filtered out: its dotted edges are the collapse's own.
-        for hash in collapsed.iter().flat_map(|collapsed| &collapsed.hidden) {
-            if let Some(&row) = self.rows.get(hash.as_str()) {
-                visible[row] = true;
-            }
-        }
-        let shown_row: HashMap<usize, usize> = shown.iter().enumerate().map(|(row, &all)| (all, row)).collect();
-        let mut parents: EdgesDown = shown
-            .iter()
-            .map(|&all| {
-                let parents = self.parents.get(all).into_iter().flatten();
-                let not_read = self.not_read.get(all).into_iter().flatten();
-                parents
-                    .filter_map(|parent| shown_row.get(parent).map(|&row| (row, EdgeKind::Usual)))
-                    .chain(not_read.map(|&(parent, _)| (parent, EdgeKind::NotRead)))
-                    .collect()
-            })
-            .collect();
-        // A dotted edge also where a shown one joins the same commits: the `CollapsedGraph`
-        // keeps both, side by side.
-        for (up, down) in log_graph::dotted_edges(&self.parents, &visible) {
-            if let (Some(&up), Some(&down)) = (shown_row.get(&up), shown_row.get(&down)) {
-                parents[up].push((down, EdgeKind::Dotted));
-            }
-        }
-        // `CollapsedGraph`'s additional edges.
-        let collapsed_edges = collapsed.map(|collapsed| collapsed.edges.clone()).unwrap_or_default();
-        for (up, down) in &collapsed_edges {
-            let row = |hash: &String| self.rows.get(hash.as_str()).and_then(|all| shown_row.get(all)).copied();
-            if let (Some(up), Some(down)) = (row(up), row(down)) {
-                parents[up].push((down, EdgeKind::Dotted));
-            }
-        }
-        let layout: Vec<i32> = shown.iter().map(|&row| layout.get(row).copied().unwrap_or(0)).collect();
-        let colors: Vec<i32> = shown.iter().map(|&row| colors.get(row).copied().unwrap_or(log_graph::DEFAULT_COLOR)).collect();
-        let graph = log_graph::rows(&parents, &layout, &colors, show_long_edges);
-        let on_current_branch = refs.head.as_deref().map(|head| self.rows_reached_from(head, &rows)).unwrap_or_default();
-        CommitRows {
-            lite_graph: log_graph::LiteGraph::new(&parents),
-            recommended_width: log_graph::recommended_width(&parents, show_long_edges),
-            graph,
-            graph_parents: parents,
-            collapsible: collapsed.is_some(),
-            collapsed_edges,
-            on_current_branch,
-            refs: refs.clone(),
-            commits,
-            ..CommitRows::default()
-        }
-    }
-
-    /// The `shown` rows that `hash` reaches, through hidden ones too.
-    pub(crate) fn rows_reached_from(&self, hash: &str, shown: &HashMap<&str, usize>) -> HashSet<usize> {
-        let reached = self.reached_from(hash);
-        self.hashes.iter().zip(reached).filter(|(_, reached)| *reached).filter_map(|(hash, _)| shown.get(hash).copied()).collect()
-    }
+    pub(crate) known: KnownCommits,
+    /// Whether the graph has all commits, and not only the last ones.
+    is_complete: bool,
 }
 
 impl WholeLog {
-    /// The same with the graph of all commits, of which `graph` is what `Repository::commit_graph` tells.
-    pub(crate) fn with_all_commits(self, graph: String) -> Self {
-        Self { graph: Some(graph.into()), ..self }
+    /// Whether the messages of all commits that the graph has are in memory.
+    pub(crate) fn has_all_messages(&self) -> bool {
+        self.known.top_len() == self.graph.len()
     }
 
-    pub(crate) fn graph(&self) -> PermanentGraph<'_> {
-        match &self.graph {
-            Some(graph) => PermanentGraph::parse(graph),
-            None => PermanentGraph::of_commits(&self.commits),
-        }
-    }
-
-    /// `ContainingBranchesGetter.GraphTask`: for each of `hashes` the branch references (the head,
-    /// local and remote branches) whose commits reach it, in the labels' order.
+    /// For each of `hashes` the branches with that commit, in the labels' order.
     pub(crate) fn containing_branches(&self, hashes: &[&str]) -> Vec<Vec<String>> {
-        let graph = self.graph();
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); graph.hashes.len()];
-        for (child, parents) in graph.parents.iter().enumerate() {
-            for parent in parents {
-                children[*parent].push(child);
-            }
+        self.graph.containing_branches(hashes, &self.refs)
+    }
+
+    /// The authors of all commits and those who committed the known ones (`VcsLogData.getAllUsers`).
+    pub(crate) fn users(&self) -> HashSet<User> {
+        self.graph.users().iter().cloned().chain(self.known.committers()).collect()
+    }
+
+    /// The same log with all commits, read again.
+    pub(crate) fn read_whole(&self, repository: &Repository) -> jolt_git::Result<Self> {
+        let refs = read_refs(repository)?;
+        let mut builder = GraphBuilder::default();
+        repository.read_all_commits(&Progress::default(), |commit| builder.push(commit))?;
+        Ok(Self { graph: Arc::new(builder.finish(&refs)), refs: Arc::new(refs), known: self.known.clone(), is_complete: true })
+    }
+}
+
+/// What a refresh found.
+struct Read {
+    log: WholeLog,
+    /// The last commits.
+    recent: Vec<Commit>,
+    users: Users,
+}
+
+#[derive(Default)]
+struct Users {
+    /// The current user (`VcsLogUserResolver.resolveCurrentUser`): name and email.
+    me: Option<(String, String)>,
+    /// Only the current user authored and committed here (`VcsLogData.isSingleUser`), so the log
+    /// doesn't bolden their commits.
+    are_all_me: bool,
+    /// The users the current user resolves to among the log's (`VcsLogUserResolver.resolveCurrentUser`).
+    mine: HashSet<User>,
+}
+
+fn read_refs(repository: &Repository) -> jolt_git::Result<LogRefs> {
+    Ok(LogRefs {
+        refs: repository.refs()?,
+        remotes: repository.remotes()?,
+        head: repository.head(),
+        current_branch: repository.current_branch(),
+        rebased_branch: repository.rebased_branch(),
+    })
+}
+
+/// Reads the last commits and joins them to those `known`, a complete log. The one it gives isn't complete where that can't be
+/// done, or none is known.
+fn read_recent(repository: &Repository, known: Option<&WholeLog>) -> jolt_git::Result<Read> {
+    let mut count = RECENT_COMMITS;
+    loop {
+        let refs = read_refs(repository)?;
+        let recent = repository.recent_commits(count)?;
+        let has_changed = |known: &WholeLog| {
+            let is_new = |commit: &Commit| known.graph.row_of(&commit.hash).is_none();
+            *known.refs != refs || recent.commits.iter().any(is_new)
+        };
+        let graph = match known {
+            Some(known) if !has_changed(known) => Some(known.graph.clone()),
+            _ if recent.are_all => Some(Arc::new(GraphBuilder::of_commits(&recent.commits).finish(&refs))),
+            Some(known) => known.graph.joined_with(&recent.commits, &refs, &known.refs).map(Arc::new),
+            None => None,
+        };
+        if graph.is_none() && known.is_some() && count == RECENT_COMMITS {
+            count *= MORE_RECENT;
+            continue;
         }
-        hashes
-            .iter()
-            .map(|hash| {
-                let reached = log_filters::reachable(&children, graph.rows.get(hash).copied());
-                let reaches = |hash: &str| graph.rows.get(hash).is_some_and(|&row| reached[row]);
-                self.refs.branches_where(reaches).into_iter().map(|branch| branch.name).collect()
-            })
-            .collect()
+        let is_complete = graph.is_some();
+        let graph = graph.unwrap_or_else(|| Arc::new(GraphBuilder::of_commits(&recent.commits).finish(&refs)));
+        let log = WholeLog { graph, refs: Arc::new(refs), known: KnownCommits::default(), is_complete };
+        let users = Users::of(&log, &recent.commits, repository.user_name().zip(repository.user_email()));
+        return Ok(Read { log, recent: recent.commits, users });
+    }
+}
+
+/// Reads all commits; none once `progress` is cancelled.
+fn read_all(repository: &Repository, progress: &Progress) -> jolt_git::Result<Option<Read>> {
+    loop {
+        let refs = read_refs(repository)?;
+        let mut builder = GraphBuilder::default();
+        if !repository.read_all_commits(progress, |commit| builder.push(commit))? {
+            return Ok(None);
+        }
+        let log =
+            WholeLog { graph: Arc::new(builder.finish(&refs)), refs: Arc::new(refs), known: KnownCommits::default(), is_complete: true };
+        // It may have changed since.
+        let read = read_recent(repository, Some(&log))?;
+        if read.log.is_complete {
+            return Ok(Some(read));
+        }
+    }
+}
+
+impl Users {
+    fn of(log: &WholeLog, recent: &[Commit], me: Option<(String, String)>) -> Self {
+        let current = me.as_ref().map(|(name, email)| User::new(name, email));
+        let mut users: HashSet<User> = log.graph.users().iter().cloned().collect();
+        users.extend(recent.iter().map(|commit| User::new(&commit.committer, &commit.committer_email)));
+        let are_all_me = current.as_ref().is_some_and(|me| users.iter().all(|user| user == me));
+        Self { mine: UserResolver::new(&users, current).current_users(), are_all_me, me }
     }
 }
 
 pub(crate) enum LogDataEvent {
     /// The log starts being read again.
     Reading,
-    /// It has been read, or reading it failed (`LogData::error`).
+    /// It has been read, maybe only its last commits yet, or reading it failed (`LogData::error`).
     Read,
+    /// The messages of more commits are known.
+    CommitsKnown,
 }
 
 pub(crate) struct LogData {
     project_root: PathBuf,
     repository: Option<Repository>,
-    commit_limit: usize,
     log: WholeLog,
-    /// The current user (`VcsLogUserResolver.resolveCurrentUser`): name and email.
-    me: Option<(String, String)>,
-    /// Only the current user authored and committed here (`VcsLogData.isSingleUser`), so the log
-    /// doesn't bolden their commits.
-    single_user: bool,
-    /// The users the current user resolves to among the log's (`VcsLogUserResolver.resolveCurrentUser`).
-    my_users: HashSet<log_filters::User>,
-    /// Whether the log is being read (`VcsLogProgress`'s keys showing).
-    loading: bool,
+    users: Users,
+    /// Whether the last commits are being read, and whether that has to be done again then.
+    is_refreshing: bool,
+    refresh_again: bool,
+    /// Reading all commits, with whether the log was to be read again meanwhile.
+    whole: Option<(Progress, bool)>,
+    waiting: WaitingCommits,
     error: Option<SharedString>,
 }
 
 impl gpui::EventEmitter<LogDataEvent> for LogData {}
+
+impl Drop for LogData {
+    fn drop(&mut self) {
+        if let Some((progress, _)) = &self.whole {
+            progress.cancel();
+        }
+    }
+}
 
 impl LogData {
     pub(crate) fn new(project_root: PathBuf) -> Self {
         Self {
             repository: Repository::discover(&project_root),
             project_root,
-            commit_limit: FIRST_COMMITS,
             log: WholeLog::default(),
-            me: None,
-            single_user: false,
-            my_users: HashSet::new(),
-            loading: false,
+            users: Users::default(),
+            is_refreshing: false,
+            refresh_again: false,
+            whole: None,
+            waiting: WaitingCommits::default(),
             error: None,
         }
     }
@@ -263,11 +203,12 @@ impl LogData {
     }
 
     pub(crate) fn me(&self) -> Option<&(String, String)> {
-        self.me.as_ref()
+        self.users.me.as_ref()
     }
 
+    /// Whether the log is being read (`VcsLogProgress`'s keys showing).
     pub(crate) fn loading(&self) -> bool {
-        self.loading
+        self.is_refreshing || self.whole.is_some()
     }
 
     pub(crate) fn error(&self) -> Option<&SharedString> {
@@ -276,8 +217,8 @@ impl LogData {
 
     /// The users whose commits show in bold (`MyCommitsHighlighter`): the current one, unless all
     /// commits are theirs.
-    pub(crate) fn bold_users(&self) -> HashSet<log_filters::User> {
-        if self.single_user { HashSet::new() } else { self.my_users.clone() }
+    pub(crate) fn bold_users(&self) -> HashSet<User> {
+        if self.users.are_all_me { HashSet::new() } else { self.users.mine.clone() }
     }
 
     /// Reads the log again, off the main thread.
@@ -285,52 +226,104 @@ impl LogData {
         // There is one once the project is trusted, or `git init` made it.
         self.repository = self.repository.take().or_else(|| Repository::discover(&self.project_root));
         let Some(repository) = self.repository.clone() else { return };
-        self.loading = true;
+        if let Some((_, is_outdated)) = &mut self.whole {
+            *is_outdated = true;
+        }
+        if std::mem::replace(&mut self.is_refreshing, true) {
+            self.refresh_again = true;
+            return;
+        }
         cx.emit(LogDataEvent::Reading);
-        let limit = self.commit_limit;
-        let task = cx.background_spawn(async move {
-            let commits = repository.log(limit)?;
-            let refs = LogRefs {
-                refs: repository.refs()?,
-                remotes: repository.remotes()?,
-                head: repository.head(),
-                current_branch: repository.current_branch(),
-                rebased_branch: repository.rebased_branch(),
-            };
-            Ok::<_, jolt_git::Error>((commits, refs, repository.user_name().zip(repository.user_email())))
-        });
+        self.waiting.retry();
+        let known = self.log.is_complete.then(|| self.log.clone());
+        let had_known = known.is_some();
+        let task = cx.background_spawn(async move { read_recent(&repository, known.as_ref()) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let read = task.await;
+            this.update(cx, |this, cx| this.recent_read(read, had_known, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn recent_read(&mut self, read: jolt_git::Result<Read>, had_known: bool, cx: &mut Context<Self>) {
+        self.is_refreshing = false;
+        match read {
+            // All commits were read meanwhile: these are to be joined to them.
+            Ok(read) if !read.log.is_complete && !had_known && self.log.is_complete => self.refresh_again = true,
+            Ok(read) => {
+                let is_complete = read.log.is_complete;
+                // What is known stays until all commits are read.
+                if is_complete || !had_known {
+                    self.take(read);
+                }
+                if !is_complete {
+                    self.read_all(cx);
+                }
+            }
+            Err(error) => self.error = Some(error.to_string().into()),
+        }
+        cx.emit(LogDataEvent::Read);
+        if std::mem::take(&mut self.refresh_again) {
+            self.refresh(cx);
+        }
+    }
+
+    fn read_all(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone().filter(|_| self.whole.is_none()) else { return };
+        let progress = Progress::default();
+        self.whole = Some((progress.clone(), false));
+        let task = cx.background_spawn(async move { read_all(&repository, &progress) });
+        cx.spawn(async move |this, cx| {
+            let read = task.await;
             this.update(cx, |this, cx| {
-                this.loading = false;
-                match result {
-                    Ok((commits, refs, me)) => {
-                        this.single_user = me.as_ref().is_some_and(|(name, email)| {
-                            let is_me = |n: &str, e: &str| n == name && e.eq_ignore_ascii_case(email);
-                            commits.iter().all(|c| is_me(&c.author, &c.author_email) && is_me(&c.committer, &c.committer_email))
-                        });
-                        let current = me.as_ref().map(|(name, email)| log_filters::User::new(name, email));
-                        this.my_users = log_filters::UserResolver::new(&log_filters::all_users(&commits), current).current_users();
-                        this.me = me;
-                        this.log = WholeLog { commits: Arc::new(commits), refs: Arc::new(refs), graph: None };
-                        this.error = None;
-                    }
+                let is_outdated = this.whole.take().is_some_and(|(_, is_outdated)| is_outdated);
+                match read {
+                    Ok(Some(read)) => this.take(read),
+                    Ok(None) => {}
                     Err(error) => this.error = Some(error.to_string().into()),
                 }
                 cx.emit(LogDataEvent::Read);
+                if is_outdated {
+                    this.refresh(cx);
+                }
             })
             .ok();
         })
         .detach();
     }
 
-    /// Reads more commits if there may be older ones; whether it does.
-    pub(crate) fn read_more(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.log.commits.len() < self.commit_limit {
-            return false;
-        }
-        self.commit_limit *= 10;
-        self.refresh(cx);
-        true
+    fn take(&mut self, read: Read) {
+        let Read { log, recent, users } = read;
+        let known = self.log.known.clone();
+        known.set_top(recent);
+        self.log = WholeLog { known, ..log };
+        self.users = users;
+        self.error = None;
+    }
+
+    /// Reads the messages of commits, those asked for last first.
+    pub(crate) fn read_commits(&mut self, hashes: Vec<CommitHash>, cx: &mut Context<Self>) {
+        let known = &self.log.known;
+        self.waiting.ask(hashes.into_iter().filter(|hash| known.get(hash).is_none()));
+        self.read_next_commits(cx);
+    }
+
+    fn read_next_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else { return };
+        let Some(hashes) = self.waiting.next() else { return };
+        let asked = hashes.clone();
+        let task = cx.background_spawn(async move { repository.commits_with(&asked) });
+        cx.spawn(async move |this, cx| {
+            let commits = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                let known = &this.log.known;
+                known.add(commits);
+                this.waiting.done(&hashes, |hash| known.get(hash).is_some());
+                cx.emit(LogDataEvent::CommitsKnown);
+                this.read_next_commits(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 }

@@ -13,13 +13,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use jolt_git::{Commit, FileRevision, Repository};
+use jolt_git::{Commit, CommitHash, FileRevision, Repository};
 
 use crate::commit_table::{CommitRows, HighlightedRows, RowPaths};
+use crate::known_commits::KnownCommits;
 use crate::log_changes::{LogChange, Side};
-use crate::log_data::{PermanentGraph, WholeLog};
+use crate::log_data::WholeLog;
 use crate::log_filters::{self, BranchFilter};
+use crate::permanent_graph::PermanentGraph;
 
 /// `FileHistoryFilterer.initialCommitCount`: how many commits show before the others are read.
 const FIRST_COMMITS: usize = 30;
@@ -97,45 +100,43 @@ impl HistoryQuery {
         let git = |error: jolt_git::Error| HistoryError::Git(error.0);
         let absolute = self.repository.root().join(&self.path);
         let revisions = self.repository.full_file_history(&absolute, &self.starts(&log)?, Some(MAXIMUM_ROWS)).map_err(git)?;
-        let is_in = |log: &WholeLog| {
-            let graph = log.graph();
-            revisions.iter().all(|revision| graph.rows.contains_key(revision.commit.hash.as_str()))
-        };
-        let log = if is_in(&log) { log } else { log.with_all_commits(self.repository.commit_graph().map_err(git)?) };
+        let is_in = |log: &WholeLog| revisions.iter().all(|revision| log.graph.row_of(&revision.commit.hash).is_some());
+        let log = if is_in(&log) { log } else { log.read_whole(&self.repository).map_err(git)? };
         // The commits of a revision that no branch reaches are in no graph.
         if !is_in(&log) {
             return Ok(self.without_graph(revisions, log));
         }
-        let graph = log.graph();
-        let mut revisions = revisions;
-        revisions.sort_by_key(|revision| graph.rows[revision.commit.hash.as_str()]);
+        let graph = &log.graph;
+        let mut revisions: Vec<(usize, FileRevision)> =
+            revisions.into_iter().filter_map(|revision| Some((graph.row_of(&revision.commit.hash)?, revision))).collect();
+        revisions.sort_by_key(|(row, _)| *row);
         // git tells the parents in the simplified history, the log the commits' own.
-        for FileRevision { commit, .. } in &mut revisions {
-            commit.parents = graph.parent_hashes(graph.rows[commit.hash.as_str()]);
+        for (row, FileRevision { commit, .. }) in &mut revisions {
+            commit.parents = graph.parents(*row).iter().map(CommitHash::to_string).collect();
         }
+        let (shown, revisions): (Vec<usize>, Vec<FileRevision>) = revisions.into_iter().unzip();
+        let shown = shown.into_iter().map(|row| row as u32).collect();
         let (commits, files) = split(revisions);
-        let mut rows = graph.visible_rows(commits, &log.refs, None, false);
-        self.finish(&mut rows, &files, &graph);
-        drop(graph);
+        let mut rows = graph.visible_rows(Some(shown), &KnownCommits::new(commits), &log.refs, None, false);
+        self.finish(&mut rows, &files);
         Ok(History { rows, files, has_graph: true, log })
     }
 
     fn without_graph(&self, revisions: Vec<FileRevision>, log: WholeLog) -> History {
         let (commits, files) = split(revisions);
-        let graph = PermanentGraph::without_edges(&commits);
-        let mut rows = graph.visible_rows(commits.clone(), &log.refs, None, false);
-        self.finish(&mut rows, &files, &graph);
+        let graph = Arc::new(PermanentGraph::without_edges(&commits, &log.refs));
+        let mut rows = graph.visible_rows(None, &KnownCommits::new(commits), &log.refs, None, false);
+        self.finish(&mut rows, &files);
         History { rows, files, has_graph: false, log }
     }
 
     /// The colors of the paths (`FileHistoryColorManager.update`): those shown before keep their order. A revision's history tells
     /// the commits of the revision rather than those of the current branch, unless it is filtered by revisions.
-    fn finish(&self, rows: &mut CommitRows, files: &[FileState], graph: &PermanentGraph) {
+    fn finish(&self, rows: &mut CommitRows, files: &[FileState]) {
         let branches = self.branches.as_deref();
         rows.highlighted = match &self.revision {
             Some(revision) if !branches.is_some_and(|values| log_filters::has_revisions(values, &rows.refs)) => {
-                let shown = rows.commits.iter().enumerate().map(|(row, commit)| (commit.hash.as_str(), row)).collect();
-                HighlightedRows::Revision(graph.rows_reached_from(revision, &shown))
+                HighlightedRows::Revision(rows.whole.reached_from(rows.whole.row_of(revision)))
             }
             None if log_filters::highlights_current_branch(branches, &rows.refs) => HighlightedRows::CurrentBranch,
             _ => HighlightedRows::None,
@@ -164,12 +165,12 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
     let row = *selected.first()?;
     let parents: Vec<usize> = match selected {
         [_] if has_graph => rows.parent_rows(row).collect(),
-        [_] => Some(row + 1).filter(|next| *next < rows.commits.len()).into_iter().collect(),
+        [_] => Some(row + 1).filter(|next| *next < rows.len()).into_iter().collect(),
         _ => selected.last().copied().into_iter().collect(),
     };
     let side = |row: usize| {
         let file = files.get(row).filter(|file| !file.is_deleted)?;
-        Some(Side { hash: rows.commits.get(row)?.hash.clone(), path: file.path.clone() })
+        Some(Side { hash: rows.hash(row).to_string(), path: file.path.clone() })
     };
     let after = side(row);
     if parents.is_empty() {
@@ -182,7 +183,7 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
     if let Some(after) = &after {
         let kind = |before: &Option<Side>| before.as_ref().map(|before| (before.path != after.path).then(|| before.path.clone()));
         if befores.iter().any(|before| kind(before) != kind(&first)) {
-            let before = Side { hash: rows.commits.get(parents[0])?.hash.clone(), path: after.path.clone() };
+            let before = Side { hash: rows.hash(parents[0]).to_string(), path: after.path.clone() };
             return Some(LogChange::new(Some(before), Some(after.clone())));
         }
     }
@@ -192,29 +193,21 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permanent_graph::GraphBuilder;
+    use crate::test_support::hash;
 
     fn rows(files: &[(&str, bool)], parents: &[&[usize]]) -> (CommitRows, Vec<FileState>) {
         let commits: Vec<Commit> = (0..files.len())
-            .map(|row| Commit {
-                hash: format!("c{row}"),
-                parents: parents[row].iter().map(|parent| format!("c{parent}")).collect(),
-                author: String::new(),
-                author_email: String::new(),
-                author_time: 0,
-                committer: String::new(),
-                committer_email: String::new(),
-                commit_time: 0,
-                subject: String::new(),
-                message: String::new(),
-            })
+            .map(|row| Commit { hash: hash(row), parents: parents[row].iter().map(|parent| hash(*parent)).collect(), ..Commit::default() })
             .collect();
-        let graph_parents = crate::log_graph::usual_edges(&parents.iter().map(|parents| parents.to_vec()).collect::<Vec<_>>());
+        let graph = Arc::new(GraphBuilder::of_commits(&commits).finish(&Default::default()));
         let files = files.iter().map(|(path, is_deleted)| FileState { path: path.into(), is_deleted: *is_deleted }).collect();
-        (CommitRows { commits, graph_parents, ..Default::default() }, files)
+        (graph.visible_rows(None, &KnownCommits::new(commits), &Default::default(), None, true), files)
     }
 
     fn told(change: Option<LogChange>) -> Option<(String, String)> {
-        let side = |side: Option<Side>| side.map(|side| format!("{} {}", side.hash, side.path.display())).unwrap_or_default();
+        let row = |of: &str| (0..10).find(|row| hash(*row) == of).unwrap();
+        let side = |side: Option<Side>| side.map(|side| format!("c{} {}", row(&side.hash), side.path.display())).unwrap_or_default();
         change.map(|change| (side(change.before), side(change.after)))
     }
 
@@ -268,7 +261,8 @@ mod tests {
             known_paths: Vec::new(),
         };
         let Ok(History { rows, .. }) = query.read(WholeLog::default()) else { panic!("no history") };
-        let shown: Vec<_> = rows.commits.iter().map(|commit| (commit.subject.as_str(), commit.parents.len())).collect();
+        let commits: Vec<_> = (0..rows.len()).map(|row| rows.commit(row)).collect();
+        let shown: Vec<_> = commits.iter().map(|commit| (commit.subject.as_str(), commit.parents.len())).collect();
         assert_eq!(shown, [("merge", 2), ("two", 1), ("one", 0)]);
     }
 }

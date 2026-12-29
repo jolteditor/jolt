@@ -19,7 +19,7 @@ use crate::push_dialog::is_branch_protected;
 /// `GitRefManager.REMOTE_TABLE_SEPARATOR`.
 const REMOTE_TABLE_SEPARATOR: &str = " & ";
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct LogRefs {
     pub(crate) refs: Vec<Ref>,
     /// The repository's remotes (`GitRepository.getRemotes`).
@@ -177,16 +177,14 @@ impl LogRefs {
 
     /// The graph's heads in order of importance (`HeadCommitsComparator`), and each head's best
     /// reference (`RefsModel.getRefForHeadCommit`: the first of its references, `HEAD` among them,
-    /// by `getBranchLayoutComparator`), which colors its branch; `rows` gives each commit's row.
-    pub(crate) fn graph_heads(&self, rows: &HashMap<&str, usize>) -> (Vec<usize>, HashMap<usize, String>) {
-        let head_row = self.head.as_deref().and_then(|hash| rows.get(hash).copied());
+    /// by `getBranchLayoutComparator`), which colors its branch; `row` gives a commit's row.
+    pub(crate) fn graph_heads(&self, row: impl Fn(&str) -> Option<usize>) -> (Vec<usize>, HashMap<usize, String>) {
+        let head_row = self.head.as_deref().and_then(&row);
         let mut best: HashMap<usize, LabelKey> = HashMap::new();
         let keys = self
             .refs
             .iter()
-            .filter_map(|r| {
-                rows.get(r.target.as_str()).map(|&row| (row, LabelKey { name: r.name.clone(), kind: r.kind, head: false, current: false }))
-            })
+            .filter_map(|r| row(&r.target).map(|row| (row, LabelKey { name: r.name.clone(), kind: r.kind, head: false, current: false })))
             .chain(head_row.map(|row| (row, LabelKey::head())));
         for (row, key) in keys {
             match best.get(&row) {
