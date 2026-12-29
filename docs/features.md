@@ -1824,6 +1824,9 @@ IntelliJ has a window for each project. In Jolt they share one, which shows one 
 - **Missing:**
   - On Windows and Linux, a project's other windows stay when another one comes to the front.
   - A project that was loaded stays so until it is closed.
+  - Open tabs and the layout are saved when a project closes, when another application comes to the front and at the end, but not
+    when Jolt is killed or when Linux ends it with SIGTERM, as at a logout. IntelliJ saves them when idle too
+    (`SaveAndSyncHandlerImpl`), and SIGTERM ends it properly.
 - **Checked:** `several_projects` in `crates/jolt`; in the running program with two repositories, a fetch that ends behind, and Find
   in Files open; restarts with five projects, with a folder, a file and the arguments of an update, and a folder that is gone.
 - **Not checked:** the hidden windows on the screen itself (the program says that they are hidden); Windows and Linux.
@@ -1893,9 +1896,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
   folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden. The search field
   and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too). The list as
-  a tree with worktrees, its menus and the search field also in Windows 11, with a real mouse and keyboard.
-- **Not checked:** popups with real focus on the Mac's screen. The search field on Linux, and with an input method. The list as a tree,
-  with closed projects and worktrees in it, on Linux.
+  a tree with worktrees, its menus and the search field also in Windows 11 and Ubuntu (its menus on Wayland and X11), with a real mouse
+  and keyboard.
+- **Not checked:** popups with real focus on the Mac's screen. The search field with an input method.
 
 #### New Worktree and Delete Worktree
 
@@ -1921,7 +1924,8 @@ branches popup (for the repository and for each branch and tag), the Git menu, a
 - **Checked:** the dialog, its list and the question in the dark theme against the reference, pixel by pixel, with and without a new
   branch; the Tab order, errors, a narrow window, and the light theme. Deleting an open worktree with its branch. `several_projects`, `new_worktree_dialog` and `jolt-git`'s
   `worktrees` have tests.
-- **Not checked:** Windows and Linux, and the second try there.
+- **Checked** in Windows 11 and Ubuntu: a new branch from `main`, the message without a name, and deleting a worktree that is open.
+- **Not checked:** on Windows and Linux the list of branches, and the second try.
 
 #### This computer's home
 
@@ -1961,9 +1965,8 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
 - **Checked:** on macOS, dark and light, the three ways of the list, windows 620 and 1280 wide, with projects open, all closed and
   before the first one; the clicks, menu and keys above.
-  In Windows 11 the bars, the table before the first project and with worktrees, and both links of the Changes column.
-- **Not checked:** Linux, where the screens before the table were; dropping a real folder on macOS; popups with real focus on the Mac's
-  screen.
+  In Windows 11 and Ubuntu the bars, the table before the first project and with worktrees, and the links of the Changes column.
+- **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen.
 
 #### Clone Repository
 
