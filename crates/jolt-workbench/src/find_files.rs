@@ -2352,23 +2352,19 @@ fn bottom_insets(cx: &App) -> gpui::Edges<gpui::Pixels> {
 impl FindFiles {
     /// The scope toolbar's width: its toggles'.
     fn scope_toolbar_width(window: &Window, cx: &App) -> f32 {
-        let toggle = Self::scope_toggle(false, cx);
-        let width = |label: &str| jolt_ui::ActionButtonWithText::toggle_size(&label.replace('&', ""), &toggle, window, cx).0;
-        Scope::ALL.iter().map(|(_, label)| width(label)).sum()
+        Scope::ALL.iter().map(|(_, label)| Self::scope_toggle(label, cx).preferred_size(window, cx).0).sum()
     }
 
-    /// The scope toolbar's buttons (`createScopeToolbar`: `ActionButtonWithText` in the New UI,
+    /// One of the scope toolbar's buttons (`createScopeToolbar`: `ActionButtonWithText` in the New UI,
     /// its margins and 4, 2, 4, 2 more, an empty right border of 4, `JBFont.medium()`, set after
     /// `updateUI`), the scope's empty icon taking no room.
-    fn scope_toggle(selected: bool, cx: &App) -> jolt_ui::TextToggle {
-        jolt_ui::TextToggle {
-            selected,
-            margins: (4., 6., 4., 6.),
-            border: (0., 0., 0., 4.),
-            font_size: cx.theme().ui_font_size - px(1.),
-            empty_icon: false,
-            foreground: None,
-        }
+    fn scope_toggle(label: &str, cx: &App) -> jolt_ui::ActionButtonWithText {
+        let button = jolt_ui::ActionButtonWithText::new(gpui::SharedString::from(format!("find-scope-{label}")), label.replace('&', ""));
+        button
+            .margins(gpui::Edges { top: 4., right: 6., bottom: 4., left: 6. })
+            .border(gpui::Edges { right: 4., ..Default::default() })
+            .font_size(cx.theme().ui_font_size - px(1.))
+            .when_some(label.find('&'), |button, index| button.mnemonic(index))
     }
 
     /// `FindPopupHeader`'s row (a UI DSL row with no vertical component gaps): the bold title with
@@ -2793,17 +2789,12 @@ impl Render for FindFiles {
         let (wrap_y, wrap_x) = TEXT_AREA_WRAPPER;
         // The scopes panel (`RowBuilder`: the toolbar, 26, the details' card).
         let scope_insets = scopes_insets(cx);
-        let toolbar_height = jolt_ui::ActionButtonWithText::toggle_size("", &Self::scope_toggle(false, cx), window, cx).1;
+        let toolbar_height = Self::scope_toggle("", cx).preferred_size(window, cx).1;
         let toolbar_top = ((jolt_ui::combo_box::height(cx) - toolbar_height) / 2.).floor();
-        let toggles = Scope::ALL.into_iter().enumerate().map(|(i, (scope, label))| {
-            let mnemonic = label.find('&');
-            let text = label.replace('&', "");
-            jolt_ui::ActionButtonWithText::new(("find-scope", i), text)
-                .toggle(Self::scope_toggle(self.scope == scope, cx))
-                .when_some(mnemonic, |button, index| button.mnemonic(index))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_scope(scope, window, cx);
-                }))
+        let toggles = Scope::ALL.into_iter().map(|(scope, label)| {
+            Self::scope_toggle(label, cx).selected(self.scope == scope).on_click(cx.listener(move |this, _, window, cx| {
+                this.set_scope(scope, window, cx);
+            }))
         });
         let details = match self.scope {
             Scope::Project => None,

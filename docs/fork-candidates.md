@@ -668,6 +668,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `SELECTOR_ICON_TEXT_GAP` in `main_toolbar.rs`.
 - **Fork:** no gap without an icon.
 
+### A toolbar button's cut text pushes its arrow out
+
+- **IntelliJ:** `ActionButtonWithText.paintComponent` cuts a text that is too wide to the whole button's width and only then puts the
+  arrow after it, so in a button narrower than it needs the arrow is cut off at the edge.
+- **Jolt:** `ActionButtonWithText::place` in `crates/jolt-ui/src/action_button_with_text.rs`.
+- **Fork:** keep the arrow's room when cutting the text.
+
 ### Trimmed run configuration names reach into the arrow's gap
 
 - **IntelliJ:** `RedesignedRunConfigurationSelectorButton.layout` trims the name to the view rect,

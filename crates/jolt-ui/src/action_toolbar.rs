@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use crate::action_button::ActionButton;
+use crate::action_button_with_text::ActionButtonWithText;
 use crate::{ActiveTheme, Theme};
 
 /// A horizontal toolbar's border (`JBUI.CurrentTheme.Toolbar.horizontalToolbarInsets`).
@@ -80,6 +81,8 @@ type CustomItem = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 #[derive(Clone)]
 enum Item {
     Button(Box<ActionButton>),
+    /// A button with a text, this wide.
+    Text(f32, Box<ActionButtonWithText>),
     /// A component of its own (`CustomComponentAction`), this wide.
     Custom(f32, CustomItem),
     Separator,
@@ -92,7 +95,7 @@ impl Item {
     fn length(&self) -> f32 {
         match self {
             Item::Button(button) => BUTTON_WIDTH + button.arrow_width(),
-            Item::Custom(width, _) => *width,
+            Item::Text(width, _) | Item::Custom(width, _) => *width,
             Item::Separator => SEPARATOR_WIDTH,
             Item::Spacer => 0.,
         }
@@ -101,7 +104,7 @@ impl Item {
     /// The item in a horizontal toolbar of this `height`: in its middle, by whole pixels (`AutoLayoutStrategy.doCalculateBounds`).
     fn render_in(self, height: f32, window: &mut Window, cx: &mut App) -> AnyElement {
         // The others are as tall as they like.
-        let is_own_size = matches!(self, Item::Button(_) | Item::Separator);
+        let is_own_size = matches!(self, Item::Button(_) | Item::Text(..) | Item::Separator);
         let item = self.render(false, window, cx);
         if !is_own_size {
             return item;
@@ -123,6 +126,7 @@ impl Item {
                 .justify_center()
                 .child(if vertical { button.vertical() } else { *button })
                 .into_any_element(),
+            Item::Text(_, button) => button.into_any_element(),
             Item::Custom(width, render) => div().flex_none().w(px(width)).child(render(window, cx)).into_any_element(),
             Item::Separator if vertical => {
                 // `MySeparator.paintComponent` across a vertical toolbar: from the gap to the
@@ -268,6 +272,7 @@ impl Render for PopupToolbar {
             .cloned()
             .map(|item| match item {
                 Item::Button(button) => Item::Button(Box::new(button.for_owner(self.owner, shift))),
+                Item::Text(width, button) => Item::Text(width, Box::new(button.for_owner(self.owner, shift))),
                 item => item,
             })
             .map(|item| item.render_in(height, window, cx))
@@ -436,6 +441,12 @@ impl ActionToolbar {
     /// A button, in its cell.
     pub fn button(mut self, button: ActionButton) -> Self {
         self.items.push(Item::Button(Box::new(button)));
+        self
+    }
+
+    /// A button with a text (`ActionUtil.SHOW_TEXT_IN_TOOLBAR`), as wide as it needs.
+    pub fn text_button(mut self, button: ActionButtonWithText, window: &Window, cx: &App) -> Self {
+        self.items.push(Item::Text(button.preferred_size(window, cx).0, Box::new(button)));
         self
     }
 

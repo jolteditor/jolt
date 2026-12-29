@@ -7,6 +7,7 @@ use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
     Styled as _, Window, canvas, div, px,
 };
+use jolt_ui::action_button_with_text::TextAlignment;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::browser_link::BrowserLink;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
@@ -147,6 +148,17 @@ fn disclosure_buttons(cx: &App) -> Vec<Specimen> {
     ]
 }
 
+const RUN: &str = "expui/run/run.svg";
+const SETTINGS: &str = "expui/general/settings.svg";
+
+/// A button with a text in a toolbar, with the mouse over it for its other states.
+fn with_text(name: &'static str, button: ActionButtonWithText, window: &Window, cx: &App) -> Specimen {
+    let beside = |name: &'static str, icon: &'static str| ActionButton::new(name, icon).on_click(pressed(name));
+    let toolbar = ActionToolbar::new(name).button(beside("Before", "expui/general/add.svg")).text_button(button, window, cx);
+    let toolbar = toolbar.button(beside("After", "expui/general/remove.svg"));
+    control(name, div().w(px(220.)).child(toolbar)).mouse_at(45., 17.)
+}
+
 /// A toolbar with a split button, whose menu changes what its icon does.
 struct SplitButtons {
     menu: ContextMenu,
@@ -154,7 +166,7 @@ struct SplitButtons {
 }
 
 /// What a split button can do: its name and icon.
-const RUNS: [(&str, &str); 2] = [("Run", "expui/run/run.svg"), ("Debug", "expui/run/debug.svg")];
+const RUNS: [(&str, &str); 2] = [("Run", RUN), ("Debug", "expui/run/debug.svg")];
 
 impl SplitButtons {
     fn toolbar(id: &'static str, button: ActionButton) -> Div {
@@ -185,7 +197,7 @@ pub fn action_buttons(_: &mut Window, cx: &mut App) -> Content {
     let toggled = kept(true);
     let split_host = cx.new(|_| SplitButtons { menu: Default::default(), chosen: 0 });
     let host = split_host.clone();
-    Content::new(move |_, cx| {
+    Content::new(move |window, cx| {
         let theme = cx.theme();
         let selected = current_theme::action_button::pressed_background(theme);
         let button = |id: &'static str, icon: &'static str| ActionButton::new(id, icon).on_click(pressed(id));
@@ -204,6 +216,8 @@ pub fn action_buttons(_: &mut Window, cx: &mut App) -> Content {
         let run = |id: &'static str| SplitButtons::toolbar(id, split(id, icon, name).tooltip(name));
         let wrap = split("split-selected", "expui/general/softWrap.svg", "Wrap").selected(true, selected, None);
         let off = split("split-off", RUNS[0].1, "Run").disabled(true);
+        let text = |id: &'static str, name: &'static str| ActionButtonWithText::new(id, name).on_click(pressed(name));
+        let alone = |id: &'static str, name: &'static str| text(id, name).icon(SETTINGS).border(Default::default());
         let help = HelpTooltip::new("Refresh").shortcut(Some("⌘R".into())).description("Reads the changes from the disk again.");
         vec![
             section(
@@ -237,8 +251,37 @@ pub fn action_buttons(_: &mut Window, cx: &mut App) -> Content {
             section(
                 "With text",
                 vec![
-                    control("Regular", ActionButtonWithText::new("text", "Preview").on_click(pressed("Preview"))),
-                    control("Mnemonic", ActionButtonWithText::new("mnemonic", "Replace").mnemonic(0).on_click(pressed("Replace"))),
+                    with_text("A text", text("a-text", "Preview"), window, cx),
+                    with_text("With an icon", text("with-icon", "Run").icon(RUN), window, cx),
+                    with_text("Disabled", text("disabled", "Run").icon(RUN).disabled(true), window, cx),
+                    with_text("Selected", text("selected", "Preview").icon(SETTINGS).selected(true), window, cx),
+                    with_text("Small", text("small", "Run").icon(RUN).small(theme), window, cx),
+                    with_text("Small, selected", text("small-selected", "Preview").small(theme).selected(true), window, cx),
+                    with_text("With an arrow", text("with-arrow", "Preview").arrow(), window, cx),
+                    with_text("With an icon and an arrow", text("icon-arrow", "Preview").icon(SETTINGS).arrow(), window, cx),
+                    with_text("An arrow, disabled", text("arrow-off", "Preview").icon(SETTINGS).arrow().disabled(true), window, cx),
+                    with_text("Small, with an arrow", text("small-arrow", "Preview").small(theme).arrow(), window, cx),
+                    with_text("With a letter", text("letter", "Replace").mnemonic(0), window, cx),
+                ],
+            ),
+            section(
+                "With text and room to spare",
+                vec![
+                    control("Wide", alone("wide", "Preview").width(160.)),
+                    control("Wide, at the left", alone("wide-left", "Preview").width(160.).alignment(TextAlignment::Left)),
+                    control("Wide, at the right", alone("wide-right", "Preview").width(160.).alignment(TextAlignment::Right)),
+                    control("Icon after the text", alone("icon-after", "Preview").icon_after()),
+                    control("Wide, with an arrow", alone("wide-arrow", "Preview").width(160.).arrow()),
+                    control(
+                        "Wide, at the left, with an arrow",
+                        alone("wide-left-arrow", "Preview").width(160.).alignment(TextAlignment::Left).arrow(),
+                    ),
+                    control(
+                        "Wide, at the right, with an arrow",
+                        alone("wide-right-arrow", "Preview").width(160.).alignment(TextAlignment::Right).arrow(),
+                    ),
+                    control("Cut", alone("cut", "Show the Preview").width(80.)),
+                    control("Cut, with an arrow", alone("cut-arrow", "Show the Preview").width(80.).arrow()),
                 ],
             ),
         ]

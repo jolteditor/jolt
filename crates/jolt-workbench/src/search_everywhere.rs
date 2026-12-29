@@ -1552,12 +1552,13 @@ impl SearchEverywhere {
             let scope = self.source.scope_name(self.filters[self.selected].scope);
             let text = jolt_ui::strings::shorten_text_with_ellipsis(scope, 30, 15);
             let mnemonic = text.find(['p', 'P', 'o', 'O']);
-            width += ActionButtonWithText::width(&text, window, cx);
             let bounds = self.scope_bounds.clone();
             let button = ActionButtonWithText::new("se-scope", text)
+                .arrow()
                 .when_some(mnemonic, |button, index| button.mnemonic(index))
                 .description(scope_description(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
+            width += button.preferred_size(window, cx).0;
             let track = gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
             controls.push(div().relative().child(button).child(track).into_any_element());
         } else {

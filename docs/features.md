@@ -583,6 +583,18 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 - **Checked:** the gallery's Action buttons page against the reference in Islands Light and Dark, in 12 states: only the icons' edges
   differ. The parts' limits and the menu's place against the reference by a test.
 
+#### Toolbar buttons with a text
+
+`jolt_ui::action_button_with_text` (`ActionButtonWithText`), used by the scopes of Find in Files, Search Everywhere and Show Usages.
+
+- **Works:** an icon before or after the text; an arrow for one that opens something; selected and disabled ones; the small font; one
+  wider than its parts, with them at the left, in the middle or at the right; a text without the room for it cut with "..."; an
+  underlined letter; its own margins, border, font size and color; the description or a whole help tooltip, with a shortcut if the
+  owner gives one; in toolbars (`ActionToolbar::text_button`) and in the popup of one that is too narrow.
+- **Checked:** the gallery's Action buttons page against the reference in Islands Light and Dark, 19 kinds, with the mouse over them and
+  pressed: the sizes and places are the same, the letters are up to a device pixel off (the known difference in placing glyphs). The
+  three popups that use it look the same as before.
+
 #### Progress bars
 
 `jolt_ui::progress_bar` (`ProgressBar`): how far something is, or only that it goes on.

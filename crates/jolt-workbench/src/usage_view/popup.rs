@@ -639,6 +639,10 @@ impl ShowUsages {
         self.source.scope_name(self.scope).to_owned().into()
     }
 
+    fn scope_button(&self) -> ActionButtonWithText {
+        ActionButtonWithText::new("show-usages-scope", self.scope_text()).arrow()
+    }
+
     fn toolbar_width(&self, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
         let insets = Self::toolbar_insets(cx);
@@ -646,7 +650,7 @@ impl ShowUsages {
         let options = f32::from(java_string_width(&options_text(cx), &font, theme.ui_font_size, window)).ceil();
         f32::from(insets.left)
             + self.actions(&WeakEntity::new_invalid(), cx).preferred_width(cx.theme())
-            + ActionButtonWithText::width(&self.scope_text(), window, cx)
+            + self.scope_button().preferred_size(window, cx).0
             + 2. * TOOLBAR_GAP
             + options
             + action_toolbar::BUTTON_WIDTH
@@ -877,8 +881,7 @@ impl ShowUsages {
         let actions_width = actions.preferred_width(cx.theme());
         let bounds = self.scope_bounds.clone();
         let track = gpui::canvas(move |own, _, _| bounds.set(own), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
-        let scope = ActionButtonWithText::new("show-usages-scope", self.scope_text())
-            .on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
+        let scope = self.scope_button().on_click(cx.listener(|this, _, window, cx| this.choose_scope(window, cx)));
         // `SettingsAction`.
         let settings = ActionButton::new("show-usages-settings", "expui/general/settings.svg")
             .help(

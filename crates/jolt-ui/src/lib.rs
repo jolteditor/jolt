@@ -4,6 +4,7 @@
 //! the UI needs (the equivalent of `JBUI.CurrentTheme`), and the components draw with them.
 
 mod action_button;
+pub mod action_button_with_text;
 pub mod action_toolbar;
 pub mod alert_dialog;
 pub mod animator;
@@ -197,9 +198,8 @@ pub mod window_mouse;
 pub mod words;
 pub mod wrapped_text;
 
-pub use action_button::{
-    ActionButton, ActionButtonWithText, TextToggle, live_indicator, on_press_with_bounds, warning_badge, with_bounds, with_bounds_and_press,
-};
+pub use action_button::{ActionButton, live_indicator, on_press_with_bounds, warning_badge, with_bounds, with_bounds_and_press};
+pub use action_button_with_text::ActionButtonWithText;
 
 /// Runs the IntelliJ action with this id (from a menu or the keymap). The focused component gets
 /// it first and handles the ids it implements.

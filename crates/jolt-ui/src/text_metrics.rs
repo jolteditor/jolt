@@ -412,8 +412,12 @@ pub fn trim_center(text: &str, ratio: f32, available: f32, font: &gpui::Font, si
 /// editor's placeholder uses): text wider than `available` keeps the characters that fit once
 /// room for "..." is taken, then the "...".
 pub fn clip_string(text: &str, available: f32, font: &gpui::Font, size: Pixels, window: &gpui::Window) -> String {
+    clip_string_by(text, available, &|text| f32::from(java_string_width(text, font, size, window)))
+}
+
+/// [`clip_string`] with another way to measure.
+pub fn clip_string_by(text: &str, available: f32, width: &impl Fn(&str) -> f32) -> String {
     const CLIP: &str = "...";
-    let width = |text: &str| f32::from(java_string_width(text, font, size, window));
     if width(text) <= available {
         return text.to_owned();
     }
