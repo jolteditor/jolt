@@ -60,6 +60,24 @@ pub fn hide(windows: impl IntoIterator<Item = AnyWindowHandle>, cx: &mut App) {
     let _ = (windows.into_iter().count(), cx);
 }
 
+/// Whether the window has a button that minimizes it. Only macOS changes that while the window is open.
+pub fn set_minimizable(window: &Window, minimizable: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = mac::native_window(window) {
+        // `NSWindowStyleMaskMiniaturizable`.
+        const MINIATURIZABLE: usize = 1 << 2;
+        // SAFETY: a live window, on the main thread.
+        unsafe {
+            let native = native as *mut objc2::runtime::AnyObject;
+            let mask: usize = objc2::msg_send![native, styleMask];
+            let mask = if minimizable { mask | MINIATURIZABLE } else { mask & !MINIATURIZABLE };
+            let _: () = objc2::msg_send![native, setStyleMask: mask];
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, minimizable);
+}
+
 /// Whether [`hide`] took the window off the screen, for development tools.
 pub fn is_hidden(window: &Window) -> bool {
     #[cfg(target_os = "macos")]

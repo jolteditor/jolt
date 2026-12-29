@@ -150,7 +150,14 @@ impl gpui::Global for ModalWindows {}
 
 /// The windows of the dialogs open that aren't modal, each with the window that owns it.
 #[derive(Default)]
-struct ModelessWindows(Vec<(gpui::AnyWindowHandle, gpui::AnyWindowHandle)>);
+struct ModelessWindows(Vec<Modeless>);
+
+struct Modeless {
+    owner: gpui::AnyWindowHandle,
+    dialog: gpui::AnyWindowHandle,
+    /// Whether dialogs opened from it are its own (`UIUtil.markAsPossibleOwner`).
+    is_possible_owner: bool,
+}
 
 impl gpui::Global for ModelessWindows {}
 
@@ -158,7 +165,20 @@ impl gpui::Global for ModelessWindows {}
 pub fn modeless_dialogs(owner: &Window, cx: &App) -> Vec<gpui::AnyWindowHandle> {
     let owner = owner.window_handle();
     let windows = cx.try_global::<ModelessWindows>().map(|windows| windows.0.as_slice()).unwrap_or_default();
-    windows.iter().filter(|(of, _)| *of == owner).map(|(_, dialog)| *dialog).collect()
+    windows.iter().filter(|window| window.owner == owner).map(|window| window.dialog).collect()
+}
+
+/// Has a window that isn't modal stay above `owner`, as an owned one that can own dialogs itself, or be one of its own again
+/// (`NonModalWindowWrapper.switchWindowMode`). Windows and Linux only do so for a window that was opened so.
+pub fn set_floating(owner: gpui::AnyWindowHandle, window: &mut Window, floating: bool, cx: &mut App) {
+    let dialog = window.window_handle();
+    let windows = &mut cx.default_global::<ModelessWindows>().0;
+    windows.retain(|window| window.dialog != dialog);
+    if floating {
+        windows.push(Modeless { owner, dialog, is_possible_owner: true });
+    }
+    // Only a frame can be minimized, a dialog can't.
+    crate::owned_window::set_minimizable(window, !floating);
 }
 
 /// Where the window is that a dialog opened from another one belongs to: its handle, bounds and display.
@@ -179,10 +199,12 @@ impl Owner {
     /// (`OwnerOptional.findOwner`).
     fn of(parent: &Window, cx: &mut App) -> Self {
         let mut owner = parent.window_handle();
-        while let Some((behind, _)) =
-            cx.try_global::<ModelessWindows>().and_then(|windows| windows.0.iter().find(|(_, dialog)| *dialog == owner))
-        {
-            owner = *behind;
+        let behind = |dialog, cx: &App| {
+            let window = cx.try_global::<ModelessWindows>()?.0.iter().find(|window| window.dialog == dialog)?;
+            (!window.is_possible_owner).then_some(window.owner)
+        };
+        while let Some(behind) = behind(owner, cx) {
+            owner = behind;
         }
         let behind = (owner != parent.window_handle()).then(|| owner.update(cx, |_, window, cx| Self::new(window, cx)).ok());
         behind.flatten().unwrap_or_else(|| Self::new(parent, cx))
@@ -192,16 +214,18 @@ impl Owner {
 /// Keeps `window` as a dialog of `owner` for as long as `dialog`, its root, lives; it closes with it.
 fn enter_modeless<T: 'static>(owner: gpui::AnyWindowHandle, window: &Window, dialog: &Entity<T>, cx: &mut App) {
     let own = window.window_handle();
-    cx.default_global::<ModelessWindows>().0.push((owner, own));
+    cx.default_global::<ModelessWindows>().0.push(Modeless { owner, dialog: own, is_possible_owner: false });
     crate::popup_window::close_with(owner, window, dialog, cx);
-    cx.observe_release(dialog, move |_, cx| {
-        cx.default_global::<ModelessWindows>().0.retain(|(_, dialog)| *dialog != own);
-    })
-    .detach();
+    cx.observe_release(dialog, move |_, cx| leave_modeless(own, cx)).detach();
+}
+
+/// The dialog of `window` has closed.
+pub fn leave_modeless(window: gpui::AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<ModelessWindows>().0.retain(|modeless| modeless.dialog != window);
 }
 
 /// Makes `window` the topmost modal dialog for as long as `dialog`, its root, lives.
-pub(crate) fn enter_modal<T: 'static>(window: &Window, dialog: &Entity<T>, cx: &mut App) {
+pub fn enter_modal<T: 'static>(window: &Window, dialog: &Entity<T>, cx: &mut App) {
     let own = window.window_handle();
     cx.default_global::<ModalWindows>().0.push(own);
     cx.observe_release(dialog, move |_, cx| {
@@ -1393,6 +1417,24 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[gpui::test]
+    fn a_floating_window_stays_with_its_owner_until_it_is_let_go(cx: &mut gpui::TestAppContext) {
+        let [frame, dialog] = [(); 2].map(|_| cx.add_window(|_, _| Content));
+        let mut owned = |floating: bool| {
+            dialog.update(cx, |_, window, cx| set_floating(frame.into(), window, floating, cx)).expect("the dialog");
+            // Dialogs opened from it are its own, either way.
+            let owner = dialog.update(cx, |_, window, cx| Owner::of(window, cx).window).expect("the dialog");
+            assert_eq!(owner, dialog.into());
+            frame.update(cx, |_, window, cx| modeless_dialogs(window, cx)).expect("the frame")
+        };
+        assert_eq!(owned(true), [dialog.into()]);
+        assert_eq!(owned(true), [dialog.into()]);
+        assert!(owned(false).is_empty());
+        assert_eq!(owned(true), [dialog.into()]);
+        cx.update(|cx| leave_modeless(dialog.into(), cx));
+        assert!(frame.update(cx, |_, window, cx| modeless_dialogs(window, cx)).expect("the frame").is_empty());
     }
 
     #[gpui::test]

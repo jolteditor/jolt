@@ -144,6 +144,21 @@ pub static PASTE_COPIED_LINE: Setting = Setting {
 pub const ENTIRE_LINE_ABOVE_CARET: &str = "ENTIRE_LINE_ABOVE_CARET";
 pub const AT_CARET: &str = "AT_CARET";
 pub const TRIM_IF_MIDDLE_LINE: &str = "TRIM_IF_MIDDLE_LINE";
+pub static UNDO_LEAVES_CARET: Setting = Setting::flag("editor.undo.transparent.caret.movement", false);
+pub static SHOW_SPECIAL_CHARACTERS: Setting = Setting::flag("editor.show.special.chars", true);
+/// `TabCharacterPaintMode`: how a tab looks where white space shows.
+pub static TAB_PAINTING: Setting = Setting {
+    choices: &[
+        Choice { name: LONG_ARROW, bundle: EDITOR, key: "radio.editor.tab.long.arrow" },
+        Choice { name: ARROW, bundle: EDITOR, key: "radio.editor.tab.arrow" },
+        Choice { name: "HORIZONTAL_LINE", bundle: EDITOR, key: "radio.editor.tab.horizontal.line" },
+    ],
+    ..Setting::new("editor.tab.painting", Value::Choice(2))
+};
+pub const LONG_ARROW: &str = "LONG_ARROW";
+pub const ARROW: &str = "ARROW";
+/// How wide the room left of the text is in distraction free mode; -1 centers the text.
+pub static DISTRACTION_FREE_MARGIN: Setting = Setting::number("editor.distraction.free.margin", -1);
 pub static SHOW_ZOOM_INDICATOR: Setting = Setting::flag("editor.show.zoom.indicator", true);
 pub static LINE_NUMBER_FONT_SIZE_DELTA: Setting = Setting::number("editor.gutter.linenumber.font.size.delta", -1);
 pub static CARET_DOWN_AFTER_COMMENT: Setting = Setting::flag("editor.comment.line.caret.down", true);
@@ -157,6 +172,10 @@ pub static MAX_RECENT_FILES: Setting = Setting::number("ide.max.recent.files", 5
 pub static MAX_RECENT_LOCATIONS: Setting = Setting::number("ide.max.recent.locations", 25);
 pub static COLLAPSE_RECURSIVELY: Setting = Setting::flag("ide.tree.collapse.recursively", true);
 pub static ALWAYS_SHOW_HEADER_ICONS: Setting = Setting::flag("ide.always.show.tool.window.header.icons", false);
+pub static DRAG_BY_HEADER: Setting = Setting::flag("ide.tool.window.header.dnd", true);
+/// Whether the Settings dialog leaves the other windows usable.
+pub static NON_MODAL_SETTINGS: Setting = Setting::flag("ide.ui.non.modal.settings.window", true);
+pub static SHORTCUTS_IN_WORDS: Setting = Setting::flag("ide.macos.disable.native.shortcut.symbols", false);
 pub static MENU_ITEMS_ON_RELEASE: Setting = Setting::flag("ide.trigger.menu.actions.on.rmb.release", true);
 pub static CYCLIC_SCROLLING: Setting = Setting::flag("ide.cycle.scrolling", true);
 pub static NO_DOUBLE_MODIFIERS: Setting = Setting::flag("ide.suppress.double.click.handler", false);
@@ -166,10 +185,14 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
     (
         "group.advanced.settings.editor",
         &[
+            &UNDO_LEAVES_CARET,
             &SKIP_COPY_WITHOUT_SELECTION,
             &SKIP_SELECTING_COPIED_LINE,
             &PASTE_COPIED_LINE,
+            &SHOW_SPECIAL_CHARACTERS,
             &SHOW_ZOOM_INDICATOR,
+            &TAB_PAINTING,
+            &DISTRACTION_FREE_MARGIN,
             &LINE_NUMBER_FONT_SIZE_DELTA,
             &CARET_DOWN_AFTER_COMMENT,
             &HIDE_SELECTION_TOOLBAR,
@@ -182,15 +205,17 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
     ("group.advanced.settings.find", &[&USAGES_PAGE_SIZE, &MANY_RESULTS]),
     ("group.advanced.settings.ide", &[&MAX_RECENT_PROJECTS, &MAX_RECENT_FILES, &MAX_RECENT_LOCATIONS]),
     ("group.advanced.settings.project.view", &[&COLLAPSE_RECURSIVELY]),
-    ("group.advanced.settings.tool.windows", &[&ALWAYS_SHOW_HEADER_ICONS]),
+    ("group.advanced.settings.tool.windows", &[&ALWAYS_SHOW_HEADER_ICONS, &DRAG_BY_HEADER]),
     (
         "group.advanced.settings.ui",
         &[
+            &SHORTCUTS_IN_WORDS,
             // It says "For macOS and Linux only".
             #[cfg(not(target_os = "windows"))]
             &MENU_ITEMS_ON_RELEASE,
             &CYCLIC_SCROLLING,
             &NO_DOUBLE_MODIFIERS,
+            &NON_MODAL_SETTINGS,
         ],
     ),
 ];

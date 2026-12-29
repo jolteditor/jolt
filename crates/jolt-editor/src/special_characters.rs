@@ -6,6 +6,7 @@
 use std::sync::LazyLock;
 
 use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
+use jolt_ui::advanced_settings::SHOW_SPECIAL_CHARACTERS;
 use regex::Regex;
 
 use crate::metrics::EditorMetrics;
@@ -65,7 +66,7 @@ pub(crate) fn code(character: char) -> Option<&'static str> {
 pub(crate) fn shown_as(character: char, before: Option<char>, after: Option<char>) -> Option<&'static str> {
     static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{Mn}").unwrap());
     static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{Cf}").unwrap());
-    let code = code(character)?;
+    let code = code(character).filter(|_| SHOW_SPECIAL_CHARACTERS.is_on())?;
     let is = |of: &Regex, character: char| of.is_match(character.encode_utf8(&mut [0; 4]));
     let is_kept = match character {
         // A combining mark is shown by itself after a space.
@@ -124,6 +125,14 @@ mod tests {
         assert_eq!(codes("\u{2028}\u{202f}\u{205f}\u{2060}\u{2064}\u{2065}\u{206f}"), "LSEP NNBSP MMSP WJ + - NODS");
         assert_eq!(codes("\u{34f}\u{61c}\u{feff}\u{3000}"), "CGJ ALM ZWNBSP -");
         assert_eq!(('\0'..='\u{ffff}').map(columns).max(), Some(LONGEST_CODE));
+    }
+
+    #[test]
+    fn codes_can_be_left_out() {
+        jolt_ui::advanced_settings::load([("editor.show.special.chars", "false")]);
+        assert_eq!(shown_as('\u{a0}', Some('a'), Some('b')), None);
+        assert_eq!(shown_as('\0', None, None), None);
+        jolt_ui::advanced_settings::load([]);
     }
 
     #[test]

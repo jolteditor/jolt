@@ -14,9 +14,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _, px,
+    KeyBinding, MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, actions, canvas, div, point, prelude::FluentBuilder as _,
+    px,
 };
+use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::breadcrumbs::{Breadcrumbs, Crumb};
 use jolt_ui::button::Button;
 use jolt_ui::dialog::{ConfirmDialog, DialogPlace, FocusNextComponent, FocusPreviousComponent};
@@ -32,7 +34,7 @@ use jolt_ui::search_history::SearchHistory;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
-use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, icon};
+use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, PerformAction, icon};
 
 use crate::storage::AppProperties;
 
@@ -131,6 +133,8 @@ pub(crate) struct Row {
 pub struct SettingsDialog {
     /// What keeps the window's place.
     place: Option<DialogPlace>,
+    /// Whether it blocks the other windows (`SettingsDialog` rather than `SettingsNonModalDialog`).
+    is_modal: bool,
     tree: Vec<SettingsNode>,
     /// The tree (`SettingsTreeView.MyTree`), and its expansion from before a filter expanded
     /// everything.
@@ -185,7 +189,7 @@ impl SettingsDialog {
         window.focus(&self.tree_view.focus_handle(cx), cx);
     }
 
-    pub fn new(place: Option<DialogPlace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(place: Option<DialogPlace>, is_modal: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = registry::build_tree(&registry::bundles());
         let search = cx.new(|cx| {
             let mut field = TextField::new(cx);
@@ -217,6 +221,7 @@ impl SettingsDialog {
         let search_index = crate::pages::search_index(cx);
         let mut dialog = Self {
             place,
+            is_modal,
             search_index,
             spotlight_scrolls: Rc::new(std::cell::Cell::new(true)),
             spotlight_filter: String::new(),
@@ -609,6 +614,14 @@ impl SettingsDialog {
         window.remove_window();
     }
 
+    /// Back and Forward by the mouse's side buttons, if the keymap has them.
+    fn side_button_pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = jolt_ui::popup_menu::ActionClicks::actions(event.modifiers, event.button, event.click_count as u8, cx);
+        if let Some(id) = actions.into_iter().next() {
+            window.dispatch_action(Box::new(PerformAction { id: id.into() }), cx);
+        }
+    }
+
     /// OK: applies the changes and closes.
     fn confirm(&mut self, _: &ConfirmDialog, window: &mut Window, cx: &mut Context<Self>) {
         if self.apply(cx) {
@@ -638,6 +651,9 @@ impl SettingsDialog {
             "EditorEnter" => self.focus_tree(window, cx),
             "EditorUp" => self.move_selection(false, cx),
             "EditorDown" => self.move_selection(true, cx),
+            // The dialog's own `History`.
+            "Back" => self.go(true, cx),
+            "Forward" => self.go(false, cx),
             // The tree's `TransferHandler.importData`.
             "$Paste" if self.tree_view.read(cx).is_focused(window) => {
                 if let Some(text) = jolt_ui::clipboard::read(cx) {
@@ -937,6 +953,8 @@ impl Render for SettingsDialog {
             })
             .track_focus(&self.focus_handle)
             .on_any_mouse_down(jolt_ui::dialog::keep_focus(&self.focus_handle))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(Self::side_button_pressed))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(Self::side_button_pressed))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .on_action(|_: &FocusNextComponent, window, cx| window.focus_next(cx))
@@ -1194,44 +1212,36 @@ impl SettingsDialog {
                 })),
             );
         }
-        // The toolbar: Back, Forward and the pin, which shows the window floats.
-        let hover = theme.color_or("ActionButton.hoverBackground", 0x393B40);
-        let pressed = theme.color_or("ActionButton.pressedBackground", 0x43454A);
-        let button_radius = jolt_ui::current_theme::button_radius(theme);
-        let insets = jolt_ui::action_toolbar::insets(theme);
-        let toolbar_width = insets.left + 3. * jolt_ui::action_toolbar::BUTTON_WIDTH + insets.right;
-        let buttons: [(&str, &str, bool, Option<bool>); 3] = [
-            ("back", "expui/general/left.svg", self.can_go(true), Some(true)),
-            ("forward", "expui/general/right.svg", self.can_go(false), Some(false)),
-            ("pin", "expui/general/pin.svg", true, None),
-        ];
-        let mut toolbar = div().absolute().right_0().top_0().w(px(toolbar_width)).h(px(BANNER_HEIGHT));
-        for (index, (id, path, enabled, back)) in buttons.into_iter().enumerate() {
-            let selected = back.is_none();
-            let mut look = div().absolute().left(px(2.)).top(px(1.)).size(px(22.)).rounded(button_radius);
-            if selected {
-                look = look.bg(pressed);
-            } else if enabled {
-                look = look.group_hover(id, move |style| style.bg(hover));
-            }
-            let mut button = div()
-                .id(id)
-                .group(id)
-                .absolute()
-                .left(px(insets.left + 26. * index as f32))
-                .top(px(5.))
-                .w(px(26.))
-                .h(px(24.))
-                .child(look)
-                .child(div().absolute().left(px(5.)).top(px(4.)).child(icon(path).disabled(!enabled)));
-            if let Some(back) = back
-                && enabled
-            {
-                button = button.on_click(cx.listener(move |this, _, _, cx| this.go(back, cx)));
-            }
-            toolbar = toolbar.child(button);
-        }
-        banner.child(toolbar)
+        // `withHistoryToolbar`, whose last button only the non-modal dialog has (`createModeAction`).
+        let button = |id: &'static str, icon: &'static str, action: &'static str, back: bool| {
+            ActionButton::new(id, icon).action(action, None).disabled(!self.can_go(back)).on_click(cx.listener(move |this, _, _, cx| {
+                this.go(back, cx);
+            }))
+        };
+        let toolbar = ActionToolbar::new("history").button(button("back", "expui/general/left.svg", "Back", true)).button(button(
+            "forward",
+            "expui/general/right.svg",
+            "Forward",
+            false,
+        ));
+        let toolbar = if self.is_modal {
+            toolbar
+        } else {
+            let pressed = jolt_ui::current_theme::action_button::pressed_background(theme);
+            let text = crate::text::optional_message("messages.IdeBundle", "action.ToggleAction.text.pin.window", cx).unwrap_or_default();
+            toolbar.button(
+                ActionButton::new("pin", "expui/general/pin.svg")
+                    .tooltip(text)
+                    .pushed(crate::floats(), pressed, gpui::transparent_black())
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        crate::set_floats(!crate::floats(), window, cx);
+                        cx.notify();
+                    })),
+            )
+        };
+        let width = toolbar.preferred_width(theme);
+        let toolbar = div().absolute().right_0().top_0().w(px(width)).h(px(BANNER_HEIGHT)).flex().items_center().child(toolbar);
+        banner.child(toolbar.debug_selector(|| "history".into()))
     }
 
     /// The selected page: a group's description and links to its children
@@ -1288,7 +1298,7 @@ mod tests {
     #[gpui::test]
     fn the_last_of_two_pages_selected_at_once_stays(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, window, cx));
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, false, window, cx));
         dialog.update_in(&mut cx, |dialog, _, cx| {
             dialog.select("preferences.keymap", cx);
             dialog.select("preferences.lookFeel", cx);
@@ -1306,7 +1316,7 @@ mod tests {
             bind_keys(cx);
             jolt_ui::clipboard::keep_private(Some(String::new()), cx);
         });
-        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, window, cx));
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, false, window, cx));
         let cx = &mut cx;
         dialog.update_in(cx, |dialog, window, cx| {
             dialog.select("preferences.keymap", cx);
@@ -1322,5 +1332,53 @@ mod tests {
         cx.update(|_, cx| jolt_ui::clipboard::write(path, cx));
         cx.dispatch_action(PerformAction { id: "$Paste".into() });
         dialog.read_with(cx, |dialog, _| assert_eq!(dialog.selected, "preferences.lookFeel"));
+    }
+
+    #[gpui::test]
+    fn back_and_forward_go_through_the_pages(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, false, window, cx));
+        let cx = &mut cx;
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.select("preferences.keymap", cx);
+            dialog.select("preferences.lookFeel", cx);
+            dialog.focus_tree(window, cx);
+        });
+        for (action, page) in [("Back", "preferences.keymap"), ("Forward", "preferences.lookFeel"), ("Forward", "preferences.lookFeel")] {
+            cx.dispatch_action(PerformAction { id: action.into() });
+            dialog.read_with(cx, |dialog, _| assert_eq!(dialog.selected, page, "after {action}"));
+        }
+    }
+
+    #[gpui::test]
+    fn the_pin_is_kept(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().expect("a folder");
+        crate::storage::use_test_folder(folder.path().join("settings"));
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+        });
+        let (_, mut cx) = cx.add_window_view(|window, cx| SettingsDialog::new(None, false, window, cx));
+        let cx = &mut cx;
+        // Off macOS the window has a header of its own above it.
+        let last_button = |cx: &mut gpui::VisualTestContext| {
+            let toolbar = cx.debug_bounds("history").expect("the toolbar");
+            point(toolbar.right() - toolbar.size.height / 2., toolbar.center().y)
+        };
+        assert!(crate::floats());
+        for floats in [false, true] {
+            let pin = last_button(cx);
+            cx.simulate_click(pin, gpui::Modifiers::default());
+            assert_eq!(crate::floats(), floats);
+        }
+        // The modal dialog has no pin: Forward is there, with nowhere to go.
+        let mut modal = cx.cx.clone();
+        let (_, mut cx) = modal.add_window_view(|window, cx| SettingsDialog::new(None, true, window, cx));
+        let forward = last_button(&mut cx);
+        cx.simulate_click(forward, gpui::Modifiers::default());
+        assert!(crate::floats());
     }
 }

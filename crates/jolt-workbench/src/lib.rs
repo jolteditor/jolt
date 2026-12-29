@@ -270,6 +270,7 @@ pub fn init(cx: &mut App) {
     find_files::load_settings(cx);
     autosave::init(cx);
     jolt_settings::trusted_projects::init(cx);
+    cx.set_global(jolt_settings::ProjectFrame(open_projects::project_frame));
     jolt_git::set_trust_check(jolt_settings::trusted_projects::is_trusted);
 }
 

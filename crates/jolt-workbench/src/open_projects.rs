@@ -191,6 +191,15 @@ pub(crate) fn project_window(root: &Path, cx: &App) -> Option<AnyWindowHandle> {
     cx.windows().into_iter().find(|window| window.window_id() == project)
 }
 
+/// The window of a project, or else the frontmost of all projects.
+pub(crate) fn project_frame(root: Option<&Path>, cx: &mut App) -> Option<AnyWindowHandle> {
+    root.and_then(|root| project_window(root, cx)).or_else(|| {
+        let frames = project_windows(cx);
+        let front = cx.window_stack().unwrap_or_default().into_iter().find(|window| frames.contains(window));
+        front.or_else(|| frames.first().copied())
+    })
+}
+
 /// The windows with projects, in the order they were opened in.
 pub(crate) fn project_windows(cx: &App) -> Vec<AnyWindowHandle> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();

@@ -9,6 +9,7 @@
 //! Undo and Redo. A step knows where the carets were before its command and after it. With the carets elsewhere, Undo and Redo
 //! first take them back there, and change the text only the next time. The Edit menu calls a step by its command.
 
+use jolt_ui::advanced_settings::UNDO_LEAVES_CARET;
 use jolt_ui::popup_menu::ActionTexts;
 
 use super::caret_state::CaretState;
@@ -119,9 +120,12 @@ impl Editor {
     }
 
     /// `UndoRedo.restore` with `onlyIfDiffers`: takes the carets to where the step that is next left them, or with `redo` found
-    /// them. Whether they were elsewhere.
+    /// them. Whether they were elsewhere, and that is a step of its own (`isCaretMovementUndoTransparent`).
     pub fn take_carets_back(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
         self.end_command();
+        if UNDO_LEAVES_CARET.is_on() {
+            return false;
+        }
         let step = if redo { self.redo.last() } else { self.undo.last() };
         // Of a step made for an editor opened anew nothing is known.
         let Some((step, after)) = step.and_then(|step| Some((step, step.after?))) else { return false };
@@ -301,6 +305,28 @@ mod tests {
         check("", &["$SelectAll"], "two threex", [14, 0, 20]);
         check("", &undo, "two threex", [14; 3]);
         check("", &undo, "two three", [13; 3]);
+    }
+
+    #[gpui::test]
+    fn undoing_leaves_carets_with_the_setting(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        jolt_ui::advanced_settings::load([("editor.undo.transparent.caret.movement", "true")]);
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("one\ntwo\n")), window, cx));
+        let mut check = |keys: &str, actions: &[&str], text: &str, caret: usize| {
+            let update = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+                if !keys.is_empty() {
+                    editor.type_text(keys, window, cx);
+                }
+                let carets = editor.perform_all(&actions.iter().map(|id| id.to_string()).collect::<Vec<_>>(), window, cx);
+                (editor.text(), carets.last().expect("a caret")[0])
+            };
+            assert_eq!(window.update(cx, update).unwrap(), (text.to_owned(), caret), "after {keys} {actions:?}");
+        };
+        check("x", &["EditorTextEnd"], "xone\ntwo\n", 9);
+        // The text at once, not first the caret where it was typed.
+        check("", &["$Undo"], "one\ntwo\n", 0);
+        check("", &["EditorTextEnd", "$Redo"], "xone\ntwo\n", 1);
+        jolt_ui::advanced_settings::load([]);
     }
 
     #[gpui::test]

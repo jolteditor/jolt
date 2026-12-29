@@ -509,6 +509,41 @@ pub fn draw_polyline(points: &[(f32, f32)], color: Hsla, clip: Bounds<Pixels>, w
     }
 }
 
+/// `Graphics.fillPolygon` with the default hints, no antialiasing, of a convex polygon: a pixel is painted if its middle is inside, with
+/// the corners a quarter of a pixel past the pixels' edges.
+pub fn fill_polygon(points: &[(f32, f32)], color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    for (row, first, last) in polygon_rows(points, scale) {
+        let at = |v: i32| px(v as f32 / scale);
+        let run = Bounds::from_corners(point(at(first), at(row)), point(at(last), at(row + 1))).intersect(&clip);
+        window.paint_quad(gpui::fill(run, color));
+    }
+}
+
+/// The device pixels of a polygon: each row with its first one and the one after its last.
+fn polygon_rows(points: &[(f32, f32)], scale: f32) -> Vec<(i32, i32, i32)> {
+    let device = |v: f32| (v * scale).floor() + 0.25;
+    let points: Vec<_> = points.iter().map(|&(x, y)| (device(x), device(y))).collect();
+    let top = points.iter().map(|point| point.1).fold(f32::MAX, f32::min);
+    let bottom = points.iter().map(|point| point.1).fold(f32::MIN, f32::max);
+    let mut rows = Vec::new();
+    for row in top.floor() as i32..bottom.ceil() as i32 {
+        let middle = row as f32 + 0.5;
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for (from, to) in points.iter().zip(points.iter().cycle().skip(1)) {
+            if (from.1 <= middle) != (to.1 <= middle) {
+                let x = from.0 + (middle - from.1) / (to.1 - from.1) * (to.0 - from.0);
+                (left, right) = (left.min(x), right.max(x));
+            }
+        }
+        let (first, last) = ((left - 0.5).ceil(), (right - 0.5).ceil());
+        if first < last {
+            rows.push((row, first as i32, last as i32));
+        }
+    }
+    rows
+}
+
 /// `Graphics.drawRect` in the same way: its right and bottom lines go through the rectangle's far sides.
 pub fn draw_rect(rectangle: Bounds<Pixels>, stroke: f32, color: Hsla, clip: Bounds<Pixels>, window: &mut Window) {
     if rectangle.size.width < px(0.) || rectangle.size.height < px(0.) {
@@ -562,6 +597,16 @@ fn dots((x, y): (i32, i32), (x1, y1): (i32, i32)) -> Vec<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polygons_have_the_pixels_whose_middles_are_inside() {
+        // A tab's arrow head, three pixels high to each side.
+        let rows = polygon_rows(&[(0., 6.), (0., 0.), (3., 3.)], 1.);
+        assert_eq!(
+            rows,
+            [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 0, 3), (4, 0, 2), (5, 0, 1)].into_iter().filter(|r| r.1 < r.2).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn gradients_have_their_colors_where_java_has_them() {

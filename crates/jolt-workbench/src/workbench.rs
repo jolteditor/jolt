@@ -37,7 +37,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use jolt_ui::advanced_settings::NO_DOUBLE_MODIFIERS;
+use jolt_ui::advanced_settings::{DRAG_BY_HEADER, NO_DOUBLE_MODIFIERS};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, tool_window, window as window_theme};
@@ -1117,7 +1117,9 @@ impl Workbench {
         if let Some(popup) = self.toolbar_popup.take() {
             popup.close(cx);
         }
-        let owned = self.owned_windows(window, cx);
+        // The Settings dialog is the window's, whichever project it shows.
+        let settings = jolt_settings::dialog_window(cx);
+        let owned: Vec<_> = self.owned_windows(window, cx).into_iter().filter(|owned| Some(*owned) != settings).collect();
         jolt_ui::owned_window::hide(owned.iter().copied(), cx);
         if let Some(hidden) = crate::OpenProjects::hidden(cx.entity_id(), cx) {
             *hidden = owned;
@@ -3664,7 +3666,7 @@ impl Workbench {
             .id(SharedString::from(format!("drag-header-{id}")))
             // The header drags too (`isHeaderDraggingEnabled`), with the stripe button's image a
             // quarter of its size from the pointer (`startDrag`'s `initialOffset`).
-            .when(!in_float && jolt_ui::UiSettings::may_drag(window, cx), |header| {
+            .when(!in_float && DRAG_BY_HEADER.is_on() && jolt_ui::UiSettings::may_drag(window, cx), |header| {
                 let (workbench, drag_icon) = (cx.weak_entity(), stripes::bar_icon(tw.icon, theme));
                 let (metrics, button) = self.button_metrics(tw, cx);
                 let area = metrics.area(button);

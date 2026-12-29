@@ -89,6 +89,33 @@ struct OpenDialog(Option<WindowHandle<SettingsDialog>>);
 
 impl Global for OpenDialog {}
 
+/// `FLOAT_MODE_KEY`.
+const FLOATS: &str = "ide.settings.window.float";
+
+/// Whether the dialog stays above the window it was opened from (its pin), unless it is modal.
+pub(crate) fn floats() -> bool {
+    AppProperties::get(FLOATS) != Some(false.into())
+}
+
+/// `SettingsNonModalDialog.switchWindowMode`.
+pub(crate) fn set_floats(floats: bool, window: &mut gpui::Window, cx: &mut App) {
+    AppProperties::set(FLOATS, floats.into());
+    if let Some(owner) = cx.default_global::<DialogOwner>().0 {
+        jolt_ui::dialog::set_floating(owner, window, floats, cx);
+    }
+}
+
+/// The window that shows a project, or that of any project without one (`getIdeJFrame`).
+pub struct ProjectFrame(pub fn(Option<&std::path::Path>, &mut App) -> Option<gpui::AnyWindowHandle>);
+
+impl Global for ProjectFrame {}
+
+/// The window that the dialog belongs to.
+#[derive(Default)]
+struct DialogOwner(Option<gpui::AnyWindowHandle>);
+
+impl Global for DialogOwner {}
+
 /// The window of the Settings dialog, if it is open.
 pub fn dialog_window(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
     let handle = gpui::AnyWindowHandle::from(cx.default_global::<OpenDialog>().0?);
@@ -209,17 +236,21 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     {
         return;
     }
+    let is_modal = !jolt_ui::advanced_settings::NON_MODAL_SETTINGS.is_on();
     let title: SharedString = match &project {
-        Some((project, _)) => format!("{} \u{2013} {project}", dialog::TITLE).into(),
-        None => dialog::TITLE.into(),
+        // `SettingsDialog` leaves out the project.
+        Some((project, _)) if !is_modal => format!("{} \u{2013} {project}", dialog::TITLE).into(),
+        _ => dialog::TITLE.into(),
     };
     cx.set_global(ProjectRoot(project.map(|(_, root)| root)));
     cx.set_global(DialogTitle(title.clone()));
     let content = size(dialog::WIDTH, dialog::HEIGHT);
     // `NonModalWindowWrapper.loadWindowState`: where it was the last time, or over the frame.
     let root = cx.global::<ProjectRoot>().0.clone();
+    let frame = cx.try_global::<ProjectFrame>().map(|frame| frame.0).and_then(|frame| frame(root.as_deref(), cx));
     // The application may be in the background: then the frontmost window.
-    let front = cx.active_window().or_else(|| cx.window_stack()?.into_iter().next());
+    let front = frame.or_else(|| cx.active_window()).or_else(|| cx.window_stack()?.into_iter().next());
+    cx.set_global(DialogOwner(front));
     let over = front.and_then(|window| {
         window
             .update(cx, |_, window, cx| {
@@ -243,6 +274,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     }
     // A fractional origin makes the window a pixel taller once macOS rounds its frame.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+    let is_dialog = is_modal || floats();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -254,21 +286,27 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
         // `SettingsDialog`: the root pane's minimum size.
         window_min_size: Some(jolt_ui::dialog::least_on_screen(content, screen.as_deref())),
         display_id: display,
-        // The window floats (the pin is on): `SettingsNonModalDialog`'s float mode is a `JDialog`
-        // owned by the IDE frame, which has no minimize button.
-        is_minimizable: false,
-        kind: jolt_ui::owned_window::kind(),
+        // A dialog, unless its pin is off: a frame of its own then, with a minimize button.
+        is_minimizable: !is_dialog,
+        kind: if is_dialog { jolt_ui::owned_window::kind() } else { gpui::WindowKind::Normal },
         ..Default::default()
     };
     // `SettingsDialog` builds its content in `init`, before it enters the modality.
-    let modal = jolt_ui::dialog::ModalGuard::not_blocking();
+    let modal = if is_modal { jolt_ui::dialog::ModalGuard::new() } else { jolt_ui::dialog::ModalGuard::not_blocking() };
     let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
         jolt_ui::owned_window::decorate_window_header(window, cx);
-        let dialog = cx.new(|cx| SettingsDialog::new(place, window, cx));
+        let dialog = cx.new(|cx| SettingsDialog::new(place, is_modal, window, cx));
         let closing = dialog.downgrade();
         jolt_ui::window_header::on_close(window, cx, move |window, cx| closing.update(cx, |dialog, cx| dialog.close(window, cx)).is_err());
         modal.hold_for(&dialog, cx);
+        if is_modal {
+            jolt_ui::dialog::enter_modal(window, &dialog, cx);
+        } else if let Some(owner) = front {
+            jolt_ui::dialog::set_floating(owner, window, is_dialog, cx);
+            let own = window.window_handle();
+            cx.observe_release(&dialog, move |_, cx| jolt_ui::dialog::leave_modeless(own, cx)).detach();
+        }
         dialog
     });
     cx.spawn(async move |cx| match task.await {

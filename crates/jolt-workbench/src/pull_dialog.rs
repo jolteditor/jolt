@@ -18,6 +18,7 @@ use gpui::{
 use jolt_editor::box_editor::{box_with_editor_field, editor_of, suggest_items};
 use jolt_git::{RefKind, Repository};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, Flat};
+use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 use jolt_ui::validation_popup::ValidationTooltip;
 
@@ -37,7 +38,7 @@ const POPUP_TITLE: &str = "Add Pull Options";
 /// `IdeActions.ACTION_REFRESH`, whose shortcut fetches here.
 const REFRESH: &str = "Refresh";
 /// `FETCH_ACTION_SHORTCUT`, where that action has none.
-const FETCH_SHORTCUT: (&str, &str) = if cfg!(target_os = "macos") { ("cmd-r", "\u{2318}R") } else { ("ctrl-f5", "Ctrl+F5") };
+const FETCH_SHORTCUT: &str = if cfg!(target_os = "macos") { "cmd-r" } else { "ctrl-f5" };
 
 /// `GitPullOption`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +127,7 @@ fn branch_to_select(chosen: Option<&str>, tracked: Option<&str>, current: Option
 /// `getFetchActionShortcut`.
 fn is_fetch_shortcut(key: &gpui::Keystroke, cx: &App) -> bool {
     if ActionKeystrokes::of(REFRESH, cx).is_empty() {
-        let own = gpui::Keystroke::parse(FETCH_SHORTCUT.0).ok();
+        let own = gpui::Keystroke::parse(FETCH_SHORTCUT).ok();
         return own.is_some_and(|own| own.modifiers == key.modifiers && own.key == key.key);
     }
     ActionKeystrokes::matches(REFRESH, key, cx)
@@ -176,7 +177,11 @@ impl PullDialog {
         remote.update(cx, |combo, _| combo.set_width(remote_width));
         let branch =
             branch_field(names.iter().map(|n| SharedString::from(n.clone())).collect(), &preselected, AFTER_REMOTE, &root, window, cx);
-        let shortcut = ActionShortcuts::text(REFRESH, cx).filter(|text| !text.is_empty()).unwrap_or(FETCH_SHORTCUT.1.into());
+        let own = || match cfg!(target_os = "macos") {
+            true => shortcut_text(&[(false, false, false, true, "r")]),
+            false => shortcut_text(&[(true, false, false, false, "f5")]),
+        };
+        let shortcut = ActionShortcuts::text(REFRESH, cx).filter(|text| !text.is_empty()).unwrap_or_else(|| own().into());
         branch.update(cx, |combo, _| combo.set_popup_hint(Some(format!("Press {shortcut} to update branches").into())));
         cx.subscribe(&remote, |this, _, _: &ComboBoxEvent, cx| this.update_branches(cx)).detach();
         observe_field(&branch, cx);

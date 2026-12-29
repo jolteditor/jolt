@@ -10,7 +10,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use jolt_ui::java2d::{self, Paint, StrokeControl};
+use jolt_ui::advanced_settings::{ARROW, LONG_ARROW, TAB_PAINTING};
+use jolt_ui::color_util;
+use jolt_ui::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 
 use super::projection::Projection;
 use super::*;
@@ -128,6 +130,7 @@ impl Frame {
         selections: &[Span],
         clip: Bounds<Pixels>,
         window: &mut Window,
+        cx: &mut App,
     ) {
         let device = window.scale_factor();
         let view = self.projection.as_deref();
@@ -159,13 +162,45 @@ impl Frame {
                         let middle = f32::from(top) + self.metrics.line_height as f32 / 2.;
                         marks.dots.push((center((f32::from(start) + f32::from(end)) / 2.), center(middle)));
                     }
-                    // `TabCharacterPaintMode.HORIZONTAL_LINE`, the default: `LinePainter2D`'s line inside, with the pixel at its end.
                     '\t' => {
                         let Some(color) = marks.tab_color else { continue };
                         let width = (marks.scale.max(1. / device) * device).round() / device;
-                        let middle = y - (char_height / 2.).trunc();
-                        let end = (left + 1.).max(right - tab_gap(self.font_size)) + 1.;
-                        filled(Bounds::new(point(px(left), px(middle)), size(px(end - left), px(width))), color, window);
+                        let half = (char_height / 2.).trunc();
+                        // `LinePainter2D`'s lines inside, with the pixel at their end.
+                        let line = |x: f32, y: f32, across: f32, down: f32| Bounds::new(point(px(x), px(y)), size(px(across), px(down)));
+                        match TAB_PAINTING.choice() {
+                            LONG_ARROW => {
+                                let color = color_util::mix(hsla(self.scheme.default_background()), color, 0.7);
+                                let end = right - (self.metrics.space_width / 4.).trunc();
+                                let top = y - char_height;
+                                filled(line(left, y - half, end - left + 1., width), color, window);
+                                filled(line(end, top, width, char_height + 1.), color, window);
+                                java2d::fill_polygon(&[(end - half, y), (end - half, top), (end, y - half)], color, clip, window);
+                            }
+                            ARROW => {
+                                let (across, down) = (feature_size(3., marks.scale).min(right - left), feature_size(4., marks.scale));
+                                let x = (right - across).min(left + across);
+                                let arrow = [
+                                    Segment::Move(x, y),
+                                    Segment::Line(x + across, y - down),
+                                    Segment::Move(x, y - 2. * down),
+                                    Segment::Line(x + across, y - down),
+                                ];
+                                let stroke = Some(Stroke::new(color, feature_size(1., marks.scale)));
+                                let around = line(x - down, y - 3. * down, across + 2. * down, 4. * down).intersect(&clip);
+                                java2d::paint_path(
+                                    &arrow,
+                                    Paint { fill: None, stroke, normalize: StrokeControl::Normalize },
+                                    around,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            _ => {
+                                let end = (left + 1.).max(right - tab_gap(self.font_size)) + 1.;
+                                filled(line(left, y - half, end - left, width), color, window);
+                            }
+                        }
                     }
                     _ => {
                         let Some(color) = marks.color else { continue };

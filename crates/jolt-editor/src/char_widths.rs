@@ -16,6 +16,7 @@ use gpui::{App, Font, Pixels, SharedString, TextRun, TextSystem, WindowTextSyste
 use crate::gutter::string_width;
 use crate::metrics::EditorMetrics;
 use crate::special_characters;
+use jolt_ui::advanced_settings::SHOW_SPECIAL_CHARACTERS;
 
 /// The characters that all fonts of an editor have (`isPrintableAscii`).
 const PRINTABLE_ASCII: std::ops::RangeInclusive<char> = ' '..='~';
@@ -29,13 +30,15 @@ pub(crate) struct CharWidths {
     font: Font,
     size: Pixels,
     letter_spacing: f32,
+    /// Whether special characters are shown by their codes.
+    with_codes: bool,
     ascii: Vec<f32>,
     others: RefCell<HashMap<char, f32>>,
 }
 
 impl PartialEq for CharWidths {
     fn eq(&self, other: &Self) -> bool {
-        self.is_of(&other.fonts, &other.font, other.size, other.letter_spacing)
+        self.is_of(&other.fonts, &other.font, other.size, other.letter_spacing, other.with_codes)
     }
 }
 
@@ -47,7 +50,9 @@ impl CharWidths {
         }
         let fonts = cx.text_system();
         SHARED.with_borrow_mut(|shared| {
-            if let Some(known) = shared.iter().find(|widths| widths.is_of(fonts, font, size, metrics.letter_spacing)) {
+            if let Some(known) =
+                shared.iter().find(|widths| widths.is_of(fonts, font, size, metrics.letter_spacing, SHOW_SPECIAL_CHARACTERS.is_on()))
+            {
                 return known.clone();
             }
             let id = fonts.resolve_font(font);
@@ -60,6 +65,7 @@ impl CharWidths {
                 font: font.clone(),
                 size,
                 letter_spacing: metrics.letter_spacing,
+                with_codes: SHOW_SPECIAL_CHARACTERS.is_on(),
                 ascii: ascii.collect(),
                 others: RefCell::default(),
             });
@@ -71,8 +77,9 @@ impl CharWidths {
         })
     }
 
-    fn is_of(&self, fonts: &Arc<TextSystem>, font: &Font, size: Pixels, letter_spacing: f32) -> bool {
-        Arc::ptr_eq(&self.fonts, fonts) && self.font == *font && self.size == size && self.letter_spacing == letter_spacing
+    fn is_of(&self, fonts: &Arc<TextSystem>, font: &Font, size: Pixels, letter_spacing: f32, with_codes: bool) -> bool {
+        let is_of_font = Arc::ptr_eq(&self.fonts, fonts) && self.font == *font && self.size == size;
+        is_of_font && self.letter_spacing == letter_spacing && self.with_codes == with_codes
     }
 
     /// The width of a character other than a tab (`codePointWidth`). It isn't minded that some with a code are shown as they are
@@ -81,9 +88,11 @@ impl CharWidths {
         if PRINTABLE_ASCII.contains(&character) {
             return self.ascii[character as usize - *PRINTABLE_ASCII.start() as usize];
         }
-        *self.others.borrow_mut().entry(character).or_insert_with(|| match special_characters::code(character) {
-            Some(code) => string_width(code.chars().map(|c| self.ascii[c as usize - ' ' as usize] - self.letter_spacing).sum()),
-            None => self.shaped_width(character) + self.letter_spacing,
+        *self.others.borrow_mut().entry(character).or_insert_with(|| {
+            match special_characters::code(character).filter(|_| self.with_codes) {
+                Some(code) => string_width(code.chars().map(|c| self.ascii[c as usize - ' ' as usize] - self.letter_spacing).sum()),
+                None => self.shaped_width(character) + self.letter_spacing,
+            }
         })
     }
 

@@ -37,7 +37,7 @@ fn does_not_panic(cx: &mut TestAppContext, mut random: StdRng) {
     ids(&build_tree(&bundles()), &mut pages);
     let page = *pages.choose(&mut random).expect("a page");
     let dialog = cx.add_window(|window, cx| {
-        let mut dialog = SettingsDialog::new(None, window, cx);
+        let mut dialog = SettingsDialog::new(None, false, window, cx);
         dialog.select(page, cx);
         dialog
     });

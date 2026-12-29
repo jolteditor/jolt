@@ -124,7 +124,7 @@ use gpui::{
     TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
-use jolt_ui::advanced_settings::LINE_NUMBER_FONT_SIZE_DELTA;
+use jolt_ui::advanced_settings::{DISTRACTION_FREE_MARGIN, LINE_NUMBER_FONT_SIZE_DELTA};
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::words::{CaretStop, CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
@@ -1396,7 +1396,10 @@ impl Editor {
             _ => layout,
         };
         if self.is_distraction_free(cx) && !self.mirrored {
-            let extra = layout.extra_width_to_center(self.view_width().into(), self.centered_width(cx), scale);
+            let extra = match DISTRACTION_FREE_MARGIN.count() {
+                -1 => layout.extra_width_to_center(self.view_width().into(), self.centered_width(cx), scale),
+                margin => margin as f32,
+            };
             return layout.with_extra_width(extra, crate::ViewMode::get(cx).distraction_free);
         }
         layout
@@ -5474,7 +5477,7 @@ impl Frame {
                         (start, x + display.x_for_column(column + 1, &shaped, &self.metrics))
                     };
                     let row = (line, display.first_column, &text[..]);
-                    self.paint_whitespaces(marks, row, sides, line_top(line), &selections, self.text_clip(text_area), window);
+                    self.paint_whitespaces(marks, row, sides, line_top(line), &selections, self.text_clip(text_area), window, cx);
                 }
                 if let Some(style) = &self.hint_style {
                     for (gap, left) in display.placed_gaps(&shaped, &self.metrics) {

@@ -10,14 +10,41 @@
 
 use gpui::SharedString;
 
+use crate::advanced_settings::SHORTCUTS_IN_WORDS;
+
 /// A key with whether Control, Alt (Option), Shift and Meta (Command) are held, by gpui's name.
 pub type Stroke<'a> = (bool, bool, bool, bool, &'a str);
 
 const MAC: bool = cfg!(target_os = "macos");
 
+/// How shortcuts are written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writing {
+    /// macOS's symbols.
+    Symbols,
+    /// macOS's keys by their names (`isSimplifiedMacShortcuts`).
+    Words,
+    /// As on the other systems.
+    Java,
+}
+
+impl Writing {
+    fn here() -> Self {
+        match (MAC, SHORTCUTS_IN_WORDS.is_on()) {
+            (true, false) => Self::Symbols,
+            (true, true) => Self::Words,
+            (false, _) => Self::Java,
+        }
+    }
+
+    fn on(mac: bool) -> Self {
+        if mac { Self::Symbols } else { Self::Java }
+    }
+}
+
 /// `KeymapUtil.getShortcutText`: a second stroke comes after a comma.
 pub fn shortcut_text(strokes: &[Stroke]) -> String {
-    text(strokes, MAC)
+    text(strokes, Writing::here())
 }
 
 /// A shortcut as one of the systems writes it, whatever this one is (the Presentation Assistant's `getShortcutText`).
@@ -28,59 +55,69 @@ pub fn shortcut_text_on(strokes: &[Stroke], mac: bool) -> String {
 /// A shortcut's keys apart (`ShortcutTextList.getShortcutTexts`): each modifier, then the key, of
 /// each stroke.
 pub fn shortcut_keys(strokes: &[Stroke]) -> Vec<SharedString> {
-    keys(strokes, MAC)
+    keys(strokes, Writing::here())
 }
 
 /// A shortcut's keys apart, as a text draws them (`ShortcutsRenderingUtil.getKeyboardShortcutData`): some with their names, and a comma
 /// before a second stroke.
 pub fn text_keys(strokes: &[Stroke]) -> Vec<SharedString> {
-    named_keys(strokes, MAC)
+    named_keys(strokes, Writing::here())
 }
 
 /// `getModifiersText` before a key or a click: "⌥⇧", or "Alt+Shift+".
 pub fn modifiers_text(ctrl: bool, alt: bool, shift: bool, meta: bool) -> String {
-    prefix((ctrl, alt, shift, meta), MAC)
+    prefix((ctrl, alt, shift, meta), Writing::here())
 }
 
 /// `getModifierDoubleClickText` for Shift pressed twice, as Search Everywhere's shortcut is.
 pub fn double_shift_text() -> &'static str {
-    if MAC { "\u{21E7} \u{21E7}" } else { "Shift Shift" }
+    if Writing::here() == Writing::Symbols { "\u{21E7} \u{21E7}" } else { "Shift Shift" }
 }
 
-fn text(strokes: &[Stroke], mac: bool) -> String {
-    let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), mac) + &key_text(key, mac);
+fn text(strokes: &[Stroke], writing: Writing) -> String {
+    let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), writing) + &key_text(key, writing);
     strokes.iter().map(stroke).collect::<Vec<_>>().join(", ")
 }
 
 /// `getKeystrokeText`: `here` is whether macOS writes it, where Java has signs for the keys in the others' texts too.
 fn text_on(strokes: &[Stroke], mac: bool, here: bool) -> String {
     if mac || !here {
-        return text(strokes, mac);
+        return text(strokes, Writing::on(mac));
     }
-    let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), false) + &awt_mac_key_text(key);
+    let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), Writing::Java) + &awt_mac_key_text(key);
     strokes.iter().map(stroke).collect::<Vec<_>>().join(", ")
 }
 
-fn keys(strokes: &[Stroke], mac: bool) -> Vec<SharedString> {
+fn keys(strokes: &[Stroke], writing: Writing) -> Vec<SharedString> {
     let mut keys = Vec::new();
     for &(ctrl, alt, shift, meta, key) in strokes {
-        keys.extend(modifiers((ctrl, alt, shift, meta), mac).map(SharedString::from));
-        keys.push(key_text(key, mac).into());
+        keys.extend(modifiers((ctrl, alt, shift, meta), writing).map(SharedString::from));
+        keys.push(key_text(key, writing).into());
     }
     keys
 }
 
-fn named_keys(strokes: &[Stroke], mac: bool) -> Vec<SharedString> {
+fn named_keys(strokes: &[Stroke], writing: Writing) -> Vec<SharedString> {
     let mut keys: Vec<SharedString> = Vec::new();
     for &(ctrl, alt, shift, meta, key) in strokes {
         if !keys.is_empty() {
             keys.push(",".into());
         }
-        keys.extend(modifiers((ctrl, alt, shift, meta), mac).map(SharedString::from));
-        let name = if mac { mac_key_name(key) } else { java_key_name(key) };
-        keys.push(name.replace(' ', "\u{A0}").into());
+        if writing == Writing::Words {
+            // `getSimplifiedMacModifier`, in the order of `MacKeymapUtil.getModifiersText`.
+            let names = [(ctrl, "\u{2303} Ctrl"), (alt, "\u{2325} Opt"), (shift, "\u{21E7} Shift"), (meta, "\u{2318} Cmd")];
+            keys.extend(names.into_iter().filter(|(held, _)| *held).map(|(_, name)| unbroken(name)));
+        } else {
+            keys.extend(modifiers((ctrl, alt, shift, meta), writing).map(SharedString::from));
+        }
+        keys.push(unbroken(&if writing == Writing::Java { java_key_name(key) } else { mac_key_name(key) }));
     }
     keys
+}
+
+/// `replaceSpacesWithNonBreakSpaces`.
+fn unbroken(name: &str) -> SharedString {
+    name.replace(' ', "\u{A0}").into()
 }
 
 /// `getMacKeyString`, else `KeyEvent.getKeyText` on macOS.
@@ -125,22 +162,38 @@ fn java_key_name(key: &str) -> String {
     name.into()
 }
 
-fn prefix(held: (bool, bool, bool, bool), mac: bool) -> String {
-    modifiers(held, mac).map(|modifier| if mac { modifier.to_owned() } else { format!("{modifier}+") }).collect()
+fn prefix(held: (bool, bool, bool, bool), writing: Writing) -> String {
+    let after = if writing == Writing::Symbols { "" } else { "+" };
+    modifiers(held, writing).map(|modifier| format!("{modifier}{after}")).collect()
 }
 
-/// `MacKeymapUtil.getModifiersText`, or `KeyEvent.getKeyModifiersText`, each in its order.
-fn modifiers((ctrl, alt, shift, meta): (bool, bool, bool, bool), mac: bool) -> impl Iterator<Item = &'static str> {
-    let names = if mac {
-        [(ctrl, "\u{2303}"), (alt, "\u{2325}"), (shift, "\u{21E7}"), (meta, "\u{2318}")]
-    } else {
-        [(meta, "Meta"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")]
+/// `MacKeymapUtil.getModifiersText`, `getSimplifiedMacKeyModifiersText` or `KeyEvent.getKeyModifiersText`, each in its order.
+fn modifiers((ctrl, alt, shift, meta): (bool, bool, bool, bool), writing: Writing) -> impl Iterator<Item = &'static str> {
+    let names = match writing {
+        Writing::Symbols => [(ctrl, "\u{2303}"), (alt, "\u{2325}"), (shift, "\u{21E7}"), (meta, "\u{2318}")],
+        Writing::Words => [(meta, "Cmd"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")],
+        Writing::Java => [(meta, "Meta"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")],
     };
     names.into_iter().filter(|(held, _)| *held).map(|(_, name)| name)
 }
 
-fn key_text(key: &str, mac: bool) -> String {
-    if mac { mac_key_text(key) } else { java_key_text(key) }
+fn key_text(key: &str, writing: Writing) -> String {
+    match writing {
+        Writing::Symbols => mac_key_text(key),
+        Writing::Words => mac_key_word(key),
+        Writing::Java => java_key_text(key),
+    }
+}
+
+/// `getSimplifiedMacKeyText`, which leaves the keypad's digits and signs such as a comma to `KeyEvent.getKeyText` on macOS.
+fn mac_key_word(key: &str) -> String {
+    match key {
+        "ctrl" => "Control".into(),
+        "," | "-" | "'" => key.into(),
+        "numpad_add" | "numpad_subtract" | "numpad_multiply" | "numpad_divide" => java_key_text(key),
+        key if key.starts_with("numpad") => awt_mac_key_text(key),
+        key => java_key_text(key),
+    }
 }
 
 /// `MacKeymapUtil.getKeyText` for gpui's key names.
@@ -214,7 +267,7 @@ mod tests {
 
     #[test]
     fn texts_name_some_keys() {
-        let keys = |strokes: &[Stroke], mac| named_keys(strokes, mac).join("|").replace('\u{A0}', "_");
+        let keys = |strokes: &[Stroke], mac| named_keys(strokes, Writing::on(mac)).join("|").replace('\u{A0}', "_");
         assert_eq!(keys(&[(false, false, true, true, "a")], true), "\u{21E7}|\u{2318}|A");
         assert_eq!(keys(&[(false, true, false, false, "enter")], true), "\u{2325}|\u{21A9}_Return");
         assert_eq!(keys(&[(false, false, false, true, "k"), (false, false, false, false, "escape")], true), "\u{2318}|K|,|\u{238B}_Esc");
@@ -226,11 +279,24 @@ mod tests {
 
     #[test]
     fn shortcuts_read_as_on_macos() {
-        let text = |strokes: &[Stroke]| text(strokes, true);
+        let text = |strokes: &[Stroke]| text(strokes, Writing::Symbols);
         assert_eq!(text(&[(false, true, false, false, "f3")]), "\u{2325}F3");
         assert_eq!(text(&[(false, false, true, true, "o")]), "\u{21E7}\u{2318}O");
         assert_eq!(text(&[(false, false, false, false, "f3")]), "F3");
-        assert_eq!(keys(&[(true, false, true, false, "a")], true), ["\u{2303}", "\u{21E7}", "A"]);
+        assert_eq!(keys(&[(true, false, true, false, "a")], Writing::Symbols), ["\u{2303}", "\u{21E7}", "A"]);
+    }
+
+    /// As IntelliJ writes them with "Use words instead of symbols for macOS keyboard shortcuts".
+    #[test]
+    fn shortcuts_read_in_words_on_macos() {
+        let text = |strokes: &[Stroke]| text(strokes, Writing::Words);
+        assert_eq!(text(&[(true, true, true, true, "backspace")]), "Cmd+Ctrl+Alt+Shift+Backspace");
+        assert_eq!(text(&[(false, false, false, true, ",")]), "Cmd+,");
+        assert_eq!(text(&[(false, false, false, true, "k"), (false, false, false, true, "numpad5")]), "Cmd+K, Cmd+\u{2328}-5");
+        assert_eq!(text(&[(false, false, false, false, "ctrl")]), "Control");
+        assert_eq!(keys(&[(false, false, true, true, "enter")], Writing::Words), ["Cmd", "Shift", "Enter"]);
+        let named = named_keys(&[(true, true, false, true, "enter")], Writing::Words).join("|").replace('\u{A0}', "_");
+        assert_eq!(named, "\u{2303}_Ctrl|\u{2325}_Opt|\u{2318}_Cmd|\u{21A9}_Return");
     }
 
     /// The Presentation Assistant's texts in the other system's keymap.
@@ -247,12 +313,12 @@ mod tests {
     /// The texts of IntelliJ's main menu on Windows.
     #[test]
     fn shortcuts_read_as_on_windows() {
-        let text = |strokes: &[Stroke]| text(strokes, false);
+        let text = |strokes: &[Stroke]| text(strokes, Writing::Java);
         assert_eq!(text(&[(true, true, true, false, "insert")]), "Ctrl+Alt+Shift+Insert");
         assert_eq!(text(&[(true, true, false, false, "s")]), "Ctrl+Alt+S");
         assert_eq!(text(&[(true, false, false, false, "numpad_subtract")]), "Ctrl+NumPad -");
         assert_eq!(text(&[(true, false, false, false, "k"), (true, false, false, false, "c")]), "Ctrl+K, Ctrl+C");
-        assert_eq!(keys(&[(true, false, true, false, "pageup")], false), ["Ctrl", "Shift", "Page Up"]);
-        assert_eq!(prefix((false, true, true, false), false), "Alt+Shift+");
+        assert_eq!(keys(&[(true, false, true, false, "pageup")], Writing::Java), ["Ctrl", "Shift", "Page Up"]);
+        assert_eq!(prefix((false, true, true, false), Writing::Java), "Alt+Shift+");
     }
 }

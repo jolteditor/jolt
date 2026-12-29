@@ -1856,9 +1856,8 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
     details and cancel button.
   - View | Appearance | Toolbar hides the main toolbar and leaves the narrow title bar with the project's and file's names.
   - A frame that isn't active is dimmed: toolbar, tool window bars, status bar and the project's color.
-- **Missing:** line numbers in the text's color on lines with a background of their own; the advanced setting for the margin; the
-  window buttons that IntelliJ draws into its toolbar in full screen on macOS (Jolt leaves their place empty, and the system shows
-  its own at the screen's top).
+- **Missing:** line numbers in the text's color on lines with a background of their own; the window buttons that IntelliJ draws into its
+  toolbar in full screen on macOS (Jolt leaves their place empty, and the system shows its own at the screen's top).
 - **Differs:** the text is centered a frame late while the window is resized; the
   pale text over the editors is a little darker in the light theme.
 - **Checked:** the same pixels as the reference, dark and light: the mode with a text file, a Markdown file, four widths, a split, the
@@ -2102,7 +2101,6 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 - **Missing:**
   - Fill Paragraph in Markdown, Python and other code.
   - Breakpoints on line numbers, and the option for it; the gutter's clicks count on them.
-  - The advanced setting that undoes the text at once, wherever the caret is.
   - Dragging text to other programs on X11, which gpui can't yet. Moving it there, which IntelliJ offers and few programs take.
   - A drag that hasn't left its window: over another window in front of that; the outline sliding back after a drop that did nothing.
   - The pointer's plus sign for a copy, which macOS also shows over another window of Jolt that the text moves to.
@@ -2763,7 +2761,6 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 - **Differs:** Java draws emoji smaller, and an accent over a wide space elsewhere. Kana beside each other are kerned by the system,
   up to 0.8 points a pair, IntelliJ's aren't.
 - **Missing:**
-  - The advanced setting that turns the names off (`editor.show.special.chars`).
   - Text that runs from right to left isn't laid out so, and there is no banner about it.
 - **Not checked:** letter spacing, comparisons, lines too long to lay out at once.
 
@@ -2846,7 +2843,6 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Checked** for white space, by pixels, in both themes: at 13, 17 and 20 points, selected, in wrapped lines and beside folded text.
 - **Missing:**
   - The picture of a dragged tab has no sticky lines.
-  - The advanced setting that draws tabs as arrows (`editor.tab.painting`).
 - **Not checked:** the order in which Find Action lists their actions; the menu's window edges on screen.
 
 #### Breadcrumbs of the editor
@@ -4760,6 +4756,12 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   down and up.
 - **A page's path** ("Settings | Editor | Font"): ⌘C in the tree copies it, and so does "Copy Settings Path" by a right click there or on
   the path above the page. Pasted into the tree it goes to the filter, which finds the page.
+- **Its window** stays above the one it was opened from. Without its pin it is a window of its own, which can go behind that one and has a
+  minimize button. With the advanced setting "Show settings in a non-modal dialog" off, it is modal and has no pin. Back and Forward go
+  through the pages by their buttons, shortcuts and the mouse's side buttons.
+  - Differs: on Windows and Linux the pin counts from the next time the dialog opens.
+  - Checked against the reference in Islands Light and Dark: the title and the buttons, with the pin on and without it.
+  - Not checked: the order of the windows and the minimize button on screen; Linux and Windows.
 - **Checked** against the reference in Islands Dark: 39 pages, as they open, and the lower ends of the long ones. They differ in the product's name, in the rows and languages
   of plugins that Jolt doesn't have, and in glyph edges.
 - **Missing:**
@@ -4986,21 +4988,26 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
 
 - **Works:**
-  - 20 settings: copying, cutting and pasting without a selection (4), the zoom indicator, the size of line numbers, the caret after a
-    line comment, the toolbar over selected text, a double click on tabs (2), pinned tabs on the left, the numbers of usages, results
-    and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows, menu items on the right
-    button's release (not on Windows), the arrows from a list's end to its start, and double presses of ⇧ and other modifiers.
+  - 27 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
+    characters, tabs drawn as a line or one of two arrows, the zoom indicator, the margin of the Distraction Free Mode, the size of line
+    numbers, the caret after a line comment, the toolbar over selected text, a double click on tabs (2), pinned tabs on the left, the
+    numbers of usages, results and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows
+    and dragging by those, shortcuts in words on macOS ("Cmd+Shift+A"), menu items on the right button's release (not on Windows), the
+    arrows from a list's end to its start, double presses of ⇧ and other modifiers, and a [modal](#settings-dialog) Settings dialog.
   - Its search, which starts when the typing stops: by text, by the title of a group and by parts of an id, which then shows below the
     text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
   - The dialog's search shows what it found on the page.
 - **Missing:**
-  - Settings of what Jolt has: names of special characters (`editor.show.special.chars`), tabs drawn as arrows
-    (`editor.tab.painting`), the margin of the Distraction Free Mode, undoing without a stop at the caret's moves, dragging a tool
-    window by its header, the Settings dialog in front of the project only, shortcuts in macOS's symbols, and those of Git.
+  - Settings of what Jolt has: which tab or window a file opens in (`editor.open.inactive.splitter`, `editor.reuse.not.modified.tabs`,
+    `editor.open.tabs.in.main.window`), equal splits (`editor.normalize.splits`), where a forced wrap comes
+    (`editor.soft.wrap.force.limit`), colors in the documentation (`documentation.components.*`), and those of Git.
   - Those of what Jolt doesn't have, which it leaves out.
+- **Differs:** without names of special characters, NUL, ESC and DEL have no width; IntelliJ shows what the font has for them, a box or
+  a gap.
 - **Checked** against the reference with only Jolt's settings on its page, in Islands Dark and Light: all, scrolled, changed, modified only,
   five searches and none found: only letter edges differ. The marks on a line copied without selecting it and the size of line numbers in the
-  editor, against the reference. The rest by tests and in the app.
+  editor, against the reference. Special characters without names and both arrows for tabs: the long one is the same, the short one's
+  slanted lines have other edges. The texts of 625 shortcuts in words: the same. The rest by tests and in the app.
 - **Not checked:** Linux and Windows.
 
 #### Keymap page
