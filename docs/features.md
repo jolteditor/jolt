@@ -1341,9 +1341,13 @@ Settings are one.
 - **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
   composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
   Cmd+A, Escape, caret position. The tip after ⌘F, in the Project view and the push dialog.
-- **Missing:** all of IntelliJ's popups of actions filter while typing (`ActionPopupStep.isSpeedSearchEnabled` is always true). In Jolt only
-  those do that call `with_speed_search`. The other uses of `ListPopup` still have to be compared one by one, among them the log's Date and
-  Paths filters, the git options and the lists of tabs.
+- **Works in popups:** those of actions filter while typing (`ActionPopupStep.isSpeedSearchEnabled`, `ListStyle::actions`). Others do where
+  IntelliJ's say so, as the scopes of Search Everywhere and the tool window's list of tabs. The git options, option buttons, drop-down
+  links, the hidden tabs, the recent files and searches, and the folders of a file don't.
+  - A number or mnemonic chooses its item as long as nothing is typed; that of a disabled item does nothing. An item keeps its number
+    while others are left out.
+  - **Checked** against the reference: typed numbers and letters in a numbered popup with a disabled item, and the Switch popup with a
+    "t" typed, pixel by pixel. The other popups by reading both sides.
 - **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles.
 - **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**

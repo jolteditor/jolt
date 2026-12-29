@@ -728,7 +728,7 @@ impl CommitTable {
             cx.update_window(handle, |_, window, cx| this.update(cx, |this, cx| jump(this, window, cx)).ok()).ok();
         };
         let origin = window.bounds().origin + self.best_popup_position(window, cx);
-        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() };
         self.relatives_popup = Some(PopupWindow::open(Some(log_message(title, &[], cx)), entries, style, origin, window, choose, cx));
     }
 

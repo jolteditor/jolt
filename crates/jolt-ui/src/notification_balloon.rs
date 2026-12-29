@@ -829,7 +829,9 @@ impl NotificationBalloons {
     ) {
         self.menu_of = id;
         let mouse_moved = Self::mouse_moved_in_menu(window, cx);
-        let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_on_mouse_move(mouse_moved));
+        let popup = cx.new(|cx| {
+            ListPopup::new(None, entries, cx).with_style(crate::list_popup::ListStyle::actions()).with_on_mouse_move(mouse_moved)
+        });
         ContextMenu::show_popup(self, |this| &mut this.menu, popup, position, None, on_choose, window, cx);
     }
 

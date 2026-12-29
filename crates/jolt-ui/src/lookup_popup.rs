@@ -890,7 +890,7 @@ impl LookupView {
         if !self.contents.documents {
             entries.insert(1, ListEntry::Item(documentation));
         }
-        let list = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(ListStyle::actions()));
         let event = |this: &Self, chosen: &str| match chosen {
             "ChangeSortingAction" => Some(LookupEvent::SortByName(!this.contents.by_name)),
             "QuickJavaDoc" => Some(LookupEvent::Document),

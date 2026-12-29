@@ -545,7 +545,7 @@ impl Workbench {
         let popup = PopupWindow::open(
             None,
             entries,
-            ListStyle { min_width: MIN_POPUP_WIDTH, ..Default::default() },
+            ListStyle { min_width: MIN_POPUP_WIDTH, ..ListStyle::actions() },
             origin,
             window,
             move |id, cx| {

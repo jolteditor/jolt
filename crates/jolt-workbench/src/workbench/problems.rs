@@ -68,7 +68,8 @@ impl Workbench {
                     .ok();
                 };
                 let position = window.bounds().origin + *position;
-                self.toolbar_popup = Some(PopupWindow::open(None, entries, Default::default(), position, window, choose, cx));
+                self.toolbar_popup =
+                    Some(PopupWindow::open(None, entries, jolt_ui::list_popup::ListStyle::actions(), position, window, choose, cx));
             }
         }
         cx.notify();

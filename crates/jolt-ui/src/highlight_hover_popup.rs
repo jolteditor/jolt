@@ -613,7 +613,7 @@ impl HighlightHoverPopup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let list = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(crate::list_popup::ListStyle::actions()));
         let (this, own) = (cx.weak_entity(), window.window_handle());
         let on_close = move |chosen: Option<SharedString>, cx: &mut App| {
             if let Some(MenuChoice::AdjustFontSize) = chosen.as_deref().and_then(MenuChoice::of) {

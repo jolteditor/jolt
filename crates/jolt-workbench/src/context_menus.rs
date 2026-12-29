@@ -1592,7 +1592,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
         Some("Copy".into()),
         entries,
         position,
-        jolt_ui::list_popup::ListStyle { min_width: COPY_POPUP_WIDTH, ..Default::default() },
+        jolt_ui::list_popup::ListStyle { min_width: COPY_POPUP_WIDTH, ..jolt_ui::list_popup::ListStyle::actions() },
         move |_, id, _, cx| {
             if let Some(text) = texts.get(&id) {
                 jolt_ui::clipboard::write(text.clone(), cx);

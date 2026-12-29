@@ -1368,7 +1368,7 @@ impl Workbench {
         let popup = jolt_ui::list_popup::PopupWindow::open(
             None,
             entries,
-            Default::default(),
+            jolt_ui::list_popup::ListStyle::actions(),
             under_button(bounds, window),
             window,
             move |id, cx| match id.as_ref() {
@@ -1389,7 +1389,7 @@ impl Workbench {
     /// The run widget's popups' least width (`MINIMAL_POPUP_WIDTH`, `setMinimumSize`).
     fn run_widget_popup_style() -> jolt_ui::list_popup::ListStyle {
         const MINIMAL_POPUP_WIDTH: f32 = 310.;
-        jolt_ui::list_popup::ListStyle { min_width: MINIMAL_POPUP_WIDTH, ..Default::default() }
+        jolt_ui::list_popup::ListStyle { min_width: MINIMAL_POPUP_WIDTH, ..jolt_ui::list_popup::ListStyle::actions() }
     }
 
     /// `RunConfigurationsActionGroup` with no configurations: Current File, then Edit
@@ -2384,7 +2384,7 @@ impl Workbench {
             |this| &mut this.context_menu,
             entries,
             bounds.bottom_left(),
-            ListStyle { initial: Some(active), min_width: f32::from(bounds.size.width), ..Default::default() },
+            ListStyle { initial: Some(active), min_width: f32::from(bounds.size.width), ..ListStyle::actions() },
             |this, id, window, cx| {
                 if let Some(pane) = Pane::ALL.into_iter().find(|p| p.name() == id.as_ref()) {
                     this.show_pane(pane, window, cx);
@@ -2417,7 +2417,7 @@ impl Workbench {
             jolt_ui::list_popup::ListStyle {
                 search_hint: Some("Search file type"),
                 empty_action: Some(("File type not found.", "NewFile", "Create new file with any extension")),
-                ..Default::default()
+                ..jolt_ui::list_popup::ListStyle::actions()
             },
             move |this, id, window, cx| this.perform_on_file(&id, &context, window, cx),
             window,

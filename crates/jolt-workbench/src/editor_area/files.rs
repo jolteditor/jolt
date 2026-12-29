@@ -704,7 +704,7 @@ impl EditorArea {
         ];
         let entries = options.iter().filter(|(endings, _)| *endings != file.format.endings);
         let entries = entries.map(|(_, label)| ListEntry::Item(ListItem::new(*label, *label))).collect();
-        let style = ListStyle { rises: true, ..Default::default() };
+        let style = ListStyle { rises: true, ..ListStyle::actions() };
         ContextMenu::show_list_with(
             self,
             |this| &mut this.context_menu,

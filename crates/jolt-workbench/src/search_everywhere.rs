@@ -1368,6 +1368,7 @@ impl SearchEverywhere {
             max_rows: Some(SCOPE_ROWS),
             initial_index: Some(initial),
             own_icon_room: true,
+            speed_search: true,
             ..Default::default()
         };
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
@@ -1390,7 +1391,8 @@ impl SearchEverywhere {
         let top = Self::header_height(cx) + FIELD_WRAPPER_Y + jolt_ui::search_field::BORDER_INSET + jolt_ui::search_field::CONTENT_INSET;
         let position = gpui::point(px(left + holder.x), px(top + holder.y + holder.size + 2.));
         let chosen = |this: &mut Self, text: SharedString, _: &mut Window, cx: &mut Context<Self>| this.set_text(&text, cx);
-        ContextMenu::show_list(self, |this| &mut this.popup, None, items, position, chosen, window, cx);
+        let style = jolt_ui::list_popup::ListStyle::default();
+        ContextMenu::show_list_styled(self, |this| &mut this.popup, items, position, style, chosen, window, cx);
     }
 
     /// `updateEmptyStatus`: why there are no rows and what else to try.

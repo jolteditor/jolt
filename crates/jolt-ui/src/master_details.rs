@@ -575,7 +575,7 @@ impl<K: TreeId> MasterDetails<K> {
             let choose = choose.clone();
             window.defer(cx, move |window, cx| choose(&id, window, cx));
         };
-        let style = ListStyle { initial_index: Some(*preselected), ..ListStyle::default() };
+        let style = ListStyle { initial_index: Some(*preselected), ..ListStyle::actions() };
         let title = Some(action.text.clone());
         ContextMenu::show_list_with(self, |this| &mut this.menu, title, entries, position, style, chosen, window, cx);
     }

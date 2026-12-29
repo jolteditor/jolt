@@ -209,7 +209,7 @@ impl TemplateForm {
         let conditions = Condition::of(self.group);
         let item = |(index, condition): (usize, &Condition)| ListItem::new(index.to_string(), condition.presentable_name());
         let entries = conditions.iter().enumerate().map(item).chain([ListItem::new(ENTER_CLASS, class_texts(self.group)[0])]);
-        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() };
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             let condition = id.parse::<usize>().ok().and_then(|index| conditions.get(index)).cloned();
             match (condition, &this.body) {

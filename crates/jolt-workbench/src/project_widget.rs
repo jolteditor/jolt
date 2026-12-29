@@ -58,7 +58,7 @@ pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: 
             let origin = project_sidebar::popup_origin(bounds, window, cx);
             let entries = jolt_ui::list_popup::from_menu(project_sidebar::add_menu());
             let chosen = |id: SharedString, cx: &mut App| project_sidebar::add_chosen(&id, cx);
-            return Some(PopupWindow::open(None, entries, Default::default(), origin, window, chosen, cx));
+            return Some(PopupWindow::open(None, entries, jolt_ui::list_popup::ListStyle::actions(), origin, window, chosen, cx));
         }
         _ => return None,
     };

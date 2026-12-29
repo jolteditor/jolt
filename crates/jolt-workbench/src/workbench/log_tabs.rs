@@ -238,7 +238,7 @@ impl Workbench {
             LOG_SETTINGS => jolt_settings::open_at(Some(project), "vcs.log", cx),
             _ => _ = main.update(cx, |_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)),
         };
-        self.toolbar_popup = Some(PopupWindow::open(None, entries, Default::default(), origin, window, choose, cx));
+        self.toolbar_popup = Some(PopupWindow::open(None, entries, jolt_ui::list_popup::ListStyle::actions(), origin, window, choose, cx));
     }
 
     /// Closes tabs; the project's log stays.

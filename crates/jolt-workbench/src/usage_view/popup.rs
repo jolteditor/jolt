@@ -870,7 +870,7 @@ impl ShowUsages {
             ProjectProperties::set(this.source.root(), SCOPE_KEY, this.source.scope_name(scope).into());
             this.set_scope(scope, cx);
         };
-        ContextMenu::show_list_styled(self, |this| &mut this.popup, entries, position, ListStyle::default(), chosen, window, cx);
+        ContextMenu::show_list_styled(self, |this| &mut this.popup, entries, position, ListStyle::actions(), chosen, window, cx);
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

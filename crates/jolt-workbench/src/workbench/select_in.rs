@@ -112,7 +112,7 @@ impl Workbench {
         let is_plain = self.commit_view.focus_handle(cx).contains_focused(window, cx);
         let entries = self.select_in_targets(&path, is_plain, cx);
         let style =
-            ListStyle { numbering: Numbering::DigitsAndLetters, empty_icon: Some(EMPTY_ICON), above: place.above, ..Default::default() };
+            ListStyle { numbering: Numbering::DigitsAndLetters, empty_icon: Some(EMPTY_ICON), above: place.above, ..ListStyle::actions() };
         let choose =
             move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| this.select_in(&id, &path, window, cx);
         let title = Some(message("title.popup.select.target", cx).into());

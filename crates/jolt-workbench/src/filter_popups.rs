@@ -360,8 +360,8 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 let ad = root.then(|| format!("Press {shortcut} to clear the filter"));
                 cx.new(|cx| {
                     let popup = ListPopup::new(None, entries, cx).with_style(style);
-                    // `FlatSpeedSearchPopup`: typing filters the Branch and User popups.
-                    let popup = if matches!(kind, FilterKind::Branch | FilterKind::User) { popup.with_speed_search() } else { popup };
+                    // `VcsLogPopupComponent.createPopupMenu`'s action group, `FlatSpeedSearchPopup` for Branch and User.
+                    let popup = popup.with_speed_search();
                     let popup = match ad {
                         Some(ad) => popup.with_ad_text(ad),
                         None => popup,

@@ -1821,7 +1821,7 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        Self::show_list_with(view, menu, title, entries, position, Default::default(), on_choose, window, cx);
+        Self::show_list_with(view, menu, title, entries, position, crate::list_popup::ListStyle::actions(), on_choose, window, cx);
     }
 
     /// Shows a list popup without a title, in a style of its own.

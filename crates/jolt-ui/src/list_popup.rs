@@ -567,6 +567,14 @@ pub struct ListStyle {
     pub key_context: Option<&'static str>,
 }
 
+impl ListStyle {
+    /// A popup of an action group's items (`ActionPopupStep`), which typing filters (`isSpeedSearchEnabled`). One of anything else
+    /// does so only where IntelliJ's says so.
+    pub fn actions() -> Self {
+        Self { speed_search: true, ..Self::default() }
+    }
+}
+
 /// A row renderer built on `SimpleColoredComponent`: its icon gap, and the room before the items'
 /// columns.
 #[derive(Clone, Copy, Debug, Default)]
@@ -960,6 +968,7 @@ impl ListPopup {
             return;
         }
         self.entries = entries;
+        search.shown = shown.into_iter().map(|(at, _)| at).collect();
         let selectable = |index: usize| matches!(self.entries.get(index), Some(ListEntry::Item(item)) if item.enabled);
         self.selected =
             full.or(starts).filter(|&index| selectable(index)).or_else(|| (0..self.entries.len()).find(|&index| selectable(index)));
@@ -1532,12 +1541,15 @@ impl ListPopup {
     }
 
     /// `ActionStepBuilder.appendAction`'s number for the item at `index`: 1 to 9 for the first
-    /// nine items, 0 for the tenth, then letters or none.
+    /// nine items, 0 for the tenth, then letters or none. It keeps it while the speed search leaves others out.
     fn mnemonic(&self, index: usize) -> Option<char> {
         if self.style.numbering == Numbering::None {
             return None;
         }
-        let position = self.entries[..index].iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count();
+        let items_before = |entries: &[ListEntry]| entries.iter().filter(|entry| matches!(entry, ListEntry::Item(_))).count();
+        let row = items_before(&self.entries[..index]);
+        let place = self.speed_search.as_ref().and_then(|search| Some(items_before(&search.all[..*search.shown.get(row)?])));
+        let position = place.unwrap_or(row);
         match position {
             0..=8 => char::from_digit(position as u32 + 1, 10),
             9 => Some('0'),
@@ -1546,13 +1558,28 @@ impl ListPopup {
         }
     }
 
-    /// The item a typed `key` is the number of, if it can be chosen (`MnemonicsSearch`, `ListPopupImpl.onSelectByMnemonic`).
-    fn numbered(&self, key: &str) -> Option<usize> {
-        let mut signs = key.chars();
-        let (Some(sign), None) = (signs.next(), signs.next()) else { return None };
-        let is_enabled = |index: &usize| matches!(&self.entries[*index], ListEntry::Item(item) if item.enabled);
-        let index = (0..self.entries.len()).find(|&index| self.mnemonic(index) == Some(sign.to_ascii_uppercase()));
-        index.filter(is_enabled)
+    /// `MnemonicsSearch.processKeyEvent`: a typed letter or digit that is the number or mnemonic of an item chooses it, before the speed
+    /// search takes it and only while that is empty. Returns whether it is an item's, also of one that can't be chosen
+    /// (`ListPopupImpl.onSelectByMnemonic`).
+    fn mnemonic_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let modifiers = keystroke.modifiers;
+        let is_searching = self.pattern().is_some_and(|pattern| !pattern.trim().is_empty());
+        if is_searching || modifiers.control || modifiers.alt || modifiers.platform {
+            return false;
+        }
+        let mut signs = keystroke.key_char.as_deref().unwrap_or(&keystroke.key).chars();
+        let (Some(sign), None) = (signs.next(), signs.next()) else { return false };
+        let has_it = |index: &usize| match &self.entries[*index] {
+            ListEntry::Item(item) => self.mnemonic(*index).or(item.mnemonic).is_some_and(|its| its.to_lowercase().eq(sign.to_lowercase())),
+            _ => false,
+        };
+        // The last one of two with the same.
+        let Some(index) = (0..self.entries.len()).rev().filter(|_| sign.is_alphanumeric()).find(has_it) else { return false };
+        if matches!(&self.entries[index], ListEntry::Item(item) if item.enabled) {
+            self.set_selected(index, cx);
+            self.choose(index, None, cx);
+        }
+        true
     }
 
     /// The number column's width (`PopupListElementRenderer`'s New UI mnemonic label): an "W"
@@ -1846,7 +1873,7 @@ impl ListPopup {
             }
             return true;
         }
-        if self.search_key(keystroke, window, cx) {
+        if self.mnemonic_key(keystroke, cx) || self.search_key(keystroke, window, cx) {
             return true;
         }
         match keystroke.key.as_str() {
@@ -1877,23 +1904,8 @@ impl ListPopup {
             }
             // `WizardPopup.goBack`.
             "left" if self.style.nested => cx.emit(ListPopupEvent::Dismissed),
-            key if !keystroke.modifiers.modified()
-                && let Some(index) = self.numbered(key) =>
-            {
-                self.set_selected(index, cx);
-                self.choose(index, None, cx);
-            }
             _ => {
-                let modifiers = keystroke.modifiers;
-                let is_plain = !modifiers.control && !modifiers.alt && !modifiers.platform;
-                let typed = keystroke.key_char.as_deref().unwrap_or(&keystroke.key).to_lowercase();
-                let has_it = |entry: &ListEntry| match entry {
-                    ListEntry::Item(item) => item.mnemonic.is_some_and(|mnemonic| mnemonic.to_lowercase().eq(typed.chars())),
-                    _ => false,
-                };
-                // The last one of two with the same.
-                let of_mnemonic = self.entries.iter().rposition(has_it).filter(|_| is_plain && !self.is_searching());
-                let Some(index) = of_mnemonic.or_else(|| self.with_shortcut(keystroke, cx)) else {
+                let Some(index) = self.with_shortcut(keystroke, cx) else {
                     return self.scrolling_key(keystroke, cx);
                 };
                 self.set_selected(index, cx);
@@ -2160,8 +2172,9 @@ struct SpeedSearch {
     all: Vec<ListEntry>,
     /// The popup's size when typing began.
     size: Option<gpui::Size<f32>>,
-    /// The items that show in a `chooser`, as their places in `all`, and the closest of them (`NameFilteringListModel`).
+    /// The items that show, as their places in `all`.
     shown: Vec<usize>,
+    /// The closest of them in a `chooser` (`NameFilteringListModel`).
     closest: crate::closest_match::ClosestMatch,
 }
 
@@ -2989,7 +3002,7 @@ impl PopupWindow {
         let (shown, perform) = (entries(cx)?, std::rc::Rc::new(perform));
         let choose = perform.clone();
         let popup = cx.new(|cx| {
-            let mut popup = ListPopup::new(None, shown, cx);
+            let mut popup = ListPopup::new(None, shown, cx).with_style(ListStyle::actions());
             popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), entries));
             popup
         });
@@ -3639,6 +3652,49 @@ mod step_tests {
         // A title takes the place of the inset at the top.
         let title = cx.update(|_, cx| TitlePanel::height(cx));
         assert_eq!(sizes, [gpui::size(256., 268.), gpui::size(256., 260. + title)]);
+    }
+
+    /// `WizardPopup.dispatch`: the numbers and mnemonics come before the speed search, until something is typed.
+    #[gpui::test]
+    fn a_number_chooses_before_it_is_searched(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let item = |id: &str| ListItem::new(id.to_owned(), id.to_owned());
+        let entries = vec![
+            ListEntry::Item(item("Version 1")),
+            ListEntry::Item(item("Version 2").enabled(false)),
+            ListEntry::Item(item("Close").mnemonic('X')),
+        ];
+        let style = ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() };
+        let (popup, mut cx) = cx.add_window_view(|_, cx| ListPopup::new(None, entries, cx).with_style(style));
+        let cx = &mut cx;
+        let chosen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let told = chosen.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&popup, move |_, event: &ListPopupEvent, _| {
+                if let ListPopupEvent::Chosen(id) = event {
+                    told.borrow_mut().push(id.to_string());
+                }
+            })
+        });
+        let mut press = |key: &str| {
+            let keystroke =
+                gpui::Keystroke { key: key.to_owned(), key_char: (key.len() == 1).then(|| key.to_owned()), ..Default::default() };
+            cx.update(|window, cx| popup.update(cx, |popup, cx| popup.key(&keystroke, window, cx)));
+            cx.run_until_parked();
+            (chosen.take().join(","), popup.read_with(cx, |popup, _| popup.pattern().map(str::to_owned)))
+        };
+        assert_eq!(press("1"), ("Version 1".to_owned(), None));
+        // That of an item that can't be chosen does nothing.
+        assert_eq!(press("2"), (String::new(), None));
+        assert_eq!(press("7"), (String::new(), Some("7".to_owned())));
+        assert_eq!(press("backspace"), (String::new(), None));
+        assert_eq!(press("v"), (String::new(), Some("v".to_owned())));
+        assert_eq!(press("1"), (String::new(), Some("v1".to_owned())));
+        press("backspace");
+        press("backspace");
+        press("c");
+        // The third is still that when it is the only one left.
+        assert_eq!(popup.read_with(cx, |popup, _| popup.mnemonic(0)), Some('3'));
     }
 
     #[gpui::test]

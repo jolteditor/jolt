@@ -1006,7 +1006,7 @@ impl BranchesPopup {
         }
         self.close_submenu(cx);
         let entries = branch_menu(ty, &name, (ty, &name), &self.shared.borrow().model.refs, cx);
-        let style = ListStyle { nested: true, ..Default::default() };
+        let style = ListStyle { nested: true, ..ListStyle::actions() };
         let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let list_size = list.read(cx).size_for_window(window, cx);
         let Some(row_top) = self.tree.read(cx).selected_row_top() else { return };
@@ -1096,7 +1096,7 @@ impl BranchesPopup {
         let Some(row_top) = step.read(cx).selected_row_top(cx) else { return };
         let Ok(parent_bounds) = parent.update(cx, |_, window, _| window.bounds()) else { return };
         let entries = branch_menu(RefType::Remote, &tracked, (RefType::Local, &local), &self.shared.borrow().model.refs, cx);
-        let style = ListStyle { nested: true, ..Default::default() };
+        let style = ListStyle { nested: true, ..ListStyle::actions() };
         let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(style));
         let Ok(list_size) = parent.update(cx, |_, window, cx| list.read(cx).size_for_window(window, cx)) else { return };
         let origin = jolt_ui::list_popup::step_position(parent_bounds, px(row_top), list_size, cx);
@@ -1410,7 +1410,7 @@ impl BranchesPopup {
             return;
         }
         let settings = self.shared.borrow().model.settings();
-        let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), cx).with_style(ListStyle { ..Default::default() }));
+        let list = cx.new(|cx| ListPopup::new(None, settings_entries(settings), cx).with_style(ListStyle::actions()));
         let (this, shown) = (cx.weak_entity(), cx.weak_entity());
         let toggles = jolt_ui::keep_popup::Toggles::new(
             move |id, cx| drop(this.update(cx, |this, cx| this.toggle_setting(&id, cx))),

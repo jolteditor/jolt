@@ -15,7 +15,7 @@ use gpui::{Entity, MouseExitEvent, Size, Task, WeakEntity, canvas, size};
 use jolt_ui::ActionButton;
 use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::highlight_hover_popup::is_movement_towards;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupChain};
+use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain};
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::popup_window::{self, PopupHost};
 
@@ -366,11 +366,11 @@ impl Editor {
             ListEntry::Item(ListItem::new(IMPORT_TOOLTIP, "Show Auto-Import Tooltip").toggle(false).enabled(false)),
             toggle(COMPACT_VIEW, "Compact View", setting.compact),
         ];
-        let list = cx.new(|cx| ListPopup::new(None, entries, cx));
+        let list = cx.new(|cx| ListPopup::new(None, entries, cx).with_style(ListStyle::actions()));
         let on_event = move |this: &mut Self, chain: &PopupChain, level: usize, id: &str, cx: &mut Context<Self>| match id {
             GOES_THROUGH => {
                 let entries = goes_through(InspectionWidget::get(cx).errors_first).map(|(id, text, on)| toggle(id, text, on));
-                let step = cx.new(|cx| ListPopup::new(None, entries.into(), cx));
+                let step = cx.new(|cx| ListPopup::new(None, entries.into(), cx).with_style(ListStyle::actions()));
                 chain.open_step(level, step, cx);
             }
             _ => {

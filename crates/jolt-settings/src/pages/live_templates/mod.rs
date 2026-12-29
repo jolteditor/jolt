@@ -526,7 +526,7 @@ impl LiveTemplatesPage {
         let entry = |id: &'static str, key: &str, cx: &mut App| ListEntry::Item(ListItem::new(id, message(IDE, key, cx)));
         let entries =
             vec![entry("template", "action.Anonymous.text.live.template", cx), entry("group", "action.Anonymous.text.template.group", cx)];
-        let style = ListStyle { numbering: Numbering::Digits, ..Default::default() };
+        let style = ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() };
         let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if id.as_ref() == "group" { this.add_group(window, cx) } else { this.add_template(cx) }
         };

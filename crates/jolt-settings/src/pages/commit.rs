@@ -370,7 +370,7 @@ impl CommitPage {
             }
         };
         let at = ComboBoxButton::popup_point(button, cx);
-        ContextMenu::show_list_styled(self, |this| &mut this.menu, entries, at, ListStyle::default(), choose, window, cx);
+        ContextMenu::show_list_styled(self, |this| &mut this.menu, entries, at, ListStyle::actions(), choose, window, cx);
     }
 
     /// `CommitMessageInspectionsPanel`.

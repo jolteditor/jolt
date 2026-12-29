@@ -228,7 +228,15 @@ impl NoProject {
                 let entries = crate::workbench::settings_entries(|id| (id == "ShowSettings").then_some(true), cx);
                 let chosen = |_: SharedString, cx: &mut gpui::App| jolt_settings::open(None, cx);
                 let origin = project_sidebar::popup_origin(bounds, window, cx);
-                PopupWindow::open(None, jolt_ui::list_popup::from_menu(entries), Default::default(), origin, window, chosen, cx)
+                PopupWindow::open(
+                    None,
+                    jolt_ui::list_popup::from_menu(entries),
+                    jolt_ui::list_popup::ListStyle::actions(),
+                    origin,
+                    window,
+                    chosen,
+                    cx,
+                )
             }
             _ => match project_widget::open_popup(widget, bounds, window, cx) {
                 Some(popup) => popup,

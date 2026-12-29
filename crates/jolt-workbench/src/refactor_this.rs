@@ -136,7 +136,7 @@ pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, window: &mut 
         (editor.popup_position(cx), editor.popup_line_top(cx), editor.refactorings(cx))
     };
     let entries = entries(ActionGroups::entries_at(GROUP, PLACE, cx), refactorings);
-    let style = ListStyle { numbering: Numbering::Digits, above: Some(line_top.into()), ..ListStyle::default() };
+    let style = ListStyle { numbering: Numbering::Digits, above: Some(line_top.into()), ..ListStyle::actions() };
     let choose = |_: &mut EditorArea, id: SharedString, window: &mut Window, cx: &mut Context<EditorArea>| {
         window.dispatch_action(Box::new(PerformAction { id }), cx);
     };

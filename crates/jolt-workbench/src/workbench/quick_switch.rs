@@ -261,7 +261,7 @@ impl Workbench {
         };
         let popup = cx.new(|cx| {
             let popup = ListPopup::new(Some(title.into()), entries, cx)
-                .with_style(ListStyle { numbering: Numbering::Digits, ..Default::default() });
+                .with_style(ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() });
             match selected {
                 Some(id) => popup.with_selected(&id),
                 None => popup,
@@ -308,7 +308,7 @@ impl Workbench {
             unported: true,
             ..ListItem::new("InstallTheme", "Get More Themes\u{2026}")
         }));
-        let popup = ListStyle { numbering: Numbering::Digits, ..Default::default() };
+        let popup = ListStyle { numbering: Numbering::Digits, ..ListStyle::actions() };
         let popup = cx.new(|cx| ListPopup::new(Some("Theme".into()), entries, cx).with_style(popup));
         let switch = |id: &str, cx: &mut App| {
             if cx.theme().id() != id {
