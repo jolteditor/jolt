@@ -29,6 +29,7 @@
 
 mod dragging;
 mod editing;
+mod opening;
 
 pub use dragging::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop, takes_rows};
 
@@ -523,6 +524,8 @@ pub struct Tree<T: TreeId> {
     search_origin: Option<Point<Pixels>>,
     /// See [`Tree::set_click_opens`], and the row pressed.
     click_opens: bool,
+    /// See [`Tree::show_opened`].
+    opens: Option<opening::Opens<T>>,
     pressed: Option<usize>,
     click: crate::press::Click,
     /// The row that a click took out of the selection, which still leads (`getLeadSelectionPath`): the keys go on from it.
@@ -747,6 +750,7 @@ impl<T: TreeId> Tree<T> {
             all_nodes: Vec::new(),
             search_origin: None,
             click_opens: false,
+            opens: None,
             pressed: None,
             click: Default::default(),
             deselected_lead: None,
@@ -1339,6 +1343,12 @@ impl<T: TreeId> Tree<T> {
         let pressed = self.pressed.take() == Some(index);
         let clicked = self.click.release(event);
         let Some(row) = self.rows.get(index).filter(|_| pressed) else { return };
+        if self.opens.is_some() {
+            if !cx.has_active_drag() {
+                cx.emit(TreeEvent::Activated(row.id.clone()));
+            }
+            return;
+        }
         if !self.click_opens {
             // `DoubleClickListener`, unless the cell took the click (`InputEvent.consume`).
             let opens = self.double_click_any_row || self.actionable(row);
@@ -2446,7 +2456,7 @@ impl<T: TreeId> Tree<T> {
     /// A double click or Enter: a leaf opens, other nodes toggle (`toggleClickCount` 2).
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index).cloned() else { return };
-        if self.actionable(&row) {
+        if self.opens.is_some() || self.actionable(&row) {
             cx.emit(TreeEvent::Activated(row.id));
         } else {
             self.toggle(&row.id, cx);
@@ -2457,6 +2467,11 @@ impl<T: TreeId> Tree<T> {
     /// elsewhere selects the row, and a second press activates it.
     fn mouse_down(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
+            return;
+        }
+        if self.opens.is_some() {
+            // One with Shift closes things (`UIUtil.isCloseClick`).
+            self.pressed = (!event.modifiers.shift).then_some(index);
             return;
         }
         window.focus(&self.focus_handle, cx);
@@ -2515,6 +2530,7 @@ impl<T: TreeId> Tree<T> {
     fn middle_mouse_down(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.rows.get(index).map(|row| row.id.clone())
             && self.enabled
+            && self.opens.is_none()
             && !self.is_selected(&id)
         {
             self.set_selected(Some(id), false, cx);
@@ -2527,10 +2543,12 @@ impl<T: TreeId> Tree<T> {
         if !self.enabled {
             return;
         }
-        window.focus(&self.focus_handle, cx);
         let id = index.and_then(|index| self.rows.get(index)).map(|row| row.id.clone());
-        if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
-            self.set_selected(id.clone(), false, cx);
+        if self.opens.is_none() {
+            window.focus(&self.focus_handle, cx);
+            if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
+                self.set_selected(id.clone(), false, cx);
+            }
         }
         cx.emit(TreeEvent::ContextMenu { id, position });
     }
@@ -2644,7 +2662,8 @@ impl<T: TreeId> Tree<T> {
                 .into_any_element();
         }
         let custom_control = self.custom_controls.as_ref().and_then(|control| control(&row.id));
-        let selected = self.is_selected(&row.id);
+        let selected = self.is_highlighted(&row.id);
+        let highlight = tree::selection_background(theme, focused || self.opens.is_some());
         // `DefaultTreeUI.paint`: with several rows selected, a selected row's selection joins the
         // selected rows above and below it, square on those sides.
         let several = selected && !self.also_selected.is_empty();
@@ -2667,7 +2686,7 @@ impl<T: TreeId> Tree<T> {
         let own_background = self.row_background.as_ref().and_then(|color| color(&row.id, cx));
         let hover_icon = self.hover_icon.is_some().then(|| {
             let background = match own_background {
-                _ if selected => tree::selection_background(theme, focused),
+                _ if selected => highlight,
                 Some(color) => color,
                 None => crate::current_theme::tool_window::background(theme),
             };
@@ -2675,7 +2694,7 @@ impl<T: TreeId> Tree<T> {
         });
         // `DefaultTreeUI.getBackground`: the selection, or the hover where the tree paints it.
         let background = if selected {
-            Some(tree::selection_background(theme, focused))
+            Some(highlight)
         } else if hovered && self.hover_painting {
             Some(tree::hover_background(theme))
         } else {
@@ -2703,6 +2722,7 @@ impl<T: TreeId> Tree<T> {
             Some(editing) => self.render_editor(editing, height, window, cx),
             None => renderer(&row, state, window, cx)(window, cx),
         };
+        let ring = self.lead_ring(&row.id, focused, window, cx);
         let row_element = self.draggable(&row.id, false, div().id(("tree-row", index)), window, cx);
         let cell_element = self.draggable(&row.id, true, div().id(("tree-cell", index)), window, cx);
         let theme = cx.theme();
@@ -2782,7 +2802,9 @@ impl<T: TreeId> Tree<T> {
                             return;
                         }
                         cx.stop_propagation();
-                        window.focus(&this.focus_handle, cx);
+                        if this.opens.is_none() {
+                            window.focus(&this.focus_handle, cx);
+                        }
                         this.toggle(&chevron_id, cx);
                     }),
                 ))
@@ -2800,6 +2822,7 @@ impl<T: TreeId> Tree<T> {
                     .child(cell),
             )
             .children(hover_icon.flatten())
+            .children(ring)
             // Where the key row is, for its hint.
             .children(self.expandable.bounds_recorder(&row.id))
             // The tree's hover is the mouse's (`TreeHoverListener`): a key press leaves it.
@@ -3020,6 +3043,7 @@ impl<T: TreeId> Tree<T> {
             .flex_col()
             .children(search_popup)
             .when(self.enabled, |tree| tree.track_focus(&self.focus_handle))
+            .when(self.opens.is_some(), |tree| tree.on_any_mouse_down(|_, window, _| window.prevent_default()))
             .map(|tree| self.droppable(tree, cx))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))

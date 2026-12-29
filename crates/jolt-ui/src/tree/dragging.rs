@@ -371,7 +371,9 @@ impl<T: TreeId> Tree<T> {
     ) -> Entity<RowsImage> {
         let tree = this.read(cx);
         let dragging = tree.dragging.clone();
-        let rows: Vec<_> = tree.rows.iter().filter(|row| tree.is_selected(&row.id)).cloned().collect();
+        let selects = tree.opens.is_none();
+        let is_dragged = |row: &&TreeRow<T>| if selects { tree.is_selected(&row.id) } else { row.id == drag.pressed };
+        let rows: Vec<_> = tree.rows.iter().filter(is_dragged).cloned().collect();
         let pressed = tree.rows.iter().position(|row| row.id == drag.pressed);
         let pressed_height = pressed.map_or(0., |index| tree.row_place(index).1);
         let (renderer, cell_width) = (tree.renderer.clone(), tree.cell_width.clone());
@@ -410,7 +412,7 @@ impl<T: TreeId> Tree<T> {
     pub(super) fn draggable(&self, id: &T, cell: bool, element: Stateful<Div>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let starts = |dragging: &Dragging<T>| {
             // A press on another row selects that one alone first.
-            if self.is_selected(id) {
+            if self.drags_selection(id) {
                 (dragging.starts)(Box::new(self.selected.iter().chain(&self.also_selected)), cx)
             } else {
                 (dragging.starts)(Box::new(std::iter::once(id)), cx)
