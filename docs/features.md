@@ -269,6 +269,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   tags, balloon outline, Search Everywhere header, diff dividers and gutters, editor glyph weight,
   Islands Light frame, Project and Git log headers and rows, Date popup, Select Period dialog and
   calendar.
+- **Checked at 1x:** the texts of the main window, the Settings tree and Appearance page, and Git's dialogs are on IntelliJ's baselines.
 - **Differs:** a glyph can be up to a device pixel off and its stems softer (see fork-candidates,
   DPI and scaling).
 - **Checked** (in Jolt only, `mainscreenscale` of the debug port): another main screen counts from the next zoom on, and the text is
@@ -1849,6 +1850,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
       toolbar, beside their branch. Each has open files, bookmarks, tabs of the log, the layout of the window (at first that of the
       repository's own folder) and a commit message that is being written for itself.
     - Pinning and moving a project takes its worktrees along. The field finds them by name, branch and folder.
+    - + on a project's line and New Worktree… in its menu [make a worktree](#new-worktree) of it, open or closed. The menu's entry is
+      disabled in safe mode and without a commit.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
   - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
@@ -1869,7 +1872,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. Making and deleting
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. Deleting
   worktrees, and a page with all of a project.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
@@ -1879,6 +1882,26 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too).
 - **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method. The
   list as a tree, with closed projects and worktrees in it, on Windows and Linux.
+
+#### New Worktree
+
+`new_worktree_dialog.rs` and `worktree_operations.rs`, from IntelliJ's `git4idea.workingTrees`. What starts it: the list of projects, the
+branches popup (for the repository and for each branch and tag), the Git menu, and the action by name.
+
+- **Works:**
+  - The branch or tag it starts from, a new branch, the project's name, which follows the branch until one is typed, and the folder it
+    is put into: the one of last time, or beside the project. All of IntelliJ's checks, and its texts for them.
+  - `git worktree add` in the background with Cancel, which leaves neither the folder nor the branch. The new project opens in front.
+  - A branch that another worktree has: the question whether to make it anyway. What fails is told in a notification.
+  - Trust, Jolt's own: a new branch from the default branch, or from one that is open in a trusted folder, is trusted. Any other
+    worktree opens in safe mode with its own question, which the dialog says, unless all worktrees or its location are trusted. For
+    such a one git runs without hooks, `core.fsmonitor` and filters other than Git LFS's.
+- **Missing:** the group Copy Local Project Setup with `.worktreeinclude`, the setup script, the box for the repository in a project with
+  several, the banner about submodules, completion of the new branch's name, and help.
+- **Checked:** the dialog, its list and the question in the dark theme against the reference, pixel by pixel, with and without a new
+  branch; the Tab order, errors, a narrow window, and the light theme. `several_projects`, `new_worktree_dialog` and `jolt-git`'s
+  `worktrees` have tests.
+- **Not checked:** Windows and Linux.
 
 #### No project
 
@@ -5774,7 +5797,7 @@ Apache 2.0.
   - Local changes are always stashed, also where the settings say to shelve them, and the texts say so.
   - A tag brought back is the one that was deleted, with its message. IntelliJ makes a new one without it.
 - **Missing:**
-  - Compare With, New Worktree and pushing tags (disabled).
+  - Compare With and pushing tags (disabled).
   - A branch checked out in another worktree: Git's error, without IntelliJ's question.
   - "Resolve…" for conflicts of changes that came back, as the conflicts dialog isn't there.
 

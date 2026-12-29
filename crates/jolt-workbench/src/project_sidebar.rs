@@ -30,7 +30,7 @@ use jolt_ui::{ActionButton, ActiveTheme, DropPlace, Theme};
 use crate::cloning::{CloneState, Cloning};
 use crate::island::IslandCorners;
 use crate::main_toolbar::{ToolbarWidget, WidgetClick};
-use crate::{OpenProjects, WorktreesChanged, context_menus, projects_window};
+use crate::{OpenProjects, WorktreesChanged, context_menus, projects_window, worktree_operations};
 
 mod card;
 mod found;
@@ -971,14 +971,17 @@ impl ProjectSidebar {
         let text = |id: &str, text: &'static str| ActionTexts::text(id, None, cx).unwrap_or(text.into());
         let mut others = MenuItem::new("CloseOtherProjects", text("CloseOtherProjects", "Close Other Projects"));
         others.set_enabled(self.rows.len() > 1);
-        let entries = vec![
+        let mut entries = vec![
             MenuEntry::Item(MenuItem::new("CloseProject", text("CloseProject", "Close Project"))),
             MenuEntry::Item(others),
             self.pin_entry(&root),
+        ];
+        entries.extend(self.new_worktree_entry(&root).into_iter().flatten());
+        entries.extend([
             MenuEntry::Separator,
             MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path")),
             MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
-        ];
+        ]);
         let chosen = move |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "CloseProject" => projects_window::close_projects(vec![root.clone()], cx),
             "CloseOtherProjects" => {
@@ -986,11 +989,19 @@ impl ProjectSidebar {
                 projects_window::close_projects(others, cx);
             }
             PIN => this.toggle_pinned(&root, cx),
+            NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
             _ => {}
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
+    }
+
+    /// What makes a worktree of the project's repository, if it has one that git may run in.
+    fn new_worktree_entry(&self, root: &Path) -> Option<[MenuEntry; 2]> {
+        let mut item = MenuItem::new(NEW_WORKTREE, NEW_WORKTREE_TEXT);
+        item.set_enabled(self.can_have_worktrees(root));
+        self.has_repository(root).then_some([MenuEntry::Separator, MenuEntry::Item(item)])
     }
 
     fn pin_text(&self, root: &Path) -> &'static str {
@@ -1031,6 +1042,7 @@ impl ProjectSidebar {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
         let mut entries = vec![item("open", "Open"), self.pin_entry(&root)];
         entries.extend(self.can_close(&Item::Project(root.clone())).then(|| item("remove", REMOVE_TEXT)));
+        entries.extend(self.new_worktree_entry(&root).into_iter().flatten());
         entries.extend([
             MenuEntry::Separator,
             item("CopyAbsolutePath", "Copy Path"),
@@ -1040,6 +1052,7 @@ impl ProjectSidebar {
             "open" => this.open_item(&Item::Project(root.clone()), window, cx),
             PIN => this.toggle_pinned(&root, cx),
             "remove" => this.forget(&root, cx),
+            NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
             _ => {}
@@ -1149,6 +1162,7 @@ impl Render for ProjectSidebar {
 }
 
 const REMOVE_TEXT: &str = "Remove from List";
+const NEW_WORKTREE_TEXT: &str = "New Worktree\u{2026}";
 const FEWER_TEXT: &str = "Show fewer";
 
 /// The text of a line that shows `count` others.
@@ -1157,6 +1171,7 @@ fn more_text(count: usize) -> SharedString {
 }
 
 const PIN: &str = "pin";
+const NEW_WORKTREE: &str = "Git.CreateNewWorkingTree";
 
 const LAPTOP: &str = "own/laptop.svg";
 /// `AllIcons.Vcs.Branch`.

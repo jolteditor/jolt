@@ -22,6 +22,7 @@ const EXPANDED: &str = "projects.expanded";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Repository {
     pub branch: Option<SharedString>,
+    pub has_commits: bool,
     /// Those beside its own folder, the one used last first.
     pub worktrees: Vec<Worktree>,
 }
@@ -46,7 +47,11 @@ impl Repository {
             worktrees.extend(linked.filter_map(|worktree| Worktree::read(worktree.path, worktree.branch)));
         }
         worktrees.sort_by(|(_, a), (_, b)| b.cmp(a));
-        Some(Self { branch, worktrees: worktrees.into_iter().map(|(worktree, _)| worktree).collect() })
+        Some(Self {
+            branch,
+            has_commits: repository.has_commits(),
+            worktrees: worktrees.into_iter().map(|(worktree, _)| worktree).collect(),
+        })
     }
 }
 
@@ -100,6 +105,16 @@ impl ProjectSidebar {
     pub(super) fn main_of(&mut self, root: &Path) -> Option<PathBuf> {
         let known = self.mains.entry(root.to_owned());
         known.or_insert_with(|| jolt_git::LinkedWorktree::main_of(root)).clone()
+    }
+
+    /// Whether the project is a repository's own folder.
+    pub(super) fn has_repository(&self, root: &Path) -> bool {
+        self.repositories.contains_key(root)
+    }
+
+    /// Whether worktrees can be made of the project's repository: git may run in it, and it has a commit.
+    pub(super) fn can_have_worktrees(&self, root: &Path) -> bool {
+        self.repositories.get(root).is_some_and(|repository| repository.has_commits) && jolt_settings::trusted_projects::is_trusted(root)
     }
 
     /// The open worktrees of the repository in `main`.

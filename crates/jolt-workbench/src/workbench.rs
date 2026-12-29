@@ -2634,6 +2634,7 @@ impl Workbench {
             "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
             "Git.Merge.Commit" => self.merge_commit(window, cx),
             "Git.CreateNewBranch" => self.create_new_branch(window, cx),
+            "Git.CreateNewWorkingTree" => crate::worktree_operations::new_worktree(self.root.clone(), None, cx),
             "Git.Stash" => self.stash(window, cx),
             "Git.Unstash" => self.unstash(window, cx),
             "Vcs.Push" => self.push(window, cx),

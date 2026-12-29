@@ -850,3 +850,71 @@ fn find(text: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.simulate_input(text);
     cx.run_until_parked_with_frame();
 }
+
+#[test]
+fn make_worktrees() {
+    run_alone("several_projects::new_worktree");
+}
+
+#[gpui::test]
+#[ignore = "make_worktrees runs it in a process of its own"]
+fn new_worktree(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = dunce::canonicalize(folder.path()).expect("its path");
+    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    let app = folder.join("app");
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..6 {
+            cx.run_until_parked_with_frame();
+        }
+    };
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(app.clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    settle(cx);
+    let window = cx.windows()[0];
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        let front = *cx.windows().last().expect("a window");
+        VisualTestContext::from_window(front, cx).simulate_keystrokes(keys);
+        settle(cx);
+    };
+    // In safe mode git doesn't run.
+    perform("Git.CreateNewWorkingTree", window, cx);
+    assert_eq!(cx.windows().len(), 1);
+    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
+    settle(cx);
+
+    // Git gives a branch to a second worktree only if it is told to.
+    perform("Git.CreateNewWorkingTree", window, cx);
+    settle(cx);
+    assert_eq!(cx.windows().len(), 2);
+    press("enter", cx);
+    assert_eq!((cx.windows().len(), open(cx)), (2, vec!["APP".to_owned()]));
+    press("escape", cx);
+    assert!(!folder.join("app-main").exists());
+    perform("Git.CreateNewWorkingTree", window, cx);
+    settle(cx);
+    press("enter", cx);
+    press("enter", cx);
+    // An existing branch is asked about, whether it is trusted.
+    assert_eq!(trusted_projects::state(&folder.join("app-main")), TrustedState::Unsure);
+    assert_eq!(open(cx), ["app", "APP-MAIN"]);
+    press("escape", cx);
+
+    // A new branch from one that is trusted isn't asked about.
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    settle(cx);
+    perform("Git.CreateNewWorkingTree", window, cx);
+    settle(cx);
+    press("tab tab tab", cx);
+    VisualTestContext::from_window(*cx.windows().last().expect("the dialog"), cx).simulate_input("fix/one two");
+    settle(cx);
+    press("enter", cx);
+    let made = folder.join("app-one-two");
+    assert_eq!((open(cx), cx.windows().len()), (vec!["app".to_owned(), "app-main".to_owned(), "APP-ONE-TWO".to_owned()], 1));
+    assert_eq!(trusted_projects::state(&made), TrustedState::Yes);
+    assert_eq!(std::fs::read_to_string(app.join(".git/worktrees/app-one-two/HEAD")).expect("its branch"), "ref: refs/heads/fix/one-two\n");
+}

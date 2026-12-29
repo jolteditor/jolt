@@ -78,11 +78,15 @@ impl TrustedPaths {
                 break;
             }
         }
-        if self.locations.iter().any(|location| path.starts_with(location)) { TrustedState::Yes } else { TrustedState::Unsure }
+        if self.is_in_location(path) { TrustedState::Yes } else { TrustedState::Unsure }
     }
 }
 
 impl TrustedPaths {
+    fn is_in_location(&self, path: &Path) -> bool {
+        self.locations.iter().any(|location| path.starts_with(location))
+    }
+
     /// Whether every worktree of its repository is trusted.
     fn is_one_of_all(&self, worktree: &LinkedWorktree) -> bool {
         worktree.shared.as_ref().is_some_and(|shared| self.worktrees.contains(shared))
@@ -172,6 +176,24 @@ pub fn set_worktrees_trusted(shared: &Path, trusted: bool, cx: &mut App) {
         } else {
             paths.worktrees.remove(shared);
         }
+    });
+}
+
+/// Whether a new worktree in `folder` is trusted without an answer of its own. The repository's worktrees share the folder `shared`.
+pub fn trusts_new_worktree(folder: &Path, shared: &Path) -> bool {
+    let paths = PATHS.read().unwrap_or_else(|e| e.into_inner());
+    paths.as_ref().is_none_or(|paths| paths.worktrees.contains(shared) || paths.is_in_location(folder))
+}
+
+/// A worktree was made in `folder`: what was answered about another one that was there isn't about it.
+pub fn worktree_made(folder: &Path, trusted: bool, cx: &mut App) {
+    change(cx, |paths| {
+        if trusted {
+            paths.projects.insert(folder.to_owned(), true);
+        } else {
+            paths.projects.remove(folder);
+        }
+        paths.asked.remove(folder);
     });
 }
 

@@ -71,6 +71,11 @@ pub(crate) fn is_valid_file_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(is_invalid) && !(cfg!(windows) && is_reserved())
 }
 
+/// `PathUtil.isValidFileName`, the strict one: a name for any system.
+pub(crate) fn is_strictly_valid_file_name(name: &str) -> bool {
+    is_valid_file_name(name) && !name.contains(|c: char| c < ' ' || "<>:\"|?*;".contains(c))
+}
+
 /// What the dialog says it does to the paths, `action` being "Copy" or "Move"; `mixed` is for files and folders together.
 fn information(action: &str, paths: &[PathBuf], mixed: &str) -> SharedString {
     let folders = paths.iter().filter(|path| path.is_dir()).count();
@@ -362,6 +367,8 @@ mod tests {
     fn names_are_checked() {
         assert!(is_valid_file_name("a b.txt") && is_valid_file_name("..."));
         assert!(!["", ".", "..", "a/b", "a\\b"].iter().any(|name| is_valid_file_name(name)));
+        assert!(is_strictly_valid_file_name("lamp-fix 2"));
+        assert!(!["", "a/b", "a:b", "a;b", "a\nb"].iter().any(|name| is_strictly_valid_file_name(name)));
     }
 }
 

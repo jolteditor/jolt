@@ -66,6 +66,13 @@ const ROW_PADDING: usize = 2;
 const FLAT_INSET: f32 = 8.;
 /// `UIUtil.getListCellHPadding`, the sides of `ColoredListCellRenderer`'s padding.
 pub(crate) const COLORED_CELL_PADDING: f32 = 7.;
+
+/// Where the grey text after an item's own starts, from that, with a `ColoredListCellRenderer`: three blanks are appended between them
+/// (`RefWithTreeCellRenderer`).
+pub(crate) fn colored_comment_x(text: &str, font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
+    use crate::text_metrics::java_text_width;
+    java_text_width(text, font, size, window) + java_text_width("   ", font, size, window)
+}
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
@@ -2692,9 +2699,14 @@ impl Render for ListPopup {
                             let before = java_string_width(&format!("{} ", item.text), &font, font_size, window);
                             text(note, text_x + f32::from(before), crate::color_util::gray())
                         }))
-                        // `LcrSimpleColoredTextImpl.calculateAttributes`: gray in a selected row too.
                         .children(item.comment.clone().map(|comment| {
+                            if self.style.colored_cells {
+                                let before = colored_comment_x(&item.text, &font, font_size, window);
+                                // `ColoredListCellRenderer.append`: all of a selected row has the selection's color.
+                                return text(comment, text_x + before, if selected { selected_foreground } else { column_color });
+                            }
                             let before = crate::text_metrics::java_text_width(&item.text, &font, font_size, window).ceil();
+                            // `LcrSimpleColoredTextImpl.calculateAttributes`: gray in a selected row too.
                             text(comment, text_x + before + lcr_row::GAP, if item.enabled { column_color } else { disabled })
                         }))
                         // `OptionListCellRenderer`: the option in grey, or the selection's color,

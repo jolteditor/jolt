@@ -190,7 +190,7 @@ impl RefsState {
         state
     }
 
-    fn is_current(&self, kind: RefKind, name: &str) -> bool {
+    pub(crate) fn is_current(&self, kind: RefKind, name: &str) -> bool {
         kind == RefKind::LocalBranch && self.current.as_deref() == Some(name)
     }
 }
@@ -1667,9 +1667,6 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
             "Git.CreateNewWorkingTree" => {
                 // `GitCreateWorkingTreeAction` doesn't shorten the name.
                 item.text = format!("New Worktree from '{selected_name}'\u{2026}").into();
-                // Not ported: shown disabled with the unported mark.
-                item.enabled = false;
-                item.unported = true;
                 true
             }
             // `GitUpdateSelectedBranchAction`: disabled without a tracked branch.
@@ -1731,7 +1728,7 @@ const TRACKED_BRANCH: &str = "Git.Branch.Tracked";
 /// `GitBranchesTreeIconProvider.forRef`: the empty star on the selected ref that isn't a
 /// favorite (clicking it marks it), then the current branch's tag, the star, a tag's label, or
 /// the branch icon.
-fn ref_icon(kind: RefKind, name: &str, refs: &RefsState, selected: bool, cx: &App) -> &'static str {
+pub(crate) fn ref_icon(kind: RefKind, name: &str, refs: &RefsState, selected: bool, cx: &App) -> &'static str {
     let (current, favorite) = (refs.is_current(kind, name), is_favorite(kind, name, cx));
     match () {
         _ if selected && !favorite => "expui/nodes/starEmpty.svg",
@@ -2102,6 +2099,12 @@ pub(crate) fn run_ref_action(
         "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
         "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
         "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
+        "Git.CreateNewWorkingTree" => {
+            let from = Some((kind, name.to_owned()));
+            let root = workbench.upgrade().map(|workbench| workbench.read(cx).root().to_owned());
+            crate::worktree_operations::new_worktree(root.unwrap_or_else(|| repository.root().to_owned()), from, cx);
+            return;
+        }
         // `updateBranches`: the current branch by the update process, another by a fetch.
         "GitUpdateSelectedBranchAction" if refs.is_current(kind, name) => {
             let (repository, workbench) = (repository.clone(), workbench.clone());

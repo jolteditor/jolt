@@ -313,7 +313,7 @@ mod tests {
         // The watcher starts after a while, and what changed just before may still come.
         while start.elapsed() < Duration::from_secs(10) && !heard.borrow().repository {
             write("app/.git/worktrees/side/HEAD", "ref: refs/heads/other\n");
-            cx.executor().advance_clock(QUIET);
+            cx.advance_clock(QUIET);
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(50));
         }

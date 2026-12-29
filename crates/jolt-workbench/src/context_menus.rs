@@ -1315,6 +1315,11 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             item.set_enabled(!vcs.staging);
             !vcs.staging
         }
+        // `GitCreateWorkingTreeAction`: `isFresh`.
+        "Git.CreateNewWorkingTree" => {
+            item.set_enabled(vcs.repository.head().is_some());
+            true
+        }
         // `GitFetch`: with a remote.
         "Git.Fetch" => {
             item.set_enabled(vcs.repository.has_remotes());
@@ -1367,6 +1372,8 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
         // `GitCreateWorkingTreeAction`: its icon only in this popup.
         "Git.CreateNewWorkingTree" => {
             item.icon = action_icon("com.intellij.vcs.git.icons.GitIcons.Worktree");
+            // `isFresh`.
+            item.set_enabled(vcs.repository.head().is_some());
         }
         // `GitCheckoutFromInputAction`.
         "GitCheckoutFromInputAction" => {

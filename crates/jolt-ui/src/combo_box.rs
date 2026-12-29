@@ -1140,6 +1140,11 @@ impl ComboBox {
         self.renderer = Renderer::Colored;
     }
 
+    /// Draws the items by a `ColoredListCellRenderer`, their grey texts three blanks after them.
+    pub fn set_colored_renderer(&mut self) {
+        self.renderer = Renderer::Colored;
+    }
+
     /// The text field of an editable combo box.
     pub fn editor(&self) -> Option<&gpui::Entity<TextField>> {
         self.editor.as_ref().and_then(ValueEditor::text_field)
@@ -1423,7 +1428,12 @@ impl ComboBox {
         let (font, size) = self.value_font(cx);
         let widest = self.items.iter().enumerate().map(|(index, item)| {
             let icon = if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + ICON_TEXT_GAP } else { 0. };
-            icon + self.text_width(item, &font, size, window)
+            let secondary = self.secondary.get(index).cloned().flatten();
+            let text = secondary.map_or(self.text_width(item, &font, size, window), |secondary| {
+                let start = crate::list_popup::colored_comment_x(item, &font, size, window);
+                (start + crate::text_metrics::java_text_width(&secondary, &font, size, window)).ceil()
+            });
+            icon + text
         });
         let around = 2. * (crate::list_popup::COLORED_CELL_PADDING + TEXT_BORDER);
         self.width_around(widest.fold(0., f32::max) + around, popup_row(cx), cx)
@@ -1773,6 +1783,9 @@ impl Render for ComboBox {
         let secondary_x = |index: usize, x: f32| -> Option<(SharedString, f32)> {
             let secondary = self.secondary.get(index).cloned().flatten()?;
             let item = self.items.get(index)?;
+            if self.renderer == Renderer::Colored {
+                return Some((secondary, x + crate::list_popup::colored_comment_x(item, &font, size, window)));
+            }
             Some((secondary, x + self.text_width(item, &font, size, window) + lcr_row::GAP))
         };
         let text = |text: SharedString, x: f32, baseline: i32, color: Hsla| {
@@ -1962,7 +1975,15 @@ impl Render for ComboBox {
                     None => {
                         let icon = self.icons.get(self.selected).cloned().flatten();
                         let value_x = value_x + self.renderer.text_inset();
-                        let text_x = if icon.is_some() { value_x + ICON_SIZE + lcr_row::GAP } else { value_x };
+                        let text_x = match (self.renderer, icon.is_some()) {
+                            // `SimpleColoredComponent.doPaintText`.
+                            (Renderer::Colored, true) => {
+                                value_x + ICON_SIZE + crate::colored_text::ICON_TEXT_GAP + crate::colored_text::TEXT_BORDER
+                            }
+                            (Renderer::Colored, false) => value_x + crate::colored_text::TEXT_BORDER,
+                            (_, true) => value_x + ICON_SIZE + lcr_row::GAP,
+                            (_, false) => value_x,
+                        };
                         let style = self.styles.get(self.selected);
                         let disabled = style.is_some_and(|style| style.disabled);
                         let own_color = style.and_then(|style| style.color).or(disabled.then_some(grey));

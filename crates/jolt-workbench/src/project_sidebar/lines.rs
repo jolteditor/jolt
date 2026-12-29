@@ -19,10 +19,14 @@ use jolt_ui::{ActionButton, ActiveTheme as _, icon};
 
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
-use super::{ADD_TEXT, BRANCH, EDGE, LAPTOP, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header, this_computer};
+use super::{
+    ADD_TEXT, BRANCH, EDGE, LAPTOP, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header,
+    this_computer,
+};
 use crate::cloning::CloneState;
 use crate::island::island;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
+use crate::worktree_operations::new_worktree;
 
 /// A project's icon in its line, and the room of a smaller one there.
 const ICON: i32 = 18;
@@ -197,10 +201,14 @@ impl ProjectSidebar {
             let close = ActionButton::new(("project-close", state.index), general::CLOSE).tooltip(text);
             let close = can_close.then(|| close.on_click(move |_, _, cx| close_project(cx)));
             let (list, root) = (list.downgrade(), root.to_owned());
+            let new_worktree = this.can_have_worktrees(&root).then(|| {
+                let (button, root) = (ActionButton::new(("project-worktree", state.index), general::ADD), root.clone());
+                button.tooltip(NEW_WORKTREE_TEXT).on_click(move |_, _, cx| new_worktree(root.clone(), None, cx))
+            });
             let pin = ActionButton::new(("project-pin", state.index), pin_icon).tooltip(pin_text).on_click(move |_, _, cx| {
                 list.update(cx, |list, cx| list.toggle_pinned(&root, cx)).ok();
             });
-            buttons([Some(pin), close].into_iter().flatten())
+            buttons([new_worktree, Some(pin), close].into_iter().flatten())
         });
         // How many lines it would have below it.
         let count = this.below(&Item::Project(root.to_owned())).count;

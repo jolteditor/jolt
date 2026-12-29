@@ -105,6 +105,7 @@ mod nav_bar;
 mod navigation;
 mod new_branch_dialog;
 mod new_commit_message_dialog;
+mod new_worktree_dialog;
 mod no_project;
 mod open_projects;
 mod parallel;
@@ -179,6 +180,7 @@ mod update_project;
 mod usage_preview;
 mod usage_view;
 mod workbench;
+mod worktree_operations;
 
 use std::path::PathBuf;
 

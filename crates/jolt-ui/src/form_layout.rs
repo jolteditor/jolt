@@ -81,6 +81,8 @@ pub struct Cell {
     pub is_panel: bool,
     /// Placed at the top of its row (`align(TOP)`), not centered.
     pub align_top: bool,
+    /// As high as its row (`align(Align.FILL)`), which takes it out of the row's baseline (`GridImpl`'s `isSupportedBaseline`).
+    is_filled: bool,
     /// Followed by the width that its row has to spare (`resizableColumn`) in a panel that is filled.
     pub resizable: bool,
     /// No gap below (`VerticalComponentGap(bottom = false)`), as a buttons group's title has.
@@ -115,6 +117,7 @@ impl Cell {
             is_toggle: false,
             is_panel: false,
             align_top: false,
+            is_filled: false,
             resizable: false,
             no_bottom_gap: false,
             search: Vec::new(),
@@ -276,7 +279,7 @@ impl Cell {
             // Its insets of 3 are around its text's room.
             Control::Button => metrics.label_baseline(3, self.height as i32 - 6),
         };
-        self.baseline = Some(baseline);
+        self.baseline = (!self.is_filled).then_some(baseline);
         self
     }
 
@@ -414,6 +417,13 @@ impl Cell {
         let left = ((width - self.visible_width()) / 2.).floor() - self.padding.left;
         self.element = div().w(px(width)).pl(px(left)).child(self.element).into_any_element();
         (self.width, self.padding.left, self.padding.right) = (width, 0., 0.);
+        self
+    }
+
+    /// As high as its row (`align(Align.FILL)`), whose label is then in its middle and not on its text's baseline.
+    pub fn filled(mut self) -> Self {
+        self.is_filled = true;
+        self.baseline = None;
         self
     }
 

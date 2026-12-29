@@ -2,6 +2,8 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/git4idea/shared/src/git4idea/GitWorkingTree.kt
 // - plugins/git4idea/backend/src/workingTrees/GitWorktreeListParser.kt
+// - plugins/git4idea/backend/src/commands/GitImpl.java (createWorkingTree)
+// - plugins/git4idea/backend/src/commands/GitBranchAlreadyCheckedOutInOtherWorktreeDetector.kt
 
 //! The worktrees of a repository. IntelliJ asks git for them (`git worktree list`). Here they are read from the repository's files,
 //! so that they can be told of a project that isn't open or isn't trusted, where no git command may run.
@@ -9,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::Repository;
+use crate::{Error, Progress, Repository};
 
 /// A folder that has a branch of the repository checked out (`GitWorkingTree`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +35,31 @@ pub struct LinkedWorktree {
     /// The folder with what it shares with the repository's other worktrees ([`Repository::common_dir`]); none for a folder that only
     /// claims to be a worktree of a repository.
     pub shared: Option<PathBuf>,
+}
+
+/// A worktree that is to be made (`GitWorktreeCreationRequest`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewWorktree {
+    pub folder: PathBuf,
+    /// The name of the branch, or a tag's with `refs/tags/`, that it has checked out. For a new branch, the whole name of what that
+    /// starts from: git takes a tag before a branch of the same name.
+    pub from: String,
+    /// The name of a new branch.
+    pub branch: Option<String>,
+    /// Whether what is checked out may name programs that git then runs.
+    pub is_trusted: bool,
+}
+
+/// Why git didn't make a worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeFailure {
+    /// Another worktree has the branch checked out (`GitBranchAlreadyCheckedOutInOtherWorktreeDetector`).
+    InUse {
+        branch: String,
+        folder: PathBuf,
+        error: Error,
+    },
+    Other(Error),
 }
 
 impl LinkedWorktree {
@@ -93,6 +120,89 @@ impl Repository {
         ["index", "HEAD", "logs/HEAD"].into_iter().filter_map(modified).max()
     }
 
+    /// `git worktree add`. None if it was cancelled, which takes away what it had made: the folder and the new branch. `force` checks out a branch that another
+    /// worktree has.
+    pub fn add_worktree(&self, new: &NewWorktree, force: bool, progress: &Progress) -> Option<Result<(), WorktreeFailure>> {
+        let mut command = self.git();
+        if !new.is_trusted {
+            command.args(self.without_programs());
+        }
+        command.args(["worktree", "add"]);
+        command.args(force.then_some("--force"));
+        if let Some(branch) = &new.branch {
+            command.args(["-b", branch]);
+        }
+        command.arg(&new.folder).arg(&new.from);
+        let has_branch = |branch: &str| self.run(self.git().args(["show-ref", "-q", "--verify", &format!("refs/heads/{branch}")])).is_ok();
+        let was_there = (new.folder.exists(), new.branch.as_deref().is_some_and(has_branch));
+        let failed = |error: Error| in_use(&error.0).unwrap_or(WorktreeFailure::Other(error));
+        match progress.output(&mut command) {
+            Ok(Some(output)) => Some(Self::checked(output).map(drop).map_err(failed)),
+            Ok(None) => {
+                // Git takes the folder away as it is stopped, but not in Windows.
+                if !was_there.0 && new.folder.exists() {
+                    self.run(self.git().args(["worktree", "remove", "--force"]).arg(&new.folder)).ok();
+                }
+                if let Some(branch) = new.branch.as_deref().filter(|branch| !was_there.1 && has_branch(branch)) {
+                    self.run(self.git().args(["branch", "-q", "-D", branch])).ok();
+                }
+                None
+            }
+            Err(error) => Some(Err(failed(Error(format!("cannot run git: {error}"))))),
+        }
+    }
+
+    /// Settings for git that keep it from running what a branch has: the hooks and the monitor of the repository's settings can be files
+    /// in the folder that is checked out (`core.hooksPath=.husky`), and so can filters. Those of Git LFS stay, as its files would be
+    /// missing.
+    fn without_programs(&self) -> Vec<String> {
+        let mut settings = vec!["core.hooksPath=/dev/null".to_owned(), "core.fsmonitor=false".to_owned()];
+        let listed = self.run(self.git().args(["config", "--null", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"]));
+        let listed = listed.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+        for (key, program) in listed.split('\0').filter_map(|line| line.split_once('\n')) {
+            if !["git-lfs ", "git lfs "].iter().any(|lfs| program.starts_with(lfs)) {
+                let filter = key.rsplit_once('.').map_or(key, |(filter, _)| filter);
+                settings.extend([format!("{key}="), format!("{filter}.required=false")]);
+            }
+        }
+        settings.into_iter().flat_map(|setting| ["-c".to_owned(), setting]).collect()
+    }
+
+    /// The branch that the remote repository `origin` has checked out, as when it was cloned: usually the one that others start from.
+    pub fn default_branch(&self) -> Option<String> {
+        let head = line_of(&self.common_dir().join("refs/remotes/origin/HEAD"))?;
+        Some(head.strip_prefix("ref: refs/remotes/origin/")?.to_owned())
+    }
+
+    /// Whether it has a commit that a worktree can start from, without running git. True if that can't be told from its files.
+    pub fn has_commits(&self) -> bool {
+        let shared = self.common_dir();
+        // With `reftable` the branches aren't files.
+        if self.current_branch().is_none() || shared.join("reftable").exists() {
+            return true;
+        }
+        let has_branch = |folder: PathBuf| std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some());
+        has_branch(shared.join("refs/heads")) || shared.join("packed-refs").exists()
+    }
+
+    /// [`Self::common_dir`] as [`LinkedWorktree::shared`] has it.
+    pub fn shared_dir(&self) -> PathBuf {
+        real(&self.common_dir())
+    }
+
+    /// What names the repository, whichever of its worktrees this is: its own folder, or that of a bare repository
+    /// (`GitWorkingTreeDialog.resolveProjectNameBase`).
+    pub fn name_folder(&self) -> PathBuf {
+        let shared = self.common_dir();
+        if self.git_dir == shared {
+            return self.root.clone();
+        }
+        // A submodule's is `<repository>/.git/modules/<submodule>`.
+        let is_modules = |folder: &&Path| folder.ends_with("modules") && folder.parent().is_some_and(|above| above.ends_with(".git"));
+        let is_submodule = shared.ancestors().skip(1).any(|folder| is_modules(&folder));
+        if is_submodule { shared } else { shared.parent().map(Path::to_owned).unwrap_or(shared) }
+    }
+
     /// The first line of the message of what was committed here last, by git's record of what was checked out.
     pub fn last_committed(&self) -> Option<String> {
         use std::io::{Read as _, Seek as _, SeekFrom};
@@ -105,6 +215,16 @@ impl Repository {
         log.take(END).read_to_end(&mut text).ok()?;
         committed_in(&String::from_utf8_lossy(&text))
     }
+}
+
+fn in_use(message: &str) -> Option<WorktreeFailure> {
+    message.lines().find_map(|line| {
+        let (branch, rest) = line.split_once("fatal: '")?.1.split_once("' is already ")?;
+        // Git before 2.43 has the second.
+        let folder = ["used by worktree at '", "checked out at '"].iter().find_map(|text| rest.strip_prefix(text))?;
+        let folder = folder.rsplit_once('\'')?.0.into();
+        Some(WorktreeFailure::InUse { branch: branch.to_owned(), folder, error: Error(message.to_owned()) })
+    })
 }
 
 /// The message of the last commit in a reflog: `commit: Message`, or with how it came about, as in `commit (amend): Message`.
@@ -324,6 +444,113 @@ mod tests {
         assert_eq!(side.last_committed().as_deref(), Some("Two: \u{e4}ndern"));
         // The start of what was read may be in the middle of a line.
         assert_eq!(committed_in("mit: cut\na b C <c@d> 1 +0000\tcheckout: moving from a to b\n"), None);
+    }
+
+    #[test]
+    fn makes_worktrees() {
+        let folder = repository();
+        let app = Repository::locate(&folder.path.join("app")).expect("a repository");
+        git(&folder.path, &["init", "-q", "-b", "main", "empty"]);
+        let has_commits = |name: &str| Repository::locate(&folder.path.join(name)).expect("a repository").has_commits();
+        assert_eq!((has_commits("app"), has_commits("empty")), (true, false));
+        let new = |name: &str, from: &str, branch: Option<&str>| NewWorktree {
+            folder: folder.path.join(name),
+            from: from.to_owned(),
+            branch: branch.map(str::to_owned),
+            is_trusted: true,
+        };
+        let add = |new: &NewWorktree, force| app.add_worktree(new, force, &Progress::default()).expect("not cancelled");
+        assert_eq!(add(&new("side", "main", Some("fix/side")), false), Ok(()));
+        let made = app.worktrees().pop().expect("a worktree");
+        assert_eq!((&made.path, made.branch.as_deref()), (&folder.path.join("side"), Some("fix/side")));
+        let made = Repository::locate(&made.path).expect("a repository");
+        assert_eq!((app.name_folder(), made.name_folder()), (folder.path.join("app"), folder.path.join("app")));
+        assert_eq!(LinkedWorktree::at(made.root()).and_then(|worktree| worktree.shared), Some(app.shared_dir()));
+        // Another folder has it.
+        let again = new("again", "fix/side", None);
+        let Err(WorktreeFailure::InUse { branch, folder: used, .. }) = add(&again, false) else { panic!("it is in use") };
+        assert_eq!((branch.as_str(), used), ("fix/side", folder.path.join("side")));
+        assert_eq!(add(&again, true), Ok(()));
+        assert!(matches!(add(&new("side", "main", None), false), Err(WorktreeFailure::Other(_))));
+        let stopped = Progress::default();
+        stopped.cancel();
+        assert_eq!(app.add_worktree(&new("more", "main", Some("more")), false, &stopped), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_that_is_not_trusted_runs_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = repository();
+        let app = folder.path.join("app");
+        let write = |name: &str, text: &str| {
+            let path = app.join(name);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("it is made");
+            std::fs::write(&path, text).expect("it is written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("it can run");
+        };
+        let ran = folder.path.join("ran");
+        let script = |name: &str| format!("#!/bin/sh\necho {name} >> '{}'\ncat\n", ran.display());
+        write(".husky/post-checkout", &script("hook"));
+        write("tools/filter", &script("filter"));
+        write(".gitattributes", "*.txt filter=own\n");
+        write("a.txt", "text\n");
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "-q", "-m", "Programs"]);
+        // As one sets a repository up that has its hooks and filters in it.
+        git(&app, &["config", "core.hooksPath", ".husky"]);
+        git(&app, &["config", "filter.own.smudge", &app.join("tools/filter").display().to_string()]);
+        git(&app, &["config", "filter.own.required", "true"]);
+        let repository = Repository::locate(&app).expect("a repository");
+        let add = |name: &str, is_trusted| {
+            let new = NewWorktree { folder: folder.path.join(name), from: "main".into(), branch: Some(name.into()), is_trusted };
+            assert_eq!(repository.add_worktree(&new, false, &Progress::default()), Some(Ok(())));
+            assert_eq!(std::fs::read_to_string(new.folder.join("a.txt")).expect("the file"), "text\n");
+            std::fs::read_to_string(&ran).unwrap_or_default()
+        };
+        assert_eq!(add("review", false), "");
+        assert_eq!(add("own", true), "filter\nhook\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_one_leaves_nothing() {
+        let folder = repository();
+        let app = folder.path.join("app");
+        let started = folder.path.join("started");
+        std::fs::write(app.join(".gitattributes"), "*.txt filter=slow\n").expect("it is written");
+        std::fs::write(app.join("a.txt"), "text\n").expect("it is written");
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "-q", "-m", "Slow"]);
+        git(&app, &["config", "filter.slow.smudge", &format!("touch '{}'; sleep 5; cat", started.display())]);
+        let repository = Repository::locate(&app).expect("a repository");
+        let new = NewWorktree { folder: folder.path.join("new"), from: "main".into(), branch: Some("new".into()), is_trusted: true };
+        let progress = Progress::default();
+        let (cancel, begun) = (progress.clone(), std::time::Instant::now());
+        let canceller = std::thread::spawn(move || {
+            while !started.exists() && begun.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            cancel.cancel();
+        });
+        assert_eq!(repository.add_worktree(&new, false, &progress), None);
+        canceller.join().expect("it ends");
+        assert!(!new.folder.exists());
+        let refs = repository.refs().expect("the branches");
+        assert!(refs.iter().all(|r| r.name != "new") && repository.worktrees().iter().all(|worktree| worktree.path != new.folder));
+        // It can be made after all.
+        git(&app, &["config", "filter.slow.smudge", "cat"]);
+        assert_eq!(repository.add_worktree(&new, false, &Progress::default()), Some(Ok(())));
+    }
+
+    #[test]
+    fn the_default_branch_is_that_of_the_remote() {
+        let folder = repository();
+        let app = folder.path.join("app");
+        git(&folder.path, &["clone", "-q", "app", "copy"]);
+        let of = |path: &Path| Repository::locate(path).expect("a repository").default_branch();
+        assert_eq!((of(&app), of(&folder.path.join("copy"))), (None, Some("main".to_owned())));
     }
 
     #[test]

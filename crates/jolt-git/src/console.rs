@@ -76,7 +76,9 @@ fn shown(mut arguments: &[&str]) -> Shown {
     let [command, options @ ..] = arguments else { return Shown::Nothing };
     let lists = options.iter().any(|option| option.starts_with("--format") || option.starts_with("--points-at"));
     match (*command, options.first().copied()) {
-        ("checkout" | "cherry-pick" | "commit" | "fetch" | "push", _) | ("remote", Some("prune")) => Shown::Everything,
+        ("checkout" | "cherry-pick" | "commit" | "fetch" | "push", _)
+        | ("remote", Some("prune"))
+        | ("worktree", Some("add" | "remove" | "lock" | "unlock")) => Shown::Everything,
         ("branch", _) if !lists => Shown::Everything,
         ("tag", _) if !lists => Shown::Messages,
         ("stash", Some("list" | "show")) => Shown::Nothing,
@@ -284,14 +286,28 @@ mod tests {
     #[test]
     fn what_shows() {
         let of = |line: &str| shown(&line.split(' ').collect::<Vec<_>>());
-        for line in ["-c a=b -c c=d push --porcelain origin", "branch -D old", "branch new main", "remote prune origin", "fetch origin"] {
+        for line in [
+            "-c a=b -c c=d push --porcelain origin",
+            "branch -D old",
+            "branch new main",
+            "remote prune origin",
+            "fetch origin",
+            "worktree add ../a main",
+        ] {
             assert_eq!(of(line), Shown::Everything, "{line}");
         }
         for line in ["merge main", "stash push -m x", "tag v1", "tag -d v1", "-c rebase.x=y rebase main", "update-ref ORIG_HEAD 1"] {
             assert_eq!(of(line), Shown::Messages, "{line}");
         }
-        for line in ["status -z", "stash list", "tag --points-at HEAD", "branch --format=%(refname)", "remote", "update-index -q --refresh"]
-        {
+        for line in [
+            "status -z",
+            "stash list",
+            "tag --points-at HEAD",
+            "branch --format=%(refname)",
+            "remote",
+            "update-index -q --refresh",
+            "worktree list",
+        ] {
             assert_eq!(of(line), Shown::Nothing, "{line}");
         }
     }

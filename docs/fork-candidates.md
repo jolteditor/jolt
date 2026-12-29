@@ -3040,6 +3040,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same.
 - **Fork:** shorten it as the others do.
 
+### New Worktree tells of an error after Cancel
+
+- **IntelliJ:** Cancel in the question about a branch that another worktree has leads to the notification "Worktree creation failed" with
+  git's error (`GitCreateWorkingTreeService.createGitWorkingTree`).
+- **Jolt:** the same (`ask_to_share` in `worktree_operations.rs`).
+- **Fork:** nothing after Cancel.
+
+### New Worktree names the wrong branch as taken
+
+- **IntelliJ:** starting from `origin/x` while a local `x` exists, the error is "Local branch origin/x already exists": it has the remote
+  branch's name (`GitWorkingTreeDialog.validateExistingRefOnApply`).
+- **Jolt:** the same (`problem` in `new_worktree_dialog.rs`).
+- **Fork:** name the local branch.
+
 ### A row of the rebase dialog grows by a pixel once its message was edited
 
 - **IntelliJ:** after editing, the row gets a fixed height of 22 (`GitRebaseCommitsTableView.removeEditor`), where the table's
