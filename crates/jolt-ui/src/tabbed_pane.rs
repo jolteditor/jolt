@@ -96,6 +96,18 @@ impl Placement {
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+/// The lines around the page (`contentBorderInsets`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBorder {
+    /// Between it and the tabs.
+    #[default]
+    Line,
+    /// On all sides (`JTabbedPane.hasFullBorder`).
+    Around,
+    /// None (`JTabbedPane.hideContentBorder`). Scrolled tabs keep their line.
+    None,
+}
+
 #[derive(IntoElement)]
 pub struct TabbedPane {
     id: ElementId,
@@ -111,6 +123,7 @@ struct Style {
     tabs: Rc<Vec<Tab>>,
     selected: usize,
     placement: Placement,
+    border: PageBorder,
     scrolls: bool,
     header: bool,
     enabled: bool,
@@ -143,6 +156,7 @@ impl TabbedPane {
                 tabs: Rc::new(tabs),
                 selected,
                 placement: Placement::Top,
+                border: PageBorder::Line,
                 scrolls: false,
                 header: false,
                 enabled: true,
@@ -159,6 +173,11 @@ impl TabbedPane {
 
     pub fn placement(mut self, placement: Placement) -> Self {
         self.style.placement = placement;
+        self
+    }
+
+    pub fn border(mut self, border: PageBorder) -> Self {
+        self.style.border = border;
         self
     }
 
@@ -393,7 +412,7 @@ impl Strip {
         let rows = rows(&lengths, room);
         let step = thick - ROW_OVERLAY;
         let area = rows.len() as f32 * step + ROW_OVERLAY;
-        let line = style.offset();
+        let line = if style.border == PageBorder::None { 0. } else { style.offset() };
         let selected = rows.iter().position(|row| row.contains(&style.selected)).unwrap_or(0);
         let mut tabs = Vec::with_capacity(sizes.len());
         for (index, row) in rows.iter().enumerate() {
@@ -570,6 +589,16 @@ impl RenderOnce for TabbedPane {
             .overflow_hidden()
             .track_focus(&page_focus)
             .bg(theme.color_or("Panel.background", 0x2B2D30))
+            .when(style.border == PageBorder::Around, |page| {
+                // The tabs' line is the fourth.
+                let page = page.border_1().border_color(content_area_color(theme));
+                match style.placement {
+                    Placement::Top => page.border_t_0(),
+                    Placement::Bottom => page.border_b_0(),
+                    Placement::Left => page.border_l_0(),
+                    Placement::Right => page.border_r_0(),
+                }
+            })
             .pt(insets.top)
             .pr(insets.right)
             .pb(insets.bottom)
@@ -577,6 +606,10 @@ impl RenderOnce for TabbedPane {
             .children(self.page);
         pane.bg(theme.color_chain(&["TabbedPane.background", "Panel.background"], 0x2B2D30)).child(row).child(page)
     }
+}
+
+fn content_area_color(theme: &crate::Theme) -> gpui::Hsla {
+    theme.color_or("TabbedPane.contentAreaColor", 0x323232)
 }
 
 /// The tabs, laid out in the room they get.
@@ -644,7 +677,7 @@ impl TabRow {
                 });
             tabs.push(element);
         }
-        let line = at(&strip.line).bg(theme.color_or("TabbedPane.contentAreaColor", 0x323232));
+        let line = at(&strip.line).bg(content_area_color(theme));
         let with_tooltip = |(index, tab): (usize, gpui::Stateful<gpui::Div>)| match &style.tabs[index].tooltip {
             Some(tooltip) => HelpTooltip::new(tooltip.clone()).install_on(tab, ("tab-tooltip", index), window, cx),
             None => tab,

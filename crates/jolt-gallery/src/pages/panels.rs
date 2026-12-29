@@ -21,7 +21,7 @@ use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::sliding_panel::{SlidingPanel, SwipeDirection};
 use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
-use jolt_ui::tabbed_pane::{Placement, Tab, TabbedPane};
+use jolt_ui::tabbed_pane::{PageBorder, Placement, Tab, TabbedPane};
 use jolt_ui::text_effect::Effect;
 use jolt_ui::text_metrics::{centered, java_string_width};
 use jolt_ui::title_panel::TitlePanel;
@@ -92,7 +92,7 @@ pub fn tabs(_: &mut Window, cx: &mut App) -> Content {
 pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
     const FEW: [&str; 3] = ["General", "Code Style", "Off"];
     const MANY: [&str; 6] = ["General", "Code Style", "Inspections", "Compiler", "Debugger", "Terminal"];
-    let chosen: Vec<_> = [0, 0, 1, 0, 4, 3, 0, 0, 0, 0, 0, 0, 0].into_iter().map(kept).collect();
+    let chosen: Vec<_> = [0, 0, 1, 0, 4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into_iter().map(kept).collect();
     Content::new(move |_, cx| {
         let tabs = |names: &[&'static str]| names.iter().map(|name| Tab::new(*name)).collect::<Vec<_>>();
         let pane = |id: usize, tabs: Vec<Tab>, width: f32, height: f32, with: &dyn Fn(TabbedPane) -> TabbedPane| {
@@ -107,6 +107,8 @@ pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
         let mut one_off = tabs(&FEW);
         one_off[2] = Tab::new(FEW[2]).enabled(false).tooltip("Not for this project");
         let at = |placement: Placement| move |pane: TabbedPane| pane.placement(placement);
+        let around = |pane: TabbedPane| pane.border(PageBorder::Around);
+        let none = |pane: TabbedPane| pane.border(PageBorder::None);
         let regular = cx.theme().ui_font_size;
         vec![
             section(
@@ -137,6 +139,21 @@ pub fn tabbed_panes(_: &mut Window, _: &mut App) -> Content {
                     still("Bottom", pane(9, tabs(&FEW), 320., 130., &at(Placement::Bottom))),
                 ],
             ),
+            section(
+                "Other borders",
+                vec![
+                    still("Around the page", pane(13, tabs(&FEW), 320., 100., &around)),
+                    still("Around the page, scrolled", pane(14, tabs(&MANY), 320., 100., &|pane| around(pane).scrolls())),
+                    still("Around the page, left", pane(15, tabs(&FEW), 320., 130., &|pane| around(pane).placement(Placement::Left))),
+                    still("Around the page, right", pane(16, tabs(&FEW), 320., 130., &|pane| around(pane).placement(Placement::Right))),
+                    still("Around the page, bottom", pane(17, tabs(&FEW), 320., 130., &|pane| around(pane).placement(Placement::Bottom))),
+                    still("None", pane(18, tabs(&FEW), 320., 100., &none)),
+                    still("None, scrolled", pane(19, tabs(&MANY), 320., 100., &|pane| none(pane).scrolls())),
+                    still("None, left", pane(20, tabs(&FEW), 320., 130., &|pane| none(pane).placement(Placement::Left))),
+                    still("None, in more rows", pane(21, tabs(&MANY), 320., 130., &none)),
+                ],
+            )
+            .note("Tabs that scroll keep their line without a border."),
             section(
                 "Without a page",
                 vec![
