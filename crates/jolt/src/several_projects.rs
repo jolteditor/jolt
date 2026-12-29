@@ -913,7 +913,8 @@ fn new_worktree(cx: &mut TestAppContext) {
     settle(cx);
     perform("Git.CreateNewWorkingTree", window, cx);
     settle(cx);
-    press("tab tab tab", cx);
+    // From the default button, which has Cancel after it if not on macOS, to the branch's field.
+    press(if cfg!(target_os = "macos") { "tab tab tab" } else { "tab tab tab tab" }, cx);
     VisualTestContext::from_window(*cx.windows().last().expect("the dialog"), cx).simulate_input("fix/one two");
     settle(cx);
     press("enter", cx);
