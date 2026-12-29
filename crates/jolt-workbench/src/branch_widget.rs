@@ -31,7 +31,7 @@ impl BranchWidget {
     /// For the project at `root`. One that isn't trusted is in safe mode, whether it has a repository or not.
     pub(crate) fn shown(root: &Path, trusted: bool, cx: &App) -> Option<Self> {
         if !trusted {
-            let tooltip = "Git and the language servers are off until you trust this project";
+            let tooltip = "Git and language servers are disabled until you trust this project";
             return Some(Self { icon: WARNING, text: "Safe Mode".into(), tooltip: Some(tooltip.into()) });
         }
         Repository::discover(root).map(|repository| Self::of(&repository, cx))

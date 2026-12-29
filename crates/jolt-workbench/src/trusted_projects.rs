@@ -25,8 +25,8 @@ use jolt_ui::{ActiveTheme as _, popup_window};
 use crate::project_widget::path_to_display;
 
 const TITLE: &str = "Trust this project?";
-const TEXT: &str = "Settings in this folder can run code, such as build scripts. Git and the language servers are off until you trust \
-                    this project.";
+const TEXT: &str = "Settings in this folder can run code, such as build scripts. Git and language servers are disabled until you \
+                    trust this project.";
 /// `untrusted.project.dialog.trust.button` and the other button.
 const TRUST: &str = "Trust Project";
 const STAY: &str = "Stay in Safe Mode";

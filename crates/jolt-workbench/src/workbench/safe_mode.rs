@@ -21,7 +21,7 @@ impl Workbench {
         let text = match id {
             "Commit" => "Commit is not available in safe mode",
             VCS_TOOL_WINDOW => "Git is not available in safe mode",
-            layout::PROBLEMS => "The language servers don\u{2019}t run in safe mode",
+            layout::PROBLEMS => "Language servers are disabled in safe mode",
             _ => return None,
         };
         (!self.trusted).then_some(text)
