@@ -1110,9 +1110,10 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 Show Context Menu (`ShowPopupMenuAction`, `SHOW_CONTEXT_MENU`): the context menu key on Windows and Linux, on macOS from Find Action or with
 a shortcut of the user's own.
 
-- **Works:** in trees, lists, tables, the log, the list of projects and the editor, the menu opens where a popup about the selection goes:
-  under the caret, at the selected row closest to the middle of the view (a tree scrolls to it), or in the middle without a selection.
-- **Missing:** the menus of what has the focus but no selection, such as a tool window's button or the documentation.
+- **Works:** in trees, lists, tables, the log, the list of projects, the navigation bar and the editor, the menu opens where a popup about
+  the selection goes: under the caret, at the selected row closest to the middle of the view (a tree scrolls to it), or in the middle
+  without a selection. The documentation's opens in its middle.
+- **Missing:** the menus of what has the focus but no selection, such as a tool window's button.
 - **Checked** against the reference: the places in the editor, the Project view and a list; the log's by its rule. The reference didn't open
   its menu, as it had no focus in the background.
 - **Not checked:** the key itself on Windows and Linux.

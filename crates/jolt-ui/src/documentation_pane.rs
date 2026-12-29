@@ -1898,9 +1898,9 @@ impl PaneState {
     }
 
     /// `PopupHandler.installPopupMenu` with `Documentation.PrimaryGroup`.
-    fn shows_menu(&self) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+    fn shows_menu(&self) -> impl Fn(gpui::Point<Pixels>, &mut Window, &mut App) + 'static {
         let (menu, text, source) = (self.menu.clone(), self.text.clone(), self.source.clone());
-        move |event, window, cx| {
+        move |position, window, cx| {
             let selected = text.borrow().as_ref().is_some_and(|text| !text.read(cx).selected_text().is_empty());
             let item = |PrimaryAction { id, text, icon, shortcut, enabled }| {
                 let icon = icon.map_or(MenuIcon::None, MenuIcon::Path);
@@ -1913,7 +1913,7 @@ impl PaneState {
                     Some(edit) if id == EDIT_SOURCE => edit(window, cx),
                     _ => copy(&text, cx),
                 };
-            menu.update(cx, |menu, cx| ContextMenu::show(menu, |menu| menu, entries, event.position, chosen, window, cx));
+            menu.update(cx, |menu, cx| ContextMenu::show(menu, |menu| menu, entries, position, chosen, window, cx));
         }
     }
 
@@ -2063,13 +2063,20 @@ impl PlacedPane {
         };
         let buttons = MORE_BUTTON.0 * if state.source.is_some() { 2. } else { 1. };
         let text = text.children(self.location_label(buttons + MORE_BUTTON_MARGIN.0, window, cx));
+        let (shows_menu, pane) = (Rc::new(state.shows_menu()), state.handle.clone());
+        let menu_at_mouse = shows_menu.clone();
+        // `ShowPopupMenuAction`, in the middle of what shows (`guessBestPopupLocation`).
+        let menu_in_middle = move |action: &crate::PerformAction, window: &mut Window, cx: &mut App| {
+            if action.id == crate::SHOW_CONTEXT_MENU { shows_menu(pane.bounds().center(), window, cx) } else { cx.propagate() }
+        };
         let view = div()
             .id("documentation")
+            .on_action(menu_in_middle)
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&state.handle)
-            .on_mouse_down(MouseButton::Right, state.shows_menu())
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| menu_at_mouse(event.position, window, cx))
             .child(text);
         // Its menu: the documentation tool window, the font size and other settings.
         let text = ActionTexts::message("messages.ActionsBundle", "group.MoreActionGroup.text", &[], cx).unwrap_or_default();
@@ -2201,6 +2208,17 @@ mod tests {
         cx.run_until_parked();
         assert!(!pane.read_with(cx, |this, cx| this.state.menu_is_open(cx)));
         assert_eq!(cx.update(|_, cx| crate::clipboard::read(cx)).as_deref(), Some("Some words"));
+    }
+
+    #[gpui::test]
+    fn the_menu_opens_with_the_keyboard(cx: &mut TestAppContext) {
+        let (pane, mut cx) = pane("Some words", cx);
+        let cx = &mut cx;
+        cx.dispatch_action(crate::PerformAction { id: crate::SHOW_CONTEXT_MENU.into() });
+        cx.run_until_parked_with_frame();
+        assert!(pane.read_with(cx, |this, cx| this.state.menu_is_open(cx)));
+        // The pane is 400 wide and 100 high.
+        assert_eq!(cx.update(|_, cx| popup_menu::open_places(cx)), [point(px(200.), px(50.))]);
     }
 
     #[gpui::test]

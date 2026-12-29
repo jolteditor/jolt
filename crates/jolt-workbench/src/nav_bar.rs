@@ -789,6 +789,11 @@ impl Render for NavBar {
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| match (this.selected, this.popup_location()) {
+                // `ShowPopupMenuAction` at `getBestPopupPosition`.
+                (Some(index), Some(position)) if action.id == jolt_ui::SHOW_CONTEXT_MENU => this.show_menu(index, position, window, cx),
+                _ => cx.propagate(),
+            }))
             .child(
                 div().id("nav-bar-items").size_full().flex().items_start().overflow_x_scroll().track_scroll(&self.scroll).children(crumbs),
             )
