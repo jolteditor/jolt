@@ -110,7 +110,7 @@ pub enum DropPlace {
 
 impl DropPlace {
     /// The place beside a row, from the half of it that the pointer is on.
-    pub(crate) fn beside(above_middle: bool) -> Self {
+    pub fn beside(above_middle: bool) -> Self {
         if above_middle { Self::Above } else { Self::Below }
     }
 }

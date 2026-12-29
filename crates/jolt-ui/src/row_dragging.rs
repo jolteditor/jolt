@@ -21,32 +21,47 @@ use crate::drop_target::{self, DropPlace, LINE, NoImage};
 /// Whether two rows can change places (`EditableModel.canExchangeRows`).
 pub(crate) type MayExchange = dyn Fn(usize, usize, &App) -> bool;
 
-/// Where rows may be dropped at others (`RowsDnDSupport.RefinedDropSupport`), for rows that are known by a `K`.
-pub struct RowDrops<K> {
-    into: Rc<IsInto<K>>,
-    may_drop: Rc<MayDrop<K>>,
+/// Where the pointer is at the row that is nearest to it.
+#[derive(Clone, Copy, Debug)]
+pub struct AtRow {
+    /// On the row, not above the first one or below the last.
+    pub strict: bool,
+    pub above_middle: bool,
+    /// How far down in the row it is, as a part of the row's height.
+    pub part: f32,
 }
 
-type IsInto<K> = dyn Fn(&K, &K, &App) -> bool;
-type MayDrop<K> = dyn Fn(&K, &K, DropPlace, &App) -> bool;
+/// Where rows may be dropped at others, for rows that are known by a `K`.
+pub struct RowDrops<K> {
+    place: Rc<PlaceAt<K>>,
+}
+
+type PlaceAt<K> = dyn Fn(&K, &K, AtRow, &App) -> Option<DropPlace>;
 
 impl<K> Clone for RowDrops<K> {
     fn clone(&self) -> Self {
-        Self { into: self.into.clone(), may_drop: self.may_drop.clone() }
+        Self { place: self.place.clone() }
     }
 }
 
 impl<K> RowDrops<K> {
-    /// A row goes into another one if that is one to drop it `into` (`isDropInto`), and else above or below it. The other may be the row
-    /// itself.
+    /// A row goes into another one if that is one to drop it `into` (`isDropInto`), and else above or below it
+    /// (`RowsDnDSupport.RefinedDropSupport`). The other may be the row itself.
     pub fn new(into: impl Fn(&K, &K, &App) -> bool + 'static, may_drop: impl Fn(&K, &K, DropPlace, &App) -> bool + 'static) -> Self {
-        Self { into: Rc::new(into), may_drop: Rc::new(may_drop) }
+        Self::placed(move |row, other, at, cx| {
+            let place = if into(row, other, cx) { DropPlace::On } else { DropPlace::beside(at.above_middle) };
+            may_drop(row, other, place, cx).then_some(place)
+        })
+    }
+
+    /// A row goes where `place` says, which has the row, the other one, and where the pointer is there.
+    pub fn placed(place: impl Fn(&K, &K, AtRow, &App) -> Option<DropPlace> + 'static) -> Self {
+        Self { place: Rc::new(place) }
     }
 
     /// Where a row would be dropped at another one, if it can.
-    pub(crate) fn place(&self, row: &K, other: &K, above_middle: bool, cx: &App) -> Option<DropPlace> {
-        let place = if (self.into)(row, other, cx) { DropPlace::On } else { DropPlace::beside(above_middle) };
-        (self.may_drop)(row, other, place, cx).then_some(place)
+    pub(crate) fn place(&self, row: &K, other: &K, at: AtRow, cx: &App) -> Option<DropPlace> {
+        (self.place)(row, other, at, cx)
     }
 }
 
@@ -184,8 +199,10 @@ fn place_at<T: RowOwner>(owner: &T, row: usize, other: usize, position: Point<Pi
         Rules::Exchange(may) => may(id, other_id, cx).then(|| DropPlace::beside(other < row)),
         Rules::Drop(drops) => {
             let (top, height) = owner.row_extent(other, cx);
-            let above_middle = f32::from(position.y - owner.rows_view().0.top()) < top + (height / 2.).floor();
-            drops.place(&id, &other_id, above_middle, cx)
+            let from_top = f32::from(position.y - owner.rows_view().0.top()) - top;
+            let strict = from_top >= 0. && from_top < height;
+            let at = AtRow { strict, above_middle: from_top < (height / 2.).floor(), part: from_top / height };
+            drops.place(&id, &other_id, at, cx)
         }
     }
 }

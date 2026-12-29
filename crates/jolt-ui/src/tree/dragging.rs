@@ -23,6 +23,7 @@ use crate::ActiveTheme as _;
 use crate::UiSettings;
 use crate::drag_image::{DragLook, DragWindow};
 use crate::drop_target::{self, DropPlace};
+pub use crate::row_dragging::AtRow;
 use crate::row_dragging::{LINE_SHIFT, RowDrops};
 
 /// Rows dropped on another one, copied if `copy`.
@@ -50,14 +51,6 @@ pub enum DraggedOver<'a, T> {
     Rows(&'a [T]),
     /// Files, if they are known: macOS tells those of another program only as they are dropped.
     Files(Option<&'a [PathBuf]>),
-}
-
-/// Where the pointer is at the row that is nearest to it.
-#[derive(Clone, Copy, Debug)]
-pub struct AtRow {
-    /// On the row, not above the first one or below the last.
-    pub strict: bool,
-    pub above_middle: bool,
 }
 
 impl<T: TreeId> EventEmitter<TreeDrop<T>> for Tree<T> {}
@@ -298,7 +291,7 @@ impl<T: TreeId> Tree<T> {
         let index = self.row_at(y).min(self.rows.len() - 1);
         let (top, height) = self.row_place(index);
         let from_top = y - top;
-        let at = AtRow { strict: from_top >= 0. && from_top < height, above_middle: from_top < height / 2. };
+        let at = AtRow { strict: from_top >= 0. && from_top < height, above_middle: from_top < height / 2., part: from_top / height };
         Some((index, at))
     }
 
@@ -308,7 +301,7 @@ impl<T: TreeId> Tree<T> {
         if let Some(drops) = &dragging.drops {
             let pressed = self.drag_over.pressed.as_ref().filter(|_| self.enabled)?;
             let (index, at) = self.nearest_row(position)?;
-            return Some((index, drops.place(pressed, &self.rows[index].id, at.above_middle, cx)?));
+            return Some((index, drops.place(pressed, &self.rows[index].id, at, cx)?));
         }
         if let Some(place_at) = &dragging.place_at {
             let (index, at) = self.nearest_row(position)?;
