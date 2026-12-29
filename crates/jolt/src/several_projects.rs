@@ -581,3 +581,103 @@ fn closed(cx: &mut TestAppContext) {
     press("enter", cx);
     assert_eq!(list(cx), "a,b,* e,d-,c-");
 }
+
+#[test]
+fn keep_their_place_when_pinned() {
+    run_alone("several_projects::pinned");
+}
+
+#[gpui::test]
+#[ignore = "keep_their_place_when_pinned runs it in a process of its own"]
+fn pinned(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["a", "b", "c", "d", "e"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+        jolt_settings::recent_projects::project_opened(root);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        for root in &roots[..3] {
+            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        }
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let list = |cx: &mut TestAppContext| {
+        let lines = cx.read(jolt_workbench::describe_sidebar)[1..].join(",");
+        lines.replace(" (closed)", "-").replace(" (pinned)", "!").replace("  ", "")
+    };
+    // The buttons are there while the mouse is over the line: the pin, and at the end what closes it.
+    const PIN: f32 = 229.;
+    const CLOSE: f32 = 252.;
+    let click = |x: f32, row: f32, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(x), gpui::px(line_at(row)));
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_move(place, None, Default::default());
+        cx.run_until_parked_with_frame();
+        cx.simulate_click(place, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    let drag = |from: (f32, f32), to: (f32, f32), cx: &mut TestAppContext| {
+        let place = |(x, y): (f32, f32)| gpui::point(gpui::px(x), gpui::px(y));
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(place(from), gpui::MouseButton::Left, Default::default());
+        for at in [((from.0 + to.0) / 2., (from.1 + to.1) / 2.), to] {
+            cx.simulate_mouse_move(place(at), gpui::MouseButton::Left, Default::default());
+        }
+        cx.simulate_mouse_up(place(to), gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    assert_eq!(list(cx), "a,b,* c,e-,d-");
+    // Open or closed, they go to the top in the order in which they were pinned. The open ones are in the same order elsewhere.
+    click(PIN, 1., cx);
+    assert_eq!((list(cx).as_str(), open(cx)), ("b!,a,* c,e-,d-", vec!["b".into(), "a".into(), "C".into()]));
+    click(PIN, 4., cx);
+    assert_eq!(list(cx), "b!,d!-,a,* c,e-");
+    // A closed one stays, and has nothing more to close.
+    click(CLOSE, 0., cx);
+    assert_eq!((list(cx).as_str(), open(cx)), ("b!-,d!-,a,* c,e-", vec!["a".into(), "C".into()]));
+    drag((100., line_at(1.)), (100., line_at(0.) - 6.), cx);
+    assert_eq!(list(cx), "d!-,b!-,a,* c,e-");
+    // Neither goes among the others.
+    drag((100., line_at(0.)), (100., line_at(3.) + 6.), cx);
+    drag((100., line_at(3.)), (100., line_at(0.) - 6.), cx);
+    assert_eq!(list(cx), "d!-,b!-,a,* c,e-");
+    // With the keys the same, and Delete leaves it where it is.
+    perform("FocusProjectList", window, cx);
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    press("alt-up up up alt-up alt-down delete", cx);
+    assert_eq!(list(cx), "b!-,d!-,* c,a,e-");
+    press("up enter", cx);
+    assert_eq!((list(cx).as_str(), open(cx)), ("* b!,d!-,c,a,e-", vec!["B".into(), "c".into(), "a".into()]));
+    // The folded list has the pinned ones too, closed or not, under the computer's icon.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
+    cx.run_until_parked_with_frame();
+    let icon = |row: f32| (24., 40. + 22. + 34. * (row + 0.5));
+    drag(icon(0.), (24., icon(1.).1 + 10.), cx);
+    assert_eq!(list(cx), "d!-,* b!,c,a,e-");
+    drag(icon(3.), icon(0.), cx);
+    assert_eq!(list(cx), "d!-,* b!,c,a,e-");
+    let place = icon(0.);
+    VisualTestContext::from_window(window, cx).simulate_click(gpui::point(gpui::px(place.0), gpui::px(place.1)), Default::default());
+    cx.run_until_parked_with_frame();
+    assert_eq!((list(cx).as_str(), open(cx)), ("* d!,b!,c,a,e-", vec!["D".into(), "b".into(), "c".into(), "a".into()]));
+    // The next start has them as they were.
+    let kept = jolt_workbench::last_open().expect("they are open").folders;
+    assert_eq!(kept, [3, 1, 2, 0].map(|index| roots[index].clone()));
+    // Without the pin, an open one is the first of the others, and a closed one goes by when it was used. There the pin is at the end.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
+    cx.run_until_parked_with_frame();
+    click(CLOSE, 0., cx);
+    click(PIN, 1., cx);
+    assert_eq!(list(cx), "d!-,* b,c,a,e-");
+    click(CLOSE, 0., cx);
+    assert_eq!(list(cx), "* b,c,a,d-,e-");
+}

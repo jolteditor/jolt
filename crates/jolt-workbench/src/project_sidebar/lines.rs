@@ -184,14 +184,20 @@ impl ProjectSidebar {
                 list.update(cx, |list, cx| list.close(&item, cx)).ok();
             }
         };
-        let close_button = state.hovered.then(|| {
-            let (text, close) = (if open.is_some() { "Close" } else { REMOVE_TEXT }, close(list, root));
-            buttons([ActionButton::new(("project-close", state.index), general::CLOSE_SMALL)
-                .tooltip(text)
-                .on_click(move |_, _, cx| close(cx))])
+        let can_close = this.can_close(&Item::Project(root.to_owned()));
+        let pin_text = this.pin_text(root);
+        let end = state.hovered.then(|| {
+            let (text, close_project) = (if open.is_some() { "Close" } else { REMOVE_TEXT }, close(list, root));
+            let close = ActionButton::new(("project-close", state.index), general::CLOSE_SMALL).tooltip(text);
+            let close = can_close.then(|| close.on_click(move |_, _, cx| close_project(cx)));
+            let (list, root) = (list.downgrade(), root.to_owned());
+            let pin = ActionButton::new(("project-pin", state.index), general::PIN).tooltip(pin_text).on_click(move |_, _, cx| {
+                list.update(cx, |list, cx| list.toggle_pinned(&root, cx)).ok();
+            });
+            buttons([Some(pin), close].into_iter().flatten())
         });
         let clicks = closing_clicks(state, close(list, root));
-        let line = line(state, [avatar, text.into_any_element()].into_iter().chain(close_button).chain([clicks]));
+        let line = line(state, [avatar, text.into_any_element()].into_iter().chain(end).chain([clicks]));
         let card = match &open {
             Some(row) => card::card(row),
             None => card::closed_card(name, root.to_owned()),

@@ -89,6 +89,8 @@ pub struct HelpTooltip {
     initial_delay: Duration,
     hide_delay: Duration,
     never_hides: bool,
+    /// See [`Self::ends_with_press`].
+    ends_with_press: bool,
     /// See [`Self::renewed`].
     renewal: usize,
 }
@@ -163,6 +165,7 @@ impl HelpTooltip {
             initial_delay: INITIAL_RESHOW_DELAY,
             hide_delay: HIDE_DELAY,
             never_hides: false,
+            ends_with_press: false,
             renewal: 0,
         }
     }
@@ -183,6 +186,13 @@ impl HelpTooltip {
     /// pointer is over it.
     pub fn panel(panel: impl Fn(&mut Window, &mut App) -> Option<PopupPanel> + 'static) -> Self {
         Self { panel: Some(std::rc::Rc::new(panel)), hide_delay: PANEL_HIDE_DELAY, ..Self::new("") }
+    }
+
+    /// A press on its owner ends it, as it does a component's own tooltip, and until the pointer comes again: for a panel that would be
+    /// beside the menu that the press opens.
+    pub fn ends_with_press(mut self) -> Self {
+        self.ends_with_press = true;
+        self
     }
 
     /// The shortcut after the title (`setShortcut`).
@@ -293,12 +303,13 @@ impl HelpTooltip {
                 }
             })
             .capture_any_mouse_down({
-                let (state, is_plain) = (state.clone(), tooltip.title_at.is_some());
-                move |_, _, cx| {
+                let (state, ends) = (state.clone(), tooltip.title_at.is_some() || tooltip.ends_with_press);
+                move |event, _, cx| {
                     state.update(cx, |state, cx| {
                         state.pressed = true;
+                        state.pressed_at = event.position;
                         // `IdeTooltipManager.eventDispatched`: a press ends a component's own tooltip, also one that hasn't shown yet.
-                        if is_plain {
+                        if ends {
                             state.hide_popup(true, cx);
                         }
                     })
@@ -469,6 +480,8 @@ struct State {
     initial_show_scheduled: bool,
     /// The owner was pressed since the pointer came, or since its popup opened: one showing now is its own (`setMasterPopup`).
     pressed: bool,
+    /// Where that was. After a popup has closed, the press can be what tells that the pointer is there, before it comes.
+    pressed_at: Point<Pixels>,
     /// The pending request of `popupAlarm`, a single scheduler: each request replaces the last.
     alarm: u64,
 }
@@ -508,7 +521,7 @@ impl State {
     fn mouse_entered(&mut self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &mut Context<Self>) {
         self.hovered = true;
         self.pointer = mouse;
-        self.pressed &= self.owns_popup();
+        self.pressed &= self.owns_popup() || self.pressed_at == mouse;
         // `mouseEntered`: a popup still showing (the pointer came back before it hid) is
         // cancelled, its window closed.
         self.popup = None;
@@ -559,7 +572,8 @@ impl State {
                 let text = state.own_text(cx);
                 let stays = state.popup.as_ref().is_some_and(|popup| text.is_none() || text == popup.text);
                 // A drag in progress keeps the pointer's events with the dragged component.
-                if stays || cx.has_active_drag() || (state.pressed && state.owns_popup()) {
+                let ends = state.tooltip.as_ref().is_some_and(|tooltip| tooltip.ends_with_press);
+                if stays || cx.has_active_drag() || (state.pressed && (ends || state.owns_popup())) {
                     return;
                 }
                 state.close_window(cx);
@@ -1272,6 +1286,33 @@ mod tests {
             let shown = cx.update(|_, cx| describe_shown(cx));
             let shown: Vec<_> = shown.iter().map(|shown| shown.split('\t').next().unwrap_or_default()).collect();
             assert_eq!(shown, [text]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_ends_one_that_asks_for_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        // The one that stays comes last, as the pointer can't leave its owner.
+        for ends in [true, false] {
+            let tooltip = HelpTooltip::new("Card");
+            let tooltip = if ends { tooltip.ends_with_press() } else { tooltip };
+            let (_, mut cx) = cx.add_window_view(|_, _| Owner(tooltip));
+            let cx = &mut cx;
+            cx.run_until_parked_with_frame();
+            cx.simulate_mouse_move(point(px(5.), px(5.)), None, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(1300));
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| describe_shown(cx)).len(), 1);
+            cx.simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| describe_shown(cx)).len(), usize::from(!ends));
+            // The pointer still rests there, and moves a little.
+            cx.simulate_mouse_up(point(px(5.), px(5.)), gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.simulate_mouse_move(point(px(6.), px(5.)), None, gpui::Modifiers::default());
+            cx.advance_clock(Duration::from_millis(1300));
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| describe_shown(cx)).len(), usize::from(!ends));
         }
     }
 

@@ -189,7 +189,11 @@ impl ProjectsWindow {
         }
         self.clones.retain(|clone| clone.cloning.read(cx).folder() != root);
         self.list_clones(cx);
-        self.remember();
+        if listed.is_none() {
+            self.arrange(cx)
+        } else {
+            self.remember()
+        }
         workbench
     }
 
@@ -288,11 +292,21 @@ impl ProjectsWindow {
 
     /// Puts the project at `root` above or `below` another one in the list.
     fn move_project(&mut self, root: &Path, other: &Path, below: bool, cx: &mut Context<Self>) {
+        if crate::pinned::move_pinned(root, other, below) {
+            return self.arrange(cx);
+        }
         let place = |projects: &[Project], root: &Path| projects.iter().position(|project| project.root == root);
         let Some(from) = place(&self.projects, root) else { return };
         let moved = self.projects.remove(from);
         let to = place(&self.projects, other).map_or(from, |other| other + usize::from(below));
         self.projects.insert(to, moved);
+        self.arrange(cx);
+    }
+
+    /// Puts the pinned projects before the others, as the list has them.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let pinned = crate::pinned::pinned();
+        self.projects.sort_by_key(|project| pinned.iter().position(|root| *root == project.root).unwrap_or(usize::MAX));
         OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
         self.remember();
     }
@@ -530,6 +544,12 @@ pub(crate) fn open_dropped(files: &gpui::ExternalPaths, cx: &mut App) {
             crate::show_error(error, cx);
         }
     });
+}
+
+/// Keeps a project at the top of the list, open or not, or lets it go.
+pub(crate) fn set_pinned(root: PathBuf, on: bool, cx: &mut App) {
+    crate::pinned::set_pinned(&root, on);
+    with_window(cx, |this, _, cx| this.arrange(cx));
 }
 
 /// Puts the project at `root` above or `below` another one in the list.

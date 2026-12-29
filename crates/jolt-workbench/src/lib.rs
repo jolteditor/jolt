@@ -111,6 +111,7 @@ mod parallel;
 mod partial_changes;
 mod permanent_graph;
 mod picked_commits;
+mod pinned;
 mod place_history;
 mod presentation_assistant;
 mod problem_files;

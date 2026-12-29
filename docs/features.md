@@ -1825,23 +1825,26 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     its computer and collapses that, Right expands it. It differs where the lines stand for what the window can show
     (`Tree::show_opened`): one click opens, the project in front is highlighted, and the line that the keys are at has a ring.
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
-    right click has Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it isn't
-    loaded.
+    right click has Close, Close Others, Pin, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it
+    isn't loaded.
   - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
     Remove from List in its menu take it out of the recent projects.
+  - Pin, a button beside ✕ and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
+    and Previous Project go by the same order as the list.
   - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
     ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
     empty field Up and Down go to the list, and Escape to where the focus was.
-  - Folded to icons, it has the open projects, and a button opens a popup with all of them under such a field. A click on the computer's
+  - Folded to icons, it has the pinned and the open projects, and a button opens a popup with all of them under such a field. A click on the computer's
     name collapses its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
-    and Space show a project, Alt+Up and Alt+Down move an open one, Delete closes it, Escape goes back to where the focus was. Typing goes to
-    the field, or folded to the projects with that text ([speed search](#speed-search)). Find Action has all four.
-  - Dragging an open project up or down changes the order, which is kept. Closed ones are in the order in which they were used. A line shows where it goes, Escape ends it, and the list scrolls
-    near its ends.
+    and Space show a project, Alt+Up and Alt+Down move it as dragging does, Delete closes it, Escape goes back to where the focus was.
+    Typing goes to the field, or folded to the projects with that text ([speed search](#speed-search)). Find Action has all four.
+  - Dragging a project up or down changes the order, which is kept: a pinned one among the pinned ones, an open one among the other open
+    ones. Closed ones are in the order in which they were used. A line shows where it goes, Escape ends it, and the list scrolls near
+    its ends.
   - A folder dropped on the list opens as a project.
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.

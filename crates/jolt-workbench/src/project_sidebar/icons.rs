@@ -13,11 +13,11 @@ use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
 
-use super::listing::{CloneRow, Item, Row};
+use super::listing::{Item, name_of};
 use super::{
     ADD_TEXT, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer, toggle_text,
 };
-use crate::main_toolbar::{ToolbarWidget, project_avatar};
+use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
 use crate::projects_window;
 
 /// A project in the folded list.
@@ -33,12 +33,9 @@ fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::State
 }
 
 impl ProjectSidebar {
-    /// What it shows, under this computer's icon: what is open.
+    /// What it shows, under this computer's icon.
     pub(super) fn cells(&self, cx: &App) -> Vec<Item> {
-        if self.is_shut(cx) {
-            return Vec::new();
-        }
-        self.rows.iter().map(Row::item).chain(self.clones.iter().map(CloneRow::item)).collect()
+        if self.is_shut(cx) { Vec::new() } else { self.members() }
     }
 
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -132,14 +129,22 @@ impl ProjectSidebar {
 
     fn render_cell(&self, at: usize, item: &Item, is_lead: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (name, color, in_front, card) = match item {
-            Item::Project(root) => self.row(root).map(|row| (&row.name, row.color, row.in_front, card::card(row)))?,
-            Item::Clone(id) => self.clone_row(*id).map(|row| (&row.name, row.color, row.in_front, card::clone_card(row)))?,
+        let open = |name: &str, color| project_avatar(name, color, CELL_ICON, theme).into_any_element();
+        let (avatar, in_front, card) = match item {
+            Item::Project(root) => match self.row(root) {
+                Some(row) => (open(&row.name, row.color), row.in_front, card::card(row)),
+                None => {
+                    let name = name_of(root);
+                    let avatar = closed_avatar(&name, self.color_of(root), CELL_ICON, theme).into_any_element();
+                    (avatar, false, card::closed_card(name, root.clone()))
+                }
+            },
+            Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), row.in_front, card::clone_card(row)))?,
             Item::Place | Item::More => return None,
         };
         let radius = toolbar_theme::button_radius(theme);
         let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full();
-        let cell = cell(("project", at), in_front, theme).child(project_avatar(name, color, CELL_ICON, theme));
+        let cell = cell(("project", at), in_front, theme).child(avatar);
         let cell = cell.children(is_lead.then(ring));
         let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
         let cell = cell
@@ -158,7 +163,7 @@ impl ProjectSidebar {
             .child(Releases::closing("close-clicks", move |_, _, cx| {
                 list.update(cx, |list, cx| list.close(&closed, cx)).ok();
             }));
-        let cell = if at < self.rows.len() { row_dragging::draggable(self, at, cell, window, cx) } else { cell };
+        let cell = row_dragging::draggable(self, at, cell, window, cx);
         Some(card.install_on(cell, ("project-card", at), window, cx).into_any_element())
     }
 }
@@ -184,7 +189,7 @@ impl RowOwner for ProjectSidebar {
     /// The nearest one, as in a `JList`.
     fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
         let y = f32::from(position.y - self.scroll.bounds().top());
-        let last = self.rows.len().checked_sub(1)?;
+        let last = self.members().len().checked_sub(1)?;
         let is_above_end = |&row: &usize| {
             let (top, height) = self.row_extent(row, cx);
             y < top + height
@@ -199,8 +204,9 @@ impl RowOwner for ProjectSidebar {
     }
 
     fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
-        if let (Some(moved), Some(other)) = (self.rows.get(row), self.rows.get(other)) {
-            projects_window::move_project(moved.root.clone(), other.root.clone(), place == DropPlace::Below, cx);
+        let members = self.members();
+        if let (Some(Item::Project(moved)), Some(Item::Project(other))) = (members.get(row), members.get(other)) {
+            projects_window::move_project(moved.clone(), other.clone(), place == DropPlace::Below, cx);
         }
     }
 }

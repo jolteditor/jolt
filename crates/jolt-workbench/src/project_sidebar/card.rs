@@ -107,5 +107,5 @@ fn card_with(name: SharedString, root: PathBuf, last: impl Fn(&App) -> Option<Op
         let size = gpui::size(px(WIDTH), px(lines * LINE + (lines - 1.) * GAP + 2. * PADDING.1));
         Some(PopupPanel { size, render: std::rc::Rc::new(render) })
     };
-    HelpTooltip::panel(panel).location(Alignment::Right)
+    HelpTooltip::panel(panel).location(Alignment::Right).ends_with_press()
 }
