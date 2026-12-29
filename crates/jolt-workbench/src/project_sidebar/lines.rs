@@ -188,7 +188,7 @@ impl ProjectSidebar {
         let pin_text = this.pin_text(root);
         let end = state.hovered.then(|| {
             let (text, close_project) = (if open.is_some() { "Close" } else { REMOVE_TEXT }, close(list, root));
-            let close = ActionButton::new(("project-close", state.index), general::CLOSE_SMALL).tooltip(text);
+            let close = ActionButton::new(("project-close", state.index), general::CLOSE).tooltip(text);
             let close = can_close.then(|| close.on_click(move |_, _, cx| close_project(cx)));
             let (list, root) = (list.downgrade(), root.to_owned());
             let pin = ActionButton::new(("project-pin", state.index), general::PIN).tooltip(pin_text).on_click(move |_, _, cx| {
@@ -217,7 +217,7 @@ impl ProjectSidebar {
             let more = ActionButton::new(("clone-more", state.index), general::MORE_VERTICAL).on_click(move |event, window, cx| {
                 list.update(cx, |list, cx| list.show_clone_menu(id, event.position(), window, cx)).ok();
             });
-            let close = ActionButton::new(("clone-close", state.index), general::CLOSE_SMALL);
+            let close = ActionButton::new(("clone-close", state.index), general::CLOSE);
             buttons([more, close.on_click(move |_, _, cx| crate::projects_window::remove_clone(id, cx))])
         } else {
             let color = match row.state {
