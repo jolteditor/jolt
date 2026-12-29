@@ -121,9 +121,6 @@ spellchecker/resources/icons/ => plugins/spellchecker/
 - python/openapi/resources/icons/com/jetbrains/pythonCore/python/pycharm*
 - python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/logo*
 
-# Left out: the logo for syncing settings through a Google account
-- platform/settings-sync-core/resources/icons/expui/google*
-
 # Icons of the old UI: one without a newer version, and the lock, which is pink in the New UI
 platform/icons/src/actions/suspend_stroke.svg
 platform/icons/src/ultimate/lock.svg
