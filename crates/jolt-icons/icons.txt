@@ -376,3 +376,6 @@ platform/icons/src/expui/ide/feedbackRatingFocusedOn.svg
 platform/icons/src/expui/ide/feedbackRatingOn.svg
 # The button beside the Presentation Assistant's popups
 platform/icons/src/actions/presentationAssistantSettings.svg
+# The other kinds of Markdown lists
+plugins/markdown/core/resources/icons/expui/editorActions/numberedList.svg
+plugins/markdown/core/resources/icons/expui/editorActions/checkmarkList.svg

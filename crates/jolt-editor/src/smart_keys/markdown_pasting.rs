@@ -42,7 +42,7 @@ pub(crate) fn text_indents(document: &Document, lines: Range<usize>) -> Vec<(Ran
 }
 
 /// `getLinkDestination`. IntelliJ takes any text with a colon for an address, such as `std::vec`.
-fn address(text: &str) -> Option<&str> {
+pub(crate) fn address(text: &str) -> Option<&str> {
     let text = text.trim();
     let (scheme, rest) = text.split_once(':')?;
     let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())

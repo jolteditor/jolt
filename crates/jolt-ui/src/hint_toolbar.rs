@@ -30,6 +30,8 @@ const NEXT_MENU_DELAY: Duration = Duration::from_millis(40);
 /// `alignButtonPopup`'s gap between the toolbar and a menu, and how far the menu then moves right and down.
 const MENU_GAP: f32 = 1.;
 const MENU_SHIFT: f32 = 1.;
+/// `AbstractPopup.showUnderneathOf`: how far a popup under a component is right of its left edge.
+const UNDERNEATH_SHIFT: f32 = 2.;
 
 pub const NEXT_MENU: &str = "CodeFloatingToolbar.GotoNextMenu";
 pub const PREVIOUS_MENU: &str = "CodeFloatingToolbar.GotoPrevMenu";
@@ -43,11 +45,29 @@ pub struct HintButton {
     pub icon: Option<SharedString>,
     pub menu: bool,
     pub enabled: bool,
+    /// A toggle that is on (`Toggleable`).
+    pub selected: bool,
+    /// The arrow after a text that opens a menu (`Presentation.isPopupGroup` in an `ActionButtonWithText`).
+    pub arrow: bool,
+    /// A separator is before it.
+    pub separated: bool,
+    /// The tooltip has `text`, which isn't the action's own (`Presentation.setText` in its `update`).
+    pub renamed: bool,
 }
 
 impl HintButton {
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), text: text.into(), icon: None, menu: false, enabled: true }
+        Self {
+            id: id.into(),
+            text: text.into(),
+            icon: None,
+            menu: false,
+            enabled: true,
+            selected: false,
+            arrow: false,
+            separated: false,
+            renamed: false,
+        }
     }
 
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
@@ -63,6 +83,26 @@ impl HintButton {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn arrow(mut self) -> Self {
+        self.arrow = true;
+        self
+    }
+
+    pub fn separated(mut self) -> Self {
+        self.separated = true;
+        self
+    }
+
+    pub fn renamed(mut self) -> Self {
+        self.renamed = true;
         self
     }
 }
@@ -85,6 +125,10 @@ pub struct HintToolbar {
     menus_shown: usize,
     /// The button under the mouse, and what comes of it in a while.
     hovering: Option<(SharedString, Task<()>)>,
+    /// Menus open under a resting mouse, as `CodeFloatingToolbar`'s do and a plain `FloatingToolbar`'s don't.
+    opens_on_hover: bool,
+    /// Where the button pressed last is in the window.
+    pressed: Bounds<Pixels>,
 }
 
 impl HintToolbar {
@@ -109,6 +153,8 @@ impl HintToolbar {
             open: None,
             menus_shown: 0,
             hovering: None,
+            opens_on_hover: true,
+            pressed: Bounds::default(),
         });
         let content = toolbar.read(cx).layout(None, window, cx).preferred_size(cx.theme());
         let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
@@ -168,6 +214,36 @@ impl HintToolbar {
         &self.buttons
     }
 
+    /// Its menus open by a click only.
+    pub fn open_menus_by_click(&mut self) {
+        self.opens_on_hover = false;
+    }
+
+    /// Shows the buttons as they are now. The window grows with them, but keeps its size when they get smaller
+    /// (`ActionToolbarImpl.adjustContainerWindowSize`).
+    pub fn set_buttons(&mut self, buttons: Vec<HintButton>, window: &Window, cx: &mut Context<Self>) {
+        if self.buttons == buttons {
+            return;
+        }
+        self.buttons = buttons;
+        let border = 2. * popup_window::border_inset(popup_window::default_content_border(cx));
+        let wanted = self.layout(None, window, cx).preferred_size(cx.theme());
+        let grown = size(self.size.width.max(wanted.width + border), self.size.height.max(wanted.height + border));
+        if grown != self.size {
+            self.size = grown;
+            let bounds = Self::bounds_at(self.origin(cx), grown, window, cx);
+            if let Some(host) = &self.host {
+                host.place(bounds, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The bottom left corner on the screen of the button pressed last.
+    pub fn pressed_corner(&self) -> Point<Pixels> {
+        self.bounds().origin + self.pressed.bottom_left()
+    }
+
     /// The button whose menu shows.
     pub fn open_menu(&self) -> Option<&SharedString> {
         self.open.as_ref().filter(|(_, menu)| menu.is_open()).map(|(id, _)| id)
@@ -205,9 +281,38 @@ impl HintToolbar {
         window: &Window,
         cx: &mut App,
     ) {
+        let size = menu.read(cx).size_for_window(window, cx);
+        let origin = toolbar.read(cx).menu_origin(size, cx);
+        Self::show_menu_at(toolbar, id, menu, origin, perform, on_closed, window, cx);
+    }
+
+    /// The same right under the button (`ActionButton.showActionGroupPopup`, `showUnderneathOf`).
+    pub fn show_menu_under_button(
+        toolbar: &Entity<Self>,
+        id: SharedString,
+        menu: Entity<ListPopup>,
+        perform: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        let origin = toolbar.read(cx).pressed_corner() + point(px(UNDERNEATH_SHIFT), px(0.));
+        Self::show_menu_at(toolbar, id, menu, origin, perform, |_| {}, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_menu_at(
+        toolbar: &Entity<Self>,
+        id: SharedString,
+        menu: Entity<ListPopup>,
+        origin: Point<Pixels>,
+        perform: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+        on_closed: impl FnOnce(&mut App) + 'static,
+        window: &Window,
+        cx: &mut App,
+    ) {
         toolbar.update(cx, |toolbar, cx| toolbar.close_menu(cx));
         let size = menu.read(cx).size_for_window(window, cx);
-        let origin = popup_window::fitted(toolbar.read(cx).menu_origin(size, cx), size, window, cx);
+        let origin = popup_window::fitted(origin, size, window, cx);
         let owner = window.window_handle();
         let on_event = move |menu: &PopupChain, _: usize, event: &ListPopupEvent, cx: &mut App| {
             if let ListPopupEvent::Chosen(id) = event {
@@ -283,8 +388,9 @@ impl HintToolbar {
     }
 
     /// A click on a button: of one whose menu shows it only closes that (`needStopFurtherEventProcessing`).
-    fn click(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+    fn click(&mut self, id: &SharedString, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.hovering = None;
+        self.pressed = bounds;
         let closes = self.open_menu() == Some(id);
         self.close_menu(cx);
         if !closes {
@@ -297,6 +403,9 @@ impl HintToolbar {
         if !inside {
             // The mouse may be on the next button already.
             self.hovering.take_if(|(hovered, _)| hovered == id);
+            return;
+        }
+        if !self.opens_on_hover {
             return;
         }
         let Some(button) = self.buttons.iter().find(|button| button.id == *id).cloned() else { return };
@@ -320,11 +429,14 @@ impl HintToolbar {
         let pressed = current_theme::action_button::pressed_background(cx.theme());
         let mut toolbar = ActionToolbar::new("hint-toolbar");
         for button in &self.buttons {
-            let selected = self.open_menu() == Some(&button.id);
+            let selected = button.selected || self.open_menu() == Some(&button.id);
+            if button.separated {
+                toolbar = toolbar.separator();
+            }
             let id = SharedString::from(format!("hint-toolbar-{}", button.id));
             let on_click = shown.map(|shown| {
                 let (shown, id) = (shown.clone(), button.id.clone());
-                move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| shown.update(cx, |this, cx| this.click(&id, cx))
+                move |bounds: &Bounds<Pixels>, _: &mut Window, cx: &mut App| shown.update(cx, |this, cx| this.click(&id, *bounds, cx))
             });
             let on_hover = shown.map(|shown| {
                 let (shown, id) = (shown.clone(), button.id.clone());
@@ -337,17 +449,23 @@ impl HintToolbar {
                         look = look.icon_size(px(width));
                     }
                     look = match crate::popup_menu::ActionTexts::text(&button.id, Some(self.place), cx) {
+                        _ if button.renamed => look.help(
+                            HelpTooltip::new(button.text.clone())
+                                .shortcut(crate::popup_menu::ActionShortcuts::text(&button.id, cx))
+                                .renewed(self.menus_shown),
+                        ),
                         Some(_) => look
                             .action(button.id.clone(), Some(self.place))
                             .help(HelpTooltip::for_action(&button.id, Some(self.place), cx).renewed(self.menus_shown)),
                         None => look.help(HelpTooltip::new(button.text.clone()).renewed(self.menus_shown)),
                     };
-                    let look = on_click.into_iter().fold(look, |look, on_click| look.on_click(on_click));
+                    let look = on_click.into_iter().fold(look, |look, on_click| look.on_click_bounds(on_click));
                     toolbar.button(on_hover.into_iter().fold(look, |look, on_hover| look.on_hover(on_hover)))
                 }
                 None => {
                     let look = ActionButtonWithText::new(id, button.text.clone()).selected(selected).disabled(!button.enabled);
-                    let look = on_click.into_iter().fold(look, |look, on_click| look.on_click(on_click));
+                    let look = if button.arrow { look.arrow() } else { look };
+                    let look = on_click.into_iter().fold(look, |look, on_click| look.on_click_bounds(on_click));
                     let look = on_hover.into_iter().fold(look, |look, on_hover| look.on_hover(on_hover));
                     toolbar.text_button(look, window, cx)
                 }
@@ -535,5 +653,39 @@ mod tests {
         let low = bounds(point(100., 550.), size(244., 34.));
         assert_eq!(menu_place(low, size(300., 100.), screen), point(101., 450.));
         assert_eq!(menu_place(low, size(300., 100.), None), point(101., 586.));
+    }
+
+    #[gpui::test]
+    fn it_grows_with_its_buttons_and_keeps_its_size_when_they_get_smaller(cx: &mut TestAppContext) {
+        let (toolbar, _, mut cx) = shown(cx);
+        let before = toolbar.read_with(&cx, |toolbar, _| toolbar.bounds());
+        let mut set = |name: &'static str| {
+            cx.update(|window, cx| {
+                let buttons = vec![HintButton::new("SecondMenu", name).menu().arrow().selected(true)];
+                toolbar.update(cx, |toolbar, cx| toolbar.set_buttons(buttons, window, cx));
+            });
+            cx.run_until_parked_with_frame();
+            toolbar.read_with(&cx, |toolbar, _| toolbar.bounds())
+        };
+        let grown = set("A name that is far longer than all of the buttons there were before");
+        assert!(grown.size.width > before.size.width);
+        assert_eq!((grown.origin, grown.size.height), (before.origin, before.size.height));
+        assert_eq!(set("Short"), grown);
+    }
+
+    #[gpui::test]
+    fn menus_may_open_by_a_click_only(cx: &mut TestAppContext) {
+        let (toolbar, pressed, mut cx) = shown(cx);
+        toolbar.update(&mut cx, |toolbar, _| toolbar.open_menus_by_click());
+        over(&toolbar, 0, &mut cx);
+        after(1000, &mut cx);
+        assert_eq!(open(&toolbar, &mut cx), None);
+        let at = middle(&toolbar, 0, &mut cx);
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(open(&toolbar, &mut cx).as_deref(), Some("FirstMenu"));
+        assert_eq!(*pressed.borrow(), ["FirstMenu"]);
+        // Its button's left bottom corner.
+        let (corner, bounds) = toolbar.read_with(&cx, |toolbar, _| (toolbar.pressed_corner(), toolbar.bounds()));
+        assert!(bounds.contains(&corner) && corner.y > bounds.center().y);
     }
 }

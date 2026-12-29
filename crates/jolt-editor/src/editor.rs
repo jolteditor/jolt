@@ -54,7 +54,7 @@ pub(crate) mod excerpt;
 mod expand_word;
 pub(crate) mod find_next;
 pub(crate) mod folding;
-mod following;
+pub(crate) mod following;
 pub(crate) mod font_sample;
 pub(crate) mod font_size;
 pub(crate) mod fragment;
@@ -75,6 +75,7 @@ pub mod line_gaps;
 mod line_widths;
 pub(crate) mod links;
 pub(crate) mod live_templates;
+pub(crate) mod markdown_toolbar;
 mod mouse_carets;
 mod named_regions;
 pub(crate) mod navigation;
@@ -431,6 +432,8 @@ pub struct EditMenuState {
     pub can_insert_template: bool,
     pub can_fold_blocks: bool,
     pub can_unwrap: bool,
+    /// Whether each of the Markdown plugin's actions is enabled and on. All count as enabled where only the kind of the file was looked at.
+    pub markdown: Option<[(bool, bool); markdown_toolbar::ACTIONS.len()]>,
     /// Whether there are comments for lines, and for selections.
     pub comments: (bool, bool),
     pub refactorings: renaming::Refactorings,
@@ -2920,6 +2923,7 @@ impl Editor {
             can_surround: self.can_surround(),
             can_insert_template: !self.viewer && !self.one_line,
             can_unwrap: self.can_unwrap(),
+            markdown: (self.is_markdown() && !self.viewer).then_some([(true, false); _]),
             can_move_element: crate::statement_moving::has_elements(&self.document, self.caret, self.selection()),
             multiple_lines: crate::line_actions::permutation_range(&self.document, selection).is_some(),
             comments: crate::comments::available(&self.document),
@@ -3717,6 +3721,9 @@ impl Editor {
             let press = MouseDownEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() };
             return self.on_right_mouse_down(&press, window, cx);
         }
+        if self.perform_in_markdown(&action.id, window, cx) {
+            return;
+        }
         self.cancel_automatic_parameters();
         // These two look at what is shown.
         if !matches!(&*action.id, "EditorEscape" | "EditorContextInfo") {
@@ -3753,7 +3760,7 @@ impl Editor {
                     && !self.renaming_action(&action.id, window, cx)
                     && !self.template_action(&action.id, cx)
                     && !(action.id == "EditorEscape"
-                        && (self.hide_parameters(cx) | self.hide_fragment_by_key(cx) || self.hide_selection_toolbar(cx)))
+                        && (self.hide_parameters(cx) | self.hide_fragment_by_key(cx) || self.escape_selection_toolbar(cx)))
                 {
                     self.perform_and_note(action, window, cx);
                 }
@@ -4841,7 +4848,7 @@ impl Render for Editor {
             .children(balloons)
             .children(self.replacement_balloon(cx).map(|balloon| div().absolute().size_full().child(balloon)))
             .on_scroll(cx.listener(Self::on_scroll))
-            .when(!self.renderer_mode, |main| main.key_context("Editor").on_action(cx.listener(Self::perform)))
+            .when(!self.renderer_mode, |main| main.key_context(self.key_context()).on_action(cx.listener(Self::perform)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_up(

@@ -1,0 +1,44 @@
+<!-- Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+     Modified by the Jolt authors: the actions of plugins/markdown/core/resources/intellij.markdown.xml that Jolt has. -->
+<idea-plugin>
+  <resource-bundle>messages.MarkdownBundle</resource-bundle>
+  <actions>
+    <action class="org.intellij.plugins.markdown.ui.actions.styling.MarkdownCreateLinkAction"
+            id="Markdown.Styling.CreateLink"
+            icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Link">
+      <keyboard-shortcut first-keystroke="control shift U" keymap="$default"/>
+    </action>
+
+    <group id="Markdown.Toolbar.Floating">
+      <action id="Markdown.Styling.SetHeaderLevel"
+              class="org.intellij.plugins.markdown.ui.actions.styling.SetHeaderLevelAction"/>
+      <separator/>
+      <action class="org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction"
+              id="org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction"
+              icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Bold">
+        <keyboard-shortcut first-keystroke="control B" keymap="$default"/>
+        <keyboard-shortcut first-keystroke="control B" keymap="Emacs" remove="true"/>
+      </action>
+      <action class="org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction"
+              id="org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction"
+              icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Italic">
+        <keyboard-shortcut first-keystroke="control I" keymap="$default"/>
+      </action>
+      <action class="org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction"
+              id="org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction"
+              icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Strike_through">
+        <keyboard-shortcut first-keystroke="control shift S" keymap="$default"/>
+      </action>
+      <action class="org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction"
+              id="org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction"
+              icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Code_span">
+        <keyboard-shortcut first-keystroke="control shift C" keymap="$default"/>
+      </action>
+      <reference ref="Markdown.Styling.CreateLink"/>
+      <separator/>
+      <action class="org.intellij.plugins.markdown.ui.actions.styling.CreateOrChangeListPopupAction"
+              id="Markdown.Styling.CreateOrChangeList"
+              icon="org.intellij.plugins.markdown.MarkdownIcons.EditorActions.BulletList"/>
+    </group>
+  </actions>
+</idea-plugin>

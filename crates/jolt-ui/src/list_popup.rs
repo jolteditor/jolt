@@ -171,6 +171,8 @@ pub struct ListItem {
     pub comment: Option<SharedString>,
     /// Gray text at the row's end, before the shortcut (`ActionUtil.SECONDARY_TEXT`).
     pub secondary: Option<SharedString>,
+    /// The secondary text's font, where a `SimpleColoredComponent` of its own shows it, with that component's padding.
+    pub secondary_font: Option<ItemFont>,
     /// An icon after the text, such as a [`Badge`](crate::badge::Badge) (`ActionUtil.SECONDARY_ICON`), or at the row's end before the
     /// secondary text (`SECONDARY_ICON_RIGHT_ALIGNED`).
     pub second_icon: Option<AnyIcon>,
@@ -306,6 +308,24 @@ pub fn empty_menu() -> Vec<ListEntry> {
 }
 
 impl ListItem {
+    /// The width of its secondary text, with the padding after it.
+    fn secondary_text_width(&self, text: &str, font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
+        match &self.secondary_font {
+            Some(own) => {
+                let width = crate::text_metrics::java_text_width(text, &own.font, own.size.unwrap_or(size), window);
+                width.ceil() + COLORED_ROW_INSET
+            }
+            None => f32::from(java_string_width(text, font, size, window)),
+        }
+    }
+
+    /// The room for its secondary text in a list with this font.
+    fn secondary_width(&self, font: &gpui::Font, size: Pixels, window: &Window) -> f32 {
+        let Some(text) = &self.secondary else { return 0. };
+        let before = if self.secondary_font.is_some() { COLORED_ROW_INSET } else { SECONDARY_GAP };
+        before + self.secondary_text_width(text, font, size, window)
+    }
+
     /// Marks the item as shown but not working yet (`crate::unported`).
     pub fn unported(mut self) -> Self {
         self.unported = true;
@@ -337,6 +357,7 @@ impl ListItem {
             selected_icon: None,
             comment: None,
             secondary: None,
+            secondary_font: None,
             custom: None,
             bold: false,
             font: None,
@@ -522,6 +543,8 @@ pub struct ListStyle {
     /// The rows are drawn by a plain `GroupedItemsListRenderer`: one label for the icon and the text, with all of
     /// `ActionsList.icon.gap` between them.
     pub grouped_renderer: bool,
+    /// The icons' column has all of that gap once more (a renderer with a `createIconBar` of its own, which has a border).
+    pub bordered_icons: bool,
     /// The rows are `SimpleColoredComponent`s with their own padding around the text (`GroupedComboBoxRenderer`).
     pub colored_rows: bool,
     /// The title is HTML in IntelliJ, which measures it differently.
@@ -1947,6 +1970,7 @@ impl ListPopup {
             return icon + renderer.icon_gap + crate::colored_text::TEXT_BORDER;
         }
         let gap = if self.style.grouped_renderer { GROUPED_ICON_GAP } else { ICON_GAP };
+        let gap = gap + if self.style.bordered_icons { GROUPED_ICON_GAP } else { 0. };
         if any { slot + gap } else { self.style.empty_icon.map_or(0., |empty| empty + gap) }
     }
 
@@ -2079,7 +2103,10 @@ impl ListPopup {
                         // Each run's width is rounded, the first one with the blank between them.
                         _ => match &item.note {
                             Some(note) => width_of(&format!("{} ", item.text), &font) + width_of(note, &font),
-                            None => width_of(&item.text, &font),
+                            None => match &item.font {
+                                Some(own) => f32::from(java_string_width(&item.text, &own.font, own.size.unwrap_or(size), window)),
+                                None => width_of(&item.text, &font),
+                            },
                         },
                     };
                     if let Some(cells) = self.style.cells {
@@ -2094,7 +2121,7 @@ impl ListPopup {
                             // `isReserveSpaceForExtraButtons`: the room of one button.
                             + if item.buttons.is_empty() { 0. } else { button_width(cx) }
                             + item.second_icon.as_ref().map_or(0., |icon| SECOND_ICON_LEFT + icon.size(window, cx).width + SECOND_ICON_RIGHT)
-                            + item.secondary.as_ref().map_or(0., |secondary| SECONDARY_GAP + width_of(secondary, &font))
+                            + item.secondary_width(&font, size, window)
                             // `customizeComponent`: the label's text is five spaces, then the shortcut.
                             + item.shortcut.as_ref().map_or(0., |shortcut| width_of(&format!("     {shortcut}"), &font))
                             + next_step_width(item)
@@ -2663,7 +2690,7 @@ impl Render for ListPopup {
                             let string_width = |text: &str| f32::from(java_string_width(text, &font, font_size, window));
                             let left = if item.second_icon_at_end {
                                 let shortcut = item.shortcut.as_ref().map_or(0., |shortcut| string_width(&format!("     {shortcut}")));
-                                let secondary = item.secondary.as_ref().map_or(0., |text| SECONDARY_GAP + string_width(text));
+                                let secondary = item.secondary_width(&font, font_size, window);
                                 let end = width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - secondary;
                                 end - SECOND_ICON_RIGHT - size.width
                             } else {
@@ -2674,7 +2701,7 @@ impl Render for ListPopup {
                         }))
                         // `mySecondaryTextLabel`.
                         .children(item.secondary.clone().map(|secondary| {
-                            let own = f32::from(java_string_width(&secondary, &font, font_size, window));
+                            let own = item.secondary_text_width(&secondary, &font, font_size, window);
                             let shortcut = item.shortcut.as_ref().map(|shortcut| format!("     {shortcut}"));
                             let shortcut = shortcut.map_or(0., |text| f32::from(java_string_width(&text, &font, font_size, window)));
                             let color = match (item.enabled, selected) {
@@ -2682,7 +2709,15 @@ impl Render for ListPopup {
                                 (true, true) if forced_foreground => selected_foreground,
                                 _ => column_color,
                             };
-                            text(secondary, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - own, color)
+                            let shown = text(secondary, width - 2. * SELECTION_INSET - next_step_width(&item) - shortcut - own, color);
+                            match &item.secondary_font {
+                                Some(own) => {
+                                    let metrics = own.metrics(font_size, cx);
+                                    let (top, line) = metrics.whole_line(metrics.colored_component_baseline(row_height as i32));
+                                    shown.font(own.font.clone()).text_size(own.size.unwrap_or(font_size)).top(top).line_height(line)
+                                }
+                                None => shown,
+                            }
                         }))
                         // The label's text begins with five spaces.
                         .children(item.shortcut.clone().map(|shortcut| {

@@ -797,6 +797,9 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         crate::surround_with::ACTION => item.enabled = editor.can_surround,
         crate::unwrap::ACTION => item.enabled = editor.can_unwrap,
         "InsertLiveTemplate" => item.enabled = editor.can_insert_template,
+        id if let Some(at) = jolt_editor::MARKDOWN_ACTIONS.iter().position(|action| *action == id) => {
+            (item.enabled, item.checked) = editor.markdown.map_or((false, false), |states| states[at]);
+        }
         id if jolt_editor::FOLDING_ACTIONS.contains(&id) => {}
         "EditorToggleColumnMode" => item.checked = editor.column_mode,
         "$Undo" => item.enabled = editor.undo,
@@ -1104,6 +1107,7 @@ mod tests {
             can_surround: true,
             can_insert_template: true,
             can_unwrap: true,
+            markdown: None,
             can_fold_blocks: true,
             refactorings: Default::default(),
             structure: false,

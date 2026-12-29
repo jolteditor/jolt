@@ -111,6 +111,9 @@ for bundle in $bundles; do
   path="$(grep -E "/messages/$bundle\.properties$" <<< "$all_files" | grep -v -E '/(test|testData)/' | head -1)"
   if [[ -n "$path" ]]; then copy "$path" "$actions_dst/$path"; else echo "warning: no bundle $bundle" >&2; fi
 done
+# The texts of the Markdown plugin's actions in crates/jolt-actions/src/markdown_actions.xml.
+markdown_bundle=plugins/markdown/core/resources/messages/MarkdownBundle.properties
+copy "$markdown_bundle" "$actions_dst/$markdown_bundle"
 # The keymaps of the platform and of the keymap plugins IntelliJ IDEA Community bundles.
 for keymaps in platform/platform-resources/src/keymaps plugins/keymaps/{eclipse,netbeans5.6,visual-studio}-keymap/resources/keymaps; do
   git -C "$upstream" ls-tree HEAD --name-only -- "$keymaps/" | while read -r keymap; do
@@ -120,7 +123,7 @@ done
 # The plugin each descriptor belongs to, which the keymap groups its actions by.
 python3 "$root/scripts/plugin-descriptors.py" "$upstream" "$actions_dst" > "$actions_dst/plugins.txt"
 # The actions that are toggles, which lists of actions show with a switch.
-python3 "$root/scripts/toggle-actions.py" "$upstream" "$actions_dst" > "$actions_dst/toggles.txt"
+python3 "$root/scripts/toggle-actions.py" "$upstream" "$actions_dst" "$root/crates/jolt-actions/src" > "$actions_dst/toggles.txt"
 # The texts of the actions that name themselves in their constructor.
 python3 "$root/scripts/action-texts.py" "$upstream" "$actions_dst" > "$actions_dst/texts.txt"
 echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc -w <<< "$bundles" | tr -d ' ') bundles"
@@ -129,7 +132,7 @@ echo "synced $(wc -w <<< "$descriptors" | tr -d ' ') action descriptors and $(wc
 # menus show: each field's New UI icon (the first path its class loads) with its _dark variant,
 # and the map from the field to the icon in crates/jolt-icons/action-icons.txt.
 action_icons="$root/crates/jolt-icons/action-icons.txt"
-action_icon_list="$(grep -rhoE 'icon="[A-Za-z0-9_.]+"' "$actions_dst" | sed 's/^icon="//; s/"$//; s/^com\.intellij\.icons\.//' | sort -u \
+action_icon_list="$(grep -rhoE 'icon="[A-Za-z0-9_.]+"' "$actions_dst" "$root"/crates/jolt-actions/src/*.xml | sed 's/^icon="//; s/"$//; s/^com\.intellij\.icons\.//' | sort -u \
   | python3 -c '
 import re, subprocess, sys
 upstream = sys.argv[1]
@@ -158,8 +161,10 @@ def local_path(source):
 classes = {}
 for reference in sys.stdin.read().split():
     owner, _, field = reference.rpartition(".")
-    name = "AllIcons" if owner.startswith("AllIcons") else owner.split(".")[-1]
-    nested = owner[len("AllIcons."):] if name == "AllIcons" else ""
+    # The class after its packages, and those in it.
+    parts = owner.split(".")
+    at = next((i for i, part in enumerate(parts) if part[:1].isupper()), len(parts) - 1)
+    name, nested = parts[at], ".".join(parts[at + 1:])
     if name not in classes:
         sources = [f for f in files if re.search(r"/" + name + r"\.(java|kt)$", f)]
         classes[name] = (sources[0], fields_of(sources[0], name)) if sources else None

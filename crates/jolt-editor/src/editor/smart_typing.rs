@@ -288,7 +288,7 @@ impl Editor {
         true
     }
 
-    fn is_markdown(&self) -> bool {
+    pub(super) fn is_markdown(&self) -> bool {
         self.document.syntax().is_some_and(|syntax| syntax.language().name == "markdown")
     }
 

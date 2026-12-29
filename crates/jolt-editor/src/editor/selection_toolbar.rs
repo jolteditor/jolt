@@ -7,12 +7,13 @@
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/HintManagerImpl.java
 // - platform/lang-impl/src/com/intellij/codeInsight/generation/actions/SurroundWithActionBase.kt
 
-//! The toolbar over text selected with the mouse: what can be done with the text, as buttons and menus.
+//! The toolbar over text selected with the mouse: what can be done with the text, as buttons and menus. Markdown files have one of
+//! their own (`markdown_toolbar`), a plain `FloatingToolbar` where the others' is `CodeFloatingToolbar`.
 
 use std::ops::Range;
 use std::time::Duration;
 
-use jolt_ui::advanced_settings::HIDE_SELECTION_TOOLBAR;
+use jolt_ui::advanced_settings::{HIDE_MARKDOWN_TOOLBAR, HIDE_SELECTION_TOOLBAR};
 use jolt_ui::hint_toolbar::{HintButton, HintToolbar};
 use jolt_ui::list_popup;
 use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionTexts, MenuEntry, MenuIcon, MenuItem};
@@ -44,7 +45,7 @@ pub const DISABLE: &str = "Floating.CodeToolbar.Disable";
 
 /// The languages without anything to extract (`FloatingToolbarLanguageBean.isMinimal`), and those without the toolbar.
 const MINIMAL: &[&str] = &["bash", "css", "html", "json", "toml", "xml", "yaml"];
-const WITHOUT: &[&str] = &["markdown", "markdown_inline", "text"];
+const WITHOUT: &[&str] = &["text"];
 
 #[derive(Default)]
 pub(super) struct SelectionToolbar {
@@ -63,9 +64,19 @@ pub(super) struct SelectionToolbar {
 
 struct Shown {
     toolbar: Entity<HintToolbar>,
+    /// The one with the kinds of lists, under Markdown's.
+    lists: Option<Entity<HintToolbar>>,
     /// How far the view was scrolled as it was placed last.
     scroll: Point<Pixels>,
     _closing: Vec<gpui::Subscription>,
+}
+
+impl Shown {
+    fn close(self, cx: &mut App) {
+        for toolbar in self.lists.into_iter().chain([self.toolbar]) {
+            toolbar.update(cx, |toolbar, cx| toolbar.close(cx));
+        }
+    }
 }
 
 /// What `updateOnProbablyChangedSelection` finds.
@@ -94,12 +105,23 @@ impl Editor {
 
     /// `isEnabled`.
     fn is_selection_toolbar_enabled(&self) -> bool {
+        if self.is_markdown() {
+            return !HIDE_MARKDOWN_TOOLBAR.is_on() && !self.viewer;
+        }
         !HIDE_SELECTION_TOOLBAR.is_on() && !self.viewer && !self.is_write_protected() && self.selection_toolbar.gave_way.is_none()
     }
 
     /// `canBeShownAtCurrentSelection`.
     pub(super) fn can_show_selection_toolbar(&self) -> bool {
-        self.has_selection_toolbar() && self.is_selection_toolbar_enabled() && self.has_selection() && !self.fills_in()
+        self.has_selection_toolbar()
+            && self.is_selection_toolbar_enabled()
+            && self.has_selection()
+            && (if self.is_markdown() { !self.is_selection_of_code() } else { !self.fills_in() })
+    }
+
+    /// Whether the toolbar for what is selected has the button for the context actions. Markdown's has none.
+    pub(super) fn has_toolbar_for_actions(&self) -> bool {
+        !self.is_markdown() && self.can_show_selection_toolbar()
     }
 
     /// `scheduleShow` and `scheduleHide`.
@@ -128,15 +150,20 @@ impl Editor {
         let Some((document, caret)) = self.selection_toolbar.seen.replace(now.clone()) else { return };
         if !Arc::ptr_eq(&document, &now.0) && !document.rope().is_instance(now.0.rope()) {
             self.selection_toolbar.prevented = false;
-            if self.selection_toolbar.shown.is_some() || self.selection_toolbar.request.is_some() {
+            // `shouldSurviveDocumentChange`.
+            if !self.is_markdown() && (self.selection_toolbar.shown.is_some() || self.selection_toolbar.request.is_some()) {
                 self.request_selection_toolbar(false, window, cx);
             }
         }
+        if self.is_markdown() && (caret != now.1 || !document.rope().is_instance(now.0.rope())) {
+            self.update_markdown_toolbars(window, cx);
+        }
         if (caret.selects() || now.1.selects()) && caret.selection() != now.1.selection() {
-            self.selection_toolbar.prevented = is_double_click;
+            // `disableForDoubleClickSelection`.
+            self.selection_toolbar.prevented = is_double_click && !self.is_markdown();
         }
         // `DisableCodeFloatingToolbarAction`.
-        if self.selection_toolbar.shown.is_some() && HIDE_SELECTION_TOOLBAR.is_on() {
+        if self.selection_toolbar.shown.is_some() && HIDE_SELECTION_TOOLBAR.is_on() && !self.is_markdown() {
             self.request_selection_toolbar(false, window, cx);
         }
     }
@@ -198,7 +225,8 @@ impl Editor {
         if self.selection_toolbar.shown.is_some() || !self.can_show_selection_toolbar() {
             return;
         }
-        let buttons = self.selection_toolbar_buttons(cx);
+        let is_markdown = self.is_markdown();
+        let buttons = if is_markdown { self.markdown_buttons(cx) } else { self.selection_toolbar_buttons(cx) };
         let frame = window.bounds().origin;
         let editor = cx.weak_entity();
         let place = self.selection_toolbar_place(window, cx);
@@ -206,6 +234,9 @@ impl Editor {
             editor.update(cx, |this, cx| this.press_selection_toolbar(toolbar, id, window, cx)).ok();
         };
         let toolbar = HintToolbar::open(buttons, PLACE, |size| frame + place(size.height), press, window, cx);
+        if is_markdown {
+            toolbar.update(cx, |toolbar, _| toolbar.open_menus_by_click());
+        }
         let blur = cx.on_blur(&self.focus_handle.clone(), window, |_, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(FOCUS_LOST_DELAY).await;
@@ -222,17 +253,17 @@ impl Editor {
         });
         let release = cx.on_release(|this, cx| {
             if let Some(shown) = this.selection_toolbar.shown.take() {
-                shown.toolbar.update(cx, |toolbar, cx| toolbar.close(cx));
+                shown.close(cx);
             }
         });
-        self.selection_toolbar.shown = Some(Shown { toolbar, scroll: self.scroll, _closing: vec![blur, release] });
+        self.selection_toolbar.shown = Some(Shown { toolbar, lists: None, scroll: self.scroll, _closing: vec![blur, release] });
         cx.notify();
     }
 
     /// Shows it if it can be shown for what is selected, for the list of what can be done to go under it
     /// (`IntentionHintComponent.showPopupFromToolbar`).
     pub fn selection_toolbar_for_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<HintToolbar>> {
-        if self.can_show_selection_toolbar() {
+        if self.has_toolbar_for_actions() {
             self.selection_toolbar.request = None;
             self.show_selection_toolbar(window, cx);
         }
@@ -257,13 +288,50 @@ impl Editor {
     pub(super) fn hide_selection_toolbar(&mut self, cx: &mut Context<Self>) -> bool {
         self.selection_toolbar.request = None;
         let Some(shown) = self.selection_toolbar.shown.take() else { return false };
-        shown.toolbar.update(cx, |toolbar, cx| toolbar.close(cx));
+        shown.close(cx);
         cx.notify();
         true
     }
 
+    /// Escape hides the kinds of lists first; whether anything showed.
+    pub(super) fn escape_selection_toolbar(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selection_toolbar.shown.as_ref().is_some_and(|shown| shown.lists.is_some()) {
+            self.set_kinds_of_lists(None, cx);
+            return true;
+        }
+        self.hide_selection_toolbar(cx)
+    }
+
+    /// The toolbar with the kinds of lists, while it shows.
+    pub fn kinds_of_lists(&self) -> Option<&Entity<HintToolbar>> {
+        self.selection_toolbar.shown.as_ref()?.lists.as_ref()
+    }
+
+    pub(super) fn set_kinds_of_lists(&mut self, lists: Option<Entity<HintToolbar>>, cx: &mut Context<Self>) {
+        let Some(shown) = &mut self.selection_toolbar.shown else { return };
+        if let Some(before) = std::mem::replace(&mut shown.lists, lists) {
+            before.update(cx, |before, cx| before.close(cx));
+        }
+        cx.notify();
+    }
+
+    /// The buttons as they are for the text now.
+    fn update_markdown_toolbars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = &self.selection_toolbar.shown else { return };
+        let (toolbar, lists) = (shown.toolbar.clone(), shown.lists.clone());
+        let buttons = self.markdown_buttons(cx);
+        toolbar.update(cx, |toolbar, cx| toolbar.set_buttons(buttons, window, cx));
+        if let Some(lists) = lists {
+            let buttons = self.list_buttons(cx);
+            lists.update(cx, |lists, cx| lists.set_buttons(buttons, window, cx));
+        }
+    }
+
     /// `hideOnPopupConflict`: it gives way to a popup over it, for as long as that shows.
     pub(super) fn give_way_to(&mut self, popup: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.is_markdown() {
+            return;
+        }
         let Some(shown) = &self.selection_toolbar.shown else { return };
         if shown.toolbar.read(cx).bounds().intersects(&popup) {
             self.selection_toolbar.gave_way = Some(true);
@@ -279,7 +347,11 @@ impl Editor {
     }
 
     /// `getHintPosition`: where it goes in the window, by its height.
-    fn selection_toolbar_place(&self, window: &Window, cx: &App) -> impl Fn(f32) -> Point<Pixels> + use<> {
+    fn selection_toolbar_place(&self, window: &Window, cx: &App) -> Box<dyn Fn(f32) -> Point<Pixels>> {
+        if self.is_markdown() { Box::new(self.markdown_toolbar_place(cx)) } else { Box::new(self.code_toolbar_place(window, cx)) }
+    }
+
+    fn code_toolbar_place(&self, window: &Window, cx: &App) -> impl Fn(f32) -> Point<Pixels> + use<> {
         let bounds = self.painted.get();
         let line_height = self.metrics(cx).line_height_px();
         let view = self.projection(cx);
@@ -439,6 +511,11 @@ impl Editor {
 
     /// A button was pressed, or the mouse has rested on one with a menu.
     fn press_selection_toolbar(&mut self, toolbar: &Entity<HintToolbar>, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_markdown() {
+            // A press outside the kinds of lists closes them.
+            self.set_kinds_of_lists(None, cx);
+            return self.press_markdown_toolbar(toolbar, id, window, cx);
+        }
         let entries = self.selection_toolbar_menu(&id, cx);
         if entries.is_empty() {
             return self.perform_from_toolbar(&id, window, cx);

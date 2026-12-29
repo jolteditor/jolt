@@ -487,6 +487,11 @@ impl Workbench {
         if !crate::presentation_assistant::is_on(cx) {
             return;
         }
+        // One that isn't enabled leaves its shortcut to another, which is announced then.
+        let editor = self.editors.read(cx).active_editor();
+        if editor.and_then(|(_, editor)| editor.read(cx).markdown_action(id)).is_some_and(|(enabled, _)| !enabled) {
+            return;
+        }
         let tool = self.tool_windows.iter().find(|tool| activate_action(tool.id) == id);
         if tool.is_none_or(|tool| self.available(tool)) {
             crate::presentation_assistant::before_action(id, tool.map(|tool| tool.title.clone()), cx);

@@ -33,6 +33,52 @@ pub(super) struct Followed {
     scroll: Point<Pixels>,
 }
 
+impl Followed {
+    /// With the carets where the change itself puts them.
+    pub(super) fn with_carets(self, carets: Vec<CaretState<usize>>) -> Self {
+        Self { carets, ..self }
+    }
+}
+
+/// Where a caret and its selection are after `edits` of a text, which are in order and apart from each other.
+pub(crate) fn follow_edits(document: &Document, own: CaretState<usize>, edits: &[(Range<usize>, String)]) -> CaretState<usize> {
+    // From the last, so that the others' places stay as they are.
+    let selected = own.span().and_then(|(start, end)| {
+        edits
+            .iter()
+            .rev()
+            .try_fold(start..end, |selected, (range, text)| moved(selected, range, text.chars().count()).filter(|range| !range.is_empty()))
+    });
+    let caret = follow_edit_points(document, own.caret, edits);
+    match selected {
+        Some(selected) if own.caret == own.selection().1 => (selected.start, selected.end).into(),
+        Some(selected) if own.caret == own.selection().0 => (selected.end, selected.start).into(),
+        Some(selected) => CaretState::selecting((selected.start, selected.end), caret).staying_as(own),
+        None => CaretState::at(caret),
+    }
+}
+
+/// Where a caret is after `edits` (`CaretPositionMarkerPolicy`): one in replaced text stays, or goes to the end of what
+/// is there now; one where text is put stays before it, unless that continues white space.
+fn follow_edit_points(document: &Document, offset: usize, edits: &[(Range<usize>, String)]) -> usize {
+    // `CaretImpl.needToShiftWhiteSpaces`.
+    let continues_white_space = |offset: usize, text: &str| {
+        offset > 0
+            && document.text(offset - 1, offset).chars().all(char::is_whitespace)
+            && text.chars().all(|character| character.is_whitespace() && character != '\n')
+    };
+    edits.iter().rev().fold(offset, |offset, (range, text)| {
+        let length = text.chars().count();
+        if range.start < offset && offset < range.end {
+            offset.min(range.start + length)
+        } else if offset > range.end || (offset == range.end && (!range.is_empty() || continues_white_space(offset, text))) {
+            offset + length - range.len()
+        } else {
+            offset
+        }
+    })
+}
+
 impl Editor {
     /// `EditorScrollingPositionKeeper.lineBoxTop`.
     pub(super) fn row_top(&self, place: Position, cx: &App) -> Pixels {
@@ -78,23 +124,11 @@ impl Editor {
 
     /// Where the carets and the view will be after `edits`, made in order and apart from each other.
     pub(super) fn before_edits(&self, edits: &[(Range<usize>, String)], cx: &App) -> Followed {
-        let place = |offset: usize| self.follow_edit_points(offset, edits);
+        let place = |offset: usize| follow_edit_points(&self.document, offset, edits);
         let follow = |own: CaretState| {
             // `beforeChangedUpdate` ends sticky selection.
             let own = if self.sticky_start.is_some() { CaretState::at(own.caret) } else { own };
-            let own = own.moved(|at| self.char_index(at));
-            // From the last, so that the others' places stay as they are.
-            let selected = own.span().and_then(|(start, end)| {
-                edits.iter().rev().try_fold(start..end, |selected, (range, text)| {
-                    moved(selected, range, text.chars().count()).filter(|range| !range.is_empty())
-                })
-            });
-            match selected {
-                Some(selected) if own.caret == own.selection().1 => (selected.start, selected.end).into(),
-                Some(selected) if own.caret == own.selection().0 => (selected.end, selected.start).into(),
-                Some(selected) => CaretState::selecting((selected.start, selected.end), place(own.caret)).staying_as(own),
-                None => CaretState::at(place(own.caret)),
-            }
+            follow_edits(&self.document, own.moved(|at| self.char_index(at)), edits)
         };
         let carets = self.carets().into_iter().map(follow).collect();
         let position = self.save_position(cx);
@@ -154,28 +188,6 @@ impl Editor {
             self.trimmed(&[(range, text.to_owned())])
         };
         self.before_edits(&edits, cx)
-    }
-
-    /// Where a caret is after `edits` (`CaretPositionMarkerPolicy`): one in replaced text stays, or goes to the end of what
-    /// is there now; one where text is put stays before it, unless that continues white space.
-    fn follow_edit_points(&self, offset: usize, edits: &[(Range<usize>, String)]) -> usize {
-        edits.iter().rev().fold(offset, |offset, (range, text)| {
-            let length = text.chars().count();
-            if range.start < offset && offset < range.end {
-                offset.min(range.start + length)
-            } else if offset > range.end || (offset == range.end && (!range.is_empty() || self.continues_white_space(offset, text))) {
-                offset + length - range.len()
-            } else {
-                offset
-            }
-        })
-    }
-
-    /// `CaretImpl.needToShiftWhiteSpaces`.
-    fn continues_white_space(&self, offset: usize, text: &str) -> bool {
-        offset > 0
-            && self.document.text(offset - 1, offset).chars().all(char::is_whitespace)
-            && text.chars().all(|character| character.is_whitespace() && character != '\n')
     }
 
     /// Replaces parts of the text, in order and apart, in one step. What stays the same around a difference isn't touched, so

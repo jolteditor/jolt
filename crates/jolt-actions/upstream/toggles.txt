@@ -73,6 +73,7 @@ Git.Stage.ToggleIgnored
 Git.Stash.Toggle.Split.Preview
 GitBranchesTreePopupTrackReposSynchronouslyAction
 InjectionHalloweenParty
+Markdown.Styling.CreateLink
 MemoryView.ShowOnlyWithDiff
 MemoryView.SwitchUpdateMode
 MergeMenuWithWindowTitleAction
@@ -224,4 +225,8 @@ git.branches.popup.filter.by.action
 git.branches.popup.filter.by.repository
 git.branches.show.recent
 git.branches.show.tags
+org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction
+org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction
+org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction
+org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction
 toggle.tracing.action

@@ -1200,6 +1200,29 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`renumber_lists` in `crates/jolt-editor/src/editor/smart_typing.rs`).
 - **Fork:** one rule for all keys, by the chosen numbers.
 
+### A bulleted list turned into tasks has them all done
+
+- **IntelliJ:** choosing Checkmark List in a list writes `[x]` before each item, while the same button makes `[ ]` of plain lines
+  (`processListElement` and `createMarkerText` in
+  `plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/CreateOrChangeListActionGroup.kt`).
+- **Jolt:** the same (`crates/jolt-editor/src/markdown_styling/lists.rs`).
+- **Fork:** write `[ ]` in both cases.
+
+### A heading's signs in the middle of a line
+
+- **IntelliJ:** with the caret in a link inside a paragraph, a heading level goes before the link, not before the line: `see ## [a](b)`,
+  which is no heading (`findParent` in
+  `plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/SetHeaderLevelImpl.kt`).
+- **Jolt:** the same (`crates/jolt-editor/src/markdown_styling/headings.rs`).
+- **Fork:** put the signs at the start of the paragraph's line.
+
+### The button for a heading's level looks pressed for all text
+
+- **IntelliJ:** "Normal" is a level too, so the first button of the toolbar over Markdown's selected text always looks pressed
+  (`SetHeaderLevelAction.updateWithChildren` in the same folder).
+- **Jolt:** the same (`markdown_buttons` in `crates/jolt-editor/src/editor/markdown_toolbar.rs`).
+- **Fork:** mark it only in a heading.
+
 ### The words that end a block in a shell script stay where they are typed
 
 - **IntelliJ:** Enter goes in after `do` and `then`, but typing `done`, `fi`, `else` or `esac` leaves them there; only `}` moves back

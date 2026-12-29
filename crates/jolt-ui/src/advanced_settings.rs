@@ -47,6 +47,8 @@ pub struct Setting {
 const APPLICATION: &str = "messages.ApplicationBundle";
 const EDITOR: &str = "messages.EditorBundle";
 const ANALYSIS: &str = "messages.AnalysisBundle";
+const MARKDOWN: &str = "messages.MarkdownBundle";
+const MARKDOWN_GROUP: &str = "markdown.settings.name";
 
 impl Setting {
     const fn new(id: &'static str, default: Value) -> Self {
@@ -124,6 +126,7 @@ impl Setting {
 }
 
 pub static HIDE_SELECTION_TOOLBAR: Setting = Setting::flag("floating.codeToolbar.hide", false);
+pub static HIDE_MARKDOWN_TOOLBAR: Setting = Setting { bundle: MARKDOWN, ..Setting::flag("markdown.hide.floating.toolbar", false) };
 pub static SKIP_COPY_WITHOUT_SELECTION: Setting = Setting::flag("editor.skip.copy.and.cut.for.empty.selection", false);
 pub static SKIP_SELECTING_COPIED_LINE: Setting = Setting::flag("editor.skip.selecting.line.after.copy.empty.selection", false);
 /// Where a line that was copied with nothing selected is pasted.
@@ -214,7 +217,12 @@ pub static MENU_ITEMS_ON_RELEASE: Setting = Setting::flag("ide.trigger.menu.acti
 pub static CYCLIC_SCROLLING: Setting = Setting::flag("ide.cycle.scrolling", true);
 pub static NO_DOUBLE_MODIFIERS: Setting = Setting::flag("ide.suppress.double.click.handler", false);
 
-/// The settings Jolt has, by the keys of their groups' names in `ApplicationBundle`. The page sorts the groups by their names.
+/// The bundle with a group's name (`groupBundle`).
+pub fn group_bundle(group: &str) -> &'static str {
+    if group == MARKDOWN_GROUP { MARKDOWN } else { APPLICATION }
+}
+
+/// The settings Jolt has, by the keys of their groups' names. The page sorts the groups by their names.
 pub static GROUPS: &[(&str, &[&Setting])] = &[
     ("group.advanced.settings.documentation.components", &[&INLINE_CODE, &HIGHLIGHT_CODE_BLOCKS, &CODE_BACKGROUND]),
     (
@@ -253,6 +261,7 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
         &[&BIGGER_FONT_IN_PROJECT_VIEW, &ENTER_FOCUSES_EDITOR, &COLLAPSE_RECURSIVELY, &SHOW_SCRATCHES],
     ),
     ("group.advanced.settings.startup", &[&OPEN_README]),
+    (MARKDOWN_GROUP, &[&HIDE_MARKDOWN_TOOLBAR]),
     ("group.advanced.settings.tool.windows", &[&ALWAYS_SHOW_HEADER_ICONS, &DRAG_BY_HEADER]),
     (
         "group.advanced.settings.ui",

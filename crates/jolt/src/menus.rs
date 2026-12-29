@@ -266,6 +266,15 @@ fn install(cx: &mut App) {
             }
         }
     }
+    // Last, so that these go before the others with their keys, which have their turn where these are disabled
+    // (`MarkdownActionPromoter`).
+    let markdown = gpui::KeyBindingContextPredicate::parse(jolt_editor::MARKDOWN_KEY_CONTEXT).expect("a valid context predicate");
+    let markdown = Some(std::rc::Rc::new(markdown));
+    for id in jolt_editor::MARKDOWN_ACTIONS {
+        for shortcut in system.keymap.shortcuts(id) {
+            bind(&mut bindings, shortcut, &PerformAction { id: id.into() }, markdown.clone(), cx);
+        }
+    }
     cx.bind_keys(bindings);
 
     // Popup menus build their entries from the same registry and keymap.
@@ -497,7 +506,7 @@ fn perform(id: &str, cx: &mut App) {
         // Nothing handles it: the keystroke's next binding gets its turn, as a dialog's Enter after
         // an editor's in a text field.
         _ => {
-            if !jolt_editor::ACTIONS.contains(&id) {
+            if !jolt_editor::ACTIONS.contains(&id) && !jolt_editor::MARKDOWN_ACTIONS.contains(&id) {
                 log::info!("action {id} is not ported yet");
             }
             cx.propagate();

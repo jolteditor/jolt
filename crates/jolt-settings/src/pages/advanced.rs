@@ -10,7 +10,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Subscription,
     Task, Window, div, px,
 };
-use jolt_ui::advanced_settings::{GROUPS, Setting, Value};
+use jolt_ui::advanced_settings::{GROUPS, Setting, Value, group_bundle};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::field_extensions::Extension;
@@ -93,7 +93,7 @@ fn trailing(setting: &Setting, cx: &App) -> Option<SharedString> {
 pub fn search_hits(cx: &mut App) -> Vec<SharedString> {
     let mut hits = Vec::new();
     for (group, settings) in GROUPS {
-        hits.push(message(BUNDLE, group, cx));
+        hits.push(message(group_bundle(group), group, cx));
         for setting in *settings {
             hits.push(title(setting, cx));
             hits.extend(description(setting, cx));
@@ -185,7 +185,7 @@ impl AdvancedSettingsPage {
         let mut groups: Vec<_> = GROUPS
             .iter()
             .map(|(key, settings)| {
-                let title = message(BUNDLE, key, cx);
+                let title = message(group_bundle(key), key, cx);
                 let rows = settings.iter().map(|setting| SettingRow::new(setting, &mut subscriptions, cx)).collect();
                 SettingsGroup { label: marked(&[&title], ""), title, rows, shown: true }
             })
@@ -472,7 +472,7 @@ mod tests {
     fn every_setting_has_its_texts() {
         let bundles = crate::registry::bundles();
         for (group, settings) in GROUPS {
-            assert!(bundles.get("messages.ApplicationBundle", group).is_some(), "{group}");
+            assert!(bundles.get(group_bundle(group), group).is_some(), "{group}");
             for setting in *settings {
                 assert!(bundles.get(setting.bundle, &format!("advanced.setting.{}", setting.id)).is_some(), "{}", setting.id);
                 for choice in setting.choices {

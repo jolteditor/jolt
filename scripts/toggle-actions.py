@@ -1,6 +1,6 @@
 """Lists the bundled action descriptors' toggles: the actions whose class extends ToggleAction.
 
-Usage: toggle-actions.py INTELLIJ_COMMUNITY DESCRIPTORS
+Usage: toggle-actions.py INTELLIJ_COMMUNITY DESCRIPTORS...
 """
 
 import re
@@ -66,7 +66,7 @@ def supertypes(upstream):
     return classes
 
 
-def main(upstream, descriptors):
+def main(upstream, *descriptors):
     classes = supertypes(upstream)
     toggles = set(ROOTS)
     while True:
@@ -75,7 +75,7 @@ def main(upstream, descriptors):
             break
         toggles |= found
     ids = set()
-    for file in Path(descriptors).rglob("*.xml"):
+    for file in (file for folder in descriptors for file in Path(folder).rglob("*.xml")):
         for tag in re.findall(r"<action\b([^>]*)>", file.read_text(), re.S):
             attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
             name = attributes.get("class", "")

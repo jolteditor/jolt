@@ -1334,8 +1334,10 @@ impl Workbench {
 
     /// Has Search Everywhere's actions see this window as it is now.
     fn update_search_context(&self, window: &Window, cx: &mut Context<Self>) {
+        let editors = self.editors.read(cx);
+        let markdown = editors.active_editor().and_then(|(_, editor)| editor.read(cx).markdown_actions());
         let context = crate::main_menu::SearchContext {
-            editor: self.editors.read(cx).edit_menu_state(window, cx),
+            editor: editors.edit_menu_state(window, cx).map(|state| jolt_editor::EditMenuState { markdown, ..state }),
             project_view: self.project_view.read(cx).toggles(cx),
             sticky_language: self.editors.read(cx).sticky_language(cx),
         };

@@ -26,7 +26,7 @@ mod changed;
 mod going_on;
 mod json;
 mod markdown;
-mod markdown_pasting;
+pub(crate) mod markdown_pasting;
 mod markdown_tables;
 mod plain_text;
 mod tags;

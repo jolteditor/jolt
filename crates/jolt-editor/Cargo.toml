@@ -21,6 +21,7 @@ jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 percent-encoding = "2"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 regex.workspace = true
 ropey.workspace = true
 roxmltree.workspace = true

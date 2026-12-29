@@ -39,6 +39,8 @@ struct Upstream;
 
 /// The actions that Jolt has beside IntelliJ's.
 const JOLT_ACTIONS: &str = include_str!("jolt_actions.xml");
+/// The Markdown plugin's actions that Jolt has.
+const MARKDOWN_ACTIONS: &str = include_str!("markdown_actions.xml");
 
 /// Descriptors read first, so their actions and groups take the first places: the core action sets
 /// (`CoreActionsPrelude.CORE_ACTION_SET_PATHS`), then the modules the others depend on.
@@ -107,8 +109,10 @@ impl ActionSystem {
                 log::warn!("cannot read action descriptor {path}: {error}");
             }
         }
-        if let Err(error) = registry.load_descriptor(JOLT_ACTIONS, None, &bundles) {
-            log::warn!("cannot read Jolt's own actions: {error}");
+        for (xml, plugin) in [(MARKDOWN_ACTIONS, Some("Markdown")), (JOLT_ACTIONS, None)] {
+            if let Err(error) = registry.load_descriptor(xml, plugin, &bundles) {
+                log::warn!("cannot read the actions in jolt-actions: {error}");
+            }
         }
         registry.apply_placements();
         let texts = Upstream::get(TEXTS).map(|file| String::from_utf8_lossy(&file.data).into_owned()).unwrap_or_default();

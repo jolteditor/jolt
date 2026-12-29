@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, SharedString, Styled as _, Subscription, Window, canvas, div, px,
+    App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, canvas, div, px,
 };
 use jolt_ui::action_button_with_text::TextAlignment;
 use jolt_ui::action_toolbar::{ActionToolbar, ToolbarLayout};
@@ -20,9 +20,10 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::hint_toolbar::{HintButton, HintToolbar};
 use jolt_ui::hyperlink_label::HyperlinkLabel;
 use jolt_ui::jb_list::{self, JbList};
+use jolt_ui::keep_popup::Toggles;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
-use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
+use jolt_ui::list_popup::{ItemFont, ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::mnemonic::without_marker;
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
@@ -743,6 +744,124 @@ impl OverSelection {
     }
 }
 
+/// The same with toggles, as Markdown files have it: a menu of levels that stays open, and buttons that show what is on.
+struct Styles {
+    shown: Option<(Entity<HintToolbar>, [Subscription; 3])>,
+    level: usize,
+    on: Vec<SharedString>,
+}
+
+/// The levels, and how much larger than the menus' small font each is, in bold or not.
+const LEVELS: [(&str, f32, bool); 5] =
+    [("Normal", 0., false), ("Title", 5., true), ("Subtitle", 3., true), ("Heading 1", 2., true), ("Heading 2", 0., true)];
+
+impl Styles {
+    fn buttons(&self) -> Vec<HintButton> {
+        let toggle = |id: &'static str, icon: &'static str| HintButton::new(id, id).icon(icon).selected(self.on.iter().any(|on| on == id));
+        vec![
+            HintButton::new("hint-level", LEVELS[self.level].0).menu().arrow().selected(true),
+            toggle("Bold", "expui/editorActions/bold.svg").separated(),
+            toggle("Italic", "expui/editorActions/italic.svg"),
+            toggle("Code", "expui/editorActions/codeSpan.svg"),
+            HintButton::new("hint-link", "Link").icon("expui/editorActions/link.svg").enabled(false),
+            toggle("List", "expui/editorActions/bulletList.svg").separated(),
+        ]
+    }
+
+    fn levels(&self, cx: &App) -> Vec<ListEntry> {
+        let theme = cx.theme();
+        let font = |bigger: f32, bold: bool| ItemFont {
+            font: gpui::Font {
+                weight: if bold { FontWeight::BOLD } else { FontWeight::NORMAL },
+                ..jolt_ui::fonts::ui_font(&theme.ui_font_family)
+            },
+            size: Some(theme.ui_font_size + px(bigger - 2.)),
+            counts: true,
+        };
+        let row = |(index, (name, bigger, bold)): (usize, (&'static str, f32, bool))| {
+            let mut item = ListItem::new(index.to_string(), name).toggle(index == self.level);
+            item.font = Some(font(bigger, bold));
+            if index > 0 {
+                item.secondary = Some(format!("(H{index})").into());
+                item.secondary_font = Some(font(0., false));
+            }
+            ListEntry::Item(item)
+        };
+        LEVELS.into_iter().enumerate().map(row).collect()
+    }
+
+    fn show(&mut self, under: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let place = window.bounds().origin + under.bottom_left() + gpui::point(px(0.), px(2.));
+        let this = cx.weak_entity();
+        let press = move |toolbar: &Entity<HintToolbar>, id: SharedString, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| match id.as_ref() {
+                "hint-level" => this.show_levels(toolbar, id, window, cx),
+                _ => {
+                    match this.on.iter().position(|on| *on == id) {
+                        Some(at) => _ = this.on.remove(at),
+                        None => this.on.push(id),
+                    }
+                    this.renew(window, cx);
+                }
+            })
+            .ok();
+        };
+        let toolbar = HintToolbar::open(self.buttons(), "Gallery", |_| place, press, window, cx);
+        toolbar.update(cx, |toolbar, _| toolbar.open_menus_by_click());
+        self.shown = Some((toolbar, watch(window, cx)));
+    }
+
+    fn show_levels(&mut self, toolbar: &Entity<HintToolbar>, id: SharedString, window: &Window, cx: &mut Context<Self>) {
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let choose = move |id: SharedString, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.level = id.parse().unwrap_or(0);
+                this.renew(window, cx);
+            })
+            .ok();
+        };
+        let (perform, this) = (choose.clone(), cx.weak_entity());
+        let toggles = Toggles::new(
+            move |id, cx| _ = handle.update(cx, |_, window, cx| perform(id, window, cx)),
+            move |cx| this.read_with(cx, |this, cx| this.levels(cx)).ok(),
+        );
+        let entries = self.levels(cx);
+        let menu = cx.new(|cx| {
+            let mut menu = ListPopup::new(None, entries, cx).with_style(ListStyle { bordered_icons: true, ..ListStyle::actions() });
+            menu.set_toggles(toggles);
+            menu
+        });
+        HintToolbar::show_menu_under_button(toolbar, id, menu, choose, window, cx);
+    }
+
+    fn renew(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let buttons = self.buttons();
+        if let Some((toolbar, _)) = &self.shown {
+            toolbar.update(cx, |toolbar, cx| toolbar.set_buttons(buttons, window, cx));
+        }
+    }
+}
+
+impl Owner for Styles {
+    fn key(&mut self, key: &gpui::Keystroke, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closes = key.key == "escape";
+        if closes {
+            self.close(cx);
+        }
+        closes
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some((toolbar, _)) = self.shown.take() {
+            toolbar.update(cx, |toolbar, cx| toolbar.close(cx));
+        }
+    }
+
+    fn has_focus(&self, cx: &mut App) -> bool {
+        self.shown.as_ref().is_some_and(|(toolbar, _)| toolbar.read(cx).open_menu().is_some())
+    }
+}
+
 impl Owner for OverSelection {
     fn key(&mut self, key: &gpui::Keystroke, _: &mut Window, cx: &mut Context<Self>) -> bool {
         let closes = key.key == "escape";
@@ -792,6 +911,7 @@ pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
     let tried = [cx.new(|_| toolbar("tried-one", true).auto_hides()), cx.new(|_| toolbar("tried", false).auto_hides())];
     let focus = cx.focus_handle();
     let selected = cx.new(|_| OverSelection::default());
+    let styles = cx.new(|_| Styles { shown: None, level: 0, on: vec!["Italic".into()] });
     Content::new(move |_, cx| {
         let theme = cx.theme();
         let background = theme.scheme_attributes("TEXT").and_then(|text| text.background).map(jolt_ui::hsla).unwrap_or_default();
@@ -834,9 +954,25 @@ pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
                         let selected = selected.clone();
                         move |cx| selected.update(cx, |this, cx| this.close(cx))
                     }),
+                    opened("With toggles", {
+                        let styles = styles.clone();
+                        move |bounds, window, cx| {
+                            styles.update(cx, |this, cx| match this.shown {
+                                Some(_) => this.close(cx),
+                                None => this.show(bounds, window, cx),
+                            })
+                        }
+                    })
+                    .on_press_elsewhere({
+                        let styles = styles.clone();
+                        move |cx| styles.update(cx, |this, cx| this.close(cx))
+                    }),
                 ],
             )
-            .note("The mouse opens its menus by resting on their buttons, and Tab and Shift+Tab go from one menu to the next."),
+            .note(
+                "The mouse opens the menus of the first by resting on their buttons, and Tab and Shift+Tab go from one menu to the \
+                 next. The second one's menu opens by a click, and stays open for another choice.",
+            ),
         ]
     })
 }

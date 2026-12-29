@@ -184,7 +184,7 @@ pub fn confirm_undo(question: String, redo: bool, undo: impl FnOnce(&mut App) + 
 }
 
 /// Where two texts differ: from which character on, and what stands there in each.
-pub(super) fn difference(before: &str, after: &str) -> (usize, String, String) {
+pub(crate) fn difference(before: &str, after: &str) -> (usize, String, String) {
     let same = before.chars().zip(after.chars()).take_while(|(a, b)| a == b);
     let (characters, bytes) = same.fold((0, 0), |(count, bytes), (character, _)| (count + 1, bytes + character.len_utf8()));
     let (before, after) = (&before[bytes..], &after[bytes..]);

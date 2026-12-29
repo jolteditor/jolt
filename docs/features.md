@@ -616,12 +616,42 @@ in Jolt has one yet.
   and Shift+Tab go to the next and the one before, a click on the button closes it. ⌥⏎ shows its list under the toolbar. It scrolls
   with the text and goes by Escape, typing, a press elsewhere, another window or a popup over it; the selection stays. "Don't Show
   Toolbar" turns it off, [Advanced Settings](#advanced-settings-page) on again.
-- **Missing:** "Customize Toolbar…". Markdown's own toolbar, with bold, italic, lists and headings. The buttons for expressions while
-  debugging.
+- **Missing:** "Customize Toolbar…". The buttons for expressions while debugging.
 - **Differs:** the mouse coming back to a button whose menu shows leaves that open. IntelliJ opens it anew.
 - **Checked:** the toolbar with each of its menus and tooltips against the reference in Islands Light and Dark: only letter edges differ,
   and what can be done in the file. When it shows and goes, by tests and in the app. **Not checked:** its edges and shadow on screen, a real
   mouse, blocks selected in columns, Linux and Windows.
+
+#### The toolbar over selected text in Markdown files
+
+`markdown_toolbar` (`MarkdownFloatingToolbar`, a plain `FloatingToolbar`), and what its buttons do in `markdown_styling`.
+
+- **Works:**
+  - It shows over the line with the caret, also after a double click, but not for code. It stays while its buttons change the text, and
+    they show what is on. It gets wider with its buttons, not narrower. Escape, a key that changes the selection and a press elsewhere
+    hide it.
+  - The heading menu opens by a click and stays open for another choice, as the option for toggles says.
+  - Bold, Italic, Strikethrough and Code turn a format on and off: that of the selection, or without one a pair of signs around the
+    caret. Create Link takes a copied address, or the path of a file that exists. The same button removes a link.
+  - The list button opens a second toolbar with the three kinds. They make a list of the selected lines, change the list's kind, or make
+    plain lines of it.
+  - The five actions have their shortcuts in Markdown files. Where one is disabled, the next action with its keys has its turn: ⌘B in a
+    link's text is Go to Declaration.
+  - Undo names what it takes back. An advanced setting turns the toolbar off.
+- **Missing:**
+  - "Customize Toolbar…". The editor's right toolbar with the layouts, and the live preview, which IntelliJ opens Markdown files in.
+  - The code style's options for the signs of lists and of italic text: `*` for italic, and a list keeps its signs.
+- **Differs:**
+  - IntelliJ's formatter runs after a list is changed. It adds blank lines, moves tables, and may take a nested list apart. Jolt only moves
+    the lines below an item with its text.
+  - What a text consists of comes from `pulldown-cmark`. In unusual texts the two disagree, as for what follows a check box, a link in a
+    link, or a heading underlined below several lines.
+- **Checked:**
+  - The toolbar in 13 states, the heading menu and the list buttons against the reference in Islands Light and Dark: only letter edges
+    differ. Their places too.
+  - The actions by IntelliJ's own tests, and against the reference in 1,121 random texts: 1,088 have the same text, carets and buttons.
+    The others are the differences above.
+- **Not checked:** its edges and shadow on screen, a real mouse, Linux and Windows.
 
 #### Split buttons of toolbars
 
