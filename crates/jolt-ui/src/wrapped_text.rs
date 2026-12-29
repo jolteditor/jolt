@@ -167,7 +167,8 @@ pub fn natural_width(runs: &[Run], size: Pixels, window: &impl TextSource, cx: &
     layout(runs, f32::MAX, size, false, window, cx).iter().map(Line::natural_width).fold(0., f32::max)
 }
 
-/// How wide a `<br>` in a component's HTML text is: as a space, which its line is longer by.
+/// How wide a `<br>` in a component's HTML text is before an empty line: as a space, which its line is longer by. Before others it has no
+/// width.
 pub fn break_width(font: &Font, size: Pixels, window: &impl TextSource) -> f32 {
     f32::from(java_string_width(" ", font, size, window))
 }
@@ -176,11 +177,15 @@ pub fn break_width(font: &Font, size: Pixels, window: &impl TextSource) -> f32 {
 /// side by side with those of the others up to a `<br>` (`View.getMinimumSpan`).
 pub fn least_width<'a>(runs: impl IntoIterator<Item = (&'a str, &'a Font)>, size: Pixels, window: &impl TextSource) -> f32 {
     let word = |text: &str, font: &Font| f32::from(java_string_width(text, font, size, window));
-    let (mut widest, mut width) = (0f32, 0f32);
+    // How wide the line before is with its break.
+    let (mut widest, mut width, mut before) = (0f32, 0f32, 0f32);
     for (text, font) in runs {
         for (index, line) in text.split('\n').enumerate() {
             if index > 0 {
-                widest = widest.max(width + break_width(font, size, window));
+                if width == 0. {
+                    widest = widest.max(before);
+                }
+                before = width + break_width(font, size, window);
                 width = 0.;
             }
             width += line.split(' ').map(|text| word(text, font)).fold(0., f32::max);

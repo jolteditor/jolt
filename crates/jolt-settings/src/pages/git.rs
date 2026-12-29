@@ -20,13 +20,16 @@ use jolt_ui::button::Button;
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::expandable_field::{ExpandableField, Parts};
+use jolt_ui::filter_component::FilterComponent;
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
 use serde_json::{Map, Value};
 
+use crate::LogProperties;
 use crate::form::{Cell, Padding, Row, SMALL_GAP, layout};
+use crate::paths_filter::{PathsFilter, PathsFilterUi};
 use crate::text::{control_text, message};
 
 const GIT: &str = "messages.GitBundle";
@@ -159,11 +162,21 @@ const FETCH_TAG_MODES: [(&str, &str); 4] = [
     ("settings.git.fetch.tag.mode.never", "--no-tags"),
 ];
 
+/// The paths' name among a log's filters (`STRUCTURE_FILTER`).
+const PATHS: &str = "structure";
+
+fn project_root(cx: &App) -> Option<std::path::PathBuf> {
+    cx.try_global::<crate::ProjectRoot>().and_then(|root| root.0.clone())
+}
+
+fn kept_update_paths(cx: &App) -> Option<Vec<String>> {
+    LogProperties::of_updates(&project_root(cx)?).filter_values(PATHS)
+}
+
 /// `GpgSignConfigurableRow.getStatusLabelText` for the project's repository: whether its commits
 /// are signed, and with which key.
 fn gpg_status(cx: &mut App) -> SharedString {
-    let root = cx.try_global::<crate::ProjectRoot>().and_then(|root| root.0.clone());
-    let Some(repository) = root.as_deref().and_then(jolt_git::Repository::discover) else {
+    let Some(repository) = project_root(cx).as_deref().and_then(jolt_git::Repository::discover) else {
         return message(GIT, "settings.label.sign.gpg.commits.no.roots.text", cx);
     };
     let enabled =
@@ -194,6 +207,9 @@ pub struct GitPage {
     protected_branches: Entity<TextField>,
     fetch_tags: Entity<ComboBox>,
     gpg_status: SharedString,
+    /// The paths that the commits an update brings are filtered by, and the filter's focus.
+    update_paths: Option<Vec<String>>,
+    filter_focus: gpui::FocusHandle,
     width: f32,
     preferred_width: f32,
     _subscriptions: Vec<Subscription>,
@@ -242,6 +258,8 @@ impl GitPage {
             protected_branches,
             fetch_tags,
             gpg_status,
+            update_paths: kept_update_paths(cx),
+            filter_focus: cx.focus_handle().tab_stop(true),
             width: 0.,
             preferred_width: 0.,
             _subscriptions: subscriptions,
@@ -273,12 +291,15 @@ impl GitPage {
     }
 
     pub fn is_modified(&self, cx: &App) -> bool {
-        self.current(cx) != cx.try_global::<GitOptions>().cloned().unwrap_or_default()
+        self.current(cx) != cx.try_global::<GitOptions>().cloned().unwrap_or_default() || self.update_paths != kept_update_paths(cx)
     }
 
     pub fn apply(&mut self, cx: &mut Context<Self>) {
         let options = self.current(cx);
         self.options = options.clone();
+        if let Some(root) = project_root(cx).filter(|_| self.update_paths != kept_update_paths(cx)) {
+            LogProperties::of_updates(&root).set_filter_values(PATHS, self.update_paths.as_deref());
+        }
         cx.set_global(options);
         cx.refresh_windows();
     }
@@ -684,27 +705,40 @@ impl GitPage {
         (self.panel_width() - crate::form::INDENT - label_width - SMALL_GAP + 3. + 3.).max(60.)
     }
 
-    /// The update information's filter (`StructureFilterPopupComponent` without its label drawn):
-    /// the current value and a dropdown arrow inside 4 pixel insets, in a thin rounded border
-    /// (`FilledRoundedBorder`, arc 10) in the component border color. Its insets count as
-    /// padding above and below only: it starts at the label's gap and rises 4 pixels above it.
+    /// The filter of the commits that an update brings (`updateProjectInfoFilter`), as a field. Its insets count as padding above and
+    /// below only: it starts at the label's gap and rises 4 pixels above it.
     fn filter_cell(&self, window: &Window, cx: &mut Context<Self>) -> Cell {
-        let value: SharedString = "All".into();
-        let label = Cell::label(value, window, cx);
-        let width = 4. + label.width + 3. + 16. + 4.;
-        let height = label.height + 8.;
-        let baseline = label.baseline.map(|baseline| baseline + 4);
-        let border = cx.theme().color_or("Component.borderColor", 0x40434A);
-        let element = div()
-            .relative()
-            .w(px(width))
-            .h(px(height))
-            .border_1()
-            .border_color(border)
-            .rounded(px(5.))
-            .child(div().absolute().left(px(3.)).top(px(3.)).child(label.element))
-            .child(div().absolute().left(px(3. + label.width + 3.)).top(px(3.)).child(jolt_ui::icon("expui/general/chevronDown.svg")));
-        Cell::new(element, width, height, Padding { top: 4., left: 0., bottom: 4., right: 0. }, baseline)
+        const INSET: i32 = 4;
+        let all = message("messages.VcsLogBundle", "vcs.log.filter.all", cx);
+        let ui = cx.try_global::<PathsFilterUi>().map(|ui| (ui.text, ui.tooltip, ui.show));
+        let paths = self.update_paths.as_deref();
+        let value = ui.zip(paths).map(|((text, ..), paths)| SharedString::from(text(paths)));
+        let tooltip = ui.zip(paths).map(|((_, tooltip, _), paths)| tooltip(paths, cx));
+        let width = FilterComponent::field_width(value.as_ref().unwrap_or(&all), window, cx);
+        let height = FilterComponent::preferred_height(cx);
+        let baseline = Cell::label(all.clone(), window, cx).baseline.map(|baseline| baseline + INSET);
+        let (project, paths) = (project_root(cx), self.update_paths.clone());
+        let (page, reset_page) = (cx.weak_entity(), cx.weak_entity());
+        let set = |page: &gpui::WeakEntity<Self>, paths, cx: &mut App| {
+            _ = page.update(cx, |page, cx| {
+                page.update_paths = paths;
+                cx.notify();
+            });
+        };
+        let filter = FilterComponent::new("git-update-paths", "")
+            .as_field(all)
+            .value(value)
+            .tooltip(tooltip)
+            .enabled(project.is_some())
+            .track_focus(self.filter_focus.clone())
+            .on_show_popup(move |bounds, window, cx| {
+                let (Some((.., show)), Some(project_root), page) = (ui, project.clone(), page.clone()) else { return };
+                let on_change = Box::new(move |paths, cx: &mut App| set(&page, paths, cx));
+                show(PathsFilter { project_root, paths: paths.clone(), on_change }, bounds, window, cx);
+            })
+            .on_reset(move |_, cx| set(&reset_page, None, cx));
+        let padding = Padding { top: INSET as f32, left: 0., bottom: INSET as f32, right: 0. };
+        Cell::new(filter, width, height, padding, baseline)
     }
 }
 
@@ -750,4 +784,36 @@ pub(crate) fn search_hits(cx: &mut App) -> Vec<SharedString> {
         hits.push(message(GIT, key, cx));
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_paths_of_updates_are_kept_once_applied(cx: &mut gpui::TestAppContext) {
+        let root = std::path::Path::new("/made-up/git-page");
+        crate::ProjectProperties::keep_in_memory(root);
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            cx.set_global(crate::ProjectRoot(Some(root.to_path_buf())));
+        });
+        let page = cx.new(|cx| GitPage::new(cx));
+        let kept = || LogProperties::of_updates(root).filter_values(PATHS);
+        let paths = Some(vec!["src/".to_owned()]);
+        page.update(cx, |page, cx| {
+            assert!(!page.is_modified(cx));
+            page.update_paths = paths.clone();
+            assert!(page.is_modified(cx));
+            page.reset(cx);
+            assert_eq!((page.update_paths.clone(), kept()), (None, None));
+            page.update_paths = paths.clone();
+            page.apply(cx);
+            assert!(!page.is_modified(cx));
+            assert_eq!(kept(), paths);
+            page.update_paths = None;
+            page.apply(cx);
+            assert_eq!(kept(), None);
+        });
+    }
 }

@@ -263,8 +263,10 @@ pub struct GitLogView {
     match_case: bool,
     project_root: PathBuf,
     properties: LogProperties,
-    /// Whether the branches show ([`SHOW_BRANCHES`]).
-    branches_property: LogProperty,
+    /// Whether the branches show ([`SHOW_BRANCHES`]), in a log that has them.
+    branches_property: Option<LogProperty>,
+    /// Whether the filters are kept for the next time.
+    keeps_filters: bool,
     is_in_front: bool,
     /// It is in a tab of the editor rather than in the tool window.
     in_editor: bool,
@@ -326,7 +328,8 @@ impl GitLogView {
     /// The project's log, filtered as when it was last open.
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let (data, properties) = (cx.new(|_| LogData::new(root.clone())), LogProperties::of_log(&root));
-        let mut view = Self::with(root, data, properties, SHOW_BRANCHES, cx);
+        let filters = LogFilters::kept(&properties);
+        let mut view = Self::with(root, data, properties, filters, Some(SHOW_BRANCHES), cx);
         view.is_in_front = true;
         view.refresh(cx);
         view
@@ -335,13 +338,28 @@ impl GitLogView {
     /// A further tab of a log, by its number: filtered by `filters`, or as when it was last open.
     pub(crate) fn in_tab(root: PathBuf, data: Entity<LogData>, number: u64, filters: Option<LogFilters>, cx: &mut Context<Self>) -> Self {
         let properties = LogProperties::of_tab(&root, number);
-        if let Some(filters) = filters {
+        if let Some(filters) = &filters {
             filters.keep(&properties);
         }
-        let mut view = Self::with(root, data.clone(), properties, SHOW_BRANCHES_IN_TAB, cx);
-        view.is_behind = !data.read(cx).log().graph.is_empty();
-        view.update_progress(cx);
-        view
+        let filters = filters.unwrap_or_else(|| LogFilters::kept(&properties));
+        Self::with(root, data, properties, filters, Some(SHOW_BRANCHES_IN_TAB), cx).behind(cx)
+    }
+
+    /// The log of the commits that an update brought, `start..end` (`GitUpdateInfoAsLog.MyLogUiFactory`): a plain one without the
+    /// branches, which isn't kept. The paths of the Git settings page filter it, too.
+    pub(crate) fn of_update(root: PathBuf, data: Entity<LogData>, range: String, cx: &mut Context<Self>) -> Self {
+        let properties = LogProperties::of_updates(&root);
+        let paths = crate::update_info_filter::update_paths(&root);
+        let filters = log_filters::Filters { branch: Some(vec![range]), paths, ..Default::default() };
+        let filters = LogFilters { filters, ..Default::default() };
+        Self { keeps_filters: false, ..Self::with(root, data, properties, filters, None, cx) }.behind(cx)
+    }
+
+    /// Has it take in what was read once it comes to the front.
+    fn behind(mut self, cx: &mut Context<Self>) -> Self {
+        self.is_behind = !self.data.read(cx).log().graph.is_empty();
+        self.update_progress(cx);
+        self
     }
 
     /// Has it look as in a tab of the editor.
@@ -355,7 +373,8 @@ impl GitLogView {
         root: PathBuf,
         data: Entity<LogData>,
         properties: LogProperties,
-        branches_property: LogProperty,
+        filters: LogFilters,
+        branches_property: Option<LogProperty>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.subscribe(&data, |this: &mut Self, data, event: &LogDataEvent, cx| match event {
@@ -501,7 +520,7 @@ impl GitLogView {
             }
         })
         .detach();
-        let LogFilters { filters, text: AppliedText { text: applied_filter, is_regex: regex, match_case } } = LogFilters::kept(&properties);
+        let LogFilters { filters, text: AppliedText { text: applied_filter, is_regex: regex, match_case } } = filters;
         let text_filter = cx.new(jolt_ui::text_field::TextField::new);
         text_filter.update(cx, |field, cx| field.set_text(&applied_filter, cx));
         let text_history = jolt_settings::search_history(&text_filter, TEXT_HISTORY_KEY, cx);
@@ -517,6 +536,7 @@ impl GitLogView {
             project_root: root,
             properties,
             branches_property,
+            keeps_filters: true,
             is_in_front: false,
             in_editor: false,
             is_behind: false,
@@ -710,7 +730,9 @@ impl GitLogView {
 
     /// Other filters look for few commits first (`CommitCountUpdate.RESET`).
     fn filters_changed(&mut self, cx: &mut Context<Self>) {
-        self.filters().keep(&self.properties);
+        if self.keeps_filters {
+            self.filters().keep(&self.properties);
+        }
         self.count = CommitCount::default();
         self.refilter(false, cx);
     }
@@ -1185,12 +1207,13 @@ impl GitLogView {
 
     /// Whether the branches show beside the log (`SHOW_GIT_BRANCHES_LOG_PROPERTY`).
     fn shows_branches(&self) -> bool {
-        self.properties.is_on(self.branches_property)
+        self.branches_property.is_some_and(|property| self.properties.is_on(property))
     }
 
     /// `HideBranchesAction`, and the button that brings them back. The focus goes on to what can have it.
     fn show_branches(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.properties.turn(self.branches_property, shown);
+        let Some(property) = self.branches_property else { return };
+        self.properties.turn(property, shown);
         if shown {
             window.focus(&self.branches_tree.focus_handle(cx), cx);
         } else if self.branches_tree.focus_handle(cx).contains_focused(window, cx) {
@@ -2007,7 +2030,7 @@ impl Render for GitLogView {
             let text = data.error().cloned().unwrap_or_else(|| "No commits".into());
             return div().size_full().flex().items_center().justify_center().text_color(info).child(text).into_any_element();
         }
-        let strip = self.render_strip(cx);
+        let strip = self.branches_property.is_some().then(|| self.render_strip(cx));
         let branches = self.shows_branches().then(|| self.render_branches(cx));
         let (filters, least_log) = self.render_filters(window, cx);
         let details = self.render_details(cx);
@@ -2046,7 +2069,7 @@ impl Render for GitLogView {
             .size_full()
             .when_some(background, |view, color| view.bg(color))
             .flex()
-            .child(strip)
+            .children(strip)
             .child(content)
             .children(self.balloons.render(&cx.entity(), window, cx))
             .children(self.menu.render(window));

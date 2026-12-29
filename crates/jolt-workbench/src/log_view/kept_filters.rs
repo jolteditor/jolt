@@ -27,11 +27,6 @@ pub(crate) struct LogFilters {
     pub text: AppliedText,
 }
 
-/// The names of the filters' values (`VcsLogFilterCollection`'s keys).
-fn name(filter: &str) -> String {
-    format!("FILTERS.{filter}")
-}
-
 impl LogFilters {
     /// Whether the tab had any (`checkTabHasFilters`).
     pub(crate) fn is_empty(&self) -> bool {
@@ -40,7 +35,7 @@ impl LogFilters {
 
     /// `getFilterFromProperties`.
     pub(crate) fn kept(properties: &LogProperties) -> Self {
-        let values = |filter: &str| properties.texts(&name(filter)).filter(|values| !values.is_empty());
+        let values = |filter: &str| properties.filter_values(filter);
         let date = values("date").and_then(|values| {
             let [after, before] = values.as_slice() else { return None };
             let date = DateFilter { after: after.parse().ok(), before: before.parse().ok() };
@@ -64,9 +59,8 @@ impl LogFilters {
     pub(crate) fn keep(&self, properties: &LogProperties) {
         let Self { filters, text } = self;
         let keep = |filter: &str, values: Option<Vec<String>>| {
-            let name = name(filter);
-            if properties.texts(&name) != values {
-                properties.set_texts(&name, values.as_deref());
+            if properties.filter_values(filter) != values {
+                properties.set_filter_values(filter, values.as_deref());
             }
         };
         let time = |time: Option<i64>| time.map(|time| time.to_string()).unwrap_or_default();

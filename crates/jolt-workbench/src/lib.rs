@@ -170,6 +170,7 @@ mod trusted_projects;
 mod unique_names;
 mod unstash_dialog;
 mod unwrap;
+mod update_info_filter;
 mod update_process;
 mod update_project;
 mod usage_preview;
@@ -211,6 +212,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (jolt_ui::tree::ERROR_STRIPES_KEY_CONTEXT, jolt_ui::tree::ERROR_ACTIONS.to_vec()),
         (jolt_ui::jb_list::KEY_CONTEXT, jolt_ui::jb_list::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (jolt_ui::table::KEY_CONTEXT, jolt_ui::table::ACTIONS.iter().map(|(id, _)| *id).collect()),
+        (jolt_ui::filter_component::KEY_CONTEXT, jolt_ui::filter_component::ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         (jolt_editor::SEARCH_BAR_FIELD_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
         // Bound at the tree itself: gpui takes a shortcut without a context, as the menus' are, for the innermost one's.
@@ -228,6 +230,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: project_view::is_ignored });
     annotate::follow_log_options(cx);
+    update_info_filter::init(cx);
     presentation_assistant::init(cx);
     let follow_mark_height =
         |cx: &mut App| jolt_ui::error_stripe::set_mark_min_height(jolt_editor::CodeEditingSettings::get(cx).mark_height, cx);
@@ -258,6 +261,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::tree::bind_keys(cx);
     jolt_ui::list_selection::bind_keys(cx);
     jolt_ui::jb_list::bind_keys(cx);
+    jolt_ui::filter_component::bind_keys(cx);
     jolt_ui::speed_search::bind_keys(switcher::KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(recent_locations::KEY_CONTEXT, cx);
     jolt_ui::speed_search::bind_keys(project_sidebar::KEY_CONTEXT, cx);
@@ -1090,6 +1094,20 @@ pub fn debug_push(window: &mut gpui::Window, spec: Option<&str>, cx: &mut App) -
             workbench.update(cx, |workbench, cx| workbench.show_or_push(true, window, cx));
         }
     }
+    Ok("ok".into())
+}
+
+/// For the debug port: what an update that brought the commits `START END` shows, one that stopped halfway if `SUCCESS` is false.
+/// Nothing is updated.
+pub fn debug_update_info(window: &gpui::Window, args: &[&str], cx: &mut App) -> Result<String, String> {
+    let [start, end, success] = args else { return Err("expected START END SUCCESS".into()) };
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    let repository = workbench.read(cx).shown_log().read(cx).data().read(cx).repository().cloned().ok_or("no repository")?;
+    let paths = update_info_filter::update_paths(repository.root());
+    let received = workbench::received_commits::Received::between(&repository, start, end, paths.as_deref());
+    let result = if *success == "true" { update_process::UpdateResult::Success } else { update_process::UpdateResult::Error };
+    let workbench = workbench.downgrade();
+    cx.defer(move |cx| workbench::received_commits::tell_updated(result, received, &workbench, cx));
     Ok("ok".into())
 }
 

@@ -309,11 +309,9 @@ impl Workbench {
         let all: Vec<usize> = (0..tabs.len()).collect();
         let popups = self.show_tab_list(tool, &all, Some(selected), origin, window, cx);
         if tabs[selected].group.is_some() {
-            let histories = self.file_histories.downgrade();
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(GROUP_DELAY).await;
-                let list = histories.update(cx, |histories, cx| histories.list(cx));
-                if let Ok(list) = list {
+                if let Ok(Some(list)) = this.update(cx, |this, cx| this.list_of_group(selected, cx)) {
                     cx.update(|cx| popups.open_step(0, list, cx));
                 }
             })
@@ -350,7 +348,8 @@ impl Workbench {
         });
         let size = popup.read(cx).size_for_window(window, cx);
         let origin = jolt_ui::popup_window::fitted(window.bounds().origin + origin, size, window, cx);
-        let (this, histories, main) = (cx.weak_entity(), self.file_histories.clone(), window.window_handle());
+        let (this, main) = (cx.weak_entity(), window.window_handle());
+        let group = std::cell::Cell::new(selected.unwrap_or_default());
         let on_event = move |popups: &PopupChain, level: usize, event: &ListPopupEvent, cx: &mut App| {
             let index = match event {
                 ListPopupEvent::Hovered => return popups.close_steps(level + 1, cx),
@@ -358,14 +357,17 @@ impl Workbench {
                 _ => return,
             };
             if level == 0 && groups.get(index) == Some(&true) {
-                let list = histories.update(cx, |histories, cx| histories.list(cx));
-                return popups.open_step(0, list, cx);
+                group.set(index);
+                if let Ok(Some(list)) = this.update(cx, |this, cx| this.list_of_group(index, cx)) {
+                    popups.open_step(0, list, cx);
+                }
+                return;
             }
             popups.close(cx);
             let _ = main.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| match level {
                     0 => this.select_header_tab(tool, index, window, cx),
-                    _ => this.select_history(index, window, cx),
+                    _ => this.select_in_group(group.get(), index, window, cx),
                 })
             });
         };

@@ -5205,6 +5205,8 @@ Apache 2.0.
   - A tab behind takes in new commits when it comes to the front.
   - The commits' table gets the focus with the Git window or a tab.
   - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files.
+  - "Update Info", a tab behind the others with the commits that an update, a pull, a merge or a push brought, named by the time. The
+    ones after it share the tab, whose arrow lists them. They have no branches, and don't come back after a restart.
   - The log in an editor tab (`editor_area/logs.rs`), from the arrow's popup, or with the log's filters from its toolbar and Find Action.
     - Its tab has the name of its filters, and splits, pins, sorts and moves like the others, also into a window of its own. Its
       menus open there; comparisons and the Changes window open in the frame.
@@ -5213,6 +5215,8 @@ Apache 2.0.
 - **Checked** against the reference: one to three tabs, opened, closed, pinned and stepped through; the tab's menu, the list of tabs and
   the arrow's popup with their places; the balloon with its links; light. In Jolt only: a restart, "View in new tab", a comparison
   opened from one tab and closed from another.
+  - Update Info: one and two updates, their list, the tab pinned, dark; one filtered by paths, light. In Jolt only: closing it, a real
+    update and a real pull, light.
   - In an editor tab, light and dark: without filters, with a branch and a path, a commit selected, the branches open; the new button's
     and the tab's tooltip, the tab's menu, Recent Files. In Jolt only: a restart, a window of its own, a split, comparisons.
 - **Not checked:** the tool window's further tabs in dark, and those that don't fit; a fetch while the log is in an editor tab.
@@ -5468,7 +5472,7 @@ Apache 2.0.
   value, and its lists key by key, dark; one list, light.
 - **Not checked:** a press outside the text popup while its list shows, with a real mouse; more values than the screen has room for.
 - **Missing:**
-  - Tabbing to a filter (focus ring, Enter and Down to open, Delete to clear).
+  - Tabbing to a filter: Tab doesn't move the focus in tool windows. The filter has its keys and rings, as on the Git settings page.
   - Reset Filters' link is checked against the code only.
 
 **Select Period dialog (Date > Select…)**
@@ -5627,6 +5631,8 @@ Apache 2.0.
     then, "For Commit and Push to non-protected branches, preview commits before push".
   - Fetch and push show in the status bar with git's progress, and can be cancelled there.
   - A commit too long for the Push dialog's tree scrolls sideways, and the mouse over it shows its end.
+  - What an update, a pull or a merge brought is told with the files and commits in it, and "View Commits" shows those in the log. So
+    does a push that had to update first. Paths on the Git settings page filter them, and the notification tells how many match.
   - Pull: the branch chosen for each remote; a remote without known branches says so, and ⌘R fetches it from the field.
 - **Checked** against the reference:
   - Pull's dialog, lists and tooltip in both densities.
@@ -5638,7 +5644,8 @@ Apache 2.0.
   - The question after a rejected push in six variants, the dialog after a commit with its check box, and the notification with its
     help icon and tooltip, light and dark. In Jolt only, with real pushes: each answer, a remote that changes meanwhile, a push
     cancelled halfway, a commit pushed with and without the dialog.
-- **Not checked:** the field when the focus goes to the changed files; the edges of the window that shows the fetch, on screen.
+  - The notification of an update, whole, partial and with a filter by paths.
+- **Not checked:** the notifications of a merge and of a push that updated, on screen; the field when the focus goes to the changed files; the edges of the window that shows the fetch, on screen.
 - **Differs:**
   - Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
   - Escape in the target's field also takes a new tick of "Set upstream" back. IntelliJ then says "Upstream", but sets none.
@@ -5651,10 +5658,10 @@ Apache 2.0.
   - IntelliJ's advanced settings for the check of the remote, for the question before a force push and for `--force-with-lease`; Jolt
     does all three.
   - Pull and update can't be cancelled, nor the update between two pushes.
-  - A push's notification has no "View received commits" and no "Show details" (no Console tab).
+  - A push's notification has no "Show details" (no Console tab).
   - With updating made the rule, a rebase of merge commits isn't asked about.
   - Automatic fetch is saved but never runs.
-  - Update always stashes and shows no updated files.
+  - Update always stashes.
 
 #### Merge and rebase
 
@@ -5828,7 +5835,10 @@ Apache 2.0.
 #### Git settings
 
 - **Works:** the Git executable path; the staging area; the cherry-pick suffix; the update method, and updating without asking after a
-  rejected push; when "Commit and Push…" shows its dialog; protected branches; the check for incoming commits, in the Push dialog.
+  rejected push; when "Commit and Push…" shows its dialog; protected branches; the check for incoming commits, in the Push dialog; the
+  paths that filter the commits an update brought.
+- **Checked** against the reference: the paths' field, light and dark: empty, set, hovered, with the focus and with it on the cross; its
+  popups and tooltips, Select in Tree…, and clearing it by the cross. In Jolt only: its keys, a middle click.
 - **Missing:** saved but not applied: excluding ignored folders; the warnings about CRLF, a detached HEAD, large files and file names;
   GitHub's protection rules; automatic fetch; the credential helper; the options of the stash view.
 

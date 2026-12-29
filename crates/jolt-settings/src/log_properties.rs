@@ -5,6 +5,7 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUiProperties.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogApplicationSettings.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogProjectTabsProperties.kt
+// - plugins/git4idea/backend/src/update/GitUpdateProjectInfoLogProperties.java
 
 //! What is kept of the look of Git's log and of the histories of files: the columns of their tables, with their order and
 //! widths, and which of their parts show.
@@ -124,6 +125,11 @@ impl LogProperties {
         Self { prefix: format!("{LOG}.Tab.{number}"), ..Self::of_log(project_root) }
     }
 
+    /// Those that the tabs with the commits of updates share (`GitUpdateProjectInfoLogProperties`).
+    pub fn of_updates(project_root: &Path) -> Self {
+        Self { prefix: "Git.Update.Project.Info.Tabs.Properties".to_owned(), ..Self::of_log(project_root) }
+    }
+
     /// The numbers of the log's further tabs.
     pub fn open_tabs(project_root: &Path) -> Vec<u64> {
         let kept = ProjectProperties::get(project_root, OPEN_TABS);
@@ -162,6 +168,16 @@ impl LogProperties {
 
     pub fn set_texts<Text: AsRef<str>>(&self, name: &str, texts: Option<&[Text]>) {
         self.set(name, texts.map(|texts| texts.iter().map(|text| text.as_ref().to_owned()).collect::<Vec<_>>()));
+    }
+
+    /// `getFilterValues`: the values that a filter is set to, by its name (`VcsLogFilterCollection`'s keys).
+    pub fn filter_values(&self, filter: &str) -> Option<Vec<String>> {
+        self.texts(&format!("FILTERS.{filter}")).filter(|values| !values.is_empty())
+    }
+
+    /// `saveFilterValues`.
+    pub fn set_filter_values(&self, filter: &str, values: Option<&[String]>) {
+        self.set_texts(&format!("FILTERS.{filter}"), values);
     }
 
     /// The groups of values that a filter had lately, newest first (`getRecentlyFilteredGroups`).

@@ -21,6 +21,7 @@ mod live_template_files;
 mod log_options;
 pub mod log_properties;
 mod pages;
+mod paths_filter;
 mod patterns_panel;
 pub mod presentation_assistant;
 pub use keymap::{Keymaps, Overrides};
@@ -63,6 +64,7 @@ pub use pages::{
     PRESENTATION_ASSISTANT, STICKY_LINES, UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template,
     save_as_live_template, set_shows_intention_preview, shows_breadcrumbs_for, shows_intention_preview,
 };
+pub use paths_filter::{PathsFilter, PathsFilterUi};
 #[cfg(feature = "test-support")]
 pub use storage::use_test_folder;
 pub use storage::{

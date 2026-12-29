@@ -907,9 +907,10 @@ impl TipLayout {
             };
             let mut wrapped = Vec::new();
             let wide = lines.iter().any(|line| wrapped_text::is_wide(line));
-            let last = lines.len().saturating_sub(1);
-            for (index, line) in lines.into_iter().enumerate() {
-                let end_width = if index < last { wrapped_text::break_width(&font, font_size, window) } else { 0. };
+            let mut lines = lines.into_iter().peekable();
+            while let Some(line) = lines.next() {
+                let before_empty = lines.peek().is_some_and(|next| next.is_empty());
+                let end_width = if before_empty { wrapped_text::break_width(&font, font_size, window) } else { 0. };
                 if measure(&line) > max_width {
                     multiline = true;
                     let start = slanted.filter(|slanted| line.starts_with(*slanted)).unwrap_or("");
@@ -1300,14 +1301,18 @@ mod tests {
             let (width, lines) = layout("short", window, cx);
             assert!(width < 250.);
             assert_eq!(lines, 5);
-            // A line break is as wide as a space, but none ends the last line.
+            // A line break before an empty line is as wide as a space, others have no width.
             let (family, size) = (cx.theme().ui_font_family.clone(), cx.theme().ui_font_size);
             let plain = |title: &str| f32::from(TipLayout::new(&title.to_owned().into(), false, None, None, None, None, window, cx).width);
             let space = wrapped_text::break_width(&crate::fonts::ui_font(&family), size, window);
             assert!(space > 0.);
-            assert_eq!(plain("a longer line<br>a line"), plain("a line<br>a longer line") + space);
+            assert_eq!(plain("a longer line<br>a line"), plain("a line<br><br>a longer line"));
+            assert_eq!(plain("a longer line<br><br>a line"), plain("a line<br>a longer line") + space);
             let label = |text: &str| format!("<span>{text}</span>");
-            assert_eq!(plain(&label("a longer line<br>a line")), plain(&label("a line<br>a longer line")) + space);
+            assert_eq!(plain(&label("a longer line<br>a line")), plain(&label("a line<br><br>a longer line")));
+            assert_eq!(plain(&label("a longer line<br><br>a line")), plain(&label("a line<br>a longer line")) + space);
+            let word = "M".repeat(60);
+            assert_eq!(plain(&label(&format!("{word} a<br><br>a"))), plain(&label(&format!("{word} a<br>a"))) + space);
             let (width, lines) = layout(&"M".repeat(60), window, cx);
             assert!(width > 300.);
             assert_eq!(lines, 6, "what is after the word goes to the next line");

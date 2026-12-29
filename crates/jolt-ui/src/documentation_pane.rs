@@ -1491,11 +1491,13 @@ impl HtmlLabel {
     pub fn natural_width(&self, window: &Window, cx: &App) -> f32 {
         let line = |layout: &Layout, block: &Block| {
             let Some((text, _)) = layout.text(block) else { return 0. };
-            let end = |line: &Line| {
-                let run = line.pieces.last().map(|piece| &text.runs[piece.run]).filter(|_| line.breaks);
+            let lines = layout.lines(&text, f32::MAX);
+            let end = |index: usize| {
+                let before_empty = lines[index].breaks && lines.get(index + 1).is_none_or(|next| next.width() == 0.);
+                let run = lines[index].pieces.last().map(|piece| &text.runs[piece.run]).filter(|_| before_empty);
                 run.map_or(0., |run| wrapped_text::break_width(&run.font, text.size, window))
             };
-            layout.lines(&text, f32::MAX).iter().map(|line| line.natural_width() + end(line)).fold(0., f32::max)
+            lines.iter().enumerate().map(|(index, line)| line.natural_width() + end(index)).fold(0., f32::max)
         };
         self.width(line, window, cx)
     }

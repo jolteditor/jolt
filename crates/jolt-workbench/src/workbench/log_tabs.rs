@@ -18,7 +18,7 @@ use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use super::content_tabs::HeaderTab;
 use super::*;
 use crate::commit_view::{PreviewChange, ShowDiff};
-use crate::contents::ContentManager;
+use crate::contents::{Content, ContentManager, Contents};
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistories, FileHistoryView};
 use crate::log_filters::Filters;
@@ -36,7 +36,16 @@ pub(super) enum VcsTab {
     Log,
     /// A further one, by its number.
     FurtherLog(u64),
+    /// The commits of all updates.
+    Updates,
     Histories,
+}
+
+impl VcsTab {
+    /// Whether it can stand for several tabs, listed by a click on it (`TabbedContent`).
+    fn is_group(self) -> bool {
+        matches!(self, Self::Updates | Self::Histories)
+    }
 }
 
 /// A further tab of the log.
@@ -52,13 +61,22 @@ pub(super) struct VcsTabs {
     tabs: Vec<VcsTab>,
     selected: VcsTab,
     logs: Vec<LogTab>,
+    updates: Contents<GitLogView>,
+    updates_are_pinned: bool,
     pub(super) strip: ContentTabStrip,
 }
 
 impl VcsTabs {
     /// The log's, and the further ones that were open when the project was closed (`createTabs`).
     pub(super) fn restored(root: &Path, log: &Entity<GitLogView>, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
-        let mut restored = Self { tabs: vec![VcsTab::Log], selected: VcsTab::Log, logs: Vec::new(), strip: ContentTabStrip::new(cx) };
+        let mut restored = Self {
+            tabs: vec![VcsTab::Log],
+            selected: VcsTab::Log,
+            logs: Vec::new(),
+            updates: Contents::new(cx),
+            updates_are_pinned: false,
+            strip: ContentTabStrip::new(cx),
+        };
         let mut has_unfiltered = false;
         for number in LogProperties::open_tabs(root) {
             let properties = LogProperties::of_tab(root, number);
@@ -139,7 +157,8 @@ impl Workbench {
 
     /// All tabs of the log in the tool window, the project's first.
     pub(super) fn logs(&self) -> impl Iterator<Item = &Entity<GitLogView>> {
-        std::iter::once(&self.log_view).chain(self.vcs_tabs.logs.iter().map(|log| &log.view))
+        let further = self.vcs_tabs.logs.iter().map(|log| &log.view);
+        std::iter::once(&self.log_view).chain(further).chain(self.vcs_tabs.updates.tabs.iter().map(|tab| &tab.view))
     }
 
     /// The window that shows the log: the frame, its floating tool window, or one that its editor tab was moved to.
@@ -182,6 +201,7 @@ impl Workbench {
     fn selected_log(&self) -> Option<&Entity<GitLogView>> {
         match self.vcs_tabs.selected {
             VcsTab::Log => Some(&self.log_view),
+            VcsTab::Updates => self.vcs_tabs.updates.selected().map(|tab| &tab.view),
             tab => self.vcs_tabs.log(tab).map(|log| &log.view),
         }
     }
@@ -206,7 +226,41 @@ impl Workbench {
             let is_in_front = VcsTab::FurtherLog(log.number) == tab;
             log.view.update(cx, |log, cx| log.set_in_front(is_in_front, cx));
         }
+        for (index, update) in self.vcs_tabs.updates.tabs.iter().enumerate() {
+            let is_in_front = tab == VcsTab::Updates && index == self.vcs_tabs.updates.selected;
+            update.view.update(cx, |log, cx| log.set_in_front(is_in_front, cx));
+        }
         cx.notify();
+    }
+
+    /// `GitUpdateInfoAsLog.findOrCreateLogUi`: the tab with the commits `start..end` that an update brought, a new one if there is
+    /// none, brought to the front if asked.
+    pub(crate) fn show_received(&mut self, range: &str, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let is_of_range = |tab: &Content<GitLogView>| tab.view.read(cx).filters().filters.branch.is_some_and(|branch| branch == [range]);
+        let updates = &mut self.vcs_tabs.updates;
+        match updates.tabs.iter().position(is_of_range) {
+            Some(index) if select => updates.selected = index,
+            Some(_) => return,
+            None => {
+                let (root, data) = (self.root.clone(), self.log_view.read(cx).data().clone());
+                let view = cx.new(|cx| GitLogView::of_update(root, data, range.to_owned(), cx));
+                let [requests, comparisons, previews] = Self::listen_to_log(&view, window, cx);
+                let events = Subscription::join(requests, Subscription::join(comparisons, previews));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                let title = jolt_ui::date_format::date_time(now.as_secs() as i64).into();
+                self.vcs_tabs.updates.push(Content { view, title, pinned: false, _events: events });
+                if self.vcs_tabs.position(VcsTab::Updates).is_none() {
+                    self.vcs_tabs.tabs.push(VcsTab::Updates);
+                }
+            }
+        }
+        if select {
+            self.select_vcs_tab(VcsTab::Updates, cx);
+            self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
+            self.activate(VCS_TOOL_WINDOW, window, cx);
+        } else {
+            self.select_vcs_tab(self.vcs_tabs.selected, cx);
+        }
     }
 
     /// The histories have their tab, which is selected.
@@ -296,6 +350,14 @@ impl Workbench {
             match tab {
                 // Which takes its tab away ([`Self::remove_histories_tab`]).
                 VcsTab::Histories => self.file_histories.update(cx, |histories, cx| histories.close_all(cx)),
+                VcsTab::Updates => {
+                    while !self.vcs_tabs.updates.tabs.is_empty() {
+                        let source = DiffSource::Log(self.vcs_tabs.updates.remove(0).view.entity_id());
+                        self.editors.update(cx, |editors, cx| editors.close_preview(&source, cx));
+                    }
+                    self.vcs_tabs.updates_are_pinned = false;
+                    self.vcs_tabs.remove(tab);
+                }
                 VcsTab::FurtherLog(number) => {
                     if let Some(source) = self.vcs_tabs.log(tab).map(|log| DiffSource::Log(log.view.entity_id())) {
                         self.editors.update(cx, |editors, cx| editors.close_preview(&source, cx));
@@ -316,6 +378,7 @@ impl Workbench {
     fn toggle_vcs_tab_pinned(&mut self, tab: VcsTab, cx: &mut Context<Self>) {
         match tab {
             VcsTab::Histories => self.file_histories.update(cx, |histories, cx| histories.toggle_pinned_tab(cx)),
+            VcsTab::Updates => self.vcs_tabs.updates_are_pinned = !self.vcs_tabs.updates_are_pinned,
             tab => {
                 let logs = &mut self.vcs_tabs.logs;
                 logs.iter_mut().filter(|log| VcsTab::FurtherLog(log.number) == tab).for_each(|log| log.pinned = !log.pinned);
@@ -333,6 +396,10 @@ impl Workbench {
 
     /// Brings a tab of the log in the tool window to the front.
     pub(super) fn select_log(&mut self, log: &Entity<GitLogView>, cx: &mut Context<Self>) {
+        if let Some(index) = self.vcs_tabs.updates.position(log) {
+            self.vcs_tabs.updates.selected = index;
+            return self.select_vcs_tab(VcsTab::Updates, cx);
+        }
         let number = self.vcs_tabs.logs.iter().find(|tab| tab.view == *log).map(|tab| tab.number);
         self.select_vcs_tab(number.map_or(VcsTab::Log, VcsTab::FurtherLog), cx);
     }
@@ -366,8 +433,18 @@ impl Workbench {
                 is_closeable: true,
                 pinned: Some(histories.is_pinned()),
                 group: (histories.contents().tabs.len() > 1).then(|| FileHistories::group_name(cx)),
-                ..HeaderTab::new(histories.title(cx).unwrap_or_default())
+                ..HeaderTab::new(histories.contents().group_title(&FileHistories::group_name(cx)))
             },
+            VcsTab::Updates => {
+                let (updates, name) =
+                    (&self.vcs_tabs.updates, crate::main_menu::message("messages.VcsBundle", "vcs.update.tab.name", &[], cx));
+                HeaderTab {
+                    is_closeable: true,
+                    pinned: Some(self.vcs_tabs.updates_are_pinned),
+                    group: (updates.tabs.len() > 1).then(|| name.clone().into()),
+                    ..HeaderTab::new(updates.group_title(&name))
+                }
+            }
             VcsTab::FurtherLog(_) => {
                 let log = self.vcs_tabs.log(*tab);
                 let title = log.map(|log| log.view.read(cx).display_name()).unwrap_or_default();
@@ -384,14 +461,15 @@ impl Workbench {
     pub(super) fn render_vcs_tabs(&self, active: bool, cx: &Context<Self>) -> gpui::Div {
         let (tabs, selected) = self.vcs_header_tabs(cx);
         let several = tabs.len() > 1;
-        let has_several_histories = self.file_histories.read(cx).contents().tabs.len() > 1;
         let render = |(index, header): (usize, HeaderTab)| {
             let tab = self.vcs_tabs.tabs[index];
             let id = match tab {
                 VcsTab::Log => "vcs-tab-log".to_owned(),
                 VcsTab::FurtherLog(number) => format!("vcs-tab-log-{number}"),
+                VcsTab::Updates => "vcs-tab-updates".to_owned(),
                 VcsTab::Histories => "vcs-tab-history".to_owned(),
             };
+            let has_choices = header.group.is_some();
             let shown = ContentTab::new(SharedString::from(id), header.title).selected(index == selected).active(active).multiple(several);
             let shown = if tab == VcsTab::Log {
                 // It can't be closed: the tool window goes, unless there is another tab.
@@ -414,9 +492,10 @@ impl Workbench {
                     )
                     .on_close_click(cx.listener(move |this, _, window, cx| this.close_vcs_tabs(|other| other == tab, window, cx)))
             };
-            let shown = if tab == VcsTab::Histories {
-                let select = cx.processor(|this, bounds: gpui::Bounds<Pixels>, window, cx| this.select_history_tab(bounds, window, cx));
-                shown.on_click_bounds(select).choices(has_several_histories)
+            let shown = if tab.is_group() {
+                let select =
+                    cx.processor(move |this, bounds: gpui::Bounds<Pixels>, window, cx| this.select_group_tab(tab, bounds, window, cx));
+                shown.on_click_bounds(select).choices(has_choices)
             } else {
                 shown.on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     let Some(index) = this.vcs_tabs.position(tab) else { return };
@@ -447,34 +526,43 @@ impl Workbench {
         self.vcs_tabs.strip.render(tabs, Some(selected), cx)
     }
 
-    /// `TabbedContentTabLabel.selectContent`: the histories' tab, and with several of them their list under it.
-    fn select_history_tab(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_histories_tab(window, cx);
+    /// `TabbedContentTabLabel.selectContent`: a group's tab, and with several in it their list under it.
+    fn select_group_tab(&mut self, tab: VcsTab, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.vcs_tabs.position(tab) else { return };
+        self.select_header_tab(VCS_TOOL_WINDOW, index, window, cx);
         // `PopupState.isRecentlyHidden`: the press of this click closed it.
         let just_closed = self.history_list_closed.get().is_some_and(|at| at.elapsed() < jolt_ui::popup_menu::RECENTLY);
-        if self.file_histories.read(cx).contents().tabs.len() < 2 || just_closed {
+        let has_several = self.vcs_header_tabs(cx).0.get(index).is_some_and(|tab| tab.group.is_some());
+        if !has_several || just_closed {
             return;
         }
-        let popup = self.file_histories.update(cx, |histories, cx| histories.list(cx));
+        let Some(popup) = self.list_of_group(index, cx) else { return };
         let origin = window.bounds().origin + content_tabs::under_tab(bounds, cx);
         let (this, main, closed_at) = (cx.weak_entity(), window.window_handle(), self.history_list_closed.clone());
         let chosen = move |id: Option<SharedString>, cx: &mut App| {
             closed_at.set(Some(std::time::Instant::now()));
-            let Some(index) = id.and_then(|id| id.parse().ok()) else { return };
-            let _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| this.select_history(index, window, cx)));
+            let Some(chosen) = id.and_then(|id| id.parse().ok()) else { return };
+            let _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| this.select_in_group(index, chosen, window, cx)));
         };
         self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, chosen, cx));
     }
 
-    /// One of the histories, by its number among them.
-    pub(super) fn select_history(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_histories.update(cx, |histories, cx| histories.select(index, cx));
-        self.focus_histories_tab(window, cx);
+    /// The list of what the tab at `index` stands for, if that is a group.
+    pub(super) fn list_of_group(&self, index: usize, cx: &mut App) -> Option<Entity<jolt_ui::list_popup::ListPopup>> {
+        match self.vcs_tabs.tabs.get(index)? {
+            VcsTab::Updates => Some(self.vcs_tabs.updates.list(cx)),
+            VcsTab::Histories => Some(self.file_histories.clone().update(cx, |histories, cx| histories.contents().list(cx))),
+            _ => None,
+        }
     }
 
-    fn focus_histories_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.vcs_tabs.position(VcsTab::Histories) {
-            self.select_header_tab(VCS_TOOL_WINDOW, index, window, cx);
+    /// What was `chosen` in that list.
+    pub(super) fn select_in_group(&mut self, index: usize, chosen: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.vcs_tabs.tabs.get(index) {
+            Some(VcsTab::Updates) if chosen < self.vcs_tabs.updates.tabs.len() => self.vcs_tabs.updates.selected = chosen,
+            Some(VcsTab::Histories) => self.file_histories.update(cx, |histories, cx| histories.select(chosen, cx)),
+            _ => return,
         }
+        self.select_header_tab(VCS_TOOL_WINDOW, index, window, cx);
     }
 }

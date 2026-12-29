@@ -614,6 +614,9 @@ impl State {
                     let spec = line.split_once(' ').map(|(_, rest)| rest);
                     return jolt_workbench::debug_push(window, spec, cx);
                 }
+                // updateinfo START END SUCCESS: what an update that brought these commits shows, partial if SUCCESS is false. Nothing
+                // is updated.
+                "updateinfo" => return jolt_workbench::debug_update_info(window, &args, cx),
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
                 // problemfiles [PATH ...]: files of the project, by their path in it, that the Project view shows as ones with

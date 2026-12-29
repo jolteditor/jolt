@@ -21,7 +21,7 @@ use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTO
 use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::filter_component::FilterComponent;
-use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, PopupChain};
+use jolt_ui::list_popup::{ListEntry, PopupChain};
 use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
@@ -748,22 +748,5 @@ impl FileHistories {
     /// The name of the histories' tabs' group.
     pub(crate) fn group_name(cx: &App) -> SharedString {
         ActionTexts::message("messages.VcsBundle", "file.history.tab.name", &[], cx).unwrap_or_default()
-    }
-
-    /// The tab's title: the group's name and the selected history's (`TabbedContentImpl.getDisplayName`).
-    pub(crate) fn title(&self, cx: &App) -> Option<SharedString> {
-        let selected = &self.contents.selected()?.title;
-        Some(format!("{}: {selected}", Self::group_name(cx)).into())
-    }
-
-    /// The histories to choose from (`SelectContentTabStep`), by their numbers.
-    pub(crate) fn list(&self, cx: &mut Context<Self>) -> Entity<ListPopup> {
-        let tabs = self.contents.tabs.iter().enumerate();
-        let entries = tabs.map(|(index, tab)| ListEntry::Item(ListItem::new(index.to_string(), tab.title.clone()))).collect();
-        cx.new(|cx| {
-            let mut popup = ListPopup::new(None, entries, cx).with_speed_search();
-            popup.select_initially(&self.contents.selected.to_string(), cx);
-            popup
-        })
     }
 }

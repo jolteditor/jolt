@@ -103,6 +103,7 @@ fn main() -> ExitCode {
             jolt_ui::tree::bind_keys,
             jolt_ui::table::bind_keys,
             jolt_ui::jb_list::bind_keys,
+            jolt_ui::filter_component::bind_keys,
             jolt_ui::list_selection::bind_keys,
         ] {
             bind_keys(cx);

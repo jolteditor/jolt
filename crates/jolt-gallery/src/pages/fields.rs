@@ -321,7 +321,7 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
         ("Opened, with a long text", with_history("", &[LONG, "font", "tabs", "indent", "wrap"])),
     ];
     let user = Rc::new(RefCell::new(Some(SharedString::from("me"))));
-    let branch = Rc::new(RefCell::new(None));
+    let (branch, paths) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(None)));
     Content::new(move |window, cx| {
         let boxed = |field: SearchFieldWithExtension| div().w(px(260.)).h(px(search_field::height(cx))).child(field);
         let toggle = |icon: &'static str, name: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
@@ -382,6 +382,7 @@ pub fn search_fields(_: &mut Window, cx: &mut App) -> Content {
                     control("Set", with_list("user", "User", &user, ["me", "Ada", "Grace"])),
                     control("Not set", with_list("branch", "Branch", &branch, ["HEAD", "master", "gallery"])),
                     control("Disabled", FilterComponent::new("date", "Date").enabled(false)),
+                    control("As a field of a form", with_list("paths", "Paths", &paths, ["src/", "docs/", "README.md"]).as_field("All")),
                 ],
             ),
         ]

@@ -94,6 +94,7 @@ pub(crate) mod menu;
 pub(crate) mod modal_progress;
 mod navigation_bar;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
+use received_commits::Received;
 mod window_actions;
 mod window_layout;
 pub(crate) use custom_layouts::{is_factory_default_active, layouts_menu};
@@ -108,6 +109,7 @@ mod problems;
 mod process_balloons;
 mod pushing;
 mod quick_switch;
+pub(crate) mod received_commits;
 mod repository_browser;
 mod scratches;
 mod select_in;
@@ -4745,24 +4747,20 @@ fn run_update_from(
 ) {
     let tags = jolt_git::FetchTagsMode::from_index(crate::update_process::git_options(cx).fetch_tags);
     let check_tracked = upstream.is_none();
+    let paths = received_commits::wanted_paths(&workbench, cx);
     let task = cx.background_spawn(async move {
         let outcome = crate::update_process::update_from(&repository, method, tags, check_tracked, upstream);
-        // `GitUpdateInfoAsLog`: the commits between the merge bases, and the files since the first.
-        let (files, commits) = outcome
-            .range
-            .as_ref()
-            .map(|(start, end)| (repository.updated_files(start), repository.count_commits(&format!("{start}..{end}")).unwrap_or(0)))
-            .unwrap_or((0, 0));
-        (outcome, files, commits)
+        let received = outcome.range.as_ref().and_then(|(start, end)| Received::between(&repository, start, end, paths.as_deref()));
+        (outcome, received)
     });
     cx.spawn(async move |cx| {
-        let (outcome, files, commits) = task.await;
+        let (outcome, received) = task.await;
         cx.update(|cx| {
             let result = outcome.result;
             for notice in outcome.notifications {
                 notify(&workbench, notice.notification(), cx);
             }
-            notify(&workbench, crate::update_project::finished_notification(result, files, commits), cx);
+            received_commits::tell_updated(result, received, &workbench, cx);
             workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
         });
     })
@@ -4787,6 +4785,7 @@ pub(crate) fn run_pull(
     }
     // `getOverwrittenByMergeMessage`: what the save policy would do with the changes.
     let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
+    let paths = received_commits::wanted_paths(&workbench, cx);
     let task = cx.background_spawn(async move {
         let upstream_ref = format!("refs/remotes/{upstream}");
         // `GitUpdatedRanges`: the current branch's merge base with the pulled one, before and after.
@@ -4795,27 +4794,21 @@ pub(crate) fn run_pull(
         let flags: Vec<&str> = request.options.iter().map(|option| option.flag()).collect();
         let result = repository.pull(&request.remote, &request.branch, &flags);
         let end = repository.merge_base("HEAD", &upstream_ref);
-        let (files, commits) = start
-            .as_ref()
-            .zip(end.as_ref())
-            .map(|(start, end)| (repository.updated_files(start), repository.count_commits(&format!("{start}..{end}")).unwrap_or(0)))
-            .unwrap_or((0, 0));
-        (result, files, commits, !request.options.contains(&PullOption::NoCommit))
+        let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
+        (result, received, !request.options.contains(&PullOption::NoCommit))
     });
     cx.spawn(async move |cx| {
-        let (result, files, commits, commit_after_merge) = task.await;
-        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Pull", save, workbench, cx));
+        let (result, received, commit_after_merge) = task.await;
+        cx.update(|cx| report_merge(result, received, commit_after_merge, "Pull", save, workbench, cx));
     })
     .detach();
 }
 
 /// `GitMergeAction.handleResult` for Pull and Merge (`operation`): what the merge brought, or what
 /// stopped it, and the views refreshed.
-#[allow(clippy::too_many_arguments)]
 fn report_merge(
     result: Result<(), jolt_git::UpdateFailure>,
-    files: usize,
-    commits: usize,
+    received: Option<Received>,
     commit_after_merge: bool,
     operation: &'static str,
     save: &'static str,
@@ -4847,8 +4840,7 @@ fn report_merge(
                 notify(&workbench, notification, cx);
             }
             if commit_after_merge {
-                let result = crate::update_process::UpdateResult::Success;
-                notify(&workbench, crate::update_project::finished_notification(result, files, commits), cx);
+                received_commits::tell_merged(received, &workbench, cx);
             }
         }
         // `LocalChangesWouldBeOverwrittenHelper.showErrorNotification`.
@@ -4907,6 +4899,7 @@ fn run_merge(
                 }
             })
             .unwrap_or_else(|| request.branch.clone());
+    let paths = received_commits::wanted_paths(&workbench, cx);
     let task = cx.background_spawn(async move {
         let mut args: Vec<String> = Vec::new();
         for option in &request.options {
@@ -4923,16 +4916,12 @@ fn run_merge(
         let start = repository.merge_base("HEAD", &remote_ref);
         let result = repository.merge_branch(&request.branch, &args);
         let end = repository.merge_base("HEAD", &remote_ref);
-        let (files, commits) = start
-            .as_ref()
-            .zip(end.as_ref())
-            .map(|(start, end)| (repository.updated_files(start), repository.count_commits(&format!("{start}..{end}")).unwrap_or(0)))
-            .unwrap_or((0, 0));
-        (result, files, commits, !request.options.contains(&MergeOption::NoCommit))
+        let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
+        (result, received, !request.options.contains(&MergeOption::NoCommit))
     });
     cx.spawn(async move |cx| {
-        let (result, files, commits, commit_after_merge) = task.await;
-        cx.update(|cx| report_merge(result, files, commits, commit_after_merge, "Merge", save, workbench, cx));
+        let (result, received, commit_after_merge) = task.await;
+        cx.update(|cx| report_merge(result, received, commit_after_merge, "Merge", save, workbench, cx));
     })
     .detach();
 }

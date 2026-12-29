@@ -25,6 +25,7 @@ use crate::main_menu::message;
 use crate::push_dialog::{PushRequest, PushTarget};
 use crate::push_divergence::{self, PushDivergence, dvcs_message, force_push_question};
 use crate::update_process::{self, UpdateMethod, UpdateResult};
+use crate::workbench::received_commits::{self, Received};
 use crate::workbench::{Workbench, expire_notification, hide_problem_notifications, notify};
 
 /// `GitPushOperation.MAX_PUSH_ATTEMPTS`.
@@ -99,11 +100,18 @@ impl Push {
         let running = RunningProcess::start(title, String::new(), progress.clone(), processes, cx);
         cx.spawn(async move |cx| {
             let done = self.execute(&progress, cx).await;
+            let received = match &done {
+                Some(done) => self.received(&done.updates, cx).await,
+                None => None,
+            };
             cx.update(|cx| {
                 running.finish(cx);
+                if let Some(received) = &received {
+                    received_commits::open_tab(received, &self.workbench, cx);
+                }
                 // One that was cancelled says nothing (`ProcessCanceledException`).
                 if let Some(done) = done {
-                    notify(&self.workbench, self.notification(done, cx), cx);
+                    notify(&self.workbench, self.notification(done, received.as_ref(), cx), cx);
                 }
                 self.workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
             });
@@ -148,6 +156,13 @@ impl Push {
         }
         // The rejection stands, reported with the update's result.
         last.map(|result| Done { result, updates, divergence: None })
+    }
+
+    /// The commits that the updates brought.
+    async fn received(&self, updates: &Updates, cx: &mut AsyncApp) -> Option<Received> {
+        let (repository, (start, end)) = (self.repository.clone(), updates.range.clone()?);
+        let paths = crate::update_info_filter::update_paths(&self.request.project);
+        cx.background_spawn(async move { Received::between(&repository, &start, &end, paths.as_deref()) }).await
     }
 
     /// `GitPushOperation.push`; `expected` is where the target has to be instead of where the request says.
@@ -247,10 +262,13 @@ impl Push {
 
     /// `GitPushResultNotification.create`: the result, with the commits the updates brought, and what can be done about a
     /// rejection.
-    fn notification(&self, done: Done, cx: &App) -> Notification {
-        let received = done.updates.range.as_ref().and_then(|(start, end)| self.repository.count_commits(&format!("{start}..{end}")));
+    fn notification(&self, done: Done, received: Option<&Received>, cx: &App) -> Notification {
         let replaced = done.divergence.as_ref().map(PushDivergence::remote_commits);
-        let mut notification = push_notification(&done.result, done.updates.result, received, replaced, cx);
+        let mut notification =
+            push_notification(&done.result, done.updates.result, received.map(|received| received.commits), replaced, cx);
+        if let Some(received) = received {
+            notification.actions.push(received.view_action(received.after_push(cx), &self.workbench));
+        }
         let is_stale = done.result.kind == PushResultType::RejectedStaleInfo;
         let is_rejected = done.result.kind == PushResultType::RejectedNoFf && done.updates.result.is_none();
         let is_fetch_first = is_rejected && done.result.fetch_first;
@@ -507,8 +525,13 @@ mod tests {
     /// Does it, and gives the notification's text, its actions' texts and whether it has help.
     async fn told(push: &Push, cx: &mut TestAppContext) -> (String, Vec<String>, bool) {
         let doing = push.clone();
-        let done = cx.spawn(async move |mut cx| doing.execute(&Progress::default(), &mut cx).await).await.expect("not cancelled");
-        let notification = cx.update(|cx| push.notification(done, cx));
+        let execute = async move |mut cx: AsyncApp| {
+            let done = doing.execute(&Progress::default(), &mut cx).await.expect("not cancelled");
+            let received = doing.received(&done.updates, &mut cx).await;
+            (done, received)
+        };
+        let (done, received) = cx.spawn(execute).await;
+        let notification = cx.update(|cx| push.notification(done, received.as_ref(), cx));
         let actions = notification.actions.iter().map(|action| action.text.to_string()).collect();
         (notification.content.to_string(), actions, notification.help.is_some())
     }
@@ -553,6 +576,18 @@ mod tests {
         let (text, ..) = told(&forced, cx).await;
         assert_eq!(text, "<b>Force pushed main to origin/work</b><br/>");
         assert_eq!(git(&root, &["ls-remote", "origin", "work"]).split('\t').next(), Some(&*git(&root, &["rev-parse", "main"])));
+    }
+
+    #[gpui::test]
+    async fn after_an_update_it_offers_what_came(cx: &mut TestAppContext) {
+        init(cx);
+        let (_folder, _others, repository) = diverged_project();
+        cx.update(|cx| cx.set_global(jolt_settings::GitOptions { auto_update_on_push: true, ..Default::default() }));
+        let push = push(&repository, ForceMode::None, "", cx);
+        let request = PushRequest { current_source: true, ..(*push.request).clone() };
+        let (text, actions, _) = told(&Push { request: Arc::new(request), ..push }, cx).await;
+        assert_eq!(text, "<b>Pushed 2 commits to origin/work</b><br/>2 commits received during the push operation");
+        assert_eq!(actions, ["View received commits"]);
     }
 
     #[gpui::test]

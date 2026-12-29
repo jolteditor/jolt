@@ -2,23 +2,17 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/update/UpdateOrStatusOptionsDialog.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/update/UpdateOptionsDialog.kt
-// - platform/vcs-impl/src/com/intellij/openapi/vcs/update/VcsUpdateTask.kt (handleResult)
 // - plugins/git4idea/backend/src/update/GitUpdateOptionsPanel.kt
 // - plugins/git4idea/backend/src/update/GitUpdateOptionsDialog.kt
-// - plugins/git4idea/backend/src/update/GitUpdateSession.kt
 
 //! Update Project (`CommonUpdateProjectAction`): the Update Project dialog (`GitUpdateOptionsDialog`)
-//! picks how to update, unless told not to show again; then the update runs and reports how many
-//! files and commits it brought (`GitUpdateSession.showNotification`), or that everything was up
-//! to date.
+//! picks how to update, unless told not to show again; then the update runs.
 
-use gpui::{Context, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size};
+use gpui::{Context, IntoElement, ParentElement, Render, Size, Styled, Window, div, px, size};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form_layout::{Cell, Row, layout};
-use jolt_ui::notification_balloon::{Notification, NotificationType};
 
-use crate::git_operations::VCS_NOTIFICATIONS;
-use crate::update_process::{UpdateMethod, UpdateResult};
+use crate::update_process::UpdateMethod;
 
 /// `GitUpdateOptionsPanel`'s border (`JBUI.Borders.empty(8, 8, 2, 8)`).
 const PANEL_TOP: f32 = 8.;
@@ -77,28 +71,6 @@ impl Render for UpdateProjectDialog {
         let (form, _, _) = layout(self.rows(window, cx), None, window, cx);
         div().size_full().pt(px(PANEL_TOP)).px(px(PANEL_SIDE)).child(form)
     }
-}
-
-/// `VcsUpdateTask.handleResult` with `GitUpdateSession.showNotification`: the files and commits
-/// the update brought, "All files are up to date", or that it was cancelled.
-pub(crate) fn finished_notification(result: UpdateResult, files: usize, commits: usize) -> Notification {
-    let (title, content, kind, display_id) = if files > 0 {
-        let files_text = format!("{files} {}", if files == 1 { "file" } else { "files" });
-        let commits_text = format!("{commits} {}", if commits == 1 { "commit" } else { "commits" });
-        let text = format!("{files_text} updated in {commits_text}");
-        if result.is_success() {
-            (SharedString::from(text), SharedString::default(), NotificationType::Information, "git.project.updated")
-        } else {
-            ("Project Partially Updated".into(), text.into(), NotificationType::Warning, "git.project.partially.updated")
-        }
-    } else if result.is_success() {
-        (SharedString::default(), "All files are up to date".into(), NotificationType::Information, "vcs.project.update.finished")
-    } else {
-        (SharedString::default(), "Update canceled".into(), NotificationType::Warning, "vcs.project.update.finished")
-    };
-    let mut notification = Notification::new(VCS_NOTIFICATIONS, title, content, kind);
-    notification.display_id = Some(display_id.into());
-    notification
 }
 
 /// `GitUpdateOptionsDialog.askForConfirmation`'s message.
