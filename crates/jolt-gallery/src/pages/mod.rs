@@ -202,6 +202,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("grid_layout_manager", "lays forms out"),
     ("gui_form", "places a laid out form's components: the progress dialog is one"),
     ("hover", "which hover a component shows"),
+    ("hover_rest", "keeps what is beside an open menu from showing hovers"),
     ("html", "reads HTML"),
     ("ide_scale", "the zoom of the IDE"),
     ("ide_tooltip", "a balloon at the mouse, whose content its owner has"),
