@@ -311,7 +311,7 @@ mod tests {
         assert!(before > 1 << 18, "{before}");
         // One that waits for its input, which starts another.
         let mut command = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
-        let command = if cfg!(windows) { command.args(["/c", "cmd /c more"]) } else { command.args(["-c", "cat; true"]) };
+        let command = if cfg!(windows) { command.args(["/c", "cmd /c set /p text="]) } else { command.args(["-c", "cat; true"]) };
         let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().expect("it starts");
         let children = |process| Processes::now().0.children(process);
         let start = std::time::Instant::now();
