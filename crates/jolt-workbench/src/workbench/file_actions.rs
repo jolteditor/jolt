@@ -16,6 +16,8 @@ use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
 use jolt_editor::document::FileFormat;
 use jolt_ui::notification_balloon::NotificationType;
+use jolt_ui::speed_search::SpeedSearchHost as _;
+use jolt_ui::tree::{Tree, TreeId};
 
 /// The actions that run on the current file as they do from its popup menu.
 const FILE_ACTIONS: [&str; 8] =
@@ -42,12 +44,18 @@ impl Workbench {
         trees.into_iter().flatten().find(|tree| tree.focus_handle(cx).contains_focused(window, cx))
     }
 
-    /// The tree of changed files that a tool window shows.
-    pub(super) fn changes_tree_of(&self, tool: &str, cx: &App) -> Option<Entity<ChangesTree>> {
+    /// `SpeedSearchAction` in a tool window: opens the search of the tree that it shows.
+    pub(super) fn speed_search_of(&self, tool: &str, cx: &App) -> Option<Box<dyn FnOnce(&mut Window, &mut App)>> {
+        fn of<T: TreeId>(tree: &Entity<Tree<T>>) -> Option<Box<dyn FnOnce(&mut Window, &mut App)>> {
+            let tree = tree.clone();
+            Some(Box::new(move |window, cx| tree.update(cx, |tree, cx| tree.start_search("", window, cx))))
+        }
         match tool {
-            "Commit" => self.commit_view.read(cx).changes_tree().cloned(),
-            VCS_TOOL_WINDOW if self.shown_history(cx).is_none() => Some(self.shown_log().read(cx).changes_tree().clone()),
-            layout::CHANGES => Some(self.changes_window.read(cx).shown(cx)?.tree(cx).clone()),
+            "Commit" => of(self.commit_view.read(cx).shown_tree().read(cx).tree()),
+            VCS_TOOL_WINDOW if self.shown_history(cx).is_none() => of(self.shown_log().read(cx).changes_tree().read(cx).tree()),
+            layout::CHANGES => of(self.changes_window.read(cx).shown(cx)?.tree(cx).read(cx).tree()),
+            layout::HIERARCHY => of(self.hierarchy_views.read(cx).contents().selected()?.view.read(cx).tree()),
+            layout::REPOSITORIES => of(self.repository_browsers.read(cx).contents().selected()?.view.read(cx).tree()),
             _ => None,
         }
     }

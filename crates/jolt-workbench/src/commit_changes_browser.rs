@@ -52,7 +52,7 @@ impl CommitChangesBrowser {
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         tree.update(cx, |tree, cx| tree.set_empty_text(Some(empty), cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
+            ChangesTreeEvent::Open(_) | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
             ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) => {
                 show_browser_menu(this.dialog, |this| &mut this.menu, *position, !this.shown.is_empty(), Self::show_diff, cx)

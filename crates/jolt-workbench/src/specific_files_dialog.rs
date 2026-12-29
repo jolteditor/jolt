@@ -62,7 +62,7 @@ impl SpecificFilesDialog {
         };
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open => {
+            ChangesTreeEvent::Open(_) => {
                 let files: Vec<PathBuf> = this.selected(cx).into_iter().filter(|file| file.is_file()).collect();
                 if !files.is_empty() {
                     cx.emit(SpecificFilesEvent::Open(files));

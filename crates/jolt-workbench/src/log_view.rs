@@ -486,7 +486,7 @@ impl GitLogView {
         .detach();
         cx.subscribe(&changes_tree, |this: &mut Self, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::ContextMenu(position) => cx.emit(LogRequest::ChangesMenu(*position)),
-            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::Open(_) => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) if id == OPEN_PREVIEW => this.show_diff(cx),
             ChangesTreeEvent::Perform(id) => this.perform_on_changes(id, cx),
             // The toolbar's actions follow the selection, too.

@@ -491,6 +491,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Version control
 
+### Choosing the display of changes that is already shown switches to the other
+
+- **IntelliJ:** Configure Local Changes has "Staging Area" and "Changelists", of which one is checked. Choosing the checked one switches
+  to the other, as each is a toggle of its own (`GitToggleStagingAreaAction.setSelected`). "Diff" and "Source" in the menu above it
+  behave as options do.
+- **Jolt:** the same (`choose_option` in `crates/jolt-workbench/src/workbench/changes.rs`).
+- **Fork:** leave the checked one on.
+
 ### A comparison from the Repositories window has its path twice
 
 - **IntelliJ:** Compare with Local there names the file's path on both sides, though it is the same file. The paths are compared as a

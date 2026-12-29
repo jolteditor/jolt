@@ -149,6 +149,10 @@ impl RepositoryBrowser {
         message("messages.GitBundle", "tab.title.repo.root.name.at.revision", &[&root, short_hash(&self.commit.hash)], cx).into()
     }
 
+    pub fn tree(&self) -> &Entity<Tree<PathBuf>> {
+        &self.tree
+    }
+
     pub fn commit(&self) -> &Arc<BrowsedCommit> {
         &self.commit
     }

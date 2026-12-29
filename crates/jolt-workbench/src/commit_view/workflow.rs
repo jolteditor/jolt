@@ -15,10 +15,11 @@ use std::sync::Arc;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
 use jolt_git::{Commit, CommitContent, FileStatus, PartialFile, StatusRecord};
+use jolt_settings::VcsAppOption;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::progress_panel::Missing;
-use super::{AfterCommit, CommitView};
+use super::{AfterCommit, CommitStarted, CommitView};
 use crate::amend_commit::AmendData;
 use crate::background_processes::Status;
 use crate::commit_message::{self, CommitMessage, message_text, set_message};
@@ -38,9 +39,13 @@ enum What {
     Staged { add: Vec<PathBuf> },
 }
 
+fn is_any_staged(records: &[StatusRecord]) -> bool {
+    records.iter().any(|record| record.staged_status().is_some())
+}
+
 /// With nothing staged, a commit takes all that changed in version control.
 fn takes_all(records: &[StatusRecord]) -> bool {
-    !records.iter().any(|record| record.staged_status().is_some()) && records.iter().any(StatusRecord::is_tracked)
+    !is_any_staged(records) && records.iter().any(StatusRecord::is_tracked)
 }
 
 /// `GitStageCommitWorkflow.getPathsToStage`: all that changed, or what is staged as a whole, as it is on disk now.
@@ -84,14 +89,14 @@ impl CommitView {
     }
 
     /// Whether a commit takes what isn't staged (`isCommitAll`).
-    pub(super) fn commits_all(&self) -> bool {
-        self.staging && !self.amend && takes_all(&self.stage.records)
+    pub(super) fn commits_all(&self, cx: &App) -> bool {
+        self.staging && !self.amend && VcsAppOption::CommitAll.is_on(cx) && takes_all(&self.stage.records)
     }
 
     /// The buttons' texts (`getDefaultCommitActionName`, `getCommitAndPushActionName`).
     pub(super) fn button_texts(&self, cx: &App) -> (SharedString, SharedString) {
         const VCS: &str = "messages.VcsBundle";
-        let commit = match (self.amend, self.commits_all()) {
+        let commit = match (self.amend, self.commits_all(cx)) {
             (true, _) => {
                 control_text(VCS, "amend.action.name", &[&control_text(VCS, "commit.dialog.default.commit.operation.name", &[], cx)], cx)
             }
@@ -103,9 +108,9 @@ impl CommitView {
     }
 
     /// `checkCommit`: what the commit lacks. One that amends needs no changes.
-    fn missing(&self, message: &str) -> Missing {
+    fn missing(&self, message: &str, cx: &App) -> Missing {
         let records = &self.stage.records;
-        let is_empty = if self.staging { !records.iter().any(StatusRecord::is_tracked) } else { self.included.borrow().is_empty() };
+        let is_empty = if self.staging { !self.commits_all(cx) && !is_any_staged(records) } else { self.included.borrow().is_empty() };
         Missing {
             message: message.trim().is_empty(),
             changes: is_empty && !self.amend,
@@ -116,7 +121,7 @@ impl CommitView {
     /// What the commit takes, and the texts that open files have in it, by their full paths.
     fn what(&self, cx: &mut Context<Self>) -> (What, Vec<(PathBuf, Arc<String>)>) {
         if self.staging {
-            return (What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all()) }, Vec::new());
+            return (What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all(cx)) }, Vec::new());
         }
         let included = self.included.borrow().clone();
         let unversioned: Vec<_> = self.status.unversioned.iter().filter(|path| included.contains(path)).cloned().collect();
@@ -148,11 +153,12 @@ impl CommitView {
     pub(super) fn commit(&mut self, after: Option<AfterCommit>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone().filter(|_| self.can_commit()) else { return };
         let text = message_text(&self.message, cx);
-        self.progress.error = self.missing(&text).text(self.staging, self.commits_all(), cx);
+        self.progress.error = self.missing(&text, cx).text(self.staging, self.commits_all(cx), cx);
         cx.notify();
         if self.progress.error.is_some() {
             return;
         }
+        cx.emit(CommitStarted);
         // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
         let (amend, staging) = (self.amend, self.staging);
@@ -256,8 +262,10 @@ mod tests {
 
     use gpui::TestAppContext;
 
+    use super::super::{EditSelected, ShowDiff};
     use super::*;
     use crate::background_processes::BackgroundProcesses;
+    use crate::changes_tree::Opening;
     use crate::test_support::{git, load_texts, repository};
 
     #[gpui::test]
@@ -297,6 +305,59 @@ mod tests {
         assert_eq!(*followed.borrow(), [AfterCommit::Rebase(first)]);
         write("fixup! first", cx);
         assert_eq!(fixed(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_double_click_compares_or_opens(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            load_texts(cx);
+        });
+        let (folder, repository) = repository(&[("a", "one\n")]);
+        let root = repository.root().to_owned();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        std::fs::write(folder.path().join("a"), "two\n").expect("the file");
+        let processes = cx.new(|_| BackgroundProcesses::default());
+        let (view, mut cx) = cx.add_window_view(|window, cx| CommitView::new(root, gpui::WeakEntity::new_invalid(), processes, window, cx));
+        let cx = &mut cx;
+        cx.run_until_parked();
+        let shown: Rc<RefCell<Vec<&str>>> = Default::default();
+        let _seen = cx.update(|_, cx| {
+            let (compared, opened) = (shown.clone(), shown.clone());
+            let edited = move |_, event: &EditSelected, _: &mut App| {
+                opened.borrow_mut().push(if event.focus { "opened" } else { "opened without the focus" });
+            };
+            [cx.subscribe(&view, move |_, _: &ShowDiff, _| compared.borrow_mut().push("compared")), cx.subscribe(&view, edited)]
+        });
+        let open = |staging: bool, opening: Opening, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.set_global(crate::VcsSettings { staging_area: staging }));
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                let tree = if staging { &view.stage_tree } else { &view.changes_tree };
+                tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == Path::new("a"), cx));
+                view.open_selected(opening, cx);
+            });
+            cx.run_until_parked();
+            std::mem::take(&mut *shown.borrow_mut())
+        };
+        for (staging, opening) in [(false, Opening::DoubleClick), (false, Opening::Enter), (true, Opening::DoubleClick)] {
+            assert_eq!(open(staging, opening, cx), ["compared"]);
+        }
+        cx.update(|_, cx| VcsAppOption::CompareOnDoubleClick.set(false, cx));
+        assert_eq!(open(false, Opening::DoubleClick, cx), ["opened"]);
+        assert_eq!(open(false, Opening::Enter, cx), ["opened without the focus"]);
+        assert_eq!(open(true, Opening::Enter, cx), ["opened"]);
+
+        // With the staging area a commit takes what isn't staged, or says that nothing is.
+        let missing =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| (view.commits_all(cx), view.missing("m", cx).changes));
+        assert_eq!(missing(cx), (true, false));
+        cx.update(|_, cx| VcsAppOption::CommitAll.set(false, cx));
+        assert_eq!(missing(cx), (false, true));
+        git(folder.path(), &["add", "a"]);
+        view.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(missing(cx), (false, false));
     }
 
     fn record(index: char, work_tree: char, path: &str) -> StatusRecord {

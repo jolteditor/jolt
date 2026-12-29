@@ -342,7 +342,7 @@ impl Question {
             cx.new(|cx| ChangesTree::new(options, cx))
         };
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open => this.perform("Diff.ShowDiff", cx),
+            ChangesTreeEvent::Open(_) => this.perform("Diff.ShowDiff", cx),
             ChangesTreeEvent::Perform(id) => this.perform(id, cx),
             ChangesTreeEvent::SelectionChanged { .. } => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) if !this.original.is_empty() => {

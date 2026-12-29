@@ -37,7 +37,7 @@ impl ChangesContentEvent {
     /// What the owner of a tree of files passes on of it.
     pub fn of_tree(event: &ChangesTreeEvent) -> Option<Self> {
         Some(match event {
-            ChangesTreeEvent::Open => Self::Perform("Diff.ShowDiff".into()),
+            ChangesTreeEvent::Open(_) => Self::Perform("Diff.ShowDiff".into()),
             ChangesTreeEvent::Perform(id) if id == OPEN_PREVIEW => Self::Perform("Diff.ShowDiff".into()),
             ChangesTreeEvent::Perform(id) => Self::Perform(id.clone()),
             ChangesTreeEvent::SelectionChanged { from_refresh } => Self::SelectionChanged { from_refresh: *from_refresh },

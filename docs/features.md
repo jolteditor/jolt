@@ -1521,8 +1521,7 @@ the editor's bar has them for lines. The Project view uses them for files with e
 - **Missing:**
   - While a floating window has the focus, the shortcuts of the main menu do nothing, only those of the window's own.
   - Several tabs in one ("Split Group" and "Merge Group" in the tabs' menu); pinning tabs.
-  - Marked: Dock Unpinned, Undock, Window, Speed Search, Help,
-    Show on Double-Click, Configure Local Changes.
+  - Marked: Dock Unpinned, Undock, Window, Help, Group Tabs; Speed Search in those without a tree, as Notifications and Terminal.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
   - A middle or ⇧-click on the first row of the background processes' popup cancels that process in IntelliJ.
@@ -5106,7 +5105,13 @@ Apache 2.0.
     shows git's or a hook's error, after which the message and the chosen files are still there.
   - Amend puts the last commit's message in the field, selected, and unticking it brings back the one written before. Amending
     without files changes only the message.
-  - Commit All in the staging area with nothing staged: all changes of files under version control.
+  - Commit All in the staging area with nothing staged: all changes of files under version control. "Commit All when Nothing Is
+    Staged" in the gear's menu turns that off.
+  - Show on Double-Click, in the menus of the Commit and the Git window: a double click or Enter on a changed file shows its
+    comparison or opens the file. Files without a comparison open in any case. Enter leaves the focus in the tree when it opens a
+    file, but not in the staging area.
+  - Configure Local Changes: with or without the staging area.
+  - A commit hides the Commit window while it floats, unless "Close Tool Window After Committing" in its menu is off.
   - Renamed files (the old name goes too) and finishing a merge, which takes all that is staged.
   - Only some changes or lines of a file, as chosen in its [comparison](#diff). The tree then shows a third state in the
     file's box and "3 of 11 changes" beside its name. What was left out stays unticked after the commit. The commit keeps the file's
@@ -5157,7 +5162,11 @@ Apache 2.0.
   - The history's list with eight messages, its place, hovered rows and what the field shows meanwhile; cancelling; wrapped and
     many lines with the scroll bar at both ends (light). Dark by eye, and by use only: searching, choosing by key and mouse,
     undo, copying, and merge, squash and template texts with and without the staging area.
-  - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit.
+  - Real commits: a failing hook, an unsaved file, amending, a rename, a merge, staged files only, push after the commit, from the
+    floating window with and without hiding it.
+  - The menus of the gear, the header and the tabs, by their entries, and the submenus "Show on Double-Click" and "Configure Local
+    Changes" pixel by pixel and by their places (light). What a double click and Enter do in both trees, in Jolt; Enter in the
+    staging area and the Commit button's text against IntelliJ.
   - Commits of parts, whose results are the same in both: single lines with a whole file, three of four changes, a renamed file,
     amending with unsaved text. In Jolt only: a file in Latin-1 with Windows line separators, byte by byte, also from the
     gutter's popup; the same with a renamed file.
@@ -5179,6 +5188,7 @@ Apache 2.0.
     them after the commit); Rearrange code, Update copyright and Run Configuration aren't there.
   - A changed template file is only noticed when the window refreshes.
   - Stash tab, partial staging, before-commit checks.
+  - A double click on a file with conflicts opens it; IntelliJ opens its merge window.
   - Leaving out parts of a file while the staging area is off can't be switched off (the Changelists page).
   - Changelists (also the dialog's Move to Another Changelist), the Merge Conflicts node, and grouping by repository.
   - In the trees' menus: shelving, stashing files, comparing with a revision or branch, Local History.
@@ -5204,7 +5214,8 @@ Apache 2.0.
   - An annotation's commit is shown in a tab that has it, the one in front first.
   - A tab behind takes in new commits when it comes to the front.
   - The commits' table gets the focus with the Git window or a tab.
-  - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files.
+  - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files, in that of the Hierarchy and
+    Repositories windows their trees.
   - "Update Info", a tab behind the others with the commits that an update, a pull, a merge or a push brought, named by the time. The
     ones after it share the tab, whose arrow lists them. They have no branches, and don't come back after a restart.
   - The log in an editor tab (`editor_area/logs.rs`), from the arrow's popup, or with the log's filters from its toolbar and Find Action.

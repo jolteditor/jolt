@@ -269,7 +269,7 @@ impl HierarchyView {
         self.sheets[self.shown].relation
     }
 
-    fn tree(&self) -> &Entity<Tree<usize>> {
+    pub fn tree(&self) -> &Entity<Tree<usize>> {
         &self.sheets[self.shown].tree
     }
 

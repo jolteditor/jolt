@@ -89,7 +89,7 @@ impl RollbackDialog {
         };
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            ChangesTreeEvent::Open | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
+            ChangesTreeEvent::Open(_) | ChangesTreeEvent::Perform(_) => this.show_diff(cx),
             ChangesTreeEvent::InclusionChanged => cx.notify(),
             ChangesTreeEvent::ContextMenu(position) => {
                 show_browser_menu(cx.entity_id(), |this| &mut this.menu, *position, !this.changes.is_empty(), Self::show_diff, cx)

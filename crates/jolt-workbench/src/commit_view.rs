@@ -36,6 +36,7 @@ use gpui::{
 };
 use jolt_editor::Editor;
 use jolt_git::{Commit, FileStatus, Repository, Status, StatusRecord};
+use jolt_settings::{AppFlags, VcsAppOption};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, OptionButton, OptionList};
 use jolt_ui::checkbox::CheckBox;
@@ -50,7 +51,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
-use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, with_view_options};
+use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, Opening, TreeKind, with_view_options};
 use crate::commit_input_border::{self, commit_input_border};
 use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
@@ -217,6 +218,18 @@ pub struct PerformOnSelection(pub SharedString);
 
 impl EventEmitter<PerformOnSelection> for CommitView {}
 
+/// Emitted to open the selected files in the editor, which gets the focus or not.
+pub(crate) struct EditSelected {
+    pub focus: bool,
+}
+
+impl EventEmitter<EditSelected> for CommitView {}
+
+/// Emitted when a commit starts (`doExecuteSession`).
+pub(crate) struct CommitStarted;
+
+impl EventEmitter<CommitStarted> for CommitView {}
+
 /// Emitted to compare changes' revisions in the editor (`ShowDiffAction`): the chain of changes
 /// and the one to show first.
 pub struct ShowDiff(pub Vec<crate::change_diff::ChangeRequest>, pub usize);
@@ -266,7 +279,7 @@ impl EventEmitter<AfterCommit> for CommitView {}
 impl gpui::Focusable for CommitView {
     /// The tree shown (`ChangesViewPanel.getPreferredFocusableComponent`).
     fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
-        if self.staging { self.stage_tree.focus_handle(cx) } else { self.changes_tree.focus_handle(cx) }
+        self.shown_tree().focus_handle(cx)
     }
 }
 
@@ -290,6 +303,8 @@ impl CommitView {
             }
         })
         .detach();
+        // `GitStageUiSettingsListener`: the Commit button's text.
+        cx.observe_global::<AppFlags<VcsAppOption>>(|_, cx| cx.notify()).detach();
         if let Some(editors) = editors.upgrade() {
             cx.observe(&editors.read(cx).partial_changes().clone(), |this, _, cx| this.follow_partial_changes(cx)).detach();
         }
@@ -307,9 +322,7 @@ impl CommitView {
         };
         let changes_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&changes_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            // `CommitChangesViewWithToolbarPanel.handleEnterOrDoubleClick` with `SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK`, on by
-            // default.
-            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::Open(opening) => this.open_selected(*opening, cx),
             ChangesTreeEvent::SelectionChanged { from_refresh } => {
                 this.update_preview(*from_refresh, cx);
                 cx.notify();
@@ -339,8 +352,7 @@ impl CommitView {
         };
         let stage_tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&stage_tree, |this, _, event: &ChangesTreeEvent, cx| match event {
-            // `GitStageEditorDiffPreview.isPreviewOnDoubleClick` and `isPreviewOnEnter`.
-            ChangesTreeEvent::Open => this.show_diff(cx),
+            ChangesTreeEvent::Open(opening) => this.open_selected(*opening, cx),
             ChangesTreeEvent::SelectionChanged { from_refresh } => this.update_preview(*from_refresh, cx),
             ChangesTreeEvent::InclusionChanged => {}
             ChangesTreeEvent::ContextMenu(position) => cx.emit(ShowStageMenu { position: *position }),
@@ -527,7 +539,7 @@ impl CommitView {
     /// Lets the diff preview follow the tree, if it is open: its selection, or its files read again (`from_refresh`).
     fn update_preview(&mut self, from_refresh: bool, cx: &mut Context<Self>) {
         let (chain, index) = self.preview_chain(cx);
-        let tree = if self.staging { &self.stage_tree } else { &self.changes_tree };
+        let tree = self.shown_tree();
         let has_one_selected = tree.read(cx).selected_files(cx).len() == 1;
         cx.emit(PreviewChange { chain, index, has_one_selected, from_refresh });
     }
@@ -536,7 +548,7 @@ impl CommitView {
     pub(crate) fn select_shown(&mut self, request: &crate::change_diff::ChangeRequest, cx: &mut Context<Self>) {
         let root = self.absolute(Path::new(""));
         let Some(path) = request.path().and_then(|path| path.strip_prefix(&root).ok()) else { return };
-        let tree = if self.staging { self.stage_tree.clone() } else { self.changes_tree.clone() };
+        let tree = self.shown_tree().clone();
         let files: Vec<FileEntry> = tree.read(cx).all_files().into_iter().filter(|file| file.path == path).cloned().collect();
         let shown = files.into_iter().find(|file| {
             let of_file = match self.staging {
@@ -817,6 +829,28 @@ impl CommitView {
         cx.emit(Rollback(files));
     }
 
+    /// A double click or Enter in the shown tree (`ChangesViewInputHandler.handleEnterOrDoubleClick`, `GitStagePanel`'s
+    /// `processDoubleClickEvent` and `processEnterEvent`): compares the selected files or opens them, as
+    /// "Show on Double-Click" says. Those that have nothing to compare open, too.
+    fn open_selected(&mut self, opening: Opening, cx: &mut Context<Self>) {
+        if VcsAppOption::CompareOnDoubleClick.is_on(cx) && self.has_comparison(cx) {
+            self.show_diff(cx);
+        } else {
+            // In the changes tree Enter leaves the focus where it is.
+            cx.emit(EditSelected { focus: self.staging || opening == Opening::DoubleClick });
+        }
+    }
+
+    /// Whether anything selected can be compared (`selectedDiffableNode`, `EditorTabDiffPreview.hasContent`).
+    fn has_comparison(&self, cx: &App) -> bool {
+        if self.staging {
+            // IntelliJ merges a file with conflicts (`performMergeAction`).
+            let has_conflicts = self.stage_tree.read(cx).selected_files(cx).iter().any(|file| file.kind == Kind::Conflicted);
+            return !has_conflicts && !self.preview_chain(cx).0.is_empty();
+        }
+        self.changes_tree.read(cx).selected_files(cx).iter().any(|file| self.change_request(&file.path).is_some())
+    }
+
     /// `ShowDiffAction` on the shown tree's selection.
     pub(crate) fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (chain, index) = self.preview_chain(cx);
@@ -868,7 +902,7 @@ impl CommitView {
 
     /// Where a popup for the changes tree's selection shows, in window coordinates.
     pub(crate) fn changes_popup_location(&self, cx: &App) -> Option<gpui::Point<gpui::Pixels>> {
-        if self.staging { self.stage_tree.read(cx).popup_location(cx) } else { self.changes_tree.read(cx).popup_location(cx) }
+        self.shown_tree().read(cx).popup_location(cx)
     }
 
     /// `isCommitButtonDefault`: the focus is anywhere in the view (`GitStagePanel`'s and `ChangesViewCommitPanel`'s).
@@ -934,6 +968,10 @@ impl CommitView {
     /// Whether the caret is in the commit message.
     pub(crate) fn is_message_focused(&self, window: &Window, cx: &App) -> bool {
         self.message.focus_handle(cx).contains_focused(window, cx)
+    }
+
+    pub(crate) fn shown_tree(&self) -> &Entity<ChangesTree> {
+        if self.staging { &self.stage_tree } else { &self.changes_tree }
     }
 
     /// The changes, while there is no staging area.
@@ -1291,7 +1329,7 @@ impl Render for CommitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_panel = self.render_commit_panel(window, cx);
         let toolbar = if self.staging { self.render_stage_toolbar(cx) } else { self.render_toolbar(cx) };
-        let tree = if self.staging { self.stage_tree.clone().into_any_element() } else { self.changes_tree.clone().into_any_element() };
+        let tree = self.shown_tree().clone().into_any_element();
         // `ChangesViewPanel`: a line under the toolbar while the tree is scrolled, else the panel's background, which is the trees'.
         let line = match self.changes_tree.read(cx).is_scrolled(cx) {
             true => jolt_ui::scrollbar::content_border(true, cx.theme()),

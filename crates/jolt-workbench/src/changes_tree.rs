@@ -181,9 +181,16 @@ pub(crate) struct ChangesTreeOptions {
     pub opens: bool,
 }
 
+/// What opens a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    DoubleClick,
+    Enter,
+}
+
 pub(crate) enum ChangesTreeEvent {
     /// A double click or Enter (`setDoubleClickAndEnterKeyHandler`).
-    Open,
+    Open(Opening),
     /// Whether the files read again changed it (`ChangesTree.isModelUpdateInProgress`), and not the user.
     SelectionChanged {
         from_refresh: bool,
@@ -268,7 +275,9 @@ impl ChangesTree {
             // `ChangesTree`: `DISCONTIGUOUS_TREE_SELECTION`.
             tree.set_multiple_selection(true);
             tree.set_double_click_any_row(!kind.folds());
-            if !options.opens {
+            if options.opens {
+                tree.set_enter_rows(|id| matches!(id, NodeId::File(..)));
+            } else {
                 tree.leave_enter_to_dialog();
             }
             // DiffBundle `diff.count.differences.status.text` for none.
@@ -286,7 +295,8 @@ impl ChangesTree {
             tree
         });
         cx.subscribe(&tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
-            TreeEvent::Activated(_) => cx.emit(ChangesTreeEvent::Open),
+            TreeEvent::Activated(_) => cx.emit(ChangesTreeEvent::Open(Opening::DoubleClick)),
+            TreeEvent::Entered(_) => cx.emit(ChangesTreeEvent::Open(Opening::Enter)),
             TreeEvent::SelectionChanged(_) => {
                 let from_refresh = std::mem::take(&mut this.selection_rebuilt);
                 cx.emit(ChangesTreeEvent::SelectionChanged { from_refresh });
@@ -734,7 +744,7 @@ impl Render for ChangesTree {
             .capture_action(cx.listener(|this, _: &ActivateSelected, _, cx| {
                 if this.options.opens && this.tree.read(cx).selection().len() > 1 {
                     cx.stop_propagation();
-                    cx.emit(ChangesTreeEvent::Open);
+                    cx.emit(ChangesTreeEvent::Open(Opening::Enter));
                 }
             }))
             .on_action(cx.listener(|this, action: &PerformAction, _, cx| match action.id.as_ref() {

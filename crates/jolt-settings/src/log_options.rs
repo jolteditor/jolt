@@ -6,9 +6,10 @@
 
 //! The options that Git's log has in all projects.
 
-use gpui::{App, Global};
+use gpui::App;
 
 use crate::AppProperties;
+use crate::app_flags::{self, AppFlag, AppFlags};
 
 /// An option that is on or off (`VcsLogUiProperty<Boolean>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +32,8 @@ pub enum LogOption {
     IssuePreview,
 }
 
-impl LogOption {
-    const ALL: [Self; 8] = [
+impl AppFlag for LogOption {
+    const ALL: &'static [Self] = &[
         Self::CommitDate,
         Self::ChangesToParents,
         Self::CompactReferences,
@@ -57,6 +58,13 @@ impl LogOption {
         }
     }
 
+    /// `VcsLogApplicationSettings.State`.
+    fn is_on_at_first(self) -> bool {
+        matches!(self, Self::CompactReferences | Self::PreviewAtTheBottom | Self::IssuePreview)
+    }
+}
+
+impl LogOption {
     /// The action that turns it over, or on ([`Self::perform`]).
     pub fn action(self) -> &'static str {
         match self {
@@ -73,7 +81,7 @@ impl LogOption {
 
     /// Does what an action does with an option, if it is for one.
     pub fn perform(action: &str, cx: &mut App) -> bool {
-        match Self::ALL.into_iter().find(|option| option.action() == action) {
+        match Self::ALL.iter().copied().find(|option| option.action() == action) {
             Some(Self::PreviewAtTheBottom) => Self::PreviewAtTheBottom.set(true, cx),
             None if action == "Vcs.Log.MoveDiffPreviewToRight" => Self::PreviewAtTheBottom.set(false, cx),
             Some(option) => option.toggle(cx),
@@ -82,19 +90,12 @@ impl LogOption {
         true
     }
 
-    /// Whether it is on unless it was turned off (`VcsLogApplicationSettings.State`).
-    fn is_on_at_first(self) -> bool {
-        matches!(self, Self::CompactReferences | Self::PreviewAtTheBottom | Self::IssuePreview)
-    }
-
     pub fn is_on(self, cx: &App) -> bool {
-        cx.try_global::<LogOptions>().copied().unwrap_or_default().0[self as usize]
+        app_flags::is_on(self, cx)
     }
 
     pub fn set(self, on: bool, cx: &mut App) {
-        let mut options = cx.try_global::<LogOptions>().copied().unwrap_or_default();
-        options.0[self as usize] = on;
-        cx.set_global(options);
+        app_flags::set(self, on, cx);
     }
 
     pub fn toggle(self, cx: &mut App) {
@@ -103,16 +104,7 @@ impl LogOption {
 }
 
 /// Every [`LogOption`], for those that follow them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LogOptions([bool; LogOption::ALL.len()]);
-
-impl Default for LogOptions {
-    fn default() -> Self {
-        Self(LogOption::ALL.map(LogOption::is_on_at_first))
-    }
-}
-
-impl Global for LogOptions {}
+pub type LogOptions = AppFlags<LogOption>;
 
 /// `CommonUiProperties.SHOW_ISSUE_PREVIEW_ON_HOVER_DELAY`, in milliseconds.
 const ISSUE_PREVIEW_DELAY: &str = "Vcs.Log.SHOW_ISSUE_PREVIEW_ON_HOVER_DELAY";
@@ -123,22 +115,4 @@ pub(crate) fn issue_preview_delay() -> u32 {
 
 pub(crate) fn set_issue_preview_delay(delay: u32) {
     AppProperties::set(ISSUE_PREVIEW_DELAY, delay.into());
-}
-
-/// Reads the options, and stores them when they change.
-pub(crate) fn load(cx: &mut App) {
-    let stored = |option: LogOption| AppProperties::get(option.key()).and_then(|value| value.as_bool()).unwrap_or(option.is_on_at_first());
-    let mut known = LogOptions(LogOption::ALL.map(stored));
-    cx.set_global(known);
-    cx.observe_global::<LogOptions>(move |cx| {
-        let options = *cx.global::<LogOptions>();
-        for option in LogOption::ALL {
-            let on = options.0[option as usize];
-            if on != known.0[option as usize] {
-                AppProperties::set(option.key(), on.into());
-            }
-        }
-        known = options;
-    })
-    .detach();
 }

@@ -6,15 +6,21 @@
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ScheduleForAdditionAction.kt
 // - platform/platform-impl/src/com/intellij/openapi/fileChooser/actions/VirtualFileDeleteProvider.java
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/SpecificFilesViewDialog.java
+// - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/ui/ChangesViewContentManager.kt
+// - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/actions/ShowOnDoubleClickToggleAction.kt
+// - plugins/git4idea/backend/src/index/actions/GitToggleStageSettingAction.kt
+// - plugins/git4idea/backend/src/index/actions/GitEnableStagingAreaAction.kt
 
-//! What the Commit tool window's trees can have done to their selection, from their popup menus and the keyboard.
+//! What the Commit tool window's trees can have done to their selection, from their popup menus and the keyboard, and the
+//! window's options.
 
 use super::*;
 use crate::context_menus::ChangesContext;
 use crate::main_menu::message;
 use crate::stage_tree::{Kind, Operation};
-use jolt_settings::vcs_configuration;
+use jolt_settings::{VcsAppOption, vcs_configuration};
 use jolt_ui::notification_balloon::NotificationType;
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon};
 
 const VCS: &str = "messages.VcsBundle";
 const UI: &str = "messages.UIBundle";
@@ -22,7 +28,82 @@ const UI: &str = "messages.UIBundle";
 /// The staging tree's selection: its files, with the kind each is listed as, its status and its path from the repository root.
 type StageFiles = Vec<(Kind, Option<jolt_git::FileStatus>, PathBuf)>;
 
+const COMPARE_ON_DOUBLE_CLICK: &str = "CommitView.ShowOnDoubleClick.EditorPreview";
+const OPEN_ON_DOUBLE_CLICK: &str = "CommitView.ShowOnDoubleClick.Source";
+const ENABLE_STAGING: &str = "Git.Stage.Enable";
+const DISABLE_STAGING: &str = "Git.Stage.Disable";
+const COMMIT_ALL: &str = "Git.Stage.ToggleCommitAll";
+const HIDE_ON_COMMIT: &str = "CommitView.CloseWindowedFloatingTwOnCommit";
+
+/// Does what one of [`Workbench::changes_options`] says, if `id` is one's.
+pub(super) fn choose_option(id: &str, cx: &mut App) -> bool {
+    match id {
+        // `ShowOnDoubleClickToggleAction.setSelected`: from a menu, one that is checked stays so.
+        COMPARE_ON_DOUBLE_CLICK => VcsAppOption::CompareOnDoubleClick.set(true, cx),
+        OPEN_ON_DOUBLE_CLICK => VcsAppOption::CompareOnDoubleClick.set(false, cx),
+        // `GitToggleStagingAreaAction.setSelected`: here one that is checked turns to the other.
+        ENABLE_STAGING | DISABLE_STAGING => crate::update_process::update_git_options(cx, |git| git.staging_area = !git.staging_area),
+        COMMIT_ALL => VcsAppOption::CommitAll.toggle(cx),
+        HIDE_ON_COMMIT => VcsAppOption::HideWindowOnCommit.toggle(cx),
+        _ => return false,
+    }
+    true
+}
+
 impl Workbench {
+    /// The options that a version control tool window's menu begins with (`additionalGearActions`), of the group `group`.
+    pub(super) fn changes_options(&self, group: &str, kind: ToolMenu, place: &str, cx: &App) -> Vec<MenuEntry> {
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        // `CloseWindowedFloatingTwOnCommitAction.update`: the menu's window is the active one.
+        let floats = self.tool_windows.iter().any(|tool| tool.id == "Commit" && tool.floating && tool.visible);
+        jolt_ui::popup_menu::present(ActionGroups::entries_at(group, place, cx), &|item| {
+            let is_on = match item.id.as_ref() {
+                COMPARE_ON_DOUBLE_CLICK => VcsAppOption::CompareOnDoubleClick.is_on(cx),
+                OPEN_ON_DOUBLE_CLICK => !VcsAppOption::CompareOnDoubleClick.is_on(cx),
+                ENABLE_STAGING => staging,
+                DISABLE_STAGING => !staging,
+                // `GitToggleStageSettingAction.update`: the gear's menu has the data of the staging tree, the header's own don't.
+                COMMIT_ALL if staging && kind == ToolMenu::Gear => VcsAppOption::CommitAll.is_on(cx),
+                HIDE_ON_COMMIT if floats => VcsAppOption::HideWindowOnCommit.is_on(cx),
+                COMMIT_ALL | HIDE_ON_COMMIT => return false,
+                _ => {
+                    item.set_enabled(item.submenu.is_some());
+                    return true;
+                }
+            };
+            item.icon = MenuIcon::toggle(is_on);
+            item.set_enabled(true);
+            true
+        })
+    }
+
+    /// `hideWindowedFloatingTwOnCommit`.
+    pub(super) fn hide_floating_commit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(float) = self.floating.get("Commit").copied().filter(|_| VcsAppOption::HideWindowOnCommit.is_on(cx)) else { return };
+        // An event of its content may come in the window itself, which can't be updated then.
+        let is_active = match window.window_handle() == float.into() {
+            true => window.is_window_active(),
+            false => float.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false),
+        };
+        if is_active {
+            self.hide_tool_window("Commit", window, cx);
+        }
+    }
+
+    /// `navigateToSource`: opens what is selected in the tree that the Commit tool window shows.
+    pub(super) fn edit_commit_selection(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let files = match crate::VcsSettings::get(cx).staging_area {
+            true => self.stage_context(&self.commit_view.read(cx).stage_selection(cx), cx).on_disk,
+            false => self.changes_context(cx).selection.on_disk,
+        };
+        if focus {
+            return self.edit_files(&files, window, cx);
+        }
+        for file in files.into_iter().filter(|file| file.is_file()) {
+            self.editors.update(cx, |editors, cx| editors.select_from_tree(file, false, window, cx));
+        }
+    }
+
     /// An action from the keyboard on the selection of the tree the Commit tool window shows.
     pub(super) fn perform_on_commit_selection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if crate::VcsSettings::get(cx).staging_area {

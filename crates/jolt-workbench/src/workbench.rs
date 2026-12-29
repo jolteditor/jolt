@@ -509,6 +509,14 @@ impl Workbench {
                 this.show_rollback(repository, event.0.clone(), window, cx);
             }
         });
+        cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::EditSelected, window, cx| {
+            this.edit_commit_selection(event.focus, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&commit_view, window, |this, _, _: &crate::commit_view::CommitStarted, window, cx| {
+            this.hide_floating_commit_window(window, cx);
+        })
+        .detach();
         let commit_push = cx.subscribe_in(&commit_view, window, |this, _, after: &AfterCommit, window, cx| match after {
             AfterCommit::Push => this.push_after_commit(window, cx),
             AfterCommit::Rebase(commit) => this.rebase_after_commit(commit.clone(), window, cx),
@@ -2141,7 +2149,7 @@ impl Workbench {
     /// (`ToolWindowContentUi.showContextMenu`: `ToolWindowContextMenu`, the tab's actions, then
     /// `createPopupGroup(false)`), and the stripe button's (`ToolWindowStripeButtonPopup`).
     pub(super) fn tool_options_entries(&self, tool: &'static str, kind: ToolMenu, cx: &App) -> Option<Vec<jolt_ui::popup_menu::MenuEntry>> {
-        use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
+        use jolt_ui::popup_menu::{ActionShortcuts, MenuEntry, MenuIcon, MenuItem};
         let current = self.tool_windows.iter().find(|tw| tw.id == tool)?;
         let anchor = current.anchor;
         let mut dock = MenuItem::new("ToolWindowMove", "Move to");
@@ -2168,28 +2176,14 @@ impl Workbench {
             items.extend(self.tab_entries(tool, index, cx));
         }
         // `GearActionGroup`: the tool window's own gear actions first (`additionalGearActions`).
-        let staging = crate::VcsSettings::get(cx).staging_area;
-        let present_gear = |item: &mut MenuItem| {
-            match item.id.as_ref() {
-                // `ShowOnDoubleClickToggleAction`: a changes tree's double click shows the diff, as
-                // `VcsApplicationSettings.SHOW_EDITOR_PREVIEW_ON_DOUBLE_CLICK` does by default.
-                "CommitView.ShowOnDoubleClick.EditorPreview" => item.icon = MenuIcon::Checked,
-                "CommitView.ShowOnDoubleClick.Source" => item.icon = MenuIcon::Unchecked,
-                // `GitStageEnableAction`/`GitStageDisableAction`: the changes' display.
-                "Git.Stage.Enable" => item.icon = if staging { MenuIcon::Checked } else { MenuIcon::Unchecked },
-                "Git.Stage.Disable" => item.icon = if staging { MenuIcon::Unchecked } else { MenuIcon::Checked },
-                _ => {}
-            }
-            true
-        };
         let additional = match tool {
             layout::PROJECT => self.project_view.read(cx).options(cx),
             layout::FIND => usages::usage_view_options(cx),
             layout::PROBLEMS => self.problems_view.read(cx).gear_entries(cx),
             layout::STRUCTURE => self.structure_view.read(cx).gear_entries(cx),
             layout::BOOKMARKS => self.bookmarks_view.read(cx).gear_entries(kind == ToolMenu::Gear, place, cx),
-            "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
-            // `LocalChangesView.GearActions` has nothing for the Git window while there is one for committing.
+            "Commit" => self.changes_options("CommitView.GearActions", kind, place, cx),
+            VCS_TOOL_WINDOW => self.changes_options("LocalChangesView.GearActions", kind, place, cx),
             _ => Vec::new(),
         };
         items.extend(additional);
@@ -2204,7 +2198,7 @@ impl Workbench {
         if !has_speed_search && !has_nothing && matches!(items.last(), Some(MenuEntry::Item(_))) {
             items.push(MenuEntry::Separator);
         }
-        if self.changes_tree_of(tool, cx).is_some() {
+        if self.speed_search_of(tool, cx).is_some() {
             items.push(crate::context_menus::speed_search_entry(true, cx));
         } else if !has_speed_search && !has_nothing {
             items.push(MenuEntry::Item(MenuItem {
@@ -2295,15 +2289,13 @@ impl Workbench {
         }
         let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
-        if tool == layout::FIND && self.usage_option_chosen(id, cx) {
+        if tool == layout::FIND && self.usage_option_chosen(id, cx) || changes::choose_option(id, cx) {
             return;
         }
         if id == "SpeedSearch"
-            && let Some(tree) = self.changes_tree_of(tool, cx)
+            && let Some(search) = self.speed_search_of(tool, cx)
         {
-            use jolt_ui::speed_search::SpeedSearchHost as _;
-            let tree = tree.read(cx).tree().clone();
-            tree.update(cx, |tree, cx| tree.start_search("", window, cx));
+            search(window, cx);
             return;
         }
         if tool == layout::STRUCTURE && self.structure_view.update(cx, |view, cx| view.perform(id, window, cx)) {

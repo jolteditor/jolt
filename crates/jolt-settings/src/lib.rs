@@ -5,6 +5,7 @@
 
 pub mod actions_on_save;
 mod annotations;
+mod app_flags;
 mod change_theme;
 pub mod commit_message_inspections;
 pub mod default_exclusions;
@@ -44,6 +45,7 @@ pub use text::file_manager_name;
 mod text_diff;
 mod theme_sync;
 pub mod trusted_projects;
+mod vcs_app_options;
 pub mod vcs_configuration;
 pub mod view_modes;
 pub mod window_layouts;
@@ -54,6 +56,7 @@ use std::path::PathBuf;
 use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, size};
 
 pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
+pub use app_flags::AppFlags;
 pub use change_theme::change_theme_if_necessary;
 pub use dialog::SettingsDialog;
 pub use kept_splitter::{kept_proportion, kept_splitter};
@@ -75,6 +78,7 @@ pub use text_diff::{
     BreadcrumbsPlacement, CONTEXT_RANGES, DiffPlace, HighlightPolicy, IgnorePolicy, TextDiffSettings, TextDiffSettingsHolder,
 };
 pub use theme_sync::ThemeSync;
+pub use vcs_app_options::VcsAppOption;
 
 /// How often to look for the dialog's window, 20 ms apart, once asked to open.
 const OPEN_TRIES: usize = 250;

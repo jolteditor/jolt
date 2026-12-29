@@ -428,7 +428,8 @@ pub fn load(cx: &mut App) {
     load_feature_usage(cx);
     load_completion_statistics(cx);
     load_color_picker_settings(cx);
-    crate::log_options::load(cx);
+    crate::app_flags::load::<crate::LogOption>(cx);
+    crate::app_flags::load::<crate::VcsAppOption>(cx);
     crate::presentation_assistant::load(cx);
     load_documentation_font_size(cx);
     crate::live_template_files::load(cx);
