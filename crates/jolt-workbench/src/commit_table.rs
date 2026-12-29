@@ -1861,6 +1861,10 @@ impl CommitTable {
                         cx.emit(CommitTableEvent::Perform(action.id.clone()));
                         true
                     }
+                    jolt_ui::SHOW_CONTEXT_MENU => {
+                        cx.emit(CommitTableEvent::ContextMenu(this.best_popup_position(window, cx)));
+                        true
+                    }
                     // The table is the copy provider (`VcsLogGraphTable.performCopy`).
                     "$Copy" if !this.selection.is_empty() => {
                         let text = this.copy_text();

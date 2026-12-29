@@ -219,6 +219,10 @@ pub use action_button_with_text::ActionButtonWithText;
 pub struct PerformAction {
     pub id: gpui::SharedString,
 }
+
+/// The action that opens the menu of what has the focus, where a popup about its selection goes (`ShowPopupMenuAction`).
+pub const SHOW_CONTEXT_MENU: &str = "ShowPopupMenu";
+
 pub use drop_target::DropPlace;
 pub use icon::{Icon, IconRow, drawing, drawing_in, icon, icon_of_size, icon_row, png_image, scratch_icon};
 pub use jolt_icons::expui as icons;

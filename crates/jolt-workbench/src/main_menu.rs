@@ -180,6 +180,8 @@ impl WindowState {
         let item = |enabled: bool| MenuPresentation::new(text, enabled);
         let shown = |visible: bool| MenuPresentation { visible, ..item(visible) };
         Some(match id {
+            // `ShowPopupMenuAction.update`: with a component that has the focus.
+            jolt_ui::SHOW_CONTEXT_MENU => item(true),
             "HideActiveWindow" => item(self.hide_active),
             "HideSideWindows" => item(self.hide_side),
             "HideBottomWindows" => item(self.hide_bottom),

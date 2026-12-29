@@ -536,6 +536,8 @@ pub struct Tree<T: TreeId> {
     covered_top: f32,
     keeps_rows_around: bool,
     /// The row to scroll to once the rows are laid out, and whether to the middle (`TreeUtil.scrollToVisible`).
+    /// The menu shows once that row is in view.
+    menu_waits: bool,
     visible_row: Option<(usize, bool)>,
     /// Whether the last frame has scrolled to `visible_row` already.
     scrolled_again: bool,
@@ -751,6 +753,7 @@ impl<T: TreeId> Tree<T> {
             covered_top: 0.,
             keeps_rows_around: false,
             visible_row: None,
+            menu_waits: false,
             scrolled_again: false,
             scrolls_sideways: true,
             actionable: None,
@@ -1986,10 +1989,36 @@ impl<T: TreeId> Tree<T> {
         cx.notify();
     }
 
+    /// The selected row closest to the middle of the view, which a popup for the selection is about.
+    fn popup_row(&self) -> Option<usize> {
+        let offset = f32::from(self.scroll_handle.0.borrow().base_handle.offset().y);
+        let center = (self.view_height / 2.).floor() - offset;
+        let selected = (0..self.rows.len()).filter(|&index| self.is_selected(&self.rows[index].id));
+        selected.min_by_key(|&index| {
+            let (top, height) = self.row_place(index);
+            (top + (height / 2.).floor() - center).abs() as i32
+        })
+    }
+
+    /// `ShowPopupMenuAction` for a tree: its menu for the selection, whose row comes into view first, else for what is in the
+    /// middle of the view.
+    fn show_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.popup_row() {
+            self.visible_row = Some((index, false));
+            self.menu_waits = true;
+            return cx.notify();
+        }
+        let view = self.scroll_handle.0.borrow().base_handle.clone();
+        let middle = view.bounds().center().map(|at| at.floor());
+        let index = self.row_at(f32::from(middle.y - view.bounds().top() - view.offset().y));
+        let index = Some(index).filter(|&index| index < self.rows.len());
+        self.right_mouse_down(index, middle, window, cx);
+    }
+
     /// Where a popup for the selection shows (`JBPopupFactory.guessBestPopupLocation`): 2 pixels
     /// into the selected row's renderer and a pixel above its bottom, in window coordinates.
     pub fn popup_location(&self) -> Option<Point<Pixels>> {
-        let index = self.selected_index()?;
+        let index = self.popup_row()?;
         let row = &self.rows[index];
         let base = self.scroll_handle.0.borrow().base_handle.clone();
         let scroll = f32::from(base.offset().y);
@@ -2089,6 +2118,9 @@ impl<T: TreeId> Tree<T> {
         // Registered on the tree itself, so these work with the speed search too.
         if ERROR_ACTIONS.contains(&action.id.as_ref()) {
             return self.select_error_stripe(action.id == ERROR_ACTIONS[0], cx);
+        }
+        if action.id == crate::SHOW_CONTEXT_MENU {
+            return self.show_menu(window, cx);
         }
         if self.speed_search.is_active() {
             return cx.propagate();
@@ -2463,7 +2495,7 @@ impl<T: TreeId> Tree<T> {
 
     /// `Tree.processMouseEvent`: a right click selects its row unless that row is selected, then
     /// the popup shows.
-    fn right_mouse_down(&mut self, index: Option<usize>, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn right_mouse_down(&mut self, index: Option<usize>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
             return;
         }
@@ -2472,7 +2504,7 @@ impl<T: TreeId> Tree<T> {
         if id.as_ref().is_some_and(|id| !self.is_selected(id)) {
             self.set_selected(id.clone(), false, cx);
         }
-        cx.emit(TreeEvent::ContextMenu { id, position: event.position });
+        cx.emit(TreeEvent::ContextMenu { id, position });
     }
 
     /// `AbstractExpandableItemsHandler.handleMouseEvent`: the hovered row becomes the key.
@@ -2796,7 +2828,7 @@ impl<T: TreeId> Tree<T> {
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.right_mouse_down(Some(index), event, window, cx)
+                    this.right_mouse_down(Some(index), event.position, window, cx)
                 }),
             )
             .into_any_element()
@@ -2981,7 +3013,7 @@ impl<T: TreeId> Tree<T> {
             // A right click below the rows.
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event, window, cx)),
+                cx.listener(|this, event: &MouseDownEvent, window, cx| this.right_mouse_down(None, event.position, window, cx)),
             )
             .text_color(foreground)
             .child(
@@ -3040,6 +3072,13 @@ impl<T: TreeId> Tree<T> {
                                 let others = !tree.scrolled_again && tree.widest.is_some() && tree.view() != tree.measured_view;
                                 tree.scrolled_again = others;
                                 tree.visible_row = (room != under_bar || others).then_some((index, centered));
+                                if tree.visible_row.is_none() && std::mem::take(&mut tree.menu_waits) {
+                                    cx.defer_in(window, |tree, window, cx| {
+                                        if let (Some(row), Some(place)) = (tree.popup_row(), tree.popup_location()) {
+                                            tree.right_mouse_down(Some(row), place, window, cx);
+                                        }
+                                    });
+                                }
                                 cx.notify();
                             }
                             tree.view_right = Some(bounds.right() - bar_room);
@@ -3921,6 +3960,50 @@ mod tests {
         cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-a cmd-c" } else { "ctrl-a ctrl-c" });
         let copied = "src\nsrc | editor\nsrc | editor | folding\nsrc | main\ndocs";
         assert_eq!(cx.read(crate::clipboard::read).as_deref(), Some(copied));
+    }
+
+    #[gpui::test]
+    fn the_menu_can_be_asked_for_with_the_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::init("Islands Dark", cx).expect("the theme");
+            bind_keys(cx);
+            cx.bind_keys([KeyBinding::new("menu", crate::PerformAction { id: crate::SHOW_CONTEXT_MENU.into() }, None)]);
+        });
+        let (tree, mut cx) = cx.add_window_view(|window, cx| {
+            let mut tree =
+                Tree::new(TreeLayout { row_height: 24., inset_top: 0., ..TreeLayout::from_theme(cx) }, |_, _, _, _| paint_nothing(), cx);
+            tree.set_roots((0..40).map(TreeNode::leaf).collect(), cx);
+            tree.set_multiple_selection(true);
+            window.focus(&tree.focus_handle(cx), cx);
+            tree
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(300.), px(240.)));
+        let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&tree, move |_, event: &TreeEvent<i32>, _| {
+                if let TreeEvent::ContextMenu { id, position } = event {
+                    seen.borrow_mut().push((*id, *position));
+                }
+            })
+            .detach();
+        });
+        let mut ask = |selected: &[i32], cx: &mut gpui::VisualTestContext| {
+            tree.update(cx, |tree, _| tree.set_selection_order(selected.to_vec(), selected.last().copied()));
+            cx.simulate_keystrokes("menu");
+            cx.run_until_parked_with_frame();
+            asked.borrow_mut().pop().expect("the menu")
+        };
+        // Nothing selected: what is in the middle.
+        assert_eq!(ask(&[], cx), (Some(5), point(px(150.), px(120.))));
+        // The one closest to the middle, at its bottom.
+        let (row, place) = ask(&[0, 6, 9], cx);
+        assert_eq!((row, place.y), (Some(6), px(7. * 24. - 1.)));
+        // It comes into view, with two rows under it.
+        let (row, place) = ask(&[20], cx);
+        assert_eq!((row, place.y), (Some(20), px(240. - 2. * 24. - 1.)));
+        assert_eq!(tree.read_with(cx, |tree, _| tree.popup_location()), Some(place));
     }
 
     fn layout(inset_left: f32) -> TreeLayout {

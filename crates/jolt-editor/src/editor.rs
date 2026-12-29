@@ -3689,6 +3689,12 @@ impl Editor {
     }
 
     pub(crate) fn perform(&mut self, action: &PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        // `ShowPopupMenuAction`: as a press of the right button in the caret's line, just above where its popups go.
+        if action.id == jolt_ui::SHOW_CONTEXT_MENU && self.embedded.is_none() {
+            let position = self.popup_position(cx) - point(px(0.), px(1.));
+            let press = MouseDownEvent { button: MouseButton::Right, position, click_count: 1, ..Default::default() };
+            return self.on_right_mouse_down(&press, window, cx);
+        }
         self.cancel_automatic_parameters();
         // These two look at what is shown.
         if !matches!(&*action.id, "EditorEscape" | "EditorContextInfo") {

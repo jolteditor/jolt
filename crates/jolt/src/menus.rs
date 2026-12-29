@@ -138,7 +138,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// The actions that work wherever the focus is and are in no menu of the menu bar.
-const IN_NO_MENU: [&str; 7] = [
+const IN_NO_MENU: [&str; 8] = [
+    jolt_ui::SHOW_CONTEXT_MENU,
     jolt_workbench::main_menu::SHOW_MENU,
     "Switcher",
     "SurroundWithLiveTemplate",
@@ -148,10 +149,10 @@ const IN_NO_MENU: [&str; 7] = [
     "ResetIdeScaleAction",
 ];
 
-/// Whether a shortcut starts with a modifier or a function key.
+/// Whether a shortcut starts with a modifier or a key that writes nothing.
 fn has_modifier(shortcut: &jolt_actions::Shortcut) -> bool {
     let first = &shortcut.first;
-    first.ctrl || first.alt || first.meta || first.key.starts_with('f') && first.key.len() > 1
+    first.ctrl || first.alt || first.meta || first.key.starts_with('f') && first.key.len() > 1 || first.key == "menu"
 }
 
 /// Binds a shortcut to an action, each way gpui may report its keys. The menu shows the first.

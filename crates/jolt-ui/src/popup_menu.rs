@@ -605,6 +605,12 @@ pub fn is_any_open(cx: &App) -> bool {
     OPEN_MENUS.with_borrow(|menus| menus.iter().any(|menu| menu.upgrade().is_some_and(|menu| !menu.read(cx).is_closed)))
 }
 
+/// Where the popup menus that show were asked for, for development tools.
+pub fn open_places(cx: &App) -> Vec<Point<Pixels>> {
+    let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
+    menus.iter().map(|menu| menu.read(cx)).filter(|menu| !menu.is_closed).map(|menu| menu.position).collect()
+}
+
 /// Closes the popup menus that are open, and says whether there were any.
 pub(crate) fn dismiss_open(cx: &mut App) -> bool {
     let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());

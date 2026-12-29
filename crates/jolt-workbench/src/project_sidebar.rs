@@ -587,11 +587,28 @@ impl ProjectSidebar {
         projects_window::focus_project_list(cx);
     }
 
+    /// The menu of the line that the keys are at, a quarter into it at its bottom, as a list's (`ShowPopupMenuAction`).
+    fn show_lead_menu(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let last = (self.rows.len() + self.clones.len()).checked_sub(1).filter(|_| !self.is_shut);
+        let (jolt_ui::SHOW_CONTEXT_MENU, Some(last)) = (action.id.as_ref(), last) else { return cx.propagate() };
+        let lead = self.lead.min(last);
+        // After this computer's own line.
+        let Some(line) = self.scroll.bounds_for_item(lead + 1) else { return };
+        let corner = line.origin + self.scroll.offset() + gpui::point(line.size.width / 4., line.size.height - px(1.));
+        let list = self.scroll.bounds();
+        let position = gpui::point(corner.x, corner.y.clamp(list.top(), list.bottom()));
+        match self.rows.get(lead) {
+            Some(row) => self.show_row_menu(row.root.clone(), position, window, cx),
+            None => self.show_clone_menu(lead - self.rows.len(), position, window, cx),
+        }
+    }
+
     /// The list, which the keys go to while it has the focus. A press in it leaves the focus where it is.
     fn with_keys(&self, list: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let has_lines = !self.is_shut && !(self.rows.is_empty() && self.clones.is_empty());
         let list = Self::with_speed_search_keys(list.key_context(KEY_CONTEXT), cx);
         let list = list.track_focus(&self.focus.clone().tab_stop(has_lines)).on_key_down(cx.listener(Self::key_down));
+        let list = list.on_action(cx.listener(Self::show_lead_menu));
         row_dragging::droppable(self, list.on_any_mouse_down(|_, window, _| window.prevent_default()), cx)
     }
 

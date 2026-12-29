@@ -144,6 +144,7 @@ fn key_name(name: &str) -> Option<&'static str> {
         "SPACE" => "space",
         "DELETE" => "delete",
         "INSERT" => "insert",
+        "CONTEXT_MENU" => "menu",
         "HOME" => "home",
         "END" => "end",
         "PAGE_UP" => "pageup",

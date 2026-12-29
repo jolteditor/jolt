@@ -1105,6 +1105,18 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Checked** against the reference: about 60 presses, moves and releases, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
 
+#### Context menus from the keyboard
+
+Show Context Menu (`ShowPopupMenuAction`, `SHOW_CONTEXT_MENU`): the context menu key on Windows and Linux, on macOS from Find Action or with
+a shortcut of the user's own.
+
+- **Works:** in trees, lists, tables, the log, the list of projects and the editor, the menu opens where a popup about the selection goes:
+  under the caret, at the selected row closest to the middle of the view (a tree scrolls to it), or in the middle without a selection.
+- **Missing:** the menus of what has the focus but no selection, such as a tool window's button or the documentation.
+- **Checked** against the reference: the places in the editor, the Project view and a list; the log's by its rule. The reference didn't open
+  its menu, as it had no focus in the background.
+- **Not checked:** the key itself on Windows and Linux.
+
 #### The mouse and keys in list popups
 
 `list_popup/mouse.rs`, `list_popup.rs`, `lookup_popup.rs`: popups of actions, choosers, the navigation bar's lists and completion.
@@ -1735,9 +1747,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:**
-  - The keyboard: a project's menu (`ShowPopupMenu`, which no list or tree in Jolt has yet). View | Appearance | Projects | Focus
-    Project List has no shortcut until one is set in Settings | Keymap.
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,

@@ -161,6 +161,7 @@ fn mac_key_text(key: &str) -> String {
         "right" => "\u{2192}".into(),
         "enter" => "\u{23CE}".into(),
         "insert" => "Insert".into(),
+        "menu" => "Context Menu".into(),
         "ctrl" => "\u{2303}".into(),
         "alt" => "\u{2325}".into(),
         // The keypad's plus and minus read as the main keys'; its other keys get the keypad sign.
@@ -192,6 +193,7 @@ fn java_key_text(key: &str) -> String {
         "right" => "Right".into(),
         "enter" => "Enter".into(),
         "insert" => "Insert".into(),
+        "menu" => "Context Menu".into(),
         "ctrl" => "Ctrl".into(),
         "alt" => "Alt".into(),
         "," => "Comma".into(),

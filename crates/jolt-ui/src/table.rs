@@ -1530,6 +1530,12 @@ impl Table {
 
     /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own.
     fn keymap_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if action.id == crate::SHOW_CONTEXT_MENU && self.popup_menu {
+            // A table without a selection has the cell at its corner (`JTable.getCellRect`).
+            let corner = self.rows_bounds.get().origin - gpui::point(px(0.), px(1.));
+            let place = self.popup_location(cx).unwrap_or(corner);
+            return cx.emit(TableEvent::ContextMenu(place));
+        }
         let action = ACTIONS.iter().find(|(id, _)| action.id == *id).map(|(_, action)| *action);
         if action == Some(START_EDITING) {
             // `StartEditingAction.contextTable`: none while a cell's editor has the focus.

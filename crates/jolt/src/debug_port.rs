@@ -575,6 +575,11 @@ impl State {
                 }
                 // headermenu: the main menu's names in the window's header, and which menu is open; then those of the bar in full screen.
                 "headermenu" => return jolt_workbench::debug_menu_bar(window, cx),
+                // menuplaces: where the popup menus that show were asked for, in their windows, oldest first.
+                "menuplaces" => {
+                    let places = jolt_ui::popup_menu::open_places(cx);
+                    return Ok(places.iter().map(|at| format!("{},{}", f32::from(at.x), f32::from(at.y))).collect::<Vec<_>>().join(" "));
+                }
                 "menu" => {
                     // menu PATH: writes the entries of the popup menus and list popups alive, newest
                     // first, separated by `===` lines (`jolt_ui::popup_menu::describe_open`).

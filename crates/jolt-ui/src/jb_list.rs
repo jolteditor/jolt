@@ -964,7 +964,23 @@ impl JbList {
 
     /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own; a filter has none
     /// (`supportsNavigation`).
+    /// `PopupFactoryImpl.guessBestPopupLocation` for a list: a quarter into it at the bottom of the first selected row in view, else
+    /// its middle.
+    fn popup_location(&self, cx: &App) -> gpui::Point<gpui::Pixels> {
+        let (viewport, bounds) = (self.viewport(cx), self.scroll.bounds());
+        let (width, height) = (f32::from(bounds.size.width), viewport.height);
+        let in_view = |row: &usize| viewport.visible_rows().is_some_and(|(first, last)| (first..=last).contains(row));
+        let (x, y) = match self.selection.rows().find(in_view) {
+            Some(row) => (width / 4., viewport.row_top(row as isize) + viewport.row_height - 1. - viewport.offset),
+            None => (width / 2., height / 2.),
+        };
+        bounds.origin + gpui::point(px(x.floor()), px(y.floor()))
+    }
+
     fn perform_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        if action.id == crate::SHOW_CONTEXT_MENU && self.popup_menu {
+            return cx.emit(ListMenuRequested(self.popup_location(cx)));
+        }
         let action = ACTIONS.iter().find(|(id, _)| action.id == *id).map(|(_, action)| *action);
         match action.filter(|_| !self.search.as_ref().is_some_and(|search| search.state.is_active())) {
             Some("selectPreviousRow") => self.select_previous(&SelectPreviousRow, window, cx),
@@ -1572,6 +1588,39 @@ mod tests {
     fn after(keys: &str, list: &Entity<JbList>, cx: &mut VisualTestContext) -> Vec<usize> {
         cx.simulate_keystrokes(keys);
         list.read_with(cx, |list, _| list.selected_items())
+    }
+
+    /// The places the reference gives (`guessBestPopupLocation`) for a `JBList` of the same size.
+    #[gpui::test]
+    fn the_menu_can_be_asked_for_with_the_keyboard(cx: &mut TestAppContext) {
+        let change = |mut list: JbList| {
+            list.items = 30;
+            list.multiple = true;
+            list.popup_menu = true;
+            list.set_row_heights(|_, _| 24.);
+            list
+        };
+        let (list, mut cx) = shown(change, cx);
+        let cx = &mut cx;
+        // With the border around it.
+        cx.simulate_resize(gpui::size(px(286.), px(200.)));
+        cx.run_until_parked_with_frame();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = asked.clone();
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("menu", crate::PerformAction { id: crate::SHOW_CONTEXT_MENU.into() }, None)]);
+            cx.subscribe(&list, move |_, event: &ListMenuRequested, _| seen.set(Some(event.0))).detach();
+        });
+        let cases: [(&[usize], (f32, f32)); 5] =
+            [(&[], (142., 99.)), (&[0], (71., 27.)), (&[2, 4], (71., 75.)), (&[25], (142., 99.)), (&[1, 25], (71., 51.))];
+        for (rows, (x, y)) in cases {
+            list.update(cx, |list, _| {
+                list.selection = ListSelection::default();
+                rows.iter().for_each(|&row| list.selection.add_interval(row, row));
+            });
+            cx.simulate_keystrokes("menu");
+            assert_eq!(asked.take(), Some(gpui::point(px(x + 1.), px(y + 1.))), "{rows:?}");
+        }
     }
 
     /// What the reference answers with a `JBList` whose renderers prefer these heights.
