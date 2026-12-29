@@ -12,6 +12,7 @@ use std::ops::Range;
 
 use crate::char_widths::{CharWidths, next_tab_stop};
 use crate::special_characters::LONGEST_CODE;
+use jolt_ui::advanced_settings::FORCE_SOFT_WRAPS_OVER;
 
 /// The columns that wrapped rows are indented by, after the one with their sign: a line's own indentation and more, or
 /// none (`SoftWrapEngine.myRelativeIndent`).
@@ -30,6 +31,10 @@ pub(super) struct Room {
 }
 
 impl Room {
+    /// Before the view's width is known (`QUICK_DUMMY_WRAPPING`): rows no longer than is quick to lay out, as many as are quick to make.
+    fn tentative() -> Self {
+        Self { width: QUICK_WRAP_CHAR_COUNT as f32, signs: [0.; 2], space: 1., widths: None }
+    }
     /// The room in a view `width` wide.
     pub fn new(width: f32, metrics: &EditorMetrics, font: &Font, size: Pixels, cx: &App) -> Self {
         let sign = |sign: &str| match f32::from(jolt_ui::text_metrics::java_string_width(sign, font, size, cx)) {
@@ -78,12 +83,15 @@ pub(super) fn wrap_indent(cx: &App) -> Indent {
 }
 
 const BASIC_LOOK_BACK_LENGTH: usize = 10;
+const QUICK_WRAP_CHAR_COUNT: usize = 1000;
 
 #[derive(Default)]
 pub(super) struct Layout {
     pub soft: bool,
     /// Whether `soft` was chosen for this editor, whatever the settings say.
     pub soft_chosen: bool,
+    /// Whether `soft` was set because of a very long line, or that was switched off again (`EditorImpl.FORCED_SOFT_WRAPS`).
+    pub forced: Option<bool>,
     pub folds: super::folding::Folds,
     cache: std::cell::RefCell<Option<Rc<Projection>>>,
     pub icons: std::cell::RefCell<Option<super::gutter_icons::IconCache>>,
@@ -150,14 +158,6 @@ impl Map {
         }
         let (s, d) = &self.0[n - 1];
         if i < s.end { d.start } else { d.end + (i - s.end) }
-    }
-    /// Where `i` ends up, before what is put in there.
-    fn before(&self, i: usize) -> usize {
-        match self.0.partition_point(|(s, _)| s.start < i).checked_sub(1).map(|n| &self.0[n]) {
-            Some((s, d)) if i >= s.end => d.end + (i - s.end),
-            Some((_, d)) => d.start,
-            None => i,
-        }
     }
     /// Where the source range `r` ends up, without the substitutes for its parts.
     fn pieces(&self, r: Range<usize>, out: &mut Vec<Range<usize>>) {
@@ -259,95 +259,144 @@ impl Beside<'_> {
 }
 
 /// What is put into the lines, and where.
-fn put_in(doc: &Document, lines: Range<usize>, room: &Room, folds: &Map, indent: Indent, placed: &Placed) -> Vec<(usize, String)> {
+fn put_in(lines: Range<usize>, wrapping: &Wrapping, above: &[usize]) -> Vec<(usize, String)> {
+    let doc = wrapping.doc;
     let first = doc.char_index(lines.start, 0);
     let last = doc.char_index(lines.end - 1, doc.line_len(lines.end - 1));
-    let above = placed.above.iter().filter(|at| (first..=last).contains(*at));
+    let above = above.iter().filter(|at| (first..=last).contains(*at));
     let mut rows: Vec<_> = above.map(|&at| (at, EMPTY_ROW.to_owned())).collect();
-    let wraps = wrap_offsets(doc, lines, room, folds, indent, &placed.hints);
-    rows.extend(wraps.into_iter().map(|(at, indent)| (at, wrap_text(indent))));
+    rows.extend(wrapping.lines(lines).into_iter().map(|(at, indent)| (at, wrap_text(indent))));
     rows.sort_by_key(|(at, _)| *at);
     rows
 }
 
-/// Where lines are wrapped, and how many columns the rows after are indented by.
-fn wrap_offsets(doc: &Document, lines: Range<usize>, room: &Room, folds: &Map, indent: Indent, hints: &[Hint]) -> Vec<(usize, usize)> {
-    let mut breaks = Vec::new();
-    if !room.wraps() {
-        return breaks;
-    }
-    let sign_before = room.signs[0];
-    let tab = doc.tab_size();
-    for line in lines {
-        let base = doc.char_index(line, 0);
-        let hints = &hints[hints.partition_point(|hint| hint.0 < base)..];
-        let hints = &hints[..hints.partition_point(|hint| hint.0 <= base + doc.line_len(line))];
-        // `skipFittingLines`: even one of tabs or of the widest codes only fits.
-        let widest = (doc.line_len(line) * tab.max(LONGEST_CODE)) as f32 * room.space;
-        if widest + hints.iter().map(|hint| hint.1).sum::<f32>() <= room.width {
-            continue;
-        }
-        let row: Vec<_> = doc.line(line).chars().collect();
-        let hint_before = |column: usize| hints.iter().filter(|hint| hint.0 == base + column).map(|hint| hint.1).sum::<f32>();
-        let mut first = 0;
-        let mut row_indent = None;
-        while first < row.len() {
-            let mut x = row_indent.map_or(0., |columns| room.text_start(columns, indent));
-            // The row ends after `least` and up to `most`. A folded part is one element, and what is before it isn't looked at.
-            let (mut least, mut most, mut is_after_fold, mut overflows) = (None, None, false, false);
-            let mut start = first;
-            while start < row.len() {
-                let fold = folds.0.get(folds.0.partition_point(|(_, d)| d.end <= base + start));
-                let fold = fold.map(|(_, d)| d).filter(|d| d.start == base + start);
-                let end = fold.map_or(start + 1, |d| d.end - base);
-                for (column, &c) in row.iter().enumerate().take(end).skip(start) {
-                    x = room.end_of(c, x + hint_before(column), tab);
-                }
-                let fits = x + sign_before <= room.width;
-                if least.is_none() || fits && fold.is_some() {
-                    (least, is_after_fold) = (Some(end), fold.is_some());
-                } else {
-                    if !fits && most.is_none() {
-                        most = Some(start);
-                        least = least.max(most.filter(|_| fold.is_some()));
-                    }
-                    if x > room.width {
-                        overflows = true;
-                        break;
-                    }
-                }
-                start = end;
+/// What decides where a text is wrapped.
+struct Wrapping<'a> {
+    doc: &'a Document,
+    room: &'a Room,
+    folds: &'a Map,
+    indent: Indent,
+    hints: &'a [Hint],
+}
+
+/// Where a row ends.
+struct Row {
+    /// The first character of the next one, if there is one.
+    end: Option<usize>,
+    /// Up to where characters decided that.
+    seen: usize,
+}
+
+impl Wrapping<'_> {
+    /// Where lines are wrapped, and how many columns the rows after are indented by.
+    fn lines(&self, lines: Range<usize>) -> Vec<(usize, usize)> {
+        let mut breaks = Vec::new();
+        if self.room.wraps() {
+            for line in lines {
+                let start = self.doc.char_index(line, 0);
+                self.line(start..start + self.doc.line_len(line), None, &mut breaks, |_| false);
             }
-            let (Some(least), Some(most), true) = (least, most, overflows) else { break };
-            // `SoftWrapEngine.calcSoftWrapOffset`, with the default language-independent rules.
-            let basic = |c: char| matches!(c, ' ' | '\t' | '\u{2f00}'..='\u{ffff}');
-            let at = if least >= most {
-                least
-            } else if basic(row[most]) {
-                most
+        }
+        breaks
+    }
+
+    /// Where the row from `first` in the line `line` ends, indented by `indent` columns if it isn't the line's first
+    /// (`SoftWrapEngine.calcSoftWrapOffset`, with the default language-independent rules).
+    fn row(&self, line: &Range<usize>, first: usize, indent: Option<usize>) -> Row {
+        let mut x = indent.map_or(0., |columns| self.room.text_start(columns, self.indent));
+        let mut hints = self.hints[self.hints.partition_point(|hint| hint.0 < first)..].iter().peekable();
+        let mut folds = self.folds.0[self.folds.0.partition_point(|(_, d)| d.start < first)..].iter().map(|(_, d)| d).peekable();
+        let mut rest = self.doc.rope().chars_at(first);
+        let mut chars = Vec::new();
+        // The row ends after `least` and up to `most`. A folded part is one element, and what is before it isn't looked at.
+        let (mut least, mut most, mut is_after_fold) = (None, None, false);
+        let mut start = first;
+        while start < line.end {
+            let fold = folds.next_if(|d| d.start == start);
+            let end = fold.map_or(start + 1, |d| d.end);
+            for (at, c) in (start..end).zip(&mut rest) {
+                while let Some(hint) = hints.next_if(|hint| hint.0 == at) {
+                    x += hint.1;
+                }
+                x = self.room.end_of(c, x, self.doc.tab_size());
+                chars.push(c);
+            }
+            let fits = x + self.room.signs[0] <= self.room.width;
+            if least.is_none() || fits && fold.is_some() {
+                (least, is_after_fold) = (Some(end), fold.is_some());
             } else {
-                let before = least - 1;
-                let near = (before..most).rev().take(BASIC_LOOK_BACK_LENGTH).find(|&i| basic(row[i])).map(|i| i + 1);
-                let found = near.or_else(|| crate::text_actions::wrap_position(&row[before..], most - before).map(|at| before + at));
-                found.unwrap_or(if is_after_fold { least } else { most }).clamp(least, most)
-            };
-            if at < row.len() {
-                let indent = *row_indent.get_or_insert_with(|| {
-                    let own = row.iter().position(|c| !matches!(c, ' ' | '\t')).filter(|start| *start < at).unwrap_or(0);
-                    let own = row[..own].iter().fold(0, |x, &c| crate::line_actions::advance(x, c, tab));
-                    indent.map_or(0, |more| own + more)
-                });
-                breaks.push((base + at, indent))
+                if !fits && most.is_none() {
+                    most = Some(start);
+                    least = least.max(most.filter(|_| fold.is_some()));
+                }
+                if x > self.room.width {
+                    break;
+                }
+            }
+            start = end;
+        }
+        let seen = first + chars.len();
+        let (Some(least), Some(most), true) = (least, most, start < line.end) else { return Row { end: None, seen } };
+        let basic = |at: usize| matches!(chars[at - first], ' ' | '\t' | '\u{2f00}'..='\u{ffff}');
+        let end = if least >= most {
+            least
+        } else if basic(most) {
+            most
+        } else {
+            let before = least - 1;
+            let near = (before..most).rev().take(BASIC_LOOK_BACK_LENGTH).find(|&at| basic(at)).map(|at| at + 1);
+            let words = || crate::text_actions::wrap_position(&chars[before - first..], most - before).map(|at| before + at);
+            near.or_else(words).unwrap_or(if is_after_fold { least } else { most }).clamp(least, most)
+        };
+        Row { end: Some(end).filter(|end| *end < line.end), seen }
+    }
+
+    /// Adds where the line of the characters `line` is wrapped, from its start or after a wrap `from`, until `is_known` says that
+    /// the wraps from one on are. Whether it did.
+    fn line(
+        &self,
+        line: Range<usize>,
+        from: Option<(usize, usize)>,
+        breaks: &mut Vec<(usize, usize)>,
+        is_known: impl Fn((usize, usize)) -> bool,
+    ) -> bool {
+        // `skipFittingLines`: even one of tabs or of the widest codes only fits.
+        let tab = self.doc.tab_size();
+        let hints = &self.hints[self.hints.partition_point(|hint| hint.0 < line.start)..];
+        let hints = &hints[..hints.partition_point(|hint| hint.0 <= line.end)];
+        let widest = (line.len() * tab.max(LONGEST_CODE)) as f32 * self.room.space;
+        if widest + hints.iter().map(|hint| hint.1).sum::<f32>() <= self.room.width {
+            return false;
+        }
+        let (mut first, mut row_indent) = from.map_or((line.start, None), |(at, indent)| (at, Some(indent)));
+        while first < line.end {
+            let Some(at) = self.row(&line, first, row_indent).end else { break };
+            let indent = *row_indent.get_or_insert_with(|| {
+                let own: Vec<_> = (first..at).zip(self.doc.rope().chars_at(first)).map(|(_, c)| c).collect();
+                let blanks = own.iter().position(|c| !matches!(c, ' ' | '\t')).unwrap_or(0);
+                let own = own[..blanks].iter().fold(0, |x, &c| crate::line_actions::advance(x, c, tab));
+                self.indent.map_or(0, |more| own + more)
+            });
+            breaks.push((at, indent));
+            if is_known((at, indent)) {
+                return true;
             }
             first = at;
         }
+        false
     }
-    breaks
 }
 
 /// How many lines `doc` has when wrapped for `room`.
 pub(super) fn wrapped_lines(doc: &Document, room: &Room, indent: Indent) -> usize {
-    doc.line_count() + wrap_offsets(doc, 0..doc.line_count(), room, &Map::default(), indent, &[]).len()
+    let wrapping = Wrapping { doc, room, folds: &Map::default(), indent, hints: &[] };
+    doc.line_count() + wrapping.lines(0..doc.line_count()).len()
+}
+
+/// Which wraps and empty rows an edit leaves before it and after, as numbers of them in the map before it.
+struct Unchanged {
+    before: usize,
+    after: usize,
 }
 
 impl Projection {
@@ -364,7 +413,8 @@ impl Projection {
         let folded = folds.replace(&source, folded.iter().map(|(range, placeholder)| (range.clone(), placeholder.to_string())));
         let folded = folded.map_or_else(|| source.clone(), Arc::new);
         let placed = beside.placed(&folds, &folded);
-        let rows = put_in(&folded, 0..folded.line_count(), &room, &folds, indent, &placed);
+        let wrapping = Wrapping { doc: &folded, room: &room, folds: &folds, indent, hints: &placed.hints };
+        let rows = put_in(0..folded.line_count(), &wrapping, &placed.above);
         let doc = wraps.replace(&folded, rows.into_iter().map(|(at, text)| (at..at, text)));
         let mut doc = doc.map_or_else(|| folded.clone(), Arc::new);
         if beside.below > 0 {
@@ -380,16 +430,34 @@ impl Projection {
         let placed = beside.placed(&folds, &folded);
         let (start, end) = (self.folds.forward(start), self.folds.forward(end));
 
+        let wrapping = Wrapping { doc: &folded, room: &self.room, folds: &folds, indent, hints: &placed.hints };
         let (first, _) = folded.position_of(start);
         let (last, _) = folded.position_of(start + length);
-        let (from, to) = (folded.char_index(first, 0), folded.char_index(last, folded.line_len(last)));
-        let before_to = to + (end - start) - length;
-        let (shown_from, shown_to) = (self.wraps.before(from), self.wraps.forward(before_to));
+        let line = folded.char_index(first, 0)..folded.char_index(last, folded.line_len(last));
+        let earlier = |at: usize| at + (end - start) - length;
+        let is_one_line = first == last && self.folded.position_of(start).0 == self.folded.position_of(end).0;
+        let part =
+            (is_one_line && self.room.wraps()).then(|| self.wrapped_part(&wrapping, &line, start..end, length, &placed.above)).flatten();
+        let (put, unchanged, from, to) = part.unwrap_or_else(|| {
+            let before = self.wraps.0.partition_point(|(at, _)| at.start < line.start);
+            let after = self.wraps.0.partition_point(|(at, _)| at.start <= earlier(line.end));
+            (put_in(first..last + 1, &wrapping, &placed.above), Unchanged { before, after }, line.start, line.end)
+        });
+        let kept = &self.wraps.0[..unchanged.before];
+        let after = &self.wraps.0[unchanged.after..];
+        let shown_from = match kept.last() {
+            Some((at, shown)) => shown.end + from - at.start,
+            None => from,
+        };
+        let shown_to = match after.first().filter(|(at, _)| at.start == earlier(to)) {
+            Some((_, shown)) => shown.start,
+            None => self.wraps.forward(earlier(to)),
+        };
 
-        let mut wraps = Map(self.wraps.0[..self.wraps.0.partition_point(|(at, _)| at.start < from)].to_vec());
+        let mut wraps = Map(kept.to_vec());
         let mut text = String::new();
         let (mut done, mut length) = (from, shown_from);
-        for (at, put) in put_in(&folded, first..last + 1, &self.room, &folds, indent, &placed) {
+        for (at, put) in put {
             text.push_str(&folded.text(done, at));
             text.push_str(&put);
             let shown = length + at - done;
@@ -399,7 +467,7 @@ impl Projection {
         }
         text.push_str(&folded.text(done, to));
         length += to - done;
-        let after = &self.wraps.0[self.wraps.0.partition_point(|(at, _)| at.start <= before_to)..];
+        let before_to = earlier(to);
         wraps.0.extend(after.iter().map(|(at, shown)| {
             let (at, start) = (at.start - before_to + to, shown.start - shown_to + length);
             (at..at, start..start + shown.len())
@@ -407,6 +475,51 @@ impl Projection {
         let mut doc = (*self.doc).clone();
         doc.replace(shown_from, shown_to, &text);
         Self { doc: Arc::new(doc), source: source.clone(), room: self.room.clone(), indent, folds, folded, wraps, below: self.below }
+    }
+    /// After an edit of `changed`, in the text with folds, to `length` characters within the line that is `line` now: what is put
+    /// into it from the last row before the change that it leaves as it was, to where the rows are again as they were (as
+    /// `SoftWrapApplianceManager` ends an update); and from where to where that is. None if the whole line has to be wrapped.
+    fn wrapped_part(
+        &self,
+        wrapping: &Wrapping,
+        line: &Range<usize>,
+        changed: Range<usize>,
+        length: usize,
+        above: &[usize],
+    ) -> Option<(Vec<(usize, String)>, Unchanged, usize, usize)> {
+        let indent_of = |shown: &Range<usize>| shown.len() - wrap_text(0).chars().count();
+        let first = self.wraps.0.partition_point(|(at, _)| at.start <= line.start);
+        let empty_rows = first - self.wraps.0.partition_point(|(at, _)| at.start < line.start);
+        if empty_rows != above.iter().filter(|at| line.contains(at) || **at == line.start).count() {
+            return None;
+        }
+        // A later row is decided by later characters, but for the first, which has another indentation.
+        let stays = |row: Row| row.end.is_some() && row.seen <= changed.start;
+        let last = self.wraps.0.partition_point(|(at, _)| at.start < changed.start);
+        let from = if last > first && stays(wrapping.row(line, line.start, None)) {
+            (first..last).rev().find(|&wrap| {
+                wrap == first || {
+                    let (at, shown) = &self.wraps.0[wrap - 1];
+                    stays(wrapping.row(line, at.start, Some(indent_of(shown))))
+                }
+            })
+        } else {
+            None
+        };
+        let earlier = |at: usize| at + changed.len() - length;
+        let find = |at: usize| self.wraps.0[first..].binary_search_by_key(&at, |(at, _)| at.start).ok().map(|n| first + n);
+        let known = |(at, indent): (usize, usize)| {
+            let is_after = at > changed.start + length;
+            is_after.then(|| find(earlier(at))).flatten().filter(|&n| indent_of(&self.wraps.0[n].1) == indent)
+        };
+        let start = from.map(|wrap| &self.wraps.0[wrap]).map(|(at, shown)| (at.start, indent_of(shown)));
+        let mut breaks = Vec::new();
+        let ends = wrapping.line(line.clone(), start, &mut breaks, |at| known(at).is_some());
+        let end = if ends { breaks.pop().and_then(|at| Some((at.0, known(at)?))) } else { None };
+        let (to, after) = end.unwrap_or_else(|| (line.end, self.wraps.0.partition_point(|(at, _)| at.start <= earlier(line.end))));
+        let unchanged = Unchanged { before: from.map_or(first, |wrap| wrap + 1), after };
+        let put = breaks.into_iter().map(|(at, indent)| (at, wrap_text(indent))).collect();
+        Some((put, unchanged, start.map_or(line.start, |(at, _)| at), to))
     }
     /// What is folded after an edit apart from it, and the text with it replaced.
     fn refolded(&self, source: &Arc<Document>, start: usize, end: usize, inserted: &str) -> (Map, Arc<Document>) {
@@ -660,6 +773,46 @@ impl Editor {
         }
     }
 
+    /// The document is another: wraps its lines if some are very long (`SoftWrapModelImpl`'s constructor).
+    pub(super) fn wrap_if_very_long(&mut self, cx: &mut Context<Self>) {
+        let limit = FORCE_SOFT_WRAPS_OVER.count().max(0) as usize;
+        if !self.layout.soft && self.document.has_line_over(limit) {
+            self.force_wrapping(cx);
+        }
+    }
+
+    /// `SoftWrapModelImpl.documentChanged`: the lines `changed` may be very long now.
+    pub(super) fn wrap_if_very_long_now(&mut self, mut changed: Range<usize>, cx: &mut Context<Self>) {
+        let limit = FORCE_SOFT_WRAPS_OVER.count().max(0) as usize;
+        if !self.layout.soft && changed.any(|line| self.document.line_len(line) > limit) {
+            self.force_wrapping(cx);
+        }
+    }
+
+    /// `forceSoftWraps`, unless the lines were unwrapped again since.
+    fn force_wrapping(&mut self, cx: &mut Context<Self>) {
+        if !self.layout.soft && !self.one_line && self.layout.forced != Some(false) {
+            (self.layout.forced, self.layout.soft_chosen) = (Some(true), true);
+            self.wrap(true, cx);
+        }
+    }
+
+    /// Whether lines are wrapped because some are very long (or were), even if all fit.
+    pub fn has_forced_wraps(&self) -> bool {
+        self.layout.forced == Some(true)
+    }
+
+    /// Whether lines are wrapped because some are very long, for the banner that tells of it (`ForcedSoftWrapsNotificationProvider`).
+    pub fn wraps_by_force(&self, cx: &App) -> bool {
+        self.has_forced_wraps() && self.projection(cx).is_some_and(|view| view.room.wraps() && !view.wraps.0.is_empty())
+    }
+
+    /// The banner's "Hide notification".
+    pub fn forget_forced_wraps(&mut self, cx: &mut Context<Self>) {
+        self.layout.forced = None;
+        cx.notify();
+    }
+
     fn wrap(&mut self, soft: bool, cx: &mut Context<Self>) {
         if self.layout.soft != soft {
             self.layout.soft = soft;
@@ -678,8 +831,12 @@ impl Editor {
             // `DefaultVisibleAreaWidthProvider`: centered text wraps at the right margin.
             let has_margin = self.document.right_margin() > 0 && self.is_distraction_free(cx);
             let area = if has_margin { area.min(px(self.centered_width(cx))) } else { area };
-            let (font, size) = self.font(cx);
-            Room::new(f32::from(area), &self.metrics(cx), &font, size, cx)
+            if area > px(0.) {
+                let (font, size) = self.font(cx);
+                Room::new(f32::from(area), &self.metrics(cx), &font, size, cx)
+            } else {
+                Room::tentative()
+            }
         } else {
             Room::default()
         };
@@ -737,6 +894,9 @@ impl Editor {
         let place = self.spot_in_row(row, self.scroll.x, window, cx).place;
         let anchor = self.projection(cx).map_or(place, |view| view.logical(place));
         self.set_soft_wraps(soft, cx);
+        if !soft && self.layout.forced == Some(true) {
+            self.layout.forced = Some(false);
+        }
         self.layout.cache.get_mut().take();
         self.scroll_at_once();
         let row = self.projection(cx).map_or(anchor, |view| view.visual(anchor)).line;
@@ -902,6 +1062,100 @@ mod tests {
                     assert_eq!(part.wraps.0, whole.wraps.0, "{width} {start}..{end} {new:?}");
                 }
             }
+        }
+    }
+
+    #[gpui::test]
+    fn very_long_lines_are_wrapped(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        let limit = |characters| jolt_ui::advanced_settings::load([(FORCE_SOFT_WRAPS_OVER.id, characters)]);
+        limit("500");
+        let document = |length: usize| Arc::new(Document::from_text(&format!("short\n{}\n", "x".repeat(length))));
+        let (editor, mut cx) = cx.add_window_view(|window, cx| Editor::new(document(500), window, cx));
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, cx| (editor.soft_wraps(), editor.wraps_by_force(cx)))
+        };
+        assert_eq!(state(&mut cx), (false, false));
+        // One character more.
+        let add = |cx: &mut gpui::VisualTestContext| editor.update(cx, |editor, cx| editor.replace_differences(&[(6..6, "y".into())], cx));
+        add(&mut cx);
+        assert_eq!(state(&mut cx), (true, true));
+        // Without the notification, which doesn't come back.
+        editor.update(&mut cx, Editor::forget_forced_wraps);
+        add(&mut cx);
+        assert_eq!(state(&mut cx), (true, false));
+
+        // Once unwrapped, the lines stay so, whatever comes.
+        let (editor, mut cx) = cx.add_window_view(|window, cx| Editor::new(document(501), window, cx));
+        editor.update_in(&mut cx, |editor, window, cx| {
+            assert!(editor.soft_wraps());
+            editor.toggle_soft_wraps(false, window, cx);
+            editor.replace_differences(&[(6..6, "y".into())], cx);
+            editor.wrap_by_name(cx);
+            assert!(!editor.soft_wraps());
+        });
+        // Another limit shows when the text changes next.
+        let (editor, mut cx) = cx.add_window_view(|window, cx| Editor::new(document(400), window, cx));
+        limit("399");
+        editor.update(&mut cx, |editor, cx| {
+            assert!(!editor.soft_wraps());
+            editor.replace_differences(&[(6..6, "y".into())], cx);
+            assert!(editor.soft_wraps());
+        });
+        jolt_ui::advanced_settings::load([]);
+    }
+
+    #[gpui::test(iterations = 40)]
+    fn edits_of_long_lines_wrap_only_what_changes(mut random: rand::rngs::StdRng) {
+        use rand::Rng as _;
+        const LETTERS: [&str; 14] = ["a", "b", "c", "word", " ", "  ", "\t", ",", "(", ")", ".", "-", "日", "\n"];
+        let write = |random: &mut rand::rngs::StdRng, count: usize, kinds: usize| -> String {
+            (0..count).map(|_| LETTERS[random.random_range(0..kinds)]).collect()
+        };
+        let blanks = " ".repeat(random.random_range(0..6));
+        let kinds = random.random_range(1..LETTERS.len());
+        let mut source = Document::from_text(&format!("first\n{blanks}{}\nlast", write(&mut random, 300, kinds)));
+        let width = random.random_range(3..40);
+        let indent = [None, Some(0), Some(8)][random.random_range(0..3)];
+        let mut hints: Vec<Hint> = (0..random.random_range(0..9)).map(|_| (random.random_range(0..200), 2.5)).collect();
+        hints.sort_by_key(|hint| hint.0);
+        // Folds of a few characters each, apart from each other.
+        let mut folds: Vec<(Range<usize>, SharedString)> = Vec::new();
+        for _ in 0..random.random_range(0..12) {
+            let start = folds.last().map_or(8, |(last, _)| last.end + 1) + random.random_range(0..30);
+            let end = start + random.random_range(1..30);
+            let text = ["...", "{...}", "/.../", "a b"][random.random_range(0..4)];
+            if end < source.len_chars() - 6 {
+                folds.push((start..end, text.into()));
+            }
+        }
+        let beside = Beside { hints: &hints, ..Beside::default() };
+        let mut last = Projection::build(Arc::new(source.clone()), width, &folds, indent, beside);
+        for _ in 0..60 {
+            let start = random.random_range(0..=source.len_chars());
+            let end = (start + [0, 0, 1, 2, 30][random.random_range(0..5)]).min(source.len_chars());
+            let kinds = if random.random_bool(0.1) { LETTERS.len() } else { LETTERS.len() - 1 };
+            let count = [0, 1, 1, 1, 20][random.random_range(0..5)];
+            let new = write(&mut random, count, kinds);
+            let length = new.chars().count();
+            source.replace(start, end, &new);
+            hints.retain(|hint| !(start < hint.0 && hint.0 < end));
+            for hint in hints.iter_mut().filter(|hint| hint.0 >= end && hint.0 > start) {
+                hint.0 = hint.0 + length - (end - start);
+            }
+            let before = folds.len();
+            folds.retain(|(fold, _)| fold.end < start || end < fold.start);
+            for (fold, _) in folds.iter_mut().filter(|(fold, _)| fold.start > end) {
+                *fold = fold.start + length - (end - start)..fold.end + length - (end - start);
+            }
+            let beside = Beside { hints: &hints, ..Beside::default() };
+            let now = Arc::new(source.clone());
+            let build = || Projection::build(now.clone(), width, &folds, indent, beside);
+            let whole = build();
+            last = if folds.len() == before { last.edited(&now, start, end, &new, indent, beside) } else { build() };
+            assert_eq!(last.doc.contents(), whole.doc.contents(), "{width} {start}..{end} {new:?}");
+            assert_eq!(last.wraps.0, whole.wraps.0, "{width} {start}..{end} {new:?}");
         }
     }
 

@@ -96,7 +96,7 @@ impl ClipboardDiff {
 
     fn menu_entries(&self, side: usize, place: Place, cx: &App) -> Vec<MenuEntry> {
         let viewer = self.viewer.read(cx);
-        let settings = viewer.settings(cx);
+        let settings = viewer.shown_settings(cx);
         let own_group = |group: &str| self.group_entries(group, side, cx);
         match (place, viewer.is_one_sided()) {
             (Place::Text, true) => own_group("Diff.EditorPopupMenu"),

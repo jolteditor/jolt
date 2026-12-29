@@ -3189,6 +3189,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`toggle_center_view` in `crates/jolt-settings/src/view_modes.rs`).
 - **Fork:** make centering an option of its own that the modes turn on.
 
+### Very long lines are wrapped by force
+
+- **IntelliJ:** a text with a line of over 100,000 characters is soft-wrapped whether or not that is wanted, with a banner saying that it is
+  for the editor's performance (`SoftWrapModelImpl.shouldSoftWrapsBeForced`, `ForcedSoftWrapsNotificationProvider`).
+- **Jolt:** does the same (`Editor::wrap_if_very_long` in `projection.rs`), though it lays out only what shows of an unwrapped line.
+- **Fork:** leave such lines as the settings have them, or offer the wrapping in the banner.
+
 ### Centered text wraps past the right margin
 
 - **IntelliJ:** with soft wraps, centered text gets the margin's columns times a space's width rounded to whole pixels

@@ -579,7 +579,7 @@ impl EditorArea {
             let is_covered = self.selected(side).and_then(|index| self.tabs.get(index)).is_some_and(|tab| {
                 let content = tab.mirrors.get(&side).filter(|_| tab.side != side).unwrap_or(&tab.content);
                 let has_find_bar = matches!(content, TabContent::Editor(editor) if editor.read(cx).has_search_bar());
-                self.has_banner(tab, cx) || has_find_bar && !super::breadcrumbs::are_above(cx)
+                self.has_banner(tab, side, cx) || has_find_bar && !super::breadcrumbs::are_above(cx)
             });
             let lines = canvas(
                 |_, _, _| {},

@@ -13,7 +13,7 @@ use std::ops::Range;
 use jolt_ui::popup_menu::{ActionClickTexts, ActionShortcuts, ActionTexts};
 
 use super::*;
-use crate::web_links::{WebLink, console_links, web_links};
+use crate::web_links::{WebLink, console_links, near, web_links};
 
 /// Characters of the text that lead somewhere.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,9 +105,7 @@ impl Editor {
 
     /// The web address at an offset, or right before it.
     pub(super) fn web_link_at(&self, offset: usize) -> Option<WebLink> {
-        let line = self.document.position_of(offset).0;
-        let start = self.document.char_index(line, 0);
-        let mut links = self.web_links(start..start + self.document.line_len(line)).into_iter();
+        let mut links = self.web_links(near(&self.document, offset..offset)).into_iter();
         links.find(|link| (link.range.start..=link.range.end).contains(&offset))
     }
 
@@ -154,7 +152,7 @@ impl Editor {
         true
     }
 
-    /// The web addresses in the characters `range`, which are whole lines.
+    /// The web addresses in the characters `range`: whole lines, or [`near`] what shows of very long ones.
     pub(super) fn web_links(&self, range: Range<usize>) -> Vec<WebLink> {
         if self.kind == EditorKind::Console { console_links(&self.document, range) } else { web_links(&self.document, range) }
     }
@@ -166,22 +164,23 @@ impl Editor {
         // `MarkdownHighlighterColors.AUTO_LINK`.
         let colored = theme.scheme_attributes("MARKDOWN_AUTO_LINK").or_else(|| theme.scheme_attributes("HYPERLINK_ATTRIBUTES"));
         let shown = self.shown_characters(cx);
-        let own = self.web_links(shown.clone());
-        let own = own.into_iter().map(|link| {
+        let own = shown.iter().flat_map(|characters| self.web_links(characters.clone())).map(|link| {
             let console = self.console_link_key(&link).and_then(|key| theme.scheme_attributes(key));
             let attributes = console.or(if link.is_colored { colored } else { inactive });
             (link.range, attributes)
         });
-        let known = self.links.found.iter().filter(|link| link.range.start < shown.end && shown.start < link.range.end);
+        let is_shown = |range: &Range<usize>| shown.iter().any(|shown| range.start < shown.end && shown.start < range.end);
+        let known = self.links.found.iter().filter(|link| is_shown(&link.range));
         let links = own.chain(known.map(|link| (link.range.clone(), inactive)));
         let painted = links
             .filter_map(|(range, attributes)| diagnostics::PaintedDiagnostic::new(&range, diagnostics::Folded::Hidden, attributes?, place));
         painted.collect()
     }
 
-    /// The characters of the lines shown, whole ones.
-    fn shown_characters(&self, cx: &App) -> Range<usize> {
-        let line_height = self.metrics(cx).line_height_px();
+    /// The characters that show, with those [`near`] them, in order.
+    fn shown_characters(&self, cx: &App) -> Vec<Range<usize>> {
+        let metrics = self.metrics(cx);
+        let line_height = metrics.line_height_px();
         let bounds = self.painted.get();
         // Before it is first painted, more than it will show.
         let height = if bounds.size.height > px(0.) { bounds.size.height } else { UNKNOWN_HEIGHT };
@@ -189,9 +188,20 @@ impl Editor {
         let shown = view.as_ref().map_or(&self.document, |view| &view.doc);
         let last = shown.line_count() - 1;
         let row = |y: Pixels| ((y / line_height).floor().max(0.) as usize).min(last);
-        let source = |line, column| view.as_ref().map_or(Position { line, column }, |view| view.logical(Position { line, column })).line;
-        let (from, to) = (source(row(self.scroll.y), 0), source(row(self.scroll.y + height), usize::MAX));
-        self.document.char_index(from, 0)..self.document.char_index(to, 0) + self.document.line_len(to)
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for row in row(self.scroll.y)..=row(self.scroll.y + height) {
+            let (start, len) = (shown.char_index(row, 0), shown.line_len(row));
+            let (from, to) = shown_columns(len, self.scroll.x, self.view_width(), &metrics);
+            let characters = start + from.min(len)..start + to.min(len);
+            let characters = view.as_ref().map_or(characters.clone(), |view| view.source_range(characters));
+            let characters = near(&self.document, characters);
+            match ranges.last_mut() {
+                // With the line breaks between them.
+                Some(last) if characters.start <= last.end + 2 => last.end = last.end.max(characters.end),
+                _ => ranges.push(characters),
+            }
+        }
+        ranges
     }
 }
 

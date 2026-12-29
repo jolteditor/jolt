@@ -178,6 +178,8 @@ pub const ARROW: &str = "ARROW";
 pub static DISTRACTION_FREE_MARGIN: Setting = Setting::number("editor.distraction.free.margin", -1);
 pub static SHOW_ZOOM_INDICATOR: Setting = Setting::flag("editor.show.zoom.indicator", true);
 pub static LINE_NUMBER_FONT_SIZE_DELTA: Setting = Setting::number("editor.gutter.linenumber.font.size.delta", -1);
+/// Documents with a line of more characters than this are wrapped.
+pub static FORCE_SOFT_WRAPS_OVER: Setting = Setting::number("editor.soft.wrap.force.limit", 100_000);
 pub static EXTEND_SELECTION_TO_BLANKS: Setting = Setting::flag("editor.selection.expand-whitespaces", true);
 pub static CARET_DOWN_AFTER_COMMENT: Setting = Setting::flag("editor.comment.line.caret.down", true);
 pub static HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK: Setting = Setting::flag("editor.maximize.on.double.click", true);
@@ -216,6 +218,7 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
             &TAB_PAINTING,
             &DISTRACTION_FREE_MARGIN,
             &LINE_NUMBER_FONT_SIZE_DELTA,
+            &FORCE_SOFT_WRAPS_OVER,
             &EXTEND_SELECTION_TO_BLANKS,
             &CARET_DOWN_AFTER_COMMENT,
             &HIDE_SELECTION_TOOLBAR,

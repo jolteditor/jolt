@@ -123,6 +123,25 @@ impl Document {
         self.rope.line_to_char(line) + within
     }
 
+    /// Whether a line has more than `limit` characters, without its line break.
+    pub(crate) fn has_line_over(&self, limit: usize) -> bool {
+        if self.len_chars() <= limit {
+            return false;
+        }
+        // A line of so many characters has at least as many bytes: few come that far.
+        let (mut bytes, mut start) = (0, 0);
+        for chunk in self.rope.chunks() {
+            for (at, _) in chunk.match_indices('\n') {
+                if bytes + at - start > limit && self.line_len(self.rope.byte_to_line(start)) > limit {
+                    return true;
+                }
+                start = bytes + at + 1;
+            }
+            bytes += chunk.len();
+        }
+        bytes - start > limit && self.line_len(self.rope.byte_to_line(start)) > limit
+    }
+
     pub fn rope(&self) -> &Rope {
         &self.rope
     }
@@ -748,6 +767,17 @@ mod format_tests {
     use super::*;
 
     /// A file that is saved as it was read has the same bytes, in every encoding, or it is known that some were misread.
+    #[test]
+    fn finds_lines_over_a_length() {
+        for (text, longest) in
+            [("", 0), ("abc", 3), ("ab\nabcd\nabc", 4), ("ab\n日本語日本\nabcd", 5), ("abcd\r\nab", 4), ("a\n\nabcde\n", 5)]
+        {
+            let document = Document::from_text(text);
+            let over: Vec<_> = (0..8).map(|limit| document.has_line_over(limit)).collect();
+            assert_eq!(over, (0..8).map(|limit| longest > limit).collect::<Vec<_>>(), "{text:?}");
+        }
+    }
+
     #[gpui::test(iterations = 100)]
     fn any_bytes(mut random: StdRng) {
         const PIECES: [&[u8]; 14] = [

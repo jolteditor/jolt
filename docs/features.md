@@ -2736,7 +2736,10 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - Lines wrap at spaces, else before or after a sign, else anywhere; toggled for one editor from its gutter menu.
   - Markdown, `.txt`, `.rst` and `.adoc` files open wrapped; the names are an option.
   - Wrapped rows start at their line's indentation, and more if set. The signs show on the caret's line only, or on all.
-  - An edit wraps only the lines it changed.
+  - An edit wraps only the rows it changes, also in a line of many megabytes.
+  - A text with a line of over 100,000 characters ([Advanced Settings](#advanced-settings-page)) is wrapped by force, when it opens and as
+    it changes, with a banner that says so and can be hidden for the editor or for good. Once unwrapped, it stays so. In a comparison
+    both sides are wrapped, and the option isn't changed by it.
   - The first visible row stays the first when the width changes, and when wrapping is switched on or off.
   - A line whose first row is above the view keeps its number at the view's top.
   - End goes to the row's end, then the line's; Home to the row's text, the start of its indentation, then the line's text.
@@ -2744,7 +2747,11 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - Rows break by the characters' widths (`char_widths.rs`): Chinese, Japanese, emoji, names of invisible characters, hints.
 - **Checked:** where rows break and start against the reference, in a `.txt` file; indented lists; Japanese text, emoji and tabs
     after them, names of invisible characters; 754 moves in wrapped lines (3 differed,
-    by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light.
+    by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light. A line of
+    120,000 characters with its banner in both themes: the rows, hiding the banner, unwrapping and wrapping again; the options of a
+    comparison with such a line. 240,000 random edits give the rows that wrapping everything again does.
+    In Jolt a file with a single line of 20 MB opens in under a second, and keys take as long in it as in a short one, but for Extend
+    Selection (0.2 s at 2 MB, up to 3 s at 20 MB).
 - **Differs:** files over 2.5 MB don't wrap by themselves. The sign at a row's end can be one point off where the row ends on a
   whole pixel: IntelliJ's sums of character widths fall just below it there.
 - **Checked:** wraps after a folded part of a row, in the Git window's console.
@@ -4997,13 +5004,14 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
 
 - **Works:**
-  - 33 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
-    characters, tabs drawn as a line or one of two arrows, the zoom indicator, blanks in Extend Selection, the margin of the Distraction
-    Free Mode, the size of line numbers, the caret after a line comment, the toolbar over selected text, a double click on tabs (2), equal
-    splits, pinned tabs on the left, a larger font in the Project view, the numbers of usages, results and recent projects, files and places
-    (5), collapsing below a node, icons in the headers of tool windows and dragging by those, shortcuts in words on macOS ("Cmd+Shift+A"),
-    menu items on the right button's release (not on Windows), the arrows from a list's end to its start, double presses of ⇧ and other
-    modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in documentation (3).
+  - 34 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
+    characters, tabs drawn as a line or one of two arrows, the zoom indicator, how long lines are wrapped by force, blanks in Extend
+    Selection, the margin of the Distraction Free Mode, the size of line numbers, the caret after a line comment, the toolbar over selected
+    text, a double click on tabs (2), equal splits, pinned tabs on the left, a larger font in the Project view, the numbers of usages,
+    results and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows and dragging by those,
+    shortcuts in words on macOS ("Cmd+Shift+A"), menu items on the right button's release (not on Windows), the arrows from a list's end to
+    its start, double presses of ⇧ and other modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in
+    documentation (3).
   - Its search, which starts when the typing stops: by text, by the title of a group and by parts of an id, which then shows below the
     text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
   - The dialog's search shows what it found on the page.

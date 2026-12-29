@@ -41,4 +41,5 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+jolt-settings = { workspace = true, features = ["test-support"] }
 rand.workspace = true

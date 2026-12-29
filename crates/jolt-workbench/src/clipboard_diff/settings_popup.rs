@@ -88,7 +88,7 @@ impl ClipboardDiff {
     /// `SetEditorSettingsActionGroup.getChildren`, or those of its group `group`.
     fn settings_entries(&self, group: Option<&str>, cx: &App) -> Vec<MenuEntry> {
         let viewer = self.viewer.read(cx);
-        let settings = viewer.settings(cx);
+        let settings = viewer.shown_settings(cx);
         if group == Some(APPEARANCE) {
             let mut entries = appearance_toggles(settings, cx);
             entries.push(MenuEntry::Header(message(ACTIONS_BUNDLE, "group.EditorBreadcrumbsSettings.text", &[], cx)));

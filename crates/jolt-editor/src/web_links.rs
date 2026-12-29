@@ -21,8 +21,8 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(address).expect("the pattern is right")
 });
 
-/// Lines longer than this aren't searched.
-const LONGEST_LINE: usize = 4096;
+/// Lines longer than this aren't searched, nor what is further from a place in a line than this.
+pub(crate) const LONGEST_LINE: usize = 4096;
 
 /// An address in a text.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,13 +82,14 @@ pub fn with_links(text: &str) -> String {
     html + &escape(&text[end..])
 }
 
-/// The addresses in the characters `range` of a console, which are whole lines (`UrlFilter`).
+/// The addresses in the characters `range` of a console: whole lines, or parts of very long ones, which have none (`UrlFilter`).
 pub(crate) fn console_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
     let rope = document.rope();
     let mut links = Vec::new();
     let mut start = rope.char_to_byte(range.start);
-    for line in rope.slice(range).lines() {
-        if line.len_bytes() <= LONGEST_LINE {
+    let first = document.position_of(range.start).0;
+    for (index, line) in rope.slice(range).lines().enumerate() {
+        if first + index < document.line_count() && document.line_len(first + index) <= LONGEST_LINE {
             links.extend(links_in(&line.to_string()).into_iter().map(|(found, address)| {
                 let range = rope.byte_to_char(start + found.start)..rope.byte_to_char(start + found.end);
                 WebLink { range, address, is_colored: true }
@@ -99,7 +100,17 @@ pub(crate) fn console_links(document: &Document, range: Range<usize>) -> Vec<Web
     links
 }
 
-/// The addresses that lead somewhere in the characters `range`, which are whole lines.
+/// The characters `range` with the rest of their lines, or as much of very long ones as an address there may take.
+pub(crate) fn near(document: &Document, range: Range<usize>) -> Range<usize> {
+    let (line, column) = document.position_of(range.start);
+    let before = if document.line_len(line) <= LONGEST_LINE { column } else { column.min(LONGEST_LINE) };
+    let (line, column) = document.position_of(range.end);
+    let after = document.line_len(line).saturating_sub(column);
+    let after = if document.line_len(line) <= LONGEST_LINE { after } else { after.min(LONGEST_LINE) };
+    range.start - before..range.end + after
+}
+
+/// The addresses that lead somewhere in the characters `range`: whole lines, or [`near`] what shows of very long ones.
 pub(crate) fn web_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
     let Some(syntax) = document.syntax() else { return Vec::new() };
     let rope = document.rope();
@@ -153,6 +164,23 @@ pub(crate) fn web_links(document: &Document, range: Range<usize>) -> Vec<WebLink
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_near_in_long_lines() {
+        let text = format!("[{}]\nshort", "{\"a\":\"https://a.org\"},".repeat(1000));
+        let mut document = Document::from_text(&text);
+        document.set_language(std::path::Path::new("a.json"));
+        document.parse(None);
+        let (long, all) = (document.line_len(0), document.len_chars());
+        assert_eq!(near(&document, 9000..9100), 9000 - LONGEST_LINE..9100 + LONGEST_LINE);
+        assert_eq!([near(&document, 5..9), near(&document, long - 3..all - 2)], [0..9 + LONGEST_LINE, long - 3 - LONGEST_LINE..all]);
+        assert_eq!(near(&document, all - 2..all - 2), all - 5..all);
+        let within = |links: Vec<WebLink>| {
+            links.into_iter().map(|link| link.range).filter(|link| link.start >= 9000 && link.end <= 9100).collect::<Vec<_>>()
+        };
+        let found = within(web_links(&document, near(&document, 9000..9100)));
+        assert_eq!((found.len(), &found), (4, &within(web_links(&document, 0..all))));
+    }
 
     fn links(name: &str, text: &str) -> Vec<String> {
         let mut document = Document::from_text(text);

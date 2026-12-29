@@ -1834,6 +1834,7 @@ impl Editor {
             highlights: Default::default(),
         };
         editor.wrap_by_name(cx);
+        editor.wrap_if_very_long(cx);
         editor
     }
 
@@ -1867,10 +1868,11 @@ impl Editor {
         self.take_steps(source);
         self.changed_lines = source.changed_lines.clone();
         self.writing.access = source.writing.access.clone();
-        let (soft, soft_chosen) = (self.layout.soft, self.layout.soft_chosen);
-        self.layout = Default::default();
-        (self.layout.soft, self.layout.soft_chosen, self.layout.folds) = (soft, soft_chosen, folds);
+        let last = std::mem::take(&mut self.layout);
+        self.layout.folds = folds;
+        (self.layout.soft, self.layout.soft_chosen, self.layout.forced) = (last.soft, last.soft_chosen, last.forced);
         self.gaps = gaps;
+        self.wrap_if_very_long(cx);
         self.find_again();
         self.restore_viewport(view, cx);
     }
@@ -3622,6 +3624,7 @@ impl Editor {
         let beside = projection::Beside { hints: &hints, above: &above, gaps: &gaps, below: self.gaps.below() };
         self.layout.rewrap(&self.document, start, end, text, projection::wrap_indent(cx), beside);
         let inserted_lines = text.matches('\n').count();
+        self.wrap_if_very_long_now(first_line..first_line + inserted_lines + 1, cx);
         self.changed_lines.changed(first_line, last_line, inserted_lines);
         if let Some(ranges) = &mut self.line_status {
             *ranges = Rc::new(crate::line_status::follow_edit(ranges, first_line, last_line, inserted_lines));

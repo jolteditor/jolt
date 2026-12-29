@@ -559,6 +559,8 @@ pub struct SimpleDiffViewer {
     scroll: [Point<Pixels>; 2],
     /// Inside a scroll the viewer makes (`SyncScrollSupportBase.isDuringSyncScroll`).
     syncing: bool,
+    /// `isSoftWrapForced`.
+    wraps_by_force: bool,
     anchor: Option<(usize, Anchor)>,
     /// The side of the editor last focused (`FocusTrackerSupport.Twoside`), the right at first.
     current: usize,
@@ -644,10 +646,14 @@ impl SimpleDiffViewer {
                 editor.set_inspected(side.inspected, cx);
                 // `SetEditorSettingsActionGroup.applyDefaults`.
                 editor.set_decorations(settings.decorations, cx);
-                editor.set_soft_wraps(settings.soft_wraps, cx);
                 editor
             })
         });
+        // One side with a very long line has both wrapped.
+        let wraps_by_force = !settings.soft_wraps && editors.iter().any(|editor| editor.read(cx).has_forced_wraps());
+        for editor in &editors {
+            editor.update(cx, |editor, cx| editor.set_soft_wraps(settings.soft_wraps || wraps_by_force, cx));
+        }
         // `TwosideTextDiffViewer`: the left editor's scroll bar on its left.
         if only.is_none() {
             editors[0].update(cx, |editor, cx| editor.set_vertical_scrollbar_left(true, cx));
@@ -744,6 +750,7 @@ impl SimpleDiffViewer {
             notification: None,
             scroll: [Point::default(); 2],
             syncing: false,
+            wraps_by_force,
             anchor: None,
             current: only.unwrap_or(1),
             folds: Default::default(),
@@ -1547,13 +1554,24 @@ impl SimpleDiffViewer {
         TextDiffSettings::of(self.place, cx)
     }
 
+    /// The settings as the menus show them: lines may be wrapped only because some are very long.
+    pub(crate) fn shown_settings(&self, cx: &App) -> TextDiffSettings {
+        let settings = self.settings(cx);
+        let is_forced = self.wraps_by_force || self.editors.iter().any(|editor| editor.read(cx).has_forced_wraps());
+        TextDiffSettings { soft_wraps: settings.soft_wraps || is_forced, ..settings }
+    }
+
     /// Switches what a menu of the comparison shows or hides (`EditorSettingToggleAction.setSelected`), for its own sides and
     /// those opened later. Whether `action` does so.
     pub fn toggle_option(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(shown) = self.shown_settings(cx).option(action).map(|option| !*option) else { return false };
         let mut settings = self.settings(cx);
-        let Some(option) = settings.option(action) else { return false };
-        *option = !*option;
-        let shown = *option;
+        if action == "EditorToggleUseSoftWraps" {
+            self.wraps_by_force = false;
+        }
+        if let Some(option) = settings.option(action) {
+            *option = shown;
+        }
         settings.set(cx);
         jolt_settings::save(cx);
         // `enterDisableScrollSection`.
@@ -2215,6 +2233,37 @@ mod tests {
             }
             assert_eq!((found.await, was_told.get()), (takes, told));
         }
+    }
+
+    #[gpui::test]
+    fn a_very_long_line_has_both_sides_wrapped(cx: &mut gpui::TestAppContext) {
+        const WRAPS: &str = "EditorToggleUseSoftWraps";
+        let folder = tempfile::tempdir().unwrap();
+        jolt_settings::use_test_folder(folder.path().join("settings"));
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
+        jolt_ui::advanced_settings::load([(jolt_ui::advanced_settings::FORCE_SOFT_WRAPS_OVER.id, "100")]);
+        let side = |text: String| DiffSide::text(text, false, DiffTitle::default());
+        let long = format!("{}\n", "x".repeat(101));
+        let window = cx.add_window(|window, cx| {
+            SimpleDiffViewer::new([side(long), side("short\n".into())], ChangeList::None, DiffPlace::Default, window, cx)
+        });
+        window
+            .update(cx, |viewer, window, cx| {
+                let wrapped = |viewer: &SimpleDiffViewer, cx: &App| {
+                    let sides = [0, 1].map(|side| viewer.editors[side].read(cx).soft_wraps());
+                    (sides, viewer.settings(cx).soft_wraps, viewer.shown_settings(cx).soft_wraps)
+                };
+                assert_eq!(wrapped(viewer, cx), ([true; 2], false, true));
+                // Another option isn't saved with it.
+                viewer.toggle_option("EditorToggleShowWhitespaces", window, cx);
+                assert_eq!(wrapped(viewer, cx), ([true; 2], false, true));
+                viewer.toggle_option(WRAPS, window, cx);
+                assert_eq!(wrapped(viewer, cx), ([false; 2], false, false));
+                viewer.toggle_option(WRAPS, window, cx);
+                assert_eq!(wrapped(viewer, cx), ([true; 2], true, true));
+            })
+            .unwrap();
+        jolt_ui::advanced_settings::load([]);
     }
 
     #[test]

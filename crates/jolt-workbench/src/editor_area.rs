@@ -42,6 +42,7 @@ mod file_dialogs;
 mod file_events;
 mod files;
 mod floating;
+mod forced_wraps_banner;
 mod groups;
 pub(crate) mod indents;
 mod line_status;
@@ -233,6 +234,14 @@ struct EditorTab {
 }
 
 impl EditorTab {
+    /// The text editor that shows it in the group `side`.
+    fn editor_in(&self, side: usize) -> Option<&Entity<Editor>> {
+        match self.mirrors.get(&side).filter(|_| self.side != side).unwrap_or(&self.content) {
+            TabContent::Editor(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
     fn is_diff(&self) -> bool {
         matches!(self.content, TabContent::Diff(_))
     }
@@ -458,6 +467,8 @@ impl EditorArea {
         })
         .detach();
         analysis_ignore_banner::init(cx);
+        forced_wraps_banner::init(cx);
+        cx.observe_global::<forced_wraps_banner::Disabled>(|_, cx| cx.notify()).detach();
         cx.observe_global::<analysis_ignore_banner::Dismissed>(|_, cx| cx.notify()).detach();
         // `PsiAwareFileEditorManagerImpl.MyProblemListener`.
         cx.observe_global::<ProblemFiles>(|_, cx| cx.notify()).detach();
@@ -2117,24 +2128,34 @@ impl EditorArea {
         ]
     }
 
-    /// Whether a banner shows over the tab's file.
-    fn has_banner(&self, tab: &EditorTab, cx: &App) -> bool {
-        self.noticed(tab, cx).contains(&true) || tab.is_file() && self.has_encoding_banner(tab, cx)
+    /// Whether a banner shows over the tab's file in the group `side`.
+    fn has_banner(&self, tab: &EditorTab, side: usize, cx: &App) -> bool {
+        self.noticed(tab, cx).contains(&true)
+            || tab.is_file() && self.has_encoding_banner(tab, cx)
+            || tab.editor_in(side).is_some_and(|editor| forced_wraps_banner::shows(editor, cx))
     }
 
     /// The banners over the tab's file in the group `side`.
     fn banners(&self, tab: &EditorTab, side: usize, cx: &Context<Self>) -> Vec<EditorNotificationPanel> {
         let encodings = if tab.is_file() { self.encoding_banners(tab, side, cx) } else { Vec::new() };
-        self.notices(tab, side, cx).chain(encodings).collect()
+        self.notices(tab, tab.editor_in(side), side, cx).chain(encodings).collect()
     }
 
-    /// The banners that don't tell of the text's problems (`EditorNotificationProvider`).
-    fn notices(&self, tab: &EditorTab, side: usize, cx: &App) -> impl Iterator<Item = EditorNotificationPanel> + use<> {
+    /// The banners that don't tell of the text's problems (`EditorNotificationProvider`), over `editor` in the group `side`.
+    fn notices(
+        &self,
+        tab: &EditorTab,
+        editor: Option<&Entity<Editor>>,
+        side: usize,
+        cx: &App,
+    ) -> impl Iterator<Item = EditorNotificationPanel> + use<> {
         let [untrusted, ignores, no_config] = self.noticed(tab, cx);
         let untrusted = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side));
+        let wrapped = editor.filter(|editor| forced_wraps_banner::shows(editor, cx));
+        let wraps = wrapped.map(|editor| forced_wraps_banner::banner(editor, side, cx));
         let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
         let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
-        untrusted.into_iter().chain(ignores).chain(no_config)
+        untrusted.into_iter().chain(wraps).chain(ignores).chain(no_config)
     }
 
     /// Has the editors that are shown offer the first links of their banners among what can be done at the caret. (The problems'
@@ -2146,7 +2167,7 @@ impl EditorArea {
                 continue;
             }
             for editor in self.editors_of(&tab.path) {
-                let links = self.notices(tab, 0, cx).filter_map(EditorNotificationPanel::first_action);
+                let links = self.notices(tab, Some(&editor), 0, cx).filter_map(EditorNotificationPanel::first_action);
                 let links = links.map(|(text, run)| ContextAction { is_notice: true, ..ContextAction::new(text, run) }).collect();
                 editor.update(cx, |editor, cx| editor.set_notices(links, cx));
             }
@@ -2206,11 +2227,10 @@ impl Render for EditorArea {
         self.check_encodings(cx);
         self.offer_banner_links(cx);
         for tab in &self.tabs {
-            let has_banner = self.has_banner(tab, cx);
-            for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
+            for (side, content) in std::iter::once((&tab.side, &tab.content)).chain(&tab.mirrors) {
                 if let TabContent::Editor(editor) = content {
                     let has_bar = self.breadcrumbs_of(editor, cx).is_some_and(|(_, above)| above);
-                    let room = breadcrumbs::room_above_find_bar(has_banner || has_bar, cx);
+                    let room = breadcrumbs::room_above_find_bar(self.has_banner(tab, *side, cx) || has_bar, cx);
                     Editor::set_room_above_find_bar(editor, room, cx);
                 }
             }
