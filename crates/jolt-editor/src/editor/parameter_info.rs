@@ -122,6 +122,7 @@ impl Editor {
         self.cancel_automatic_parameters();
         self.hide_parameters(cx);
         self.hide_fragment(|_| true, cx);
+        self.hide_selection_toolbar(cx);
         self.hint = None;
     }
 

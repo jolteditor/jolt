@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, SharedString, Styled as _, Window, canvas, div, px,
+    Point, Render, SharedString, Styled as _, Subscription, Window, canvas, div, px,
 };
 use jolt_ui::action_button_with_text::TextAlignment;
 use jolt_ui::action_toolbar::{ActionToolbar, ToolbarLayout};
@@ -17,6 +17,7 @@ use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::floating_toolbar::{FloatingToolbar, TRANSLUCENT_BACKGROUND_ALPHA, with_floating_toolbars};
 use jolt_ui::form::Outline;
 use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::hint_toolbar::{HintButton, HintToolbar};
 use jolt_ui::hyperlink_label::HyperlinkLabel;
 use jolt_ui::jb_list::{self, JbList};
 use jolt_ui::link_label::LinkLabel;
@@ -33,7 +34,8 @@ use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, current_them
 
 use super::{LETTERS, kept, open_list, say_choice, set};
 use crate::gallery::{Content, say};
-use crate::specimen::{Specimen, control, draggable, lettered, opens, opens_at_end, rested, section, still};
+use crate::owner::{Owner, watch};
+use crate::specimen::{Specimen, control, draggable, lettered, opened, opens, opens_at_end, rested, section, still};
 
 const COMMIT: &[&str] = &["Commit and Push…", "Create Patch…"];
 const MERGE: &[&str] = &["Merge without Fast-Forward", "Squash and Merge"];
@@ -699,6 +701,68 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
     })
 }
 
+/// The toolbar that shows over text selected with the mouse.
+#[derive(Default)]
+struct OverSelection {
+    shown: Option<(Entity<HintToolbar>, [Subscription; 3])>,
+}
+
+impl OverSelection {
+    fn show(&mut self, under: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let buttons = vec![
+            HintButton::new("hint-actions", "Show Actions").icon("expui/codeInsight/intentionBulb.svg").menu(),
+            HintButton::new("hint-extract", "Extract").menu(),
+            HintButton::new("hint-comment", "Comment").icon("expui/codeInsight/inlayRenameInComments.svg"),
+            HintButton::new("hint-refresh", "Refresh").icon("expui/general/refresh.svg").enabled(false),
+            HintButton::new("hint-more", "More").icon("expui/general/moreVertical.svg").menu(),
+        ];
+        let place = window.bounds().origin + under.bottom_left() + gpui::point(px(0.), px(2.));
+        let this = cx.weak_entity();
+        let press = move |toolbar: &Entity<HintToolbar>, id: SharedString, window: &mut Window, cx: &mut App| {
+            let rows: &[&'static str] = match id.as_ref() {
+                "hint-actions" => &["Remove the unused variable", "Change its name"],
+                "hint-extract" => &["Method…", "Variable…", "Constant…"],
+                "hint-more" => &["Don't Show"],
+                _ => &[],
+            };
+            let this = this.clone();
+            if rows.is_empty() {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+                return say("Pressed Comment", cx);
+            }
+            let entries = rows.iter().map(|text| ListEntry::Item(ListItem::new(*text, *text))).collect();
+            let menu = HintToolbar::menu(toolbar, entries, |_, _| false, cx);
+            let perform = move |text: SharedString, _: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+                say(format!("Chose {text}"), cx);
+            };
+            HintToolbar::show_menu(toolbar, id, menu, perform, |_| {}, window, cx);
+        };
+        let toolbar = HintToolbar::open(buttons, "Gallery", |_| place, press, window, cx);
+        self.shown = Some((toolbar, watch(window, cx)));
+    }
+}
+
+impl Owner for OverSelection {
+    fn key(&mut self, key: &gpui::Keystroke, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closes = key.key == "escape";
+        if closes {
+            self.close(cx);
+        }
+        closes
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some((toolbar, _)) = self.shown.take() {
+            toolbar.update(cx, |toolbar, cx| toolbar.close(cx));
+        }
+    }
+
+    fn has_focus(&self, cx: &mut App) -> bool {
+        self.shown.as_ref().is_some_and(|(toolbar, _)| toolbar.read(cx).open_menu().is_some())
+    }
+}
+
 /// Toolbars that fade in over what they are on.
 pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
     let toolbar = |id: &'static str, few: bool| {
@@ -727,6 +791,7 @@ pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
     let one = cx.new(|_| toolbar("one", true).still_at(1.));
     let tried = [cx.new(|_| toolbar("tried-one", true).auto_hides()), cx.new(|_| toolbar("tried", false).auto_hides())];
     let focus = cx.focus_handle();
+    let selected = cx.new(|_| OverSelection::default());
     Content::new(move |_, cx| {
         let theme = cx.theme();
         let background = theme.scheme_attributes("TEXT").and_then(|text| text.background).map(jolt_ui::hsla).unwrap_or_default();
@@ -753,6 +818,25 @@ pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
             ),
             section("Over a pane", vec![still("Two that come with the mouse", with_floating_toolbars(pane, tried.to_vec(), 0.))])
                 .note("Move the mouse over it. They go after a while without the mouse over them, and at once by Escape after a click."),
+            section(
+                "Over selected text",
+                vec![
+                    opened("With menus", {
+                        let selected = selected.clone();
+                        move |bounds, window, cx| {
+                            selected.update(cx, |this, cx| match this.shown {
+                                Some(_) => this.close(cx),
+                                None => this.show(bounds, window, cx),
+                            })
+                        }
+                    })
+                    .on_press_elsewhere({
+                        let selected = selected.clone();
+                        move |cx| selected.update(cx, |this, cx| this.close(cx))
+                    }),
+                ],
+            )
+            .note("The mouse opens its menus by resting on their buttons, and Tab and Shift+Tab go from one menu to the next."),
         ]
     })
 }

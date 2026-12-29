@@ -3614,6 +3614,28 @@ impl PopupChain {
     }
 
     /// The popup of the step at `level`.
+    /// Where the first list is on the screen.
+    pub fn first_bounds(&self, cx: &App) -> Option<gpui::Bounds<Pixels>> {
+        self.step(0)?.read(cx).screen_bounds
+    }
+
+    /// Moves the first list to `origin` on the screen; the steps after it close.
+    pub fn move_first(&self, origin: Point<Pixels>, cx: &mut App) {
+        let Some((popup, Some(handle))) = self.0.borrow().steps.first().cloned() else { return };
+        let Some(from) = popup.read(cx).screen_bounds else { return };
+        let to = gpui::Bounds::new(crate::popup_window::shown_at(origin, crate::popup_window::default_content_border(cx)), from.size);
+        self.close_steps(1, cx);
+        cx.defer(move |cx| {
+            let moved = handle.update(cx, |popup, window, cx| {
+                if !crate::popup_window::is_placed_by_system(window, cx) {
+                    crate::window_mouse::move_window(window, from, to, cx);
+                    popup.screen_bounds = Some(to);
+                }
+            });
+            moved.ok();
+        });
+    }
+
     pub fn step(&self, level: usize) -> Option<gpui::Entity<ListPopup>> {
         self.0.borrow().steps.get(level).map(|(popup, _)| popup.clone())
     }

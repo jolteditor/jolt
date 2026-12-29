@@ -3989,7 +3989,7 @@ mod tests {
             })
             .detach();
         });
-        let mut ask = |selected: &[i32], cx: &mut gpui::VisualTestContext| {
+        let ask = |selected: &[i32], cx: &mut gpui::VisualTestContext| {
             tree.update(cx, |tree, _| tree.set_selection_order(selected.to_vec(), selected.last().copied()));
             cx.simulate_keystrokes("menu");
             cx.run_until_parked_with_frame();

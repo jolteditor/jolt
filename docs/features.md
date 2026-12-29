@@ -602,10 +602,25 @@ in Jolt has one yet.
   that (`with_floating_toolbars`, `EditorFloatingToolbar`) and go at once by Escape, until the mouse has left where they were.
 - **Missing:** the editor doesn't have them, as nothing in Jolt puts actions there yet (IntelliJ: reloading a changed build project, opening
   a page in a browser, reloading changed classes). Buttons in the color scheme's look, where that is dark in a light theme or the other
-  way around (`EditorFloatingToolbarButtonLook`). The toolbar over text selected with the mouse (`CodeFloatingToolbar`), with Show Context
-  Actions, Extract, Surround, Comment and Reformat.
+  way around (`EditorFloatingToolbarButtonLook`).
 - **Checked:** the gallery's Floating toolbars page against the reference in Islands Light and Dark, 6 pictures each: only the icons' edges
   differ. When it comes and goes, and its place, by a test. **Not checked:** the fading by eye beside the reference.
+
+#### The toolbar over selected text
+
+`jolt_ui::hint_toolbar` (`FloatingToolbar`, a hint with a toolbar) and the editor's `selection_toolbar` (`CodeFloatingToolbar`).
+
+- **Works:** it shows under text selected by dragging, and once the mouse moves over selected text; Show Context Actions, Extract,
+  Surround, Comment and Reformat, without Extract in formats such as JSON, and More. The mouse opens a menu by resting on its button, Tab
+  and Shift+Tab go to the next and the one before, a click on the button closes it. ⌥⏎ shows its list under the toolbar. It scrolls
+  with the text and goes by Escape, typing, a press elsewhere, another window or a popup over it; the selection stays. "Don't Show
+  Toolbar" turns it off (`selectionToolbar` in the settings).
+- **Missing:** "Customize Toolbar…". A place in the Settings dialog to turn it on again (IntelliJ: Advanced Settings). Markdown's own
+  toolbar, with bold, italic, lists and headings. The buttons for expressions while debugging.
+- **Differs:** the mouse coming back to a button whose menu shows leaves that open. IntelliJ opens it anew.
+- **Checked:** the toolbar with each of its menus and tooltips against the reference in Islands Light and Dark: only letter edges differ,
+  and what can be done in the file. When it shows and goes, by tests and in the app. **Not checked:** its edges and shadow on screen, a real
+  mouse, blocks selected in columns, Linux and Windows.
 
 #### Split buttons of toolbars
 

@@ -84,7 +84,8 @@ pub use editor::offered_commands::{CommandPreview, CommandProvider, CommandReque
 pub use editor::parameter_info::ParameterInfoProvider;
 pub use editor::path_suggestions::ProjectFiles;
 pub use editor::postfix::Expressions;
-pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings};
+pub use editor::renaming::{REFACTORINGS, RefactoringProvider, Refactorings, refactoring_in_menu};
+pub use editor::selection_toolbar;
 pub use editor::semantic::SemanticProvider;
 pub use editor::snippet::plain_text;
 pub use editor::unchanged_folds::{UnchangedFold, ViewPosition};

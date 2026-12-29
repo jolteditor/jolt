@@ -128,7 +128,9 @@ impl Editor {
             && self.hint.is_none()
             && self.secondary.is_empty()
             && !self.fills_in()
-            && !self.light_bulb.escaped;
+            && !self.light_bulb.escaped
+            // `LightBulbPanel`: the toolbar has a button for them.
+            && !self.can_show_selection_toolbar(cx);
         if shows {
             self.hide_light_bulb_by_keys(owner, cx);
             self.light_bulb.showing = Some(cx.spawn(async move |this, cx| {
@@ -194,7 +196,8 @@ impl Editor {
         self.light_bulb.actions = Some(actions.to_vec());
         self.light_bulb.list = Some(place);
         (self.light_bulb.task, self.light_bulb.showing) = (None, None);
-        if self.light_bulb.shown.is_none() && EditorSettings::get(cx).intention_bulb && !self.viewer {
+        if self.light_bulb.shown.is_none() && EditorSettings::get(cx).intention_bulb && !self.viewer && !self.can_show_selection_toolbar(cx)
+        {
             self.light_bulb.shown = self.light_bulb_place(cx);
         }
         cx.notify();

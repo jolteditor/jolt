@@ -78,6 +78,12 @@ pub fn warning_badge(theme: &crate::Theme) -> Hsla {
 pub(crate) type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type LabelBuilder = std::rc::Rc<dyn Fn(SharedString) -> gpui::AnyElement>;
 pub(crate) type BoundsHandler = std::rc::Rc<dyn Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static>;
+pub(crate) type HoverHandler = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
+/// Goes in a button to tell `handler` of the mouse: a tooltip has the button's own listener.
+pub(crate) fn hover_area(handler: HoverHandler) -> impl IntoElement {
+    div().id("hover").absolute().inset_0().on_hover(move |inside, window, cx| handler(inside, window, cx))
+}
 
 /// `handler` run in the window `owner`, for a button in another one.
 pub(crate) fn click_handler_for(owner: gpui::AnyWindowHandle, handler: ClickHandler) -> ClickHandler {
@@ -134,6 +140,7 @@ pub struct ActionButton {
     on_click: Option<ClickHandler>,
     /// A click that opens a popup underneath the button, given the button's bounds.
     on_click_bounds: Option<BoundsHandler>,
+    on_hover: Option<HoverHandler>,
     /// What a press on the arrow of a split button does, given where a menu opens under.
     split: Option<BoundsHandler>,
     /// Its room in a toolbar.
@@ -220,6 +227,7 @@ impl ActionButton {
             dropdown: None,
             on_click: None,
             on_click_bounds: None,
+            on_hover: None,
             split: None,
             cell: Cell::default(),
         }
@@ -362,6 +370,12 @@ impl ActionButton {
         self
     }
 
+    /// Told as the mouse comes over the button and leaves it (`mouseEntered`, `mouseExited`).
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(std::rc::Rc::new(handler));
+        self
+    }
+
     /// The button in another window than its owner's (a toolbar's popup, `shift` from the owner's
     /// origin): its clicks run in the owner's window, with bounds there.
     pub(crate) fn for_owner(mut self, owner: gpui::AnyWindowHandle, shift: gpui::Point<Pixels>) -> Self {
@@ -433,6 +447,7 @@ impl ActionButton {
             Some(crate::help_tooltip::HelpTooltip::for_action(id, *place, cx))
         });
         let mut button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
+        button = button.children(self.on_hover.clone().map(hover_area));
         if let Some(help) = help {
             button = help.install_on(button, self.id.clone(), window, cx);
         }
@@ -550,6 +565,7 @@ impl ActionButton {
             .rounded(radius);
         let mut button =
             div().id(self.id.clone()).group(group.clone()).relative().flex().flex_none().items_center().justify_center().w(width).h(height);
+        button = button.children(self.on_hover.clone().map(hover_area));
         // The drop-down mark shows whether or not the button is enabled, dimmed with it
         // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
         let dropdown = self.dropdown;

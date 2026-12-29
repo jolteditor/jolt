@@ -364,6 +364,7 @@ impl Editor {
         if focused {
             popup.focus(cx);
         }
+        let shown_at = popup.bounds();
         self.hover.tracker.reset();
         // Any key (`MyActionListener`, `beforeEditorTyping`, Escape) and another window taking the focus.
         let this = cx.weak_entity();
@@ -420,6 +421,7 @@ impl Editor {
             scroll: self.scroll,
             _closing: vec![keys, activation, blur],
         });
+        self.give_way_to(shown_at, cx);
         cx.notify();
     }
 
@@ -584,6 +586,10 @@ impl Editor {
         if let Some(current) = self.hover.current.take() {
             current.popup.close(cx);
         }
+    }
+
+    pub(super) fn shows_hover_popup(&self) -> bool {
+        self.hover.current.is_some()
     }
 
     /// While a popup shows, a press anywhere in the window or a scroll of the view closes it.

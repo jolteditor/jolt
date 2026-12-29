@@ -68,7 +68,7 @@ pub const PAGES: &[Page] = &[
     page!("buttons", "Buttons", BUTTONS, ["button", "disclosure_button"], buttons::buttons),
     page!("action-buttons", "Action buttons", BUTTONS, ["action_button", "action_button_with_text"], buttons::action_buttons),
     page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
-    page!("floating-toolbars", "Floating toolbars", BUTTONS, ["floating_toolbar"], buttons::floating_toolbars),
+    page!("floating-toolbars", "Floating toolbars", BUTTONS, ["floating_toolbar", "hint_toolbar"], buttons::floating_toolbars),
     page!("toolbar-combos", "Main toolbar buttons", BUTTONS, ["toolbar_combo"], buttons::toolbar_combos),
     page!("other-buttons", "Other buttons", BUTTONS, ["segmented_button", "pill_button", "on_off_button"], buttons::other_buttons),
     page!("tags", "Tags that can be removed", BUTTONS, ["tag_button", "tag_row", "inplace_button"], tags::tags),

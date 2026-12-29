@@ -26,6 +26,13 @@ pub const REFACTORINGS: [&str; 9] = [
     "Inline",
 ];
 
+/// A refactoring's name without the word its menu already says, in the main menu and the floating toolbar
+/// (`ExtractSuperActionBase.removeFirstWordInMainMenu`).
+pub fn refactoring_in_menu(text: &str) -> &str {
+    let known = ["Extract", "Introduce"].iter().any(|prefix| text.starts_with(prefix));
+    text.split_once(' ').filter(|_| known).map_or(text, |(_, rest)| rest)
+}
+
 /// Which of [`REFACTORINGS`] can be done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Refactorings([bool; REFACTORINGS.len()]);

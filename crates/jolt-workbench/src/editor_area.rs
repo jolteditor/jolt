@@ -1592,6 +1592,11 @@ impl EditorArea {
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
                 self.perform_sticky_lines(id, &editor.clone(), window, cx);
             }
+            // `DisableCodeFloatingToolbarAction`.
+            jolt_editor::selection_toolbar::DISABLE => {
+                let settings = jolt_editor::EditorSettings { selection_toolbar: false, ..jolt_editor::EditorSettings::get(cx) };
+                jolt_settings::set_editor_settings(settings, cx);
+            }
             id if breadcrumbs::ACTIONS.contains(&id) => {
                 let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
                 let TabContent::Editor(editor) = content else { return cx.propagate() };

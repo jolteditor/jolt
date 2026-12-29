@@ -91,6 +91,7 @@ mod random_input;
 pub(crate) mod renaming;
 mod scrolling;
 mod selected_changes;
+pub mod selection_toolbar;
 pub(crate) mod semantic;
 mod separators;
 mod smart_typing;
@@ -608,6 +609,7 @@ pub struct Editor {
     balloons: LabelBalloons<Self>,
     hover: hover_popup::HoverPopups,
     inspection: inspection_popup::InspectionPopup,
+    selection_toolbar: selection_toolbar::SelectionToolbar,
     /// Which problems the text shows, and who keeps that.
     level: inspection_popup::HighlightLevel,
     level_handler: Option<(SharedString, inspection_popup::LevelHandler)>,
@@ -1670,6 +1672,7 @@ impl Editor {
             hint_hidden: false,
             hover: Default::default(),
             inspection: Default::default(),
+            selection_toolbar: Default::default(),
             level: Default::default(),
             level_handler: None,
             stripe_hover: Default::default(),
@@ -3170,6 +3173,7 @@ impl Editor {
         self.press_unchanged(event.position);
         self.hide_fragment_by_key(cx);
         self.mouse_pressed(event, window, cx);
+        self.watch_selection(event.click_count == 2, window, cx);
         // `processMousePressed`: a click that only moves the caret is a navigation.
         if event.button != MouseButton::Right && !selected && !self.has_selection() {
             self.navigated(from, cx);
@@ -3730,7 +3734,8 @@ impl Editor {
                 if !self.expanding_action(&action.id, window, cx)
                     && !self.renaming_action(&action.id, window, cx)
                     && !self.template_action(&action.id, cx)
-                    && !(action.id == "EditorEscape" && (self.hide_parameters(cx) | self.hide_fragment_by_key(cx)))
+                    && !(action.id == "EditorEscape"
+                        && (self.hide_parameters(cx) | self.hide_fragment_by_key(cx) || self.hide_selection_toolbar(cx)))
                 {
                     self.perform_and_note(action, window, cx);
                 }
@@ -4751,6 +4756,8 @@ impl Render for Editor {
         self.glide(window, cx);
         self.note_top_row(cx);
         self.update_inspection_popup(window, cx);
+        self.watch_selection(false, window, cx);
+        self.follow_scroll_with_toolbar(window, cx);
         self.ensure_parsed(cx);
         // The view may get higher until the frame is painted.
         let height = self.painted_bounds().size.height.max(window.viewport_size().height);
@@ -4833,8 +4840,11 @@ impl Render for Editor {
                 if event.pressed_button.is_none() {
                     this.move_over_unchanged(Some(event.position), cx);
                 }
+                this.move_over_selection(event, window, cx);
             }))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
+            .on_modifiers_changed(cx.listener(|this, _, window, cx| this.key_released_over_selection(window, cx)))
+            .on_key_up(cx.listener(|this, _, window, cx| this.key_released_over_selection(window, cx)))
             .on_hover(cx.listener(|this, inside: &bool, window, cx| {
                 this.on_hover_change(inside, window, cx);
                 if !inside {
@@ -4847,6 +4857,7 @@ impl Render for Editor {
             }))
             .child(self.watch_icon_tooltip(cx))
             .child(self.hover_watch(cx))
+            .children(self.selection_toolbar_watch(cx))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
@@ -4864,6 +4875,7 @@ impl Render for Editor {
                         cx.notify();
                     }
                     this.release_link(event, window, cx);
+                    this.release_selection(event.click_count, window, cx);
                 }),
             )
             .on_mouse_move(move |_, _, cx| {
@@ -5184,7 +5196,7 @@ impl Frame {
                 }
             });
             let editor = self.entity.clone();
-            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                 if phase == gpui::DispatchPhase::Capture {
                     editor.update(cx, |editor, cx| {
                         if event.button == MouseButton::Left && editor.release_kept(cx) {
@@ -5192,6 +5204,7 @@ impl Frame {
                         }
                         if editor.press.as_ref().is_none_or(|press| press.button() == event.button) {
                             editor.end_drag();
+                            editor.release_selection(event.click_count, window, cx);
                             cx.notify();
                         }
                     });

@@ -89,6 +89,8 @@ pub struct HelpTooltip {
     initial_delay: Duration,
     hide_delay: Duration,
     never_hides: bool,
+    /// See [`Self::renewed`].
+    renewal: usize,
 }
 
 /// A popup's content that shows in place of a tooltip's.
@@ -132,6 +134,13 @@ impl HelpTooltip {
         self
     }
 
+    /// One in place of that with another `renewal` (`installOn` over another tooltip): that one hides, or doesn't show any more,
+    /// and this one waits until the mouse moves.
+    pub fn renewed(mut self, renewal: usize) -> Self {
+        self.renewal = renewal;
+        self
+    }
+
     /// The title is shown as it is, also if it looks like HTML.
     pub fn not_html(mut self) -> Self {
         self.not_html = true;
@@ -154,6 +163,7 @@ impl HelpTooltip {
             initial_delay: INITIAL_RESHOW_DELAY,
             hide_delay: HIDE_DELAY,
             never_hides: false,
+            renewal: 0,
         }
     }
 
@@ -327,7 +337,10 @@ impl HelpTooltip {
             });
         // What the tooltip shows and where its owner is, for when it opens its window.
         let owner_window = window.window_handle();
-        state.update(cx, |state, _| {
+        state.update(cx, |state, cx| {
+            if state.tooltip.as_ref().is_some_and(|before| before.renewal != tooltip.renewal) {
+                state.hide_popup(true, cx);
+            }
             state.tooltip = Some(tooltip.clone());
             state.owner_window = Some(owner_window);
         });

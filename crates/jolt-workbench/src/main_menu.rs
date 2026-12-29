@@ -839,10 +839,7 @@ fn present_edit_menu(id: &str, text: &str, editor: jolt_editor::EditMenuState) -
         id => {
             item.enabled = editor.refactorings.enabled(id)?;
             item.visible = item.enabled || crate::refactor_this::is_shown_disabled(id);
-            // `ExtractSuperActionBase.removeFirstWordInMainMenu`.
-            if let Some(rest) = item.text.strip_prefix("Introduce ").or_else(|| item.text.strip_prefix("Extract ")) {
-                item.text = rest.to_owned();
-            }
+            item.text = jolt_editor::refactoring_in_menu(&item.text).to_owned();
         }
     }
     Some(item)

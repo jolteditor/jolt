@@ -303,6 +303,9 @@ pub fn load(cx: &mut App) {
         if let Some(value) = editor.get("intentionBulb").and_then(Value::as_bool) {
             settings.intention_bulb = value;
         }
+        if let Some(value) = editor.get("selectionToolbar").and_then(Value::as_bool) {
+            settings.selection_toolbar = value;
+        }
         let marks = &mut settings.change_marks;
         for (key, mark) in [
             ("changeMarks", &mut marks.in_gutter),
@@ -1022,6 +1025,7 @@ pub fn save(cx: &App) {
     }
     editor.insert("codeLens".into(), json!(settings.code_lens));
     editor.insert("intentionBulb".into(), json!(settings.intention_bulb));
+    editor.insert("selectionToolbar".into(), json!(settings.selection_toolbar));
     editor.insert("changeMarks".into(), json!(settings.change_marks.in_gutter));
     editor.insert("changeMarksOnScrollBar".into(), json!(settings.change_marks.on_scroll_bar));
     editor.insert("whitespaceChanges".into(), json!(settings.change_marks.whitespace));

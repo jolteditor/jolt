@@ -57,6 +57,7 @@ pub struct ActionButtonWithText {
     width: Option<f32>,
     on_click: Option<ClickHandler>,
     on_click_bounds: Option<BoundsHandler>,
+    on_hover: Option<crate::action_button::HoverHandler>,
 }
 
 impl ActionButtonWithText {
@@ -81,6 +82,7 @@ impl ActionButtonWithText {
             width: None,
             on_click: None,
             on_click_bounds: None,
+            on_hover: None,
         }
     }
 
@@ -175,6 +177,12 @@ impl ActionButtonWithText {
     /// A click given the button's bounds in the window, for a popup underneath it.
     pub fn on_click_bounds(mut self, handler: impl Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
         self.on_click_bounds = Some(Rc::new(handler));
+        self
+    }
+
+    /// Told as the mouse comes over the button and leaves it (`mouseEntered`, `mouseExited`).
+    pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(handler));
         self
     }
 
@@ -298,6 +306,7 @@ impl RenderOnce for ActionButtonWithText {
         // `UISettings.setupAntialiasing`, which it does itself.
         let font = crate::fonts::painter_font(&theme.ui_font_family);
         let mut button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height)).overflow_hidden();
+        button = button.children(self.on_hover.map(crate::action_button::hover_area));
         if let Some(help) = self.help {
             button = help.install_on(button, self.id.clone(), window, cx);
         }
