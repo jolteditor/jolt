@@ -248,7 +248,7 @@ impl Workbench {
         let names = options.tool_window_names;
         let button = stripe::button_size(theme);
         // `hasButtons`: a bar with just the More button isn't wider.
-        let has_buttons = self.tool_windows.iter().any(|tool| tool.on_stripe && self.available(tool) && is_on_left_bar(tool) == left);
+        let has_buttons = self.tool_windows.iter().any(|tool| tool.on_stripe && is_on_left_bar(tool) == left);
         let width = if names && has_buttons {
             let width = if left { options.left_bar_width } else { options.right_bar_width };
             // The bar's border is in its width.
@@ -391,14 +391,14 @@ impl Workbench {
             MORE_TOOL_WINDOWS => self.has_more_button(self.more_side()) && bar_shows(self.more_side() == Anchor::Left),
             _ => {
                 let tool = self.tool_windows.iter().find(|tool| tool.id == id);
-                tool.is_some_and(|tool| tool.on_stripe && self.available(tool) && bar_shows(is_on_left_bar(tool)))
+                tool.is_some_and(|tool| tool.on_stripe && bar_shows(is_on_left_bar(tool)))
             }
         };
         self.stripe_bounds.borrow_mut().retain(|id, _| shows(id));
         *self.stripe_buttons.borrow_mut() = self
             .tool_windows
             .iter()
-            .map(|tool| (tool.id, super::StripeButton { anchor: tool.anchor, on_stripe: tool.on_stripe && self.available(tool) }))
+            .map(|tool| (tool.id, super::StripeButton { anchor: tool.anchor, on_stripe: tool.on_stripe }))
             .collect();
     }
 

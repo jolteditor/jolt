@@ -320,8 +320,10 @@ impl Row {
             (project.branch.clone(), crate::project_widget::color_of(&project.root))
         } else {
             let workbench = project.workbench.upgrade()?;
-            let toolbar = workbench.read(cx).toolbar();
-            (toolbar.branch.as_ref().map(|branch| branch.text.clone()), toolbar.color_index())
+            let workbench = workbench.read(cx);
+            let toolbar = workbench.toolbar();
+            let branch = toolbar.branch.as_ref().filter(|_| workbench.is_trusted());
+            (branch.map(|branch| branch.text.clone()), toolbar.color_index())
         };
         Some(Self {
             root: project.root.clone(),
@@ -1454,6 +1456,10 @@ fn card(row: &Row) -> HelpTooltip {
         }
         let workbench = OpenProjects::at(&root, cx)?.workbench.upgrade()?;
         let workbench = workbench.read(cx);
+        if !workbench.is_trusted() {
+            let branch = workbench.toolbar().branch.as_ref()?;
+            return Some(Some(CardLine { icon: Some(branch.icon), text: branch.text.clone(), more: "".into() }));
+        }
         let changes = match workbench.changed_files(cx) {
             0 => "No changes".to_owned(),
             1 => "1 changed file".to_owned(),

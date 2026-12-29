@@ -699,6 +699,28 @@ fn chunks<T>(paths: &[T], length: impl Fn(&T) -> usize) -> Vec<&[T]> {
     chunks
 }
 
+/// The address of `origin` in the settings `text`, or else of the first remote.
+fn remote_in(text: &str) -> Option<String> {
+    let mut section = None;
+    let mut first = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.strip_prefix("[remote \"").and_then(|rest| rest.split_once("\"]")).map(|(name, _)| name);
+            continue;
+        }
+        let (Some(name), Some((key, value))) = (section, line.split_once('=')) else { continue };
+        if !key.trim().eq_ignore_ascii_case("url") {
+            continue;
+        }
+        let url = value.trim().trim_matches('"').to_owned();
+        if name == "origin" {
+            return Some(url);
+        }
+        first.get_or_insert(url);
+    }
+    first
+}
+
 /// A path as git writes it. Other systems than Windows allow a backslash in a name.
 pub fn with_slashes(path: &Path) -> String {
     let path = path.to_string_lossy();
@@ -794,6 +816,17 @@ impl Repository {
     pub fn has_remotes(&self) -> bool {
         std::fs::read_to_string(self.git_dir.join("config"))
             .is_ok_and(|config| config.lines().any(|line| line.trim_start().starts_with("[remote ")))
+    }
+
+    /// The address of `origin`, or else of the first remote, as the repository's own settings have it. It is read without git, so
+    /// that it can be told of a project that isn't trusted.
+    pub fn written_remote(&self) -> Option<String> {
+        use std::io::Read as _;
+        // Nobody writes one as long by hand.
+        const LONGEST: u64 = 1 << 20;
+        let mut text = Vec::new();
+        std::fs::File::open(self.git_dir.join("config")).ok()?.take(LONGEST).read_to_end(&mut text).ok()?;
+        remote_in(&String::from_utf8_lossy(&text))
     }
 
     /// Whether anything is stashed (`refs/stash`).
@@ -2342,6 +2375,16 @@ fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_is_read_from_the_settings() {
+        let other = "[remote \"fork\"]\n\turl = https://example.com/fork.git\n";
+        let origin =
+            "[core]\n\turl = no\n[remote \"origin\"]\n\tfetch = +refs/heads/*\n\tURL = git@example.com:lab/app.git\n[branch \"main\"]\n";
+        assert_eq!(remote_in(&format!("{other}{origin}")).as_deref(), Some("git@example.com:lab/app.git"));
+        assert_eq!(remote_in(other).as_deref(), Some("https://example.com/fork.git"));
+        assert_eq!(remote_in("[core]\n\tbare = false\n"), None);
+    }
 
     #[test]
     fn presentable_error_output() {

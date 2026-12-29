@@ -69,7 +69,7 @@ impl Workbench {
 
     /// `HideToolWindowAction.Manager.shouldBeHiddenByShortCut`: it shows docked in the frame.
     fn is_docked_open(&self, tool: &ToolWindowInfo) -> bool {
-        tool.visible && !tool.floating && self.available(tool)
+        tool.visible && !tool.floating
     }
 
     /// `ToolWindowManager.activeToolWindowId`: the tool window with the focus.
@@ -118,9 +118,7 @@ impl Workbench {
         let active = tool(self.active_tool_window(window, cx));
         let last = tool(self.last_active_tool_window(cx));
         let open = self.tool_windows.iter().any(|tool| self.is_docked_open(tool));
-        let registered = |tool: &&ToolWindowInfo| {
-            if layout::is_registered_with_tab(tool.id) { self.has_window(tool, cx) } else { self.available(tool) }
-        };
+        let registered = |tool: &&ToolWindowInfo| !layout::is_registered_with_tab(tool.id) || self.has_window(tool, cx);
         let mut windows: Vec<&ToolWindowInfo> = self.tool_windows.iter().filter(registered).collect();
         // `ToolWindowsGroup.getActionComparator`: by the ⌘ digit, then the id.
         windows.sort_by_cached_key(|tool| (tool_window_digit(&activate_action(tool.id), cx), tool.id.to_lowercase()));
@@ -494,9 +492,7 @@ impl Workbench {
             return;
         }
         let tool = self.tool_windows.iter().find(|tool| activate_action(tool.id) == id);
-        if tool.is_none_or(|tool| self.available(tool)) {
-            crate::presentation_assistant::before_action(id, tool.map(|tool| tool.title.clone()), cx);
-        }
+        crate::presentation_assistant::before_action(id, tool.map(|tool| tool.title.clone()), cx);
     }
 }
 

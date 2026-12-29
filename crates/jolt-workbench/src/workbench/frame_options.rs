@@ -297,7 +297,7 @@ impl Workbench {
         }
         let left = side == Anchor::Left;
         self.has_more_button(side)
-            || self.tool_windows.iter().any(|tw| stripes::is_on_left_bar(tw) == left && tw.on_stripe && self.available(tw))
+            || self.tool_windows.iter().any(|tw| stripes::is_on_left_bar(tw) == left && tw.on_stripe)
             // The dropped button may go to an empty one.
             || self.stripe_drag.is_some()
     }

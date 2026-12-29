@@ -7,7 +7,6 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, Window, WindowHandle, div,
 };
-use jolt_settings::trusted_projects::{self, TrustedState};
 use jolt_ui::application_activation::ApplicationActivation;
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
@@ -226,12 +225,9 @@ impl ProjectsWindow {
                     self.remove_clone(failed, window, cx);
                 }
                 let cloning = cx.new(|cx| Cloning::new(request, cx));
-                let done = cx.subscribe_in(&cloning, window, |this, cloning, _: &Cloned, window, cx| {
-                    let shows = this.shows_nothing(cx) || this.shown_clone(cx).as_ref() == Some(cloning);
-                    // The question whether to trust it would come over another project: it waits until this one is looked at.
-                    if shows || trusted_projects::state(cloning.read(cx).folder()) != TrustedState::Unsure {
-                        open_clone(cloning, if shows { Showing::InFront } else { Showing::Behind }, window, cx);
-                    }
+                let done = cx.subscribe(&cloning, |this, cloning, _: &Cloned, cx| {
+                    let shows = this.shows_nothing(cx) || this.shown_clone(cx).as_ref() == Some(&cloning);
+                    open_clone(&cloning, if shows { Showing::InFront } else { Showing::Behind }, cx);
                 });
                 let id = cloning.entity_id();
                 self.clones.push(Clone { cloning, before: None, _done: done });
@@ -257,7 +253,7 @@ impl ProjectsWindow {
             cx.notify();
         }
         if *cloning.read(cx).state() == CloneState::Done {
-            open_clone(&cloning, Showing::InFront, window, cx);
+            open_clone(&cloning, Showing::InFront, cx);
         }
     }
 
@@ -389,11 +385,10 @@ impl ProjectsWindow {
     }
 
     /// The project to show instead of the one at `index`: the one after it, or else the one before it. One that is waiting only if
-    /// there is no other, and if it can load without a question.
+    /// there is no other.
     fn nearest(&self, index: usize) -> Option<PathBuf> {
         let near = || self.projects.iter().skip(index + 1).chain(self.projects.iter().take(index).rev());
-        let can_load = |project: &&Project| project.root.is_dir() && trusted_projects::state(&project.root) != TrustedState::Unsure;
-        let found = near().find(|project| project.workbench.is_some()).or_else(|| near().find(can_load))?;
+        let found = near().find(|project| project.workbench.is_some()).or_else(|| near().find(|project| project.root.is_dir()))?;
         Some(found.root.clone())
     }
 
@@ -452,21 +447,11 @@ pub(crate) fn activate(root: &Path, cx: &mut App) -> bool {
     shown.is_ok()
 }
 
-/// Opens the project that `cloning` has brought, unless the user doesn't trust it. It leaves the list of projects then.
-fn open_clone(cloning: &Entity<Cloning>, showing: Showing, window: &Window, cx: &mut App) {
-    let (id, folder) = (cloning.entity_id(), cloning.read(cx).folder().to_owned());
-    let (parent, is_active) = (window.bounds(), window.is_window_active());
+/// Opens the project that `cloning` has brought. It leaves the list of clones then.
+fn open_clone(cloning: &Entity<Cloning>, showing: Showing, cx: &mut App) {
+    let folder = cloning.read(cx).folder().to_owned();
     // Not in the window's update.
-    cx.defer(move |cx| {
-        let path = folder.clone();
-        let answered = move |opens: bool, cx: &mut App| {
-            if opens {
-                return crate::open_project(path, showing, |_, _, _| {}, cx);
-            }
-            remove_clone(id, cx);
-        };
-        crate::trusted_projects::confirm_opening(folder, Some(parent), is_active, answered, cx);
-    });
+    cx.defer(move |cx| crate::open_project(folder, showing, |_, _, _| {}, cx));
 }
 
 /// Runs `run` for the window with projects, once it has ended what it is doing.
@@ -565,17 +550,4 @@ pub(crate) fn close_projects(mut roots: Vec<PathBuf>, cx: &mut App) {
             }
         }
     });
-}
-
-/// The user doesn't want to open the project at `root`: it leaves the list if it was waiting there.
-pub(crate) fn stop_waiting(root: PathBuf, cx: &mut App) {
-    if let Some(last) = cx.try_global::<LastOpen>().filter(|last| last.folders.contains(&root)) {
-        let mut last = last.clone();
-        last.folders.retain(|folder| *folder != root);
-        last.front = last.front.filter(|front| *front != root);
-        cx.set_global(last);
-    }
-    if OpenProjects::is_waiting(&root, cx) {
-        close_projects(vec![root], cx);
-    }
 }

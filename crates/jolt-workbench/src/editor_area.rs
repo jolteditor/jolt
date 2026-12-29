@@ -2058,15 +2058,11 @@ impl EditorArea {
         }
     }
 
-    /// Whether the project isn't trusted, and the tab's file is an `.analysisignore` or an `.editorconfig` with something
-    /// to say about it. A comparison isn't a file of the project.
-    fn noticed(&self, tab: &EditorTab, cx: &App) -> [bool; 3] {
+    /// Whether the tab's file is an `.analysisignore` or an `.editorconfig` with something to say about it. A comparison isn't a file
+    /// of the project.
+    fn noticed(&self, tab: &EditorTab, cx: &App) -> [bool; 2] {
         let is_file = tab.is_file();
-        [
-            is_file && !jolt_settings::trusted_projects::is_trusted(&self.root),
-            is_file && analysis_ignore_banner::shows(&tab.path, cx),
-            is_file && editor_config_banner::shows(&tab.path, &self.root),
-        ]
+        [is_file && analysis_ignore_banner::shows(&tab.path, cx), is_file && editor_config_banner::shows(&tab.path, &self.root)]
     }
 
     /// Whether a banner shows over the tab's file in the group `side`.
@@ -2090,13 +2086,12 @@ impl EditorArea {
         side: usize,
         cx: &App,
     ) -> impl Iterator<Item = EditorNotificationPanel> + use<> {
-        let [untrusted, ignores, no_config] = self.noticed(tab, cx);
-        let untrusted = untrusted.then(|| crate::trusted_projects::banner(self.root.clone(), side));
+        let [ignores, no_config] = self.noticed(tab, cx);
         let wrapped = editor.filter(|editor| forced_wraps_banner::shows(editor, cx));
         let wraps = wrapped.map(|editor| forced_wraps_banner::banner(editor, side, cx));
         let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
         let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
-        untrusted.into_iter().chain(wraps).chain(ignores).chain(no_config)
+        wraps.into_iter().chain(ignores).chain(no_config)
     }
 
     /// Has the editors that are shown offer the first links of their banners among what can be done at the caret. (The problems'

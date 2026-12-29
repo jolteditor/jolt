@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+use jolt_settings::trusted_projects::{self, TrustedState};
 use jolt_ui::PerformAction;
 use jolt_workbench::{LastOpen, OpenProjects, Showing, SidebarState};
 
@@ -281,35 +282,51 @@ fn are_asked_about_in_the_window() {
 fn trust(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
-    let roots = ["a", "b"].map(|name| folder.path().join(name));
+    let roots = ["a", "b", "c"].map(|name| folder.path().join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
     }
-    let ask = |root: &Path, cx: &mut TestAppContext| {
+    let show = |root: &Path, cx: &mut TestAppContext| {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
+        // The question comes once the user looks at the window, and waits until "Safe Mode" is painted.
+        cx.windows()[0].update(cx, |_, window, _| window.activate_window()).expect("it is open");
+        for _ in 0..4 {
+            cx.run_until_parked_with_frame();
+        }
     };
     let answer = |keys: &str, cx: &mut TestAppContext| {
         let question = *cx.windows().last().expect("the question");
         VisualTestContext::from_window(question, cx).simulate_keystrokes(keys);
         cx.run_until_parked_with_frame();
     };
-    // The window is there before the first project, with the question over it, and stays without one.
-    ask(&roots[0], cx);
+    let states = || roots.each_ref().map(|root| trusted_projects::state(root));
+    // A project is there at once, in safe mode, and the question comes over it.
+    show(&roots[0], cx);
     let window = cx.windows()[0];
-    let shows_nothing = |cx: &mut TestAppContext| !cx.read(jolt_workbench::describe_empty).is_empty();
-    assert_eq!((cx.windows().len(), shows_nothing(cx), open(cx).len()), (2, true, 0));
+    assert_eq!((cx.windows().len(), open(cx), states()[0]), (2, vec!["A".into()], TrustedState::Unsure));
+    // Closing it is no answer, and it comes by itself only once.
     answer("escape", cx);
-    assert_eq!((cx.windows(), shows_nothing(cx), open(cx).len()), (vec![window], true, 0));
-    // The project goes into the same window.
-    ask(&roots[0], cx);
-    answer("tab enter", cx);
-    assert_eq!((cx.windows(), shows_nothing(cx), open(cx)), (vec![window], false, vec!["A".into()]));
-    // Another one is asked about over the one in front, which stays when it is declined.
-    ask(&roots[1], cx);
-    assert_eq!((cx.windows().len(), open(cx)), (2, vec!["A".into()]));
-    answer("escape", cx);
-    assert_eq!((cx.windows(), open(cx)), (vec![window], vec!["A".into()]));
+    assert_eq!((cx.windows(), states()[0]), (vec![window], TrustedState::Unsure));
+    show(&roots[1], cx);
+    assert_eq!((cx.windows().len(), open(cx)), (2, vec!["a".into(), "B".into()]));
+    // What is typed as it comes can't trust the project.
+    answer("enter", cx);
+    assert_eq!((cx.windows(), states()[1]), (vec![window], TrustedState::No));
+    show(&roots[0], cx);
+    assert_eq!((cx.windows(), open(cx)), (vec![window], vec!["A".into(), "b".into()]));
+    // The user can ask for it, and another project coming to the front closes it.
+    perform("ShowTrustProjectDialog", window, cx);
+    assert_eq!(cx.windows().len(), 2);
+    show(&roots[1], cx);
+    assert_eq!((cx.windows(), states()), (vec![window], [TrustedState::Unsure, TrustedState::No, TrustedState::Unsure]));
+    perform("ShowTrustProjectDialog", window, cx);
+    answer("enter", cx);
+    assert_eq!((cx.windows(), states()[1]), (vec![window], TrustedState::Yes));
+    // With the box ticked it trusts the projects beside it too, but for those with an answer.
+    show(&roots[2], cx);
+    answer("shift-tab shift-tab space tab enter", cx);
+    assert_eq!((cx.windows(), states()), (vec![window], [TrustedState::Yes; 3]));
 }
 
 #[test]

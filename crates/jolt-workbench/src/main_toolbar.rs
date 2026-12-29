@@ -332,6 +332,8 @@ const LAYOUT_GAP: i32 = 10;
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<BranchWidget>,
+    /// Where its widget is, once it is painted.
+    pub branch_place: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// The color the project's workspace file stores (`ProjectColorInfo.associatedIndex`), 0 to 8.
     pub stored_color: Option<usize>,
     /// The selected file, while the toolbar shows it.
@@ -589,7 +591,12 @@ fn render_item(
     };
     let element = match widget {
         ToolbarWidget::Project => project_combo(model, width, on_click, handle(widget), cx).into_any_element(),
-        ToolbarWidget::Vcs => div().flex_none().children(branch_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
+        ToolbarWidget::Vcs => {
+            let place = model.branch_place.clone();
+            let record = gpui::canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+            let branch = branch_widget(model, width, on_click, handle(widget), cx);
+            div().relative().flex_none().children(branch.map(|branch| div().child(branch).child(record))).into_any_element()
+        }
         ToolbarWidget::File => div().flex_none().children(file_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
         ToolbarWidget::RunConfiguration => return run_widget_parts(model, placed, on_click, handle, window, cx),
         ToolbarWidget::SearchEverywhere => {
@@ -1598,6 +1605,7 @@ mod compression_tests {
             model: MainToolbarModel {
                 project_name: "Jolt".into(),
                 branch: None,
+                branch_place: Default::default(),
                 stored_color: None,
                 file: Some(file),
                 gradient: false,

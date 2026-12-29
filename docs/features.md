@@ -124,7 +124,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Crash reports](#crash-reports) | What happened, a report for GitHub, and a restart | Partial |
 | [Log file](#log-file) | What Jolt logs, and Show Log in Finder | Partial |
 | [Opening from outside](#opening-from-outside) | The `jolt` command, the Finder and the Dock, and one Jolt for all of them | Partial |
-| [Trusted projects](#trusted-projects) | The trust question, safe mode and its banner | Partial |
+| [Trusted projects](#trusted-projects) | Safe mode, and the question that ends it | Partial |
 | [Recent projects](#recent-projects) | Opening and switching projects | Partial |
 | [Compact mode](#compact-mode) | Denser toolbars, tabs and tool windows | Partial |
 | UI font | Custom UI font and size | Ported |
@@ -1464,8 +1464,7 @@ the editor's bar has them for lines. The Project view uses them for files with e
 
 #### Texts to select and copy
 
-- **Works:** the texts of notifications, banners over an editor and in a panel, message dialogs, the trust question and a commit's
-  details can be selected and copied: by a drag, a double or triple click and ⇧-click, and with the keys of a text field. A drag that
+- **Works:** the texts of notifications, banners over an editor and in a panel, message dialogs and a commit's details can be selected and copied: by a drag, a double or triple click and ⇧-click, and with the keys of a text field. A drag that
   begins on a link selects, a click follows it. A notification's text can't be selected while it is folded, and a long one scrolls
   with the drag. On Linux the middle button pastes what is selected. In dialogs Tab goes to these texts too, elsewhere it passes over
   them. So can the text of [Quick Documentation](#quick-documentation). Each name of a branch or tag in a commit's details is a
@@ -1761,30 +1760,32 @@ menu and the menu of the toolbar over selected text open it.
 
 #### Trusted projects
 
+IntelliJ asks in a dialog before a project opens, and leaves out what is off in safe mode. Jolt opens the project at once and says what
+is off (`trusted_projects.rs` and `workbench/safe_mode.rs` in `jolt-workbench`).
+
 - **Works:**
-  - Opening a project not seen before asks "Trust and Open Project?": trust it, trust all projects
-    in its folder, preview it in safe mode, or don't open it. The answer is kept in
-    `trusted-paths.json`; the nearest folder with an answer counts.
-  - Jolt's window opens before the question about the first project, which goes over it, and stays empty when it is declined.
-    IntelliJ asks before there is a window.
-  - In safe mode Git doesn't run, so nothing in the repository's configuration does: no Commit or
-    Git tool window, branch, change bars or file colors. The banner's "Trust project…" and the
-    action of that name ask again, and trusting brings them all back at once.
-  - The folder's path in a tooltip over its name, Tab order, arrows, Space, Enter, Escape.
+  - A project not seen before opens in safe mode. "Safe Mode" is in the toolbar, where the branch will be, and in its popup are the
+    folder, the address of the Git remote, Trust Project, Stay in Safe Mode and a check box to trust all projects beside it. The
+    answer is kept in `trusted-paths.json`; the nearest folder with an answer counts.
+  - The popup opens by itself once, when the project is first looked at. Escape or a click elsewhere closes it and leaves the
+    question open. The focus is on Stay in Safe Mode then, so that what is being typed can't trust the project, and on Trust Project
+    after a click on "Safe Mode".
+  - In safe mode Git and the language servers don't run, so nothing in the repository's configuration does: no branch, change bars or
+    file colors. Commit, Git and Problems say so, with a link to the popup, and trusting brings everything back at once.
+  - Tab, arrows, Space, Enter and Escape in the popup, and the folder's path in a tooltip over its name. "Trust Project…" in Find
+    Action opens the popup too, in the middle of the window if there is no toolbar.
 - **Missing:**
+  - Run and Debug don't open the popup, as they do nothing yet.
   - The Trusted Locations settings page, and forgetting an answer.
   - Trust of single files.
   - On Windows, the check box that adds the project and the program to Microsoft Defender's exclusions. Left out for now, maybe
     added later: Jolt isn't signed, and Defender could take an unsigned program that asks for this for malware.
-  - "Read more", and the pages of the [help](#help-of-dialogs). Selecting the texts.
+  - Selecting the popup's texts.
   - The "Error loading project" notice, as Jolt loads no project configuration files.
-  - The toolbar's "Version Control" widget in safe mode.
-- **Checked:** both dialogs, dark and light, on screen with their shadows; ticked, long names, the
-  tooltip; the banner wide, narrow, hovered and over another. A repository with a `core.fsmonitor`
-  script: it runs only once trusted. On Windows for ARM, "Trust Project" and "Don't Open" for the
-  first project, and the dialog's look and first focus beside the reference.
-- **Not checked:** dragging with a real mouse; Enter and the Tab order in the reference (from the
-  source); the rest on Windows, and Linux.
+- **Checked:** dark and light, with the list of projects open and folded, the popup from the toolbar, a tool window and Find Action, its
+  keys as the system sends them, its tooltip, a long path, a narrow tool window, and without the main toolbar. `several_projects` in
+  `crates/jolt` has the popup that opens by itself.
+- **Not checked:** the popup with real focus on the Mac's screen; Windows and Linux.
 
 #### Recent projects
 
@@ -1809,8 +1810,7 @@ IntelliJ has a window for each project. In Jolt they share one, which shows one 
   - On Windows and Linux, a project's other windows stay when another one comes to the front.
   - A project that was loaded stays so until it is closed.
 - **Checked:** `several_projects` in `crates/jolt`; in the running program with two repositories, a fetch that ends behind, and Find
-  in Files open; restarts with five projects, with a folder, a file and the arguments of an update, an untrusted project accepted and
-  declined, and a folder that is gone.
+  in Files open; restarts with five projects, with a folder, a file and the arguments of an update, and a folder that is gone.
 - **Not checked:** the hidden windows on the screen itself (the program says that they are hidden); Windows and Linux.
 
 #### The list of projects
@@ -1864,7 +1864,7 @@ What the window shows without a project (`no_project.rs`), where IntelliJ has it
   - Click opens one, right click has Open, Copy Path and Remove from Recent Projects. Up, Down and Enter do it from the keyboard;
     Enter alone is Open Folder…. A folder can be dropped on the window.
   - The list of projects, the toolbar's update button, Settings and the main menu, where what needs a project is disabled.
-  - Declining to trust the only project leads there, and so does the next start once all were closed.
+  - The next start leads there too once all were closed.
 - **Missing:**
   - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
@@ -1887,16 +1887,15 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
     meanwhile. Submodules are cloned as well.
   - Stop, ✕, middle click and the row's menu end it, and git takes away what it had made. So does leaving Jolt.
   - After a failure the screen has git's words, Try Again (also Enter) and Edit…, which is the dialog as it was filled in.
-  - When it is done the project opens, in front only if its screen is shown. The question of trust comes first; behind another
-    project the row says "Cloned" until it is clicked.
+  - When it is done the project opens, in front only if its screen is shown. Like any other it is in
+    [safe mode](#trusted-projects) at first.
 - **Missing:**
   - Signing in and unknown host keys: git asks nobody, so the clone fails with its message.
   - IntelliJ's list of addresses used before, shallow clone, and the check of git's version.
   - The text of a failure can't be selected or copied.
   - Leaving or restarting Jolt stops a clone without asking, and the list of clones isn't kept for the next start.
   - Close All Projects and the next and previous project's window are disabled while a clone's screen is shown.
-- **Checked:** clones over a slowed-down connection and one that is refused, with every way above to start, stop and repeat them; the
-  trust question accepted and declined; dark and light, the three ways of the list, a 700 wide window, the Windows and Linux headers.
+- **Checked:** clones over a slowed-down connection and one that is refused, with every way above to start, stop and repeat them; dark and light, the three ways of the list, a 700 wide window, the Windows and Linux headers.
   In Ubuntu 26.04 and Windows 11 a clone from a folder. In Windows also Stop and leaving Jolt during a clone from a server that doesn't
   answer: git ends with the programs it started (`jolt_env::kill_tree`), and the folder is gone.
 
@@ -4131,8 +4130,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
     "Loading actions..." while the server takes long. Its ⋮ menu hides and shows them, which is kept.
   - Show Context Actions (⌥⏎): the fixes at the caret, or else those of the line's first errors, then
     the server's other actions, with bulbs, a line between the groups and speed search. ⌥⏎ again
-    chooses the selected one. The first link of a banner over the editor is there too, between them: "Trust project…" in safe
-    mode, and "Enable" over an `.editorconfig` that isn't used.
+    chooses the selected one. The first link of a banner over the editor is there too, between them: "Enable" over an
+    `.editorconfig` that isn't used.
   - The light bulb, 0.8 s after the caret stops where something can be done: red for an error's fixes. In
     the caret's line if there is room, else over it. Hovering shows its border, arrow and tooltip, a click
     the list; keys hide it. "Show intention bulb" in Settings turns it off.

@@ -2405,26 +2405,6 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `SystemShortcuts::conflicts`, `render_conflicts` in `crates/jolt-settings/src/pages/keymap.rs`.
 - **Fork:** name the most used actions first, and wrap the text.
 
-### Enter trusts a project while Preview in Safe Mode has the focus
-
-- **IntelliJ:** `TrustedProjectStartupDialog` focuses "Preview in Safe Mode" (`FOCUSED_ACTION`), but
-  Enter presses the default button, "Trust Project" (`Button.defaultButtonFollowsFocus` is false). The
-  safe answer looks chosen and the other one is given.
-- **Jolt:** `StartupDialog` in `crates/jolt-workbench/src/trusted_projects.rs`, and `AlertDialog`.
-- **Fork:** let Enter press the focused button, at least here.
-
-### The trust question's texts are Tab stops without a sign of it
-
-- **IntelliJ:** the title and the message of `TrustAlertDialog` take the focus for screen readers, so
-  Tab seems to do nothing twice.
-- **Jolt:** `StartupDialog::texts` in `crates/jolt-workbench/src/trusted_projects.rs`.
-- **Fork:** make them focusable only with a screen reader on.
-
-### The trust question's text is cut off at the right
-
-- **IntelliJ:** on Windows the first line of the trust question's message loses its last letters at the dialog's right edge.
-- **Jolt only:** the message wraps within the dialog (`text_width` in `crates/jolt-workbench/src/trusted_projects.rs`).
-
 ### A folder's tooltip goes by the average character
 
 - **IntelliJ:** the trust question's `TooltipMouseAdapter` finds the character under the mouse as if

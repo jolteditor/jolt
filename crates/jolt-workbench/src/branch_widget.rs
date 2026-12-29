@@ -4,7 +4,10 @@
 // - plugins/git4idea/backend/src/ui/branch/GitCurrentBranchPresenter.kt
 // - plugins/git4idea/frontend/src/com/intellij/vcs/git/frontend/widget/GitToolbarWidgetAction.kt
 
-//! What the main toolbar's branch widget shows of the repository: the branch, or what it is in the middle of.
+//! What the main toolbar's branch widget shows of the repository: the branch, or what it is in the middle of. In a project that isn't
+//! trusted it says so.
+
+use std::path::Path;
 
 use gpui::{App, SharedString};
 use jolt_git::{Repository, RepositoryState};
@@ -14,6 +17,7 @@ use crate::branches_popup::truncate_branch_name;
 use crate::main_toolbar::bundle;
 
 const GIT: &str = "GitBundle";
+const WARNING: &str = "expui/status/warning.svg";
 
 /// `GitCurrentBranchPresenter.Presentation`, without the arrows for incoming and outgoing commits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +28,15 @@ pub struct BranchWidget {
 }
 
 impl BranchWidget {
+    /// For the project at `root`. One that isn't trusted is in safe mode, whether it has a repository or not.
+    pub(crate) fn shown(root: &Path, trusted: bool, cx: &App) -> Option<Self> {
+        if !trusted {
+            let tooltip = "Git and the language servers are off until you trust this project";
+            return Some(Self { icon: WARNING, text: "Safe Mode".into(), tooltip: Some(tooltip.into()) });
+        }
+        Repository::discover(root).map(|repository| Self::of(&repository, cx))
+    }
+
     pub(crate) fn of(repository: &Repository, cx: &App) -> Self {
         let state = repository.state();
         let detached = state == RepositoryState::Detached;
@@ -32,7 +45,7 @@ impl BranchWidget {
         let icon = match state {
             RepositoryState::Normal => general::VCS,
             RepositoryState::Detached if tag.is_some() => "new/branchLabel.svg",
-            _ => "expui/status/warning.svg",
+            _ => WARNING,
         };
         let branch = match state {
             RepositoryState::Rebasing => repository.rebased_branch(),
@@ -97,7 +110,6 @@ mod tests {
             (widget.icon, widget.text.to_string(), widget.tooltip.map(|tooltip| tooltip.to_string()).unwrap_or_default())
         };
         let on_main = "Git Branch: main".to_owned();
-        const WARNING: &str = "expui/status/warning.svg";
         assert_eq!(shown(cx), (general::VCS, "main".into(), on_main.clone()));
         conflicts(&["merge", "topic"]);
         assert_eq!(shown(cx), (WARNING, "Merging main".into(), on_main.clone()));

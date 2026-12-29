@@ -113,6 +113,7 @@ mod pushing;
 mod quick_switch;
 pub(crate) mod received_commits;
 mod repository_browser;
+mod safe_mode;
 mod scratches;
 mod select_in;
 mod stripe_drag;
@@ -159,6 +160,8 @@ pub struct Workbench {
     history_list_closed: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
+    /// The question whether it is, while it shows.
+    trust_popup: Option<Entity<crate::trusted_projects::TrustPopup>>,
     pub(crate) editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
     focus_handles: HashMap<&'static str, FocusHandle>,
@@ -473,7 +476,8 @@ impl Workbench {
             cx.notify();
         });
         let trusted = jolt_settings::trusted_projects::is_trusted(&root);
-        cx.observe_global::<jolt_settings::trusted_projects::TrustChanged>(|this, cx| this.trust_changed(cx)).detach();
+        cx.observe_global_in::<jolt_settings::trusted_projects::TrustChanged>(window, |this, window, cx| this.trust_changed(window, cx))
+            .detach();
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
@@ -689,7 +693,8 @@ impl Workbench {
             sidebar,
             toolbar: MainToolbarModel {
                 project_name,
-                branch: jolt_git::Repository::discover(&root).filter(|_| trusted).map(|repository| BranchWidget::of(&repository, cx)),
+                branch: BranchWidget::shown(&root, trusted, cx),
+                branch_place: Default::default(),
                 stored_color: main_toolbar::stored_color_index(&root),
                 file: None,
                 gradient: true,
@@ -702,6 +707,7 @@ impl Workbench {
             _file_watcher: file_watcher,
             held_changes: Default::default(),
             trusted,
+            trust_popup: None,
             focus_handles: layout::default_layout()
                 .iter()
                 .filter(|tw| tw.id != layout::PROJECT)
@@ -1043,7 +1049,8 @@ impl Workbench {
         }
         match widget {
             // `GitToolbarWidgetAction`: the Branches popup.
-            ToolbarWidget::Vcs => self.show_branches_popup_under(bounds, window, cx),
+            ToolbarWidget::Vcs if self.trusted => self.show_branches_popup_under(bounds, window, cx),
+            ToolbarWidget::Vcs => self.ask_whether_trusted(false, window, cx),
             ToolbarWidget::MainMenu => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
             ToolbarWidget::MoreToolWindows => self.show_more_tool_windows(window, cx),
@@ -1080,6 +1087,7 @@ impl Workbench {
         self.clipboard_changed(cx);
         jolt_ui::owned_window::order_above_owner(window, self.owned_windows(window, cx), cx);
         self.update_main_menu(window, cx);
+        self.ask_once(window, cx);
     }
 
     /// The main menu presents its actions for the active project.
@@ -1104,7 +1112,12 @@ impl Workbench {
         // The window's title is another project's.
         self.frame_title = None;
         jolt_ui::got_it_tooltip::GotItTooltips::show_in_window(&self.got_it_tooltips, window, cx);
-        project_sidebar::show_hint(window, cx);
+        // The hint comes after the question.
+        if self.is_new() {
+            self.ask_once(window, cx);
+        } else {
+            project_sidebar::show_hint(window, cx);
+        }
         match focused {
             Some(focused) => window.focus(&focused, cx),
             None => self.activate_editor(window, cx),
@@ -1123,6 +1136,7 @@ impl Workbench {
         // It shows again in the next project.
         self.got_it_tooltips.update(cx, |tooltips, cx| tooltips.hide(project_sidebar::HINT, window, cx));
         self.context_menu.close(cx);
+        self.close_trust_popup(cx);
         if let Some(popup) = self.toolbar_popup.take() {
             popup.close(cx);
         }
@@ -1223,7 +1237,7 @@ impl Workbench {
         items.tools = self
             .tool_windows
             .iter()
-            .filter(|tw| tw.on_stripe && self.available(tw))
+            .filter(|tw| tw.on_stripe)
             .map(|tw| ToolItem {
                 id: tw.id,
                 title: tw.title.clone(),
@@ -2119,7 +2133,7 @@ impl Workbench {
 
     /// After a branch operation: the toolbar's branch, the log and the changes.
     pub(crate) fn refresh_branch(&mut self, cx: &mut Context<Self>) {
-        self.toolbar.branch = jolt_git::Repository::discover(&self.root).map(|repository| BranchWidget::of(&repository, cx));
+        self.toolbar.branch = BranchWidget::shown(&self.root, self.trusted, cx);
         self.refresh_vcs(cx);
         cx.notify();
     }
@@ -2609,9 +2623,7 @@ impl Workbench {
             "ShowProcessWindow" => self.progress_panel.update(cx, |panel, cx| panel.toggle_popup(window, cx)),
             // `ShowTrustProjectDialogAction`: enabled in a project that isn't trusted.
             "ShowTrustProjectDialog" => {
-                if !self.trusted {
-                    crate::trusted_projects::confirm_loading(self.root.clone(), window, cx);
-                }
+                self.ask_whether_trusted(false, window, cx);
             }
             "Git.Fetch" => self.fetch(window, cx),
             "Git.Merge.Abort" | "Git.CherryPick.Abort" | "Git.Revert.Abort" | "Git.Rebase.Abort" => self.abort_operation(id, window, cx),
@@ -3449,7 +3461,9 @@ impl Workbench {
     }
 
     fn focus_handle_of(&self, id: &str, cx: &App) -> Option<FocusHandle> {
-        if id == layout::PROJECT {
+        if self.off_in_safe_mode(id).is_some() {
+            self.focus_handles.get(id).cloned()
+        } else if id == layout::PROJECT {
             Some(self.project_view.focus_handle(cx))
         } else if id == "Commit" {
             Some(self.commit_view.focus_handle(cx))
@@ -3495,7 +3509,7 @@ impl Workbench {
     /// A stripe button click: shows and activates a hidden tool window (hiding the one sharing its
     /// place), activates a visible one, and hides the active one, returning focus to the editor.
     fn stripe_button_clicked(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id && self.available(tw)).cloned() else { return };
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return };
         // A floating tool window shows in its window, leaving the docked ones as they are.
         if let Some(float) = self.floating.get(id).copied() {
             if float.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false) {
@@ -3522,7 +3536,7 @@ impl Workbench {
     /// `ToolWindowManager.showToolWindow`: the tool window shown, hiding the one in its place,
     /// without taking the focus. False when it floats, its window opened instead.
     pub(super) fn make_visible(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id && self.available(tw)).cloned() else { return false };
+        let Some(target) = self.tool_windows.iter().find(|tw| tw.id == id).cloned() else { return false };
         if id == "Commit" && !target.visible {
             self.commit_view.update(cx, |view, cx| view.refresh(cx));
         }
@@ -3596,20 +3610,16 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Whether the tool window exists in this project: Git's only in a trusted one
-    /// (`VcsToolWindowFactory.canBeAvailableInProject`).
-    pub(super) fn available(&self, tool: &ToolWindowInfo) -> bool {
-        self.trusted || !matches!(tool.id, "Commit" | VCS_TOOL_WINDOW)
-    }
-
-    /// The project was trusted, or no longer is (`TrustedProjectsListener`): the banner goes, and
+    /// The project was trusted, or no longer is (`TrustedProjectsListener`): safe mode ends, and
     /// Git starts or stops (`NewMappings`).
-    fn trust_changed(&mut self, cx: &mut Context<Self>) {
+    fn trust_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = jolt_settings::trusted_projects::is_trusted(&self.root);
         if self.trusted == trusted {
             return;
         }
+        let active = self.active_tool_window(window, cx);
         self.trusted = trusted;
+        self.close_trust_popup(cx);
         self.refresh_branch(cx);
         self.editors.update(cx, |editors, cx| {
             editors.reload_line_status_bases(cx);
@@ -3617,12 +3627,16 @@ impl Workbench {
         });
         self.project_view.update(cx, |view, cx| view.refresh(cx));
         self.language_servers.update(cx, |servers, cx| servers.sync(cx));
+        // What it shows from now on has the focus.
+        if let Some(active) = active {
+            self.activate(active, window, cx);
+        }
         cx.notify();
     }
 
     fn visible(&self, anchor: Anchor) -> Vec<&ToolWindowInfo> {
         let mut visible: Vec<&ToolWindowInfo> =
-            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible && !tw.floating && self.available(tw)).collect();
+            self.tool_windows.iter().filter(|tw| tw.anchor == anchor && tw.visible && !tw.floating).collect();
         visible.sort_by_key(|tw| tw.split);
         visible
     }
@@ -3637,6 +3651,7 @@ impl Workbench {
         let button_size = px(jolt_ui::action_toolbar::BUTTON_HEIGHT);
         let id = tw.id;
         let is_project = id == layout::PROJECT;
+        let off = self.off_in_safe_mode(id);
         let title = if is_project { SharedString::from(self.project_view.read(cx).pane().name()) } else { tw.title.clone() };
         let title_font = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&theme.ui_font_family) };
         let title_size = tool_window::header_font_size(theme);
@@ -3786,7 +3801,7 @@ impl Workbench {
                     // The Git tool window's content tabs, then
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
                     // drop-down of the other tab actions.
-                    .when(id == "Version Control", |header| {
+                    .when(id == VCS_TOOL_WINDOW && off.is_none(), |header| {
                         header.child(self.render_vcs_tabs(active, cx)).child(
                             div()
                                 .flex_none()
@@ -3829,7 +3844,7 @@ impl Workbench {
                     .when(id == layout::REPOSITORIES, |header| {
                         header.child(self.content_tabs(layout::REPOSITORIES, &self.repository_browsers, active, cx))
                     })
-                    .when(id == layout::PROBLEMS, |header| header.child(self.problems_tabs(active, cx)))
+                    .when(id == layout::PROBLEMS && off.is_none(), |header| header.child(self.problems_tabs(active, cx)))
                     // `WestPanel`, as far as the title and the tabs leave it empty.
                     .child(
                         div()
@@ -3980,7 +3995,9 @@ impl Workbench {
                 header.child(div().absolute().top_0().left_0().size_full().bg(gpui::white().opacity(30. / 255.)))
             });
 
-        let content = if is_project {
+        let content = if let Some(text) = off {
+            self.render_off(id, text, cx)
+        } else if is_project {
             self.project_view.clone().into_any_element()
         } else if id == "Commit" {
             self.commit_view.clone().into_any_element()
@@ -4175,6 +4192,8 @@ fn main_toolbar_menu(color_index: usize, cx: &App) -> Vec<jolt_ui::popup_menu::M
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The toolbar says where it is, if it shows.
+        self.toolbar.branch_place.set(None);
         // `ProblemsView.createListener`: docked at a side, its parts are above each other.
         let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
@@ -5171,7 +5190,7 @@ impl Workbench {
                 t.visible = true;
             }
         }
-        for id in self.tool_windows.iter().filter(|t| t.floating && t.visible && self.available(t)).map(|t| t.id).collect::<Vec<_>>() {
+        for id in self.tool_windows.iter().filter(|t| t.floating && t.visible).map(|t| t.id).collect::<Vec<_>>() {
             cx.defer_in(window, move |this, window, cx| this.open_floating(id, window, cx));
         }
     }

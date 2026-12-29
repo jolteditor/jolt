@@ -9,7 +9,7 @@
 //! in `trusted-paths.json` in the configuration directory (`trusted-paths.xml`), and can be read
 //! from any thread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 pub enum TrustedState {
     Yes,
     No,
-    /// The user hasn't been asked.
+    /// The user hasn't said.
     Unsure,
 }
 
@@ -32,22 +32,27 @@ struct TrustedPaths {
     projects: BTreeMap<PathBuf, bool>,
     /// The folders whose projects are all trusted.
     locations: Vec<PathBuf>,
+    /// The projects that the user was asked about. Jolt's own: they can leave the question open.
+    asked: BTreeSet<PathBuf>,
 }
 
 impl TrustedPaths {
     fn from_json(value: &Value) -> Self {
         let projects = value["projects"].as_object().into_iter().flatten();
-        let locations = value["locations"].as_array().into_iter().flatten();
+        let folders = |key: &str| value[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from);
         Self {
             projects: projects.filter_map(|(path, trusted)| Some((PathBuf::from(path), trusted.as_bool()?))).collect(),
-            locations: locations.filter_map(Value::as_str).map(PathBuf::from).collect(),
+            locations: folders("locations").collect(),
+            asked: folders("asked").collect(),
         }
     }
 
     fn to_json(&self) -> Value {
         let projects: serde_json::Map<String, Value> =
             self.projects.iter().map(|(path, trusted)| (path.to_string_lossy().into_owned(), json!(trusted))).collect();
-        json!({ "projects": projects, "locations": self.locations.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>() })
+        let locations: Vec<_> = self.locations.iter().map(|path| path.to_string_lossy()).collect();
+        let asked: Vec<_> = self.asked.iter().map(|path| path.to_string_lossy()).collect();
+        json!({ "projects": projects, "locations": locations, "asked": asked })
     }
 
     /// `getProjectTrustedState`: the answer for the project or the nearest folder above it that
@@ -103,10 +108,22 @@ pub fn is_trusted(path: &Path) -> bool {
     state(path) == TrustedState::Yes
 }
 
+/// Whether the user hasn't said if they trust the project at `path`, and hasn't been asked.
+pub fn is_new(path: &Path) -> bool {
+    let paths = PATHS.read().unwrap_or_else(|e| e.into_inner());
+    paths.as_ref().is_some_and(|paths| paths.state(path) == TrustedState::Unsure && !paths.asked.contains(path))
+}
+
+/// The user is asked about the project at `path`, which happens by itself only once.
+pub fn set_asked(path: &Path, cx: &mut App) {
+    change(cx, |paths| _ = paths.asked.insert(path.to_owned()));
+}
+
 /// `setProjectTrusted`: records the user's answer for the project at `path`.
 pub fn set_trusted(path: &Path, trusted: bool, cx: &mut App) {
     change(cx, |paths| {
         paths.projects.insert(path.to_owned(), trusted);
+        paths.asked.remove(path);
     });
 }
 
@@ -153,6 +170,7 @@ mod tests {
         TrustedPaths {
             projects: projects.iter().map(|(path, trusted)| (PathBuf::from(path), *trusted)).collect(),
             locations: locations.iter().map(PathBuf::from).collect(),
+            asked: BTreeSet::from([PathBuf::from("/asked")]),
         }
     }
 

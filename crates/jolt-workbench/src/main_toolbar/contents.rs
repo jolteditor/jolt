@@ -206,6 +206,7 @@ mod tests {
         MainToolbarModel {
             project_name: "Jolt".into(),
             branch: branch.then(|| BranchWidget { icon: "expui/general/vcs.svg", text: "master".into(), tooltip: None }),
+            branch_place: Default::default(),
             stored_color: None,
             file: None,
             gradient: false,

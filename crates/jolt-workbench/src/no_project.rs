@@ -572,6 +572,7 @@ impl Render for NoProject {
             MainToolbarModel {
                 project_name: clone.name().clone(),
                 branch: None,
+                branch_place: Default::default(),
                 stored_color: Some(project_widget::color_of(clone.folder()) - 1),
                 file: None,
                 gradient: false,

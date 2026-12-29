@@ -403,79 +403,53 @@ pub fn is_opening(cx: &App) -> bool {
     cx.try_global::<Opening>().is_some_and(|opening| opening.0.iter().any(|project| project.strong_count() > 0))
 }
 
-/// Opens the project at `root` (`ProjectManagerImpl.openProjectAsync`), once the user has said whether they trust it
-/// (`checkTrustedState`), and gives it to `opened`. It goes into the window with the other projects, where IntelliJ has a
-/// window for each. The question goes over that window, which opens for it if need be: IntelliJ asks before there is one.
-/// Declining opens nothing.
+/// Opens the project at `root` (`ProjectManagerImpl.openProjectAsync`) and gives it to `opened`. It goes into the window with the
+/// other projects, where IntelliJ has a window for each. IntelliJ first asks whether the user trusts it (`checkTrustedState`); here it
+/// opens in safe mode, and the user is asked in its window.
 pub fn open_project(
     root: PathBuf,
     showing: Showing,
     opened: impl FnOnce(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) + 'static,
     cx: &mut App,
 ) {
-    let focus = showing == Showing::Active;
-    let path = root.clone();
     let on_its_way = Opening::one(cx);
-    let answered = move |opens: bool, cx: &mut App| {
-        if !opens {
-            return projects_window::stop_waiting(path, cx);
-        }
-        let placed = place(path, showing, cx);
-        cx.spawn(async move |cx| {
-            let result =
-                placed.await.and_then(|(window, workbench)| window.update(cx, |this, window, cx| this.run(&workbench, window, cx, opened)));
-            drop(on_its_way);
-            cx.update(|cx| {
-                if let Err(error) = result {
-                    log::error!("cannot open the project: {error:#}");
-                    show_window(false, cx);
-                }
-            });
-        })
-        .detach();
-    };
-    if jolt_settings::trusted_projects::state(&root) != jolt_settings::trusted_projects::TrustedState::Unsure {
-        return trusted_projects::confirm_opening(root, None, focus, answered, cx);
+    // One in a trusted folder stays trusted without it (`confirmOpeningOrLinkingUntrustedProject`).
+    if jolt_settings::trusted_projects::is_trusted(&root) {
+        jolt_settings::trusted_projects::set_trusted(&root, true, cx);
     }
-    let ask = move |cx: &mut App| {
-        // One that has just opened isn't the active one yet.
-        let window = cx.active_window().or_else(|| ProjectsWindow::find(cx).map(Into::into));
-        let parent = window.and_then(|window| window.update(cx, |_, window, _| window.bounds()).ok());
-        trusted_projects::confirm_opening(root, parent, focus, answered, cx);
-    };
-    once_there_is_a_window(focus, ask, cx);
+    let placed = place(root, showing, cx);
+    cx.spawn(async move |cx| {
+        let result =
+            placed.await.and_then(|(window, workbench)| window.update(cx, |this, window, cx| this.run(&workbench, window, cx, opened)));
+        drop(on_its_way);
+        cx.update(|cx| {
+            if let Err(error) = result {
+                log::error!("cannot open the project: {error:#}");
+                show_window(false, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Opens the window without a project, unless there is a window, or one is about to open.
 pub fn show_window(focus: bool, cx: &mut App) {
-    if !is_opening(cx) {
-        once_there_is_a_window(focus, |_| {}, cx);
-    }
-}
-
-/// Runs `then` once there is the window for projects, which opens without one if need be.
-fn once_there_is_a_window(focus: bool, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
-    if ProjectsWindow::find(cx).is_some() {
-        return then(cx);
+    if ProjectsWindow::find(cx).is_some() || is_opening(cx) {
+        return;
     }
     let on_its_way = Opening::one(cx);
-    let turn = cx.default_global::<Turn>().0.clone();
+    let window = open_window(None, focus, cx);
     cx.spawn(async move |cx| {
-        let _turn = turn.lock().await;
-        let opened = match cx.update(|cx| ProjectsWindow::find(cx)) {
-            Some(_) => Ok(()),
-            None => cx.update(|cx| open_window(None, focus, cx)).await.map(drop),
-        };
-        cx.update(|cx| match opened {
-            Ok(()) => then(cx),
-            Err(error) => {
-                log::error!("cannot open a window: {error:#}");
+        let opened = window.await;
+        drop(on_its_way);
+        if let Err(error) = opened {
+            log::error!("cannot open a window: {error:#}");
+            cx.update(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
-            }
-        });
-        drop(on_its_way);
+            });
+        }
     })
     .detach();
 }
