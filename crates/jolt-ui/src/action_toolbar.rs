@@ -3,22 +3,26 @@
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionToolbarImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (removeUnnecessarySeparators)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/AutoLayoutStrategy.kt
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/NoWrapLayoutStrategy.kt
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/RightActionsAdjusterStrategyWrapper.kt
+// - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/WrapLayoutStrategy.kt
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.Toolbar.horizontalToolbarInsets)
 
 //! A toolbar of action buttons (`ActionToolbarImpl`), horizontal or vertical: its insets, each
 //! button in a cell of the minimum button size and its insets, separators between groups, the
-//! buttons centered across a toolbar wider than it needs. Laid out as `AutoLayoutStrategy` lays a
-//! regular toolbar out: what does not fit hides behind the expand icon at the end, and hovering
-//! that shows the whole toolbar in a popup over it.
+//! buttons centered across a toolbar wider than it needs. A regular toolbar hides what does not fit
+//! behind the expand icon at the end, and hovering that shows the whole toolbar in a popup over it.
+//! Others go on one line that is cut off, or on several ([`ToolbarLayout`]).
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Edges, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowOptions, div, point, px,
+    ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Size, StatefulInteractiveElement as _, Styled, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, div, point, px, size,
 };
 
-use crate::action_button::ActionButton;
+use crate::action_button::{ActionButton, Cell};
 use crate::action_button_with_text::ActionButtonWithText;
 use crate::{ActiveTheme, Theme};
 
@@ -69,6 +73,8 @@ pub fn height(theme: &Theme) -> f32 {
 /// `MySeparator`'s preferred width (its length along the toolbar), and where its line goes: a gap
 /// in from the button's edges, at the center of the width.
 const SEPARATOR_WIDTH: f32 = 7.;
+/// `getSeparatorHeight`: its length across the toolbar.
+const SEPARATOR_LENGTH: f32 = 24.;
 const SEPARATOR_GAP: f32 = 2.;
 const SEPARATOR_CENTER: f32 = 3.;
 /// The expand icon (`AllIcons.Ide.Link`, the New UI's chevron), whose room every item but the
@@ -78,79 +84,295 @@ const EXPAND_ICON_PATH: &str = "expui/general/chevronRight.svg";
 
 type CustomItem = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
+/// How a toolbar places its items (`ToolbarLayoutStrategy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ToolbarLayout {
+    /// On one line. What doesn't fit hides behind the arrow at the end (`AUTOLAYOUT_STRATEGY`).
+    #[default]
+    Auto,
+    /// On one line that ends where the toolbar does, at its top however high it is (`NOWRAP_STRATEGY`).
+    OneLine,
+    /// On as many lines as it takes, but no more than about three (`WRAP_STRATEGY`).
+    Lines,
+}
+
 #[derive(Clone)]
 enum Item {
     Button(Box<ActionButton>),
-    /// A button with a text, this wide.
-    Text(f32, Box<ActionButtonWithText>),
-    /// A component of its own (`CustomComponentAction`), this wide.
-    Custom(f32, CustomItem),
-    Separator,
+    /// The button with the actions that are not on the toolbar (`mySecondaryActionsButton`).
+    More(Box<ActionButton>),
+    /// A button with a text, of this size.
+    Text(Size<f32>, Box<ActionButtonWithText>),
+    /// A component of its own (`CustomComponentAction`), this wide and this high, or as high as it likes.
+    Custom(f32, Option<f32>, CustomItem),
+    /// `MySeparator`, with the text it shows after the line and that one's width.
+    Separator(Option<(SharedString, f32)>),
     /// The gap before a second toolbar at the panel's right end (`TreeActionsToolbarPanel`).
     Spacer,
 }
 
-impl Item {
-    /// The item's size along the toolbar.
-    fn length(&self) -> f32 {
-        match self {
-            Item::Button(button) => BUTTON_WIDTH + button.arrow_width(),
-            Item::Text(width, _) | Item::Custom(width, _) => *width,
-            Item::Separator => SEPARATOR_WIDTH,
-            Item::Spacer => 0.,
-        }
-    }
+#[derive(Clone)]
+struct Entry {
+    item: Item,
+    /// `RightAlignedToolbarAction`.
+    at_end: bool,
+}
 
-    /// The item in a horizontal toolbar of this `height`: in its middle, by whole pixels (`AutoLayoutStrategy.doCalculateBounds`).
-    fn render_in(self, height: f32, window: &mut Window, cx: &mut App) -> AnyElement {
-        // The others are as tall as they like.
-        let is_own_size = matches!(self, Item::Button(_) | Item::Text(..) | Item::Separator);
-        let item = self.render(false, window, cx);
-        if !is_own_size {
-            return item;
-        }
-        let top = ((height - BUTTON_HEIGHT) / 2.).floor();
-        div().flex_none().self_start().mt(px(top)).child(item).into_any_element()
-    }
+/// The size of a toolbar's buttons (`setMinimumButtonSize`) and the insets around each, along the toolbar and across it
+/// (`setActionButtonBorder`).
+#[derive(Clone, Copy)]
+struct Buttons {
+    least: Size<f32>,
+    along: f32,
+    across: f32,
+    vertical: bool,
+}
 
-    fn render(self, vertical: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-        let theme = cx.theme();
-        let (width, height) = if vertical { (BUTTON_HEIGHT, BUTTON_WIDTH) } else { (BUTTON_WIDTH, BUTTON_HEIGHT) };
-        match self {
-            Item::Button(button) => div()
-                .flex_none()
-                .w(px(width + button.arrow_width()))
-                .h(px(height))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if vertical { button.vertical() } else { *button })
-                .into_any_element(),
-            Item::Text(_, button) => button.into_any_element(),
-            Item::Custom(width, render) => div().flex_none().w(px(width)).child(render(window, cx)).into_any_element(),
-            Item::Separator if vertical => {
-                // `MySeparator.paintComponent` across a vertical toolbar: from the gap to the
-                // button's width less two gaps, at the center.
-                div()
-                    .flex_none()
-                    .w(px(BUTTON_HEIGHT))
-                    .h(px(SEPARATOR_WIDTH))
-                    .relative()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(SEPARATOR_GAP))
-                            .top(px(SEPARATOR_CENTER))
-                            .w(px(BUTTON_HEIGHT - 2. * SEPARATOR_GAP))
-                            .h(px(1.))
-                            .bg(crate::current_theme::action_button::separator(theme)),
-                    )
-                    .into_any_element()
+impl Buttons {
+    const REGULAR: Self = Self {
+        least: Size { width: MINIMUM_BUTTON_SIZE, height: MINIMUM_BUTTON_SIZE },
+        along: BUTTON_INSET_X,
+        across: BUTTON_INSET_Y,
+        vertical: false,
+    };
+
+    /// `ActionButton.getPreferredSize`.
+    fn cell(&self, button: &ActionButton) -> Cell {
+        let (inset_x, inset_y) = if self.vertical { (self.across, self.along) } else { (self.along, self.across) };
+        let icon = button.icon_extent();
+        let size = size(self.least.width.max(icon) + 2. * inset_x, self.least.height.max(icon) + 2. * inset_y);
+        Cell { size, inset_x, inset_y }
+    }
+}
+
+/// What placing an item depends on.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    size: Size<f32>,
+    at_end: bool,
+    more: bool,
+    /// Its own height isn't known: it gets the line's.
+    fills_line: bool,
+}
+
+impl Entry {
+    fn slot(&self, buttons: Buttons) -> Slot {
+        let vertical = buttons.vertical;
+        let size = match &self.item {
+            Item::Button(button) => {
+                let size = buttons.cell(button).size;
+                size + gpui::size(button.arrow_width(), 0.)
             }
-            Item::Separator => crate::toolbar_separator_sized(px(BUTTON_HEIGHT), theme).into_any_element(),
-            // The right toolbar's own left inset and the left one's right inset meet here.
-            Item::Spacer => div().flex_1().into_any_element(),
+            Item::More(_) => size(MINIMUM_BUTTON_SIZE, MINIMUM_BUTTON_SIZE),
+            Item::Text(size, _) => *size,
+            Item::Custom(width, height, _) => size(*width, height.unwrap_or(BUTTON_HEIGHT)),
+            Item::Separator(_) if vertical => size(SEPARATOR_LENGTH, SEPARATOR_WIDTH),
+            Item::Separator(None) => size(SEPARATOR_WIDTH, SEPARATOR_LENGTH),
+            Item::Separator(Some((_, width))) => size(SEPARATOR_WIDTH + 2. * SEPARATOR_GAP + width, SEPARATOR_LENGTH),
+            Item::Spacer => Size::default(),
+        };
+        let fills_line = matches!(self.item, Item::Custom(_, None, _));
+        Slot { size, at_end: self.at_end, more: matches!(self.item, Item::More(_)), fills_line }
+    }
+
+    fn set_in_place(&mut self) {
+        if let Item::Button(button) = &mut self.item {
+            **button = button.clone().in_place();
         }
+    }
+
+    /// The item in the popup, whose buttons act in the toolbar's own window. That one's separators have no texts.
+    fn for_popup(&self, owner: AnyWindowHandle, shift: Point<Pixels>) -> Self {
+        let item = match self.item.clone() {
+            Item::Button(button) => Item::Button(Box::new(button.for_owner(owner, shift))),
+            Item::More(button) => Item::More(Box::new(button.for_owner(owner, shift))),
+            Item::Text(size, button) => Item::Text(size, Box::new(button.for_owner(owner, shift))),
+            Item::Separator(_) => Item::Separator(None),
+            item => item,
+        };
+        Self { item, at_end: self.at_end }
+    }
+
+    /// The item at its place, in a toolbar whose highest item, or widest in a vertical one, is `across`.
+    fn render_at(self, place: Bounds<f32>, buttons: Buttons, across: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+        let room = div().absolute().left(px(place.origin.x)).top(px(place.origin.y)).w(px(place.size.width)).h(px(place.size.height));
+        let room = room.flex().items_center().justify_center();
+        match self.item {
+            Item::Button(button) => {
+                let mut cell = buttons.cell(&button);
+                cell.size = size(place.size.width - button.arrow_width(), place.size.height);
+                room.child(button.cell(cell)).into_any_element()
+            }
+            Item::More(button) => room.child(button.cell(Cell { size: place.size, inset_x: 0., inset_y: 0. })).into_any_element(),
+            Item::Text(_, button) => room.child(button.width(place.size.width)).into_any_element(),
+            Item::Custom(_, _, render) => {
+                room.child(div().flex_none().w(px(place.size.width)).child(render(window, cx))).into_any_element()
+            }
+            Item::Separator(title) => {
+                // `MySeparator.paintComponent`: the line starts a gap in and ends three pixels before the highest button would.
+                let (theme, long) = (cx.theme(), if buttons.vertical { place.size.width } else { place.size.height });
+                let line = (across - 2. * SEPARATOR_GAP).min(long - SEPARATOR_GAP);
+                let color = crate::current_theme::action_button::separator(theme);
+                let stroke = div().absolute().bg(color);
+                let stroke = match buttons.vertical {
+                    true => stroke.left(px(SEPARATOR_GAP)).top(px(SEPARATOR_CENTER)).w(px(line)).h(px(1.)),
+                    false => stroke.left(px(SEPARATOR_CENTER)).top(px(SEPARATOR_GAP)).w(px(1.)).h(px(line)),
+                };
+                let title = title.filter(|_| !buttons.vertical).map(|(title, _)| {
+                    let (family, size) = (&theme.ui_font_family, separator_font_size(theme));
+                    let metrics = crate::text_metrics::FontMetrics::new(family, size, gpui::FontWeight::NORMAL, cx);
+                    let top = ((place.size.height as i32 - metrics.height) / 2) as f32;
+                    div()
+                        .absolute()
+                        .left(px(3. * SEPARATOR_GAP + SEPARATOR_CENTER))
+                        .top(px(top) + metrics.top_for_baseline(metrics.ascent))
+                        .line_height(metrics.line_height())
+                        .whitespace_nowrap()
+                        .font(crate::fonts::painter_font(family))
+                        .text_size(size)
+                        .text_color(theme.color_or("Label.foreground", 0xD1D3D9))
+                        .child(title)
+                });
+                room.child(stroke).children(title).into_any_element()
+            }
+            Item::Spacer => gpui::Empty.into_any_element(),
+        }
+    }
+}
+
+/// `JBUI.Fonts.toolbarSmallComboBoxFont`: a label's font of 11 where that is 13.
+fn separator_font_size(theme: &Theme) -> Pixels {
+    px((f32::from(theme.ui_font_size) * 11. / 13.).round())
+}
+
+/// How a toolbar lays its items out.
+#[derive(Clone, Copy)]
+struct Placing {
+    layout: ToolbarLayout,
+    /// Every item gets the size of the largest (`EQUAL_SIZE_NOWRAP_STRATEGY`, `EQUAL_SIZE_WRAP_STRATEGY`).
+    equal: bool,
+    /// An item but the last leaves room for the arrow (`isReservePlaceAutoPopupIcon`).
+    room_for_arrow: bool,
+    insets: Edges<f32>,
+    buttons: Buttons,
+}
+
+/// Widths of texts don't add up exactly.
+const TOLERANCE: f32 = 0.01;
+
+impl Placing {
+    /// The highest item of a horizontal toolbar, or the widest of a vertical one.
+    fn across(&self, slots: &[Slot]) -> f32 {
+        slots.iter().map(|slot| if self.buttons.vertical { slot.size.width } else { slot.size.height }).fold(0., f32::max)
+    }
+
+    /// Where the items go in a toolbar of this size, `None` for those that hide (`RightActionsAdjusterStrategyWrapper`).
+    fn place(&self, slots: &[Slot], area: Size<f32>) -> Vec<Option<Bounds<f32>>> {
+        let mut places = self.place_in_order(slots, area);
+        if !self.buttons.vertical {
+            // The first item stays where it is.
+            let mut taken = self.insets.right;
+            for index in (1..slots.len()).rev().filter(|index| slots[*index].at_end) {
+                let Some(place) = &mut places[index] else { continue };
+                taken += place.size.width;
+                place.origin.x = area.width - taken;
+            }
+        }
+        places
+    }
+
+    /// The same without moving those at the end (`ToolbarLayoutStrategy.calculateBounds`).
+    fn place_in_order(&self, slots: &[Slot], area: Size<f32>) -> Vec<Option<Bounds<f32>>> {
+        let vertical = self.buttons.vertical;
+        let turned = |size: Size<f32>| if vertical { gpui::size(size.height, size.width) } else { size };
+        let insets = self.insets;
+        let (start, end, side, far) = match vertical {
+            true => (insets.top, insets.bottom, insets.left, insets.right),
+            false => (insets.left, insets.right, insets.top, insets.bottom),
+        };
+        let area = turned(area);
+        // From here the width is along the toolbar and the height across it.
+        let mut sizes: Vec<Size<f32>> = slots.iter().map(|slot| turned(slot.size)).collect();
+        let most = sizes.iter().fold(Size::default(), |most: Size<f32>, size| most.max(size));
+        if self.equal {
+            sizes.fill(most);
+        }
+        let room = area.width - start - end;
+        let count = slots.len();
+        let middle = |line: f32, height: f32| ((line - height) / 2.).floor();
+        let mut places = Vec::with_capacity(count);
+        // The line an item is on, for one whose own height isn't known.
+        let mut line = (0., most.height);
+        match self.layout {
+            ToolbarLayout::Auto => {
+                // A vertical toolbar's items are not centered.
+                let height = if vertical { 0. } else { most.height.max(area.height - side - far) };
+                line.1 = most.height.max(height);
+                let (mut at, mut full) = (0., false);
+                for (index, size) in sizes.iter().enumerate() {
+                    let arrow = if index + 1 == count || !self.room_for_arrow { 0. } else { EXPAND_ICON };
+                    full |= at + size.width + arrow > room + TOLERANCE;
+                    let x = if slots[index].more { room - size.width } else { at };
+                    places.push((!full).then(|| Bounds::new(point(x, middle(height, size.height).max(0.)), *size)));
+                    at += size.width;
+                }
+            }
+            ToolbarLayout::OneLine => {
+                let top = if self.equal { ((area.height - most.height) / 2.).trunc() } else { 0. };
+                let mut at = 0.;
+                for size in &sizes {
+                    places.push(Some(Bounds::new(point(at, top + middle(most.height, size.height)), *size)));
+                    at += size.width;
+                }
+            }
+            ToolbarLayout::Lines => {
+                let row = self.longest_line(slots, &sizes, room);
+                let (mut at, mut top) = (0., 0.);
+                for size in &sizes {
+                    if at + size.width > row + TOLERANCE {
+                        (at, top) = (0., top + most.height);
+                    }
+                    places.push(Some(Bounds::new(point(at, top + middle(most.height, size.height)), *size)));
+                    at += size.width;
+                }
+            }
+        }
+        for (place, slot) in places.iter_mut().zip(slots) {
+            let Some(place) = place else { continue };
+            if slot.fills_line {
+                let top =
+                    if self.layout == ToolbarLayout::Lines { place.origin.y - middle(most.height, place.size.height) } else { line.0 };
+                (place.origin.y, place.size.height) = (top, line.1);
+            }
+            place.origin = place.origin + point(start, side);
+            if vertical {
+                *place = Bounds::new(point(place.origin.y, place.origin.x), gpui::size(place.size.height, place.size.width));
+            }
+        }
+        places
+    }
+
+    /// The length of a line (`WrapLayoutStrategy.getMaxRowWidth`): the room there is, but at least a third of what as many of the
+    /// smallest buttons take, less what stands at the end.
+    fn longest_line(&self, slots: &[Slot], sizes: &[Size<f32>], room: f32) -> f32 {
+        let vertical = self.buttons.vertical;
+        let least = if vertical { self.buttons.least.height } else { self.buttons.least.width };
+        let least = if self.equal { sizes.first().map_or(0., |size| size.width) } else { least };
+        let row = room.max((slots.len() as f32 * least / 3.).floor());
+        let at_end = slots.iter().zip(sizes).filter(|(slot, _)| slot.at_end && !vertical);
+        row - at_end.map(|(_, size)| size.width).sum::<f32>()
+    }
+
+    /// The size of the items with the insets (`calcPreferredSize`): of those in lines as wide as this room, of others on one line.
+    fn preferred(&self, slots: &[Slot], area: Size<f32>) -> Size<f32> {
+        let (mut from, mut to) = (point(f32::MAX, f32::MAX), point(0_f32, 0_f32));
+        // That button stands right after the others where the room has no end.
+        let slots: Vec<Slot> = slots.iter().map(|slot| Slot { more: false, ..*slot }).collect();
+        let layout = if self.layout == ToolbarLayout::Lines { ToolbarLayout::Lines } else { ToolbarLayout::OneLine };
+        for place in (Self { layout, ..*self }).place_in_order(&slots, area).into_iter().flatten() {
+            (from, to) = (from.min(&place.origin), to.max(&place.bottom_right()));
+        }
+        size((to.x - from.x).max(0.) + self.insets.left + self.insets.right, (to.y - from.y).max(0.) + self.insets.top + self.insets.bottom)
     }
 }
 
@@ -194,7 +416,7 @@ impl ToolbarState {
 /// and background, at `bounds` on the screen, in a popup window that takes no focus.
 fn show_auto_popup(
     state: &Entity<ToolbarState>,
-    (items, insets_x): (Vec<Item>, (f32, f32)),
+    (items, insets): (Vec<Entry>, Edges<f32>),
     bounds: Bounds<Pixels>,
     toolbar: Bounds<Pixels>,
     expand: Bounds<Pixels>,
@@ -212,7 +434,7 @@ fn show_auto_popup(
         crate::help_tooltip::move_to_fit(&mut bounds, allowed);
     }
     let (owner_window, owner_origin) = (owner.window_handle(), owner.bounds().origin);
-    let view = cx.new(|_| PopupToolbar { items, insets_x, state: state.downgrade(), owner: owner_window, owner_origin });
+    let view = cx.new(|_| PopupToolbar { items, insets, state: state.downgrade(), owner: owner_window, owner_origin });
     state.update(cx, |state, _| state.popup = Some(OverflowPopup { view: view.clone(), window: None, bounds, toolbar, expand }));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -254,9 +476,9 @@ fn show_auto_popup(
 
 /// `PopupToolbar`: the toolbar in the popup. Its actions run in the toolbar's own window.
 struct PopupToolbar {
-    items: Vec<Item>,
-    /// The insets of its toolbar's border at the left and the right (`setBorder(myParent.border)`).
-    insets_x: (f32, f32),
+    items: Vec<Entry>,
+    /// Those of the toolbar it belongs to (`setBorder(myParent.border)`).
+    insets: Edges<f32>,
     state: gpui::WeakEntity<ToolbarState>,
     owner: AnyWindowHandle,
     owner_origin: Point<Pixels>,
@@ -265,26 +487,20 @@ struct PopupToolbar {
 impl Render for PopupToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shift = window.bounds().origin - self.owner_origin;
-        let height = f32::from(window.viewport_size().height);
-        let items: Vec<AnyElement> = self
-            .items
-            .iter()
-            .cloned()
-            .map(|item| match item {
-                Item::Button(button) => Item::Button(Box::new(button.for_owner(self.owner, shift))),
-                Item::Text(width, button) => Item::Text(width, Box::new(button.for_owner(self.owner, shift))),
-                item => item,
-            })
-            .map(|item| item.render_in(height, window, cx))
+        let items: Vec<Entry> = self.items.iter().map(|entry| entry.for_popup(self.owner, shift)).collect();
+        let (placing, slots) = (popup_placing(self.insets), slots(&items, Buttons::REGULAR));
+        let across = placing.across(&slots);
+        let places = placing.place(&slots, window.viewport_size().map(f32::from));
+        let items: Vec<AnyElement> = items
+            .into_iter()
+            .zip(places)
+            .filter_map(|(item, place)| Some(item.render_at(place?, Buttons::REGULAR, across, window, cx)))
             .collect();
         let background = cx.theme().color_or("Panel.background", 0x191A1C);
         let content = div()
             .id("toolbar-popup")
             .size_full()
-            .pl(px(self.insets_x.0))
-            .pr(px(self.insets_x.1))
-            .flex()
-            .items_center()
+            .relative()
             .children(items)
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
@@ -376,59 +592,173 @@ impl gpui::Element for InToolWindow {
     }
 }
 
+fn slots(items: &[Entry], buttons: Buttons) -> Vec<Slot> {
+    items.iter().map(|item| item.slot(buttons)).collect()
+}
+
+/// How the popup is laid out: on one line, with buttons of the regular size whatever the toolbar's are.
+fn popup_placing(insets: Edges<f32>) -> Placing {
+    Placing { layout: ToolbarLayout::OneLine, equal: false, room_for_arrow: true, insets, buttons: Buttons::REGULAR }
+}
+
 #[derive(IntoElement)]
 pub struct ActionToolbar {
     id: ElementId,
-    items: Vec<Item>,
+    items: Vec<Entry>,
     /// The height it is laid out at, when not its preferred one.
     height: Option<f32>,
-    vertical: bool,
-    /// The left and right insets, where the owner sets the toolbar's border.
-    insets_x: Option<(f32, f32)>,
+    /// Where the owner sets the toolbar's border.
+    insets: Option<Edges<f32>>,
+    layout: ToolbarLayout,
+    equal: bool,
+    room_for_arrow: bool,
+    buttons: Buttons,
+    in_place: bool,
+    /// Its least width has room for the first item (`AutoLayoutStrategy.myForceShowFirstComponent`).
+    keeps_first: bool,
+    /// The items added from now on stand at the end.
+    at_end: bool,
 }
 
 impl ActionToolbar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), items: Vec::new(), height: None, vertical: false, insets_x: None }
+        Self {
+            id: id.into(),
+            items: Vec::new(),
+            height: None,
+            insets: None,
+            layout: ToolbarLayout::Auto,
+            equal: false,
+            room_for_arrow: true,
+            buttons: Buttons::REGULAR,
+            in_place: false,
+            keeps_first: false,
+            at_end: false,
+        }
     }
 
-    /// A horizontal toolbar whose owner sets its border (`component.border`), in place of the
-    /// toolbar insets: `left` and `right` across it, none along.
-    pub fn insets_x(mut self, left: f32, right: f32) -> Self {
-        self.insets_x = Some((left, right));
+    /// A toolbar whose owner sets its border (`component.border`), in place of the toolbar insets.
+    pub fn insets(mut self, insets: Edges<f32>) -> Self {
+        self.insets = Some(insets);
         self
+    }
+
+    /// The same for a horizontal toolbar: `left` and `right` across it, none along.
+    pub fn insets_x(self, left: f32, right: f32) -> Self {
+        self.insets(Edges { left, right, top: 0., bottom: 0. })
+    }
+
+    /// How the items are placed (`setLayoutStrategy`). A toolbar in several lines is as high as they are, and as wide as its parent.
+    pub fn layout(mut self, layout: ToolbarLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// Every item gets the size of the largest one, on one line or on several.
+    pub fn equal_sizes(mut self) -> Self {
+        self.equal = true;
+        self
+    }
+
+    /// Items are not hidden to make room for the arrow, which then covers the last one shown (`setReservePlaceAutoPopupIcon`).
+    pub fn no_room_for_arrow(mut self) -> Self {
+        self.room_for_arrow = false;
+        self
+    }
+
+    /// The least width has room for the first item too, not only for the arrow (`autoLayoutStrategy(showFirst)`).
+    pub fn keeps_first(mut self) -> Self {
+        self.keeps_first = true;
+        self
+    }
+
+    /// The least size of a button within its insets (`setMinimumButtonSize`), [`MINIMUM_BUTTON_SIZE`] square otherwise.
+    pub fn button_size(mut self, least: Size<f32>) -> Self {
+        self.buttons.least = least;
+        self
+    }
+
+    /// The insets of a button at each side along the toolbar and across it (`setActionButtonBorder`).
+    pub fn button_insets(mut self, along: f32, across: f32) -> Self {
+        (self.buttons.along, self.buttons.across) = (along, across);
+        self
+    }
+
+    /// A toolbar in the middle of something else (`setMiniMode`): buttons as large as their icons and without a background, no
+    /// insets, on one line.
+    pub fn small(mut self) -> Self {
+        self.in_place = true;
+        self.layout(ToolbarLayout::OneLine).button_size(Size::default()).insets(Edges::default())
+    }
+
+    fn insets_in(&self, theme: &Theme) -> Edges<f32> {
+        self.insets.unwrap_or_else(|| if self.buttons.vertical { vertical_insets(theme) } else { insets(theme) })
+    }
+
+    fn placing(&self, theme: &Theme) -> Placing {
+        let (layout, equal, room_for_arrow) = (self.layout, self.equal, self.room_for_arrow);
+        Placing { layout, equal, room_for_arrow, insets: self.insets_in(theme), buttons: self.buttons }
+    }
+
+    /// The items that show something, the first toolbar's and those of a second one after a [`Self::spacer`].
+    fn halves(&self) -> (Vec<Entry>, Vec<Entry>) {
+        let kept = |index: &usize| !self.is_unnecessary(*index);
+        let mut left: Vec<Entry> = (0..self.items.len()).filter(kept).map(|index| self.items[index].clone()).collect();
+        let split = left.iter().position(|entry| matches!(entry.item, Item::Spacer)).unwrap_or(left.len());
+        let right = left.split_off(split).into_iter().skip(1).collect();
+        (left, right)
+    }
+
+    /// The size the items take on one line with the insets.
+    pub fn preferred_size(&self, theme: &Theme) -> Size<f32> {
+        let (left, right) = self.halves();
+        let placing = Placing { layout: ToolbarLayout::OneLine, ..self.placing(theme) };
+        let of = |items: &[Entry]| placing.preferred(&slots(items, self.buttons), Size::default());
+        let mut whole = of(&left);
+        if self.has_second() {
+            let second = of(&right);
+            whole = match self.buttons.vertical {
+                true => size(whole.width.max(second.width), whole.height + second.height),
+                false => size(whole.width + second.width, whole.height.max(second.height)),
+            };
+        }
+        whole
+    }
+
+    fn has_second(&self) -> bool {
+        self.items.iter().any(|entry| matches!(entry.item, Item::Spacer))
     }
 
     /// The width the items take with the insets, laid out in full.
     pub fn preferred_width(&self, theme: &Theme) -> f32 {
-        let insets = insets(theme);
-        let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
-        let toolbars = if self.items.iter().any(|item| matches!(item, Item::Spacer)) { 2. } else { 1. };
-        let length = |index: usize| if self.is_unnecessary(index) { 0. } else { self.items[index].length() };
-        toolbars * (left + right) + (0..self.items.len()).map(length).sum::<f32>()
+        self.preferred_size(theme).width
     }
 
-    /// The least width the toolbar is laid out at (`AutoLayoutStrategy.calcMinimumSize`): the expand icon in the insets, or
-    /// nothing without items.
+    /// The least width the toolbar is laid out at (`calcMinimumSize`): the expand icon in the insets, or nothing without items and
+    /// where they are cut off.
     pub fn minimum_width(&self, theme: &Theme) -> f32 {
-        let insets = insets(theme);
-        let (left, right) = self.insets_x.unwrap_or((insets.left, insets.right));
-        if self.items.is_empty() { 0. } else { left + EXPAND_ICON_SIZE + right }
+        if self.items.is_empty() || self.layout != ToolbarLayout::Auto {
+            return 0.;
+        }
+        let insets = self.insets_in(theme);
+        let first = if self.keeps_first { self.items[0].slot(self.buttons).size.width } else { 0. };
+        let arrow = if self.keeps_first && self.items.len() == 1 { 0. } else { EXPAND_ICON_SIZE };
+        insets.left + first + arrow + insets.right
     }
 
     /// Whether an item is a separator with nothing before it, or nothing but another one after it, in its toolbar
     /// (`ActionUpdater.removeUnnecessarySeparators`).
     fn is_unnecessary(&self, index: usize) -> bool {
-        let is_end = |item: Option<&Item>| item.is_none_or(|item| matches!(item, Item::Spacer));
-        let is_separator = |item: &&Item| matches!(item, Item::Separator);
+        let is_end = |entry: Option<&Entry>| entry.is_none_or(|entry| matches!(entry.item, Item::Spacer));
+        let is_separator = |entry: &&Entry| matches!(entry.item, Item::Separator(_));
         let next = self.items.get(index + 1);
-        let before = self.items[..index].iter().rev().find(|item| !is_separator(item));
+        let before = self.items[..index].iter().rev().find(|entry| !is_separator(entry));
         is_separator(&&self.items[index]) && (is_end(next) || next.is_some_and(|next| is_separator(&next)) || is_end(before))
     }
 
     /// A vertical toolbar (`SwingConstants.VERTICAL`), as tall as its panel.
     pub fn vertical(mut self) -> Self {
-        self.vertical = true;
+        self.buttons.vertical = true;
         self
     }
 
@@ -438,92 +768,105 @@ impl ActionToolbar {
         self
     }
 
-    /// A button, in its cell.
-    pub fn button(mut self, button: ActionButton) -> Self {
-        self.items.push(Item::Button(Box::new(button)));
+    fn item(mut self, item: Item) -> Self {
+        self.items.push(Entry { item, at_end: self.at_end });
         self
     }
 
+    /// A button, in its cell.
+    pub fn button(self, button: ActionButton) -> Self {
+        self.item(Item::Button(Box::new(button)))
+    }
+
+    /// The button that opens a menu of what isn't on the toolbar itself (`setAsSecondary`), at its end where that hides what
+    /// doesn't fit, after the others elsewhere. The last item.
+    pub fn more(self, button: ActionButton) -> Self {
+        self.item(Item::More(Box::new(button)))
+    }
+
     /// A button with a text (`ActionUtil.SHOW_TEXT_IN_TOOLBAR`), as wide as it needs.
-    pub fn text_button(mut self, button: ActionButtonWithText, window: &Window, cx: &App) -> Self {
-        self.items.push(Item::Text(button.preferred_size(window, cx).0, Box::new(button)));
-        self
+    pub fn text_button(self, button: ActionButtonWithText, window: &Window, cx: &App) -> Self {
+        let (width, height) = button.preferred_size(window, cx);
+        self.item(Item::Text(size(width, height), Box::new(button)))
     }
 
     /// A component of its own, `width` wide (`CustomComponentAction.createCustomComponent`), made
     /// again for the popup of the whole toolbar.
-    pub fn custom(mut self, width: f32, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
-        self.items.push(Item::Custom(width, std::rc::Rc::new(render)));
-        self
+    pub fn custom(self, width: f32, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.item(Item::Custom(width, None, std::rc::Rc::new(render)))
+    }
+
+    /// The same with its height, for a toolbar that is as high as its items.
+    pub fn custom_sized(self, size: Size<f32>, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.item(Item::Custom(size.width, Some(size.height), std::rc::Rc::new(render)))
     }
 
     /// `ActionToolbarImpl.MySeparator`.
-    pub fn separator(mut self) -> Self {
-        self.items.push(Item::Separator);
+    pub fn separator(self) -> Self {
+        self.item(Item::Separator(None))
+    }
+
+    /// A separator with the name of what comes after it (`setShowSeparatorTitles`), which a vertical toolbar and the popup leave out.
+    pub fn titled_separator(self, title: impl Into<SharedString>, window: &Window, cx: &App) -> Self {
+        let (title, theme) = (title.into(), cx.theme());
+        let font = crate::fonts::ui_font(&theme.ui_font_family);
+        let width = crate::text_metrics::integer_string_width(&title, &font, separator_font_size(theme), window);
+        self.item(Item::Separator(Some((title, width.into()))))
+    }
+
+    /// The items added after this stand at the toolbar's end (`RightAlignedToolbarAction`). For the first item it changes nothing.
+    pub fn at_the_end(mut self) -> Self {
+        self.at_end = true;
         self
     }
 
     /// The rest of the buttons at the right end, as a second toolbar with insets of its own (`TreeActionsToolbarPanel`).
-    pub fn spacer(mut self) -> Self {
-        self.items.push(Item::Spacer);
-        self
-    }
-
-    /// `AutoLayoutStrategy.doCalculateBounds` for the items before the spacer, in `length` along
-    /// the toolbar: how many show, each but the last leaving room for the expand icon.
-    fn visible_count(items: &[Item], length: f32) -> usize {
-        let mut x = 0.;
-        for (index, item) in items.iter().enumerate() {
-            let last = index + 1 == items.len();
-            let room = if last { 0. } else { EXPAND_ICON };
-            if x + item.length() + room > length {
-                return index;
-            }
-            x += item.length();
-        }
-        items.len()
+    pub fn spacer(self) -> Self {
+        self.item(Item::Spacer)
     }
 }
 
 impl RenderOnce for ActionToolbar {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut kept = (0..self.items.len()).map(|index| !self.is_unnecessary(index)).collect::<Vec<_>>().into_iter();
-        self.items.retain(|_| kept.next().unwrap_or(true));
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             cx.on_release(|state: &mut ToolbarState, cx| state.close(cx)).detach();
             ToolbarState::default()
         });
-        let vertical = self.vertical;
-        let container = div().flex_none();
         let theme = cx.theme();
-        let (popup_insets, popup_height) = (insets(theme), height(theme));
-        let own_insets = if vertical { vertical_insets(theme) } else { popup_insets };
-        let height = self.height.unwrap_or(popup_height);
-        let container =
-            if vertical { container.w(px(vertical_width(theme))).h_full().min_h_0() } else { container.w_full().min_w_0().h(px(height)) };
-        container.child(crate::size_aware::with_allocation(move |bounds, window, cx| {
-            let split = self.items.iter().position(|item| matches!(item, Item::Spacer)).unwrap_or(self.items.len());
-            let (left, right) = self.items.split_at(split);
-            let (inset_left, inset_right) = self.insets_x.unwrap_or((own_insets.left, own_insets.right));
-            let insets = inset_left + inset_right;
+        let (placing, buttons, vertical) = (self.placing(theme), self.buttons, self.buttons.vertical);
+        let insets = placing.insets;
+        let (mut left, mut right) = self.halves();
+        if self.in_place {
+            left.iter_mut().chain(&mut right).for_each(Entry::set_in_place);
+        }
+        let has_second = self.has_second();
+        // Those without items keep the size of one with buttons.
+        let across = match left.is_empty() && right.is_empty() {
+            true if vertical => vertical_width(theme),
+            true => height(theme),
+            false if vertical => self.preferred_size(theme).width,
+            false => self.preferred_size(theme).height,
+        };
+        let lines = placing.layout == ToolbarLayout::Lines;
+        let left_slots = slots(&left, buttons);
+        let measured = left_slots.clone();
+        let content = crate::size_aware::with_allocation(move |bounds, window, cx| {
+            let whole = bounds.size.map(f32::from);
+            let right_slots = slots(&right, buttons);
             // The toolbar at the right end keeps its width, this one takes the rest.
-            let right_width = if right.is_empty() { 0. } else { right.iter().map(Item::length).sum::<f32>() + insets };
-            let length = if vertical {
-                f32::from(bounds.size.height) - own_insets.top - own_insets.bottom
-            } else {
-                f32::from(bounds.size.width) - right_width - insets
-            };
-            let visible = Self::visible_count(left, length);
+            let right_width = if has_second { placing.preferred(&right_slots, whole).width } else { 0. };
+            let area = size(whole.width - right_width, whole.height);
+            let places = placing.place(&left_slots, area);
+            let visible = places.iter().position(Option::is_none).unwrap_or(left.len());
             let overflows = visible < left.len();
             let origin = window.bounds().origin;
-            let on_screen = Bounds::new(origin + bounds.origin, gpui::size(bounds.size.width - px(right_width), bounds.size.height));
+            let on_screen = Bounds::new(origin + bounds.origin, area.map(px));
             // The popup's: a horizontal toolbar's holds the whole group, over this one; a vertical
             // toolbar's holds the actions that don't fit, at its left with its bottom on this
             // one's.
-            let shown: Vec<Item> = if vertical { left[visible..].to_vec() } else { left.to_vec() };
-            let popup_insets_x = if vertical { (popup_insets.left, popup_insets.right) } else { (inset_left, inset_right) };
-            let popup_width = shown.iter().map(Item::length).sum::<f32>() + popup_insets_x.0 + popup_insets_x.1;
-            let popup_size = gpui::size(px(popup_width), px(if vertical { popup_height } else { height }));
+            let shown: Vec<Entry> = if vertical { left[visible..].to_vec() } else { left.clone() };
+            let popup_size = popup_placing(insets).preferred(&slots(&shown, Buttons::REGULAR), Size::default());
+            let popup_size = popup_size.max(&size(MINIMUM_BUTTON_SIZE, MINIMUM_BUTTON_SIZE)).map(px);
             let popup_origin = match vertical {
                 true => point(on_screen.left(), on_screen.bottom() - popup_size.height),
                 false if ON_THE_RIGHT.get() => point(on_screen.right() - popup_size.width, on_screen.top()),
@@ -546,31 +889,48 @@ impl RenderOnce for ActionToolbar {
                     cx.notify();
                 });
             }
-            // `AutoLayoutStrategy`: without the height for its insets, the buttons still start below the upper one.
-            let is_low = !vertical && self.insets_x.is_none() && height < popup_height;
-            let render = |item: Item, window: &mut Window, cx: &mut App| match vertical {
-                true => item.render(true, window, cx),
-                false => item.render_in(if is_low { BUTTON_HEIGHT } else { height }, window, cx),
+            let mut render = |items: Vec<Entry>, slots: &[Slot], places: Vec<Option<Bounds<f32>>>| -> Vec<AnyElement> {
+                let across = placing.across(slots);
+                let placed = items.into_iter().zip(places);
+                placed.filter_map(|(item, place)| Some(item.render_at(place?, buttons, across, window, cx))).collect()
             };
-            let mut row: Vec<AnyElement> = left[..visible].iter().cloned().map(|item| render(item, window, cx)).collect();
+            // `calculateAutoPopupRect`: the space past the last item shown.
+            let edge =
+                visible.checked_sub(1).and_then(|last| places[last]).map_or(0., |last| if vertical { last.bottom() } else { last.right() });
+            let mut row = render(left, &left_slots, places);
+            let right_places = placing.place(&right_slots, size(right_width, whole.height));
+            let right = render(right, &right_slots, right_places);
             if overflows {
-                // `paintComponent`: the icon at the end of the space past the last item shown, a
-                // pixel in, centered across the toolbar by whole halves; the mouse over that space shows the popup.
+                // `paintComponent`: the icon at the end of that space, a pixel in, centered across the toolbar by whole halves; the
+                // mouse over the space shows the popup.
                 let hover = state.clone();
                 let expand: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>> = Default::default();
                 let measured = expand.clone();
-                let space = div().id("toolbar-expand").flex_1().min_w_0().min_h_0().flex();
-                let space = if vertical {
-                    space.w(px(BUTTON_HEIGHT)).flex_col().items_center().justify_end().pb(px(1.))
-                } else {
-                    let across = height - own_insets.top - own_insets.bottom;
-                    space.h(px(across)).pt(px(crate::text_metrics::centered(across, EXPAND_ICON))).justify_end().pr(px(1.))
+                let inner = size(area.width - insets.left - insets.right, area.height - insets.top - insets.bottom);
+                let space = div().id("toolbar-expand").absolute().flex();
+                let space = match vertical {
+                    true => space
+                        .left(px(insets.left))
+                        .top(px(edge))
+                        .w(px(inner.width))
+                        .h(px((area.height - edge - insets.bottom).max(0.)))
+                        .flex_col()
+                        .pl(px(crate::text_metrics::centered(inner.width, EXPAND_ICON)))
+                        .justify_end()
+                        .pb(px(1.)),
+                    false => space
+                        .right(px(insets.right))
+                        .top(px(insets.top))
+                        .w(px((area.width - edge - insets.right).max(0.)))
+                        .h(px(inner.height))
+                        .pt(px(crate::text_metrics::centered(inner.height, EXPAND_ICON)))
+                        .justify_end()
+                        .pr(px(1.)),
                 };
                 row.push(
                     space
                         // Where there is less room than its size, it reaches over what is before it.
                         .child(div().flex_none().child(crate::icon(EXPAND_ICON_PATH).size(px(EXPAND_ICON))))
-                        .relative()
                         .child(gpui::canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {}).absolute().inset_0())
                         .on_hover(move |hovered, window, cx| {
                             let origin = window.bounds().origin;
@@ -579,7 +939,7 @@ impl RenderOnce for ActionToolbar {
                                 let expand = Bounds::new(origin + expand.origin, expand.size);
                                 show_auto_popup(
                                     &hover,
-                                    (shown.clone(), popup_insets_x),
+                                    (shown.clone(), insets),
                                     Bounds::new(popup_origin, popup_size),
                                     on_screen,
                                     expand,
@@ -594,23 +954,15 @@ impl RenderOnce for ActionToolbar {
                         .into_any_element(),
                 );
             }
-            let toolbar = |width: Pixels, items: Vec<AnyElement>| {
-                let toolbar = div().h_full().w(width).overflow_hidden().pl(px(inset_left)).pr(px(inset_right)).flex().items_center();
-                toolbar
-                    .when(is_low, |toolbar| toolbar.items_start().pt(px(own_insets.top)))
-                    .when(vertical, |toolbar| toolbar.pt(px(own_insets.top)).pb(px(own_insets.bottom)).flex_col())
-                    .children(items)
-            };
+            let toolbar = |width: f32, items: Vec<AnyElement>| div().h_full().w(px(width)).overflow_hidden().relative().children(items);
             // `BorderLayout`: the toolbar at the right end stands at its edge also where the panel is narrower, and nothing is
             // left for the other then.
-            let left_width = bounds.size.width - px(right_width);
-            let right: Vec<AnyElement> = right.iter().skip(1).cloned().map(|item| render(item, window, cx)).collect();
             let panel = div()
                 .size_full()
                 .relative()
                 .overflow_hidden()
-                .when(left_width > px(0.), |panel| panel.child(toolbar(left_width, row)))
-                .when(!right.is_empty(), |panel| panel.child(toolbar(px(right_width), right).absolute().top_0().right_0()));
+                .when(area.width > 0., |panel| panel.child(toolbar(area.width, row)))
+                .when(!right.is_empty(), |panel| panel.child(toolbar(right_width, right).absolute().top_0().right_0()));
             let moved = state.clone();
             panel.when(popup.is_some(), |panel| {
                 // The mouse anywhere else in the window (`setCancelOnMouseOutCallback`).
@@ -628,7 +980,23 @@ impl RenderOnce for ActionToolbar {
                     .size_0(),
                 )
             })
-        }))
+        });
+        let container = div().flex_none();
+        match vertical {
+            true if lines => container.size_full().min_h_0().child(content),
+            true => container.w(px(across)).h_full().min_h_0().child(content),
+            false if lines => {
+                let height =
+                    move |width: Pixels, _: &mut Window, _: &mut App| px(placing.preferred(&measured, size(f32::from(width), 0.)).height);
+                container
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .child(crate::size_aware::height_for_width(height))
+                    .child(div().absolute().inset_0().child(content))
+            }
+            false => container.w_full().min_w_0().h(px(self.height.unwrap_or(across))).child(content),
+        }
     }
 }
 
@@ -645,6 +1013,62 @@ mod tests {
         let toolbar = item(item(toolbar).separator().spacer().separator()).separator();
         let left: Vec<_> = (0..toolbar.items.len()).filter(|index| !toolbar.is_unnecessary(*index)).collect();
         assert_eq!(left, [1, 3, 4, 6, 8]);
+    }
+
+    /// Two buttons, a separator and three more.
+    fn five() -> ActionToolbar {
+        let button = |toolbar: ActionToolbar, index: usize| toolbar.button(ActionButton::new(("button", index), "expui/general/add.svg"));
+        (2..5).fold((0..2).fold(ActionToolbar::new("toolbar"), button).separator(), button)
+    }
+
+    /// Where the items are, as they were in the original with insets of 7 and 5.
+    fn places(toolbar: ActionToolbar, width: f32, height: f32) -> Vec<Option<(f32, f32, f32, f32)>> {
+        let around = Edges { left: 7., right: 7., top: 5., bottom: 5. };
+        let (layout, equal, room_for_arrow) = (toolbar.layout, toolbar.equal, toolbar.room_for_arrow);
+        let insets = toolbar.insets.unwrap_or(around);
+        let placing = Placing { layout, equal, room_for_arrow, insets, buttons: toolbar.buttons };
+        let slots = slots(&toolbar.items, toolbar.buttons);
+        let height = if height == 0. { placing.preferred(&slots, size(width, height)).height } else { height };
+        let places = placing.place(&slots, size(width, height));
+        let of = |place: Bounds<f32>| (place.origin.x, place.origin.y, place.size.width, place.size.height);
+        places.into_iter().map(|place| place.map(of)).collect()
+    }
+
+    #[test]
+    fn items_go_where_the_layout_says() {
+        let in_order = [(7., 26.), (33., 26.), (59., 7.), (66., 26.), (92., 26.), (118., 26.)].map(|(x, width)| Some((x, 5., width, 24.)));
+        assert_eq!(places(five().layout(ToolbarLayout::OneLine), 80., 50.), in_order);
+        assert_eq!(places(five(), 220., 34.), in_order);
+        // The arrow's room is left free, or not.
+        assert_eq!(places(five(), 99., 34.).iter().flatten().count(), 3);
+        assert_eq!(places(five().no_room_for_arrow(), 99., 34.).iter().flatten().count(), 4);
+
+        let lines = |width: f32| {
+            let places = places(five().layout(ToolbarLayout::Lines), width, 0.);
+            places.into_iter().flatten().map(|(x, y, ..)| (x, y)).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(100.), [(7., 5.), (33., 5.), (59., 5.), (66., 5.), (7., 29.), (33., 29.)]);
+        // Wide enough for a third of the buttons, whatever the room is.
+        assert_eq!(lines(40.), [(7., 5.), (7., 29.), (33., 29.), (7., 53.), (7., 77.), (7., 101.)]);
+
+        let small = places(five().small(), 107., 24.);
+        assert_eq!([small[0], small[2], small[5]], [(0., 3., 20., 18.), (40., 0., 7., 24.), (87., 3., 20., 18.)].map(Some));
+        let vertical = places(five().small().vertical(), 24., 107.);
+        assert_eq!([vertical[1], vertical[2]], [(3., 20., 18., 20.), (0., 40., 24., 7.)].map(Some));
+    }
+
+    #[test]
+    fn some_items_stand_at_the_end() {
+        let button = || ActionButton::new("last", "expui/general/add.svg");
+        let last = |toolbar: ActionToolbar, width: f32| *places(toolbar, width, 0.).last().expect("an item");
+        assert_eq!(last(five().more(button()), 220.), Some((191., 6., 22., 22.)));
+        assert_eq!(last(five().more(button()), 150.), None);
+        assert_eq!(last(five().layout(ToolbarLayout::OneLine).more(button()), 220.), Some((144., 6., 22., 22.)));
+        assert_eq!(last(five().at_the_end().button(button()), 220.), Some((187., 5., 26., 24.)));
+        // Its own width is taken off each line.
+        assert_eq!(last(five().layout(ToolbarLayout::Lines).at_the_end().button(button()), 120.), Some((87., 53., 26., 24.)));
+        // Not the first one.
+        assert_eq!(last(ActionToolbar::new("toolbar").at_the_end().button(button()), 220.), Some((7., 5., 26., 24.)));
     }
 
     /// A toolbar of ten buttons in a pane with room for a few.

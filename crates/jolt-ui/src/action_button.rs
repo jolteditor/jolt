@@ -128,7 +128,24 @@ pub struct ActionButton {
     on_click_bounds: Option<BoundsHandler>,
     /// What a press on the arrow of a split button does, given where a menu opens under.
     split: Option<BoundsHandler>,
-    vertical: bool,
+    /// Its room in a toolbar.
+    cell: Cell,
+}
+
+/// A button's room in a toolbar (`ActionButton.getPreferredSize`, `ActionToolbarImpl.ActionButtonBorder`): its size with the insets,
+/// and those at each side and above and below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cell {
+    pub size: gpui::Size<f32>,
+    pub inset_x: f32,
+    pub inset_y: f32,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        use crate::action_toolbar::{BUTTON_HEIGHT, BUTTON_INSET_X, BUTTON_INSET_Y, BUTTON_WIDTH};
+        Self { size: gpui::size(BUTTON_WIDTH, BUTTON_HEIGHT), inset_x: BUTTON_INSET_X, inset_y: BUTTON_INSET_Y }
+    }
 }
 
 /// `ARROW_DOWN` of a split button.
@@ -195,7 +212,7 @@ impl ActionButton {
             on_click: None,
             on_click_bounds: None,
             split: None,
-            vertical: false,
+            cell: Cell::default(),
         }
     }
 
@@ -339,10 +356,25 @@ impl ActionButton {
         self
     }
 
-    /// A button of a vertical toolbar, whose size and insets are the other way round.
-    pub(crate) fn vertical(mut self) -> Self {
-        self.vertical = true;
+    /// A button with this room in its toolbar. The arrow of a split one comes on top.
+    pub(crate) fn cell(mut self, cell: Cell) -> Self {
+        self.cell = cell;
         self
+    }
+
+    /// A button without a background, whatever is done to it (`ActionButtonLook.INPLACE_LOOK`).
+    pub fn in_place(mut self) -> Self {
+        let none = gpui::transparent_black();
+        self.hover_background = Some(none);
+        self.pressed_background = Some(none);
+        self.selected = self.selected.map(|(_, foreground)| (none, foreground));
+        self.selected_states = None;
+        self.pushed = None;
+        self
+    }
+
+    pub(crate) fn icon_extent(&self) -> f32 {
+        self.icon_size.into()
     }
 
     /// A click given the button's window bounds, for a popup group's button, whose popup shows
@@ -368,11 +400,8 @@ impl ActionButton {
 
     /// `SplitButton.paintComponent` and `actionPerformed`.
     fn render_split(self, menu: BoundsHandler, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
-        use crate::action_toolbar::{BUTTON_HEIGHT, BUTTON_INSET_X, BUTTON_INSET_Y, BUTTON_WIDTH, MINIMUM_BUTTON_SIZE};
-        let (width, height, inset_x, inset_y) = match self.vertical {
-            true => (BUTTON_HEIGHT, BUTTON_WIDTH, BUTTON_INSET_Y, BUTTON_INSET_X),
-            false => (BUTTON_WIDTH, BUTTON_HEIGHT, BUTTON_INSET_X, BUTTON_INSET_Y),
-        };
+        use crate::action_toolbar::MINIMUM_BUTTON_SIZE;
+        let Cell { size: gpui::Size { width, height }, inset_x, inset_y } = self.cell;
         let arrow_part = SPLIT_ARROW.width + SPLIT_ARROW_GAPS;
         let width = width + arrow_part;
         let (inner_width, inner_height) = (width - 2. * inset_x, height - 2. * inset_y);
@@ -481,18 +510,7 @@ impl ActionButton {
         // button given its own size (a stripe's, the main toolbar's) fills it.
         let (width, height, inset_x, inset_y) = match self.area.or(self.size.map(|size| gpui::size(size, size))) {
             Some(area) => (area.width, area.height, px(0.), px(0.)),
-            None if self.vertical => (
-                px(crate::action_toolbar::BUTTON_HEIGHT),
-                px(crate::action_toolbar::BUTTON_WIDTH),
-                px(crate::action_toolbar::BUTTON_INSET_Y),
-                px(crate::action_toolbar::BUTTON_INSET_X),
-            ),
-            None => (
-                px(crate::action_toolbar::BUTTON_WIDTH),
-                px(crate::action_toolbar::BUTTON_HEIGHT),
-                px(crate::action_toolbar::BUTTON_INSET_X),
-                px(crate::action_toolbar::BUTTON_INSET_Y),
-            ),
+            None => (px(self.cell.size.width), px(self.cell.size.height), px(self.cell.inset_x), px(self.cell.inset_y)),
         };
 
         let mut icon = icon(self.icon).size(self.icon_size);

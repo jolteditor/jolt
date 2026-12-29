@@ -749,8 +749,17 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** `AutoLayoutStrategy` lets each item except the last show only if the expand icon
   would still fit after it. So a toolbar can hide an item even though everything would fit without
   the icon.
-- **Jolt:** `ActionToolbar::visible_count`.
+- **Jolt:** `Placing::place_in_order` in `crates/jolt-ui/src/action_toolbar.rs`.
 - **Fork:** reserve the icon's room only once something has to hide.
+
+### Toolbars in other layouts are placed oddly
+
+- **IntelliJ:** a toolbar with items of equal size on one line (`NoWrapLayoutStrategy`) adds its upper inset to the middle of its whole
+  height, so the items are too low and their lower edge can be cut off. One in several lines (`WrapLayoutStrategy`) takes the width of
+  a button at the end off every line, not only off the one that it is on, and can put it alone on a line. In a narrow one the lines
+  are cut off, as they hold at least a third of the buttons.
+- **Jolt:** the same, `Placing::place_in_order` in `crates/jolt-ui/src/action_toolbar.rs`.
+- **Fork:** center the items between the insets, leave room only on the last line, and use as many lines as it takes.
 
 ### A diff title's revision takes a pixel for a caret it hasn't
 

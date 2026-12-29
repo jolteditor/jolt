@@ -8,7 +8,7 @@ use gpui::{
     Styled as _, Window, canvas, div, px,
 };
 use jolt_ui::action_button_with_text::TextAlignment;
-use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_ui::action_toolbar::{ActionToolbar, ToolbarLayout};
 use jolt_ui::browser_link::BrowserLink;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
 use jolt_ui::disclosure_button::DisclosureButton;
@@ -297,8 +297,17 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
             .with_text(|item| IGNORED[item].to_owned())
             .with_first_selected(cx)
     });
-    Content::new(move |_, cx| {
+    Content::new(move |window, cx| {
         let button = |id: &'static str, icon: &'static str| ActionButton::new(id, icon).tooltip(id).on_click(pressed(id));
+        let five = |id: &'static str| {
+            ActionToolbar::new(id)
+                .button(button("Refresh", "expui/general/refresh.svg"))
+                .button(button("Undo", "expui/general/undo.svg"))
+                .separator()
+                .button(button("Expand All", "expui/general/expandAll.svg"))
+                .button(button("Collapse All", "expui/general/collapseAll.svg"))
+                .button(button("Settings", "expui/general/settings.svg"))
+        };
         let toolbar = |id: &'static str| {
             ActionToolbar::new(id)
                 .button(button("Refresh", "expui/general/refresh.svg"))
@@ -310,6 +319,34 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
         };
         let width = toolbar("measured").preferred_width(cx.theme());
         let across = |width: f32, toolbar: ActionToolbar| div().w(px(width)).child(toolbar);
+        // As large as it needs.
+        let theme = cx.theme();
+        let own = |toolbar: ActionToolbar| {
+            let size = toolbar.preferred_size(theme);
+            div().w(px(size.width)).h(px(size.height)).child(toolbar)
+        };
+        let one_line = |id| five(id).layout(ToolbarLayout::OneLine);
+        let lines = |id| five(id).layout(ToolbarLayout::Lines);
+        let text = |id: &'static str| ActionButtonWithText::new(id, id).on_click(pressed(id));
+        let equal = |id: &'static str| {
+            let toolbar =
+                ActionToolbar::new(id).equal_sizes().text_button(text("Run"), window, cx).text_button(text("Rebuild"), window, cx);
+            toolbar.button(button("Settings", "expui/general/settings.svg"))
+        };
+        let menu =
+            |id: &'static str, icon: &'static str| ActionButton::new(id, icon).tooltip("Show Options Menu").on_click(pressed("the menu"));
+        let more = || menu("More", "expui/general/moreVertical.svg");
+        let end = |toolbar: ActionToolbar| toolbar.at_the_end().button(button("Close", "expui/general/closeSmall.svg"));
+        let titled = |id: &'static str| {
+            ActionToolbar::new(id)
+                .button(button("Refresh", "expui/general/refresh.svg"))
+                .titled_separator("Tree", window, cx)
+                .button(button("Expand All", "expui/general/expandAll.svg"))
+                .button(button("Collapse All", "expui/general/collapseAll.svg"))
+                .titled_separator("Options", window, cx)
+                .button(button("Settings", "expui/general/settings.svg"))
+        };
+        let room = 14. + 3. * 26. + 7.;
         let decorated = ToolbarDecorator::new("decorated", &list, cx)
             .button(DecoratorButton::Add, true, pressed("Add"))
             .button(DecoratorButton::Remove, true, pressed("Remove"))
@@ -330,6 +367,53 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("What doesn't fit goes behind the button at the end, which shows the whole toolbar while the mouse is over it."),
+            section(
+                "Other layouts",
+                vec![
+                    still("On one line", own(one_line("line"))),
+                    still("On one line, high", across(200., one_line("line-high").height(50.))),
+                    still("On one line, cut off", across(80., one_line("line-cut"))),
+                    still("On one line, vertical", own(one_line("line-vertical").vertical())),
+                    still("In lines", across(100., lines("lines"))),
+                    still("In lines, narrow", across(40., lines("lines-narrow"))),
+                    still("In lines, wide", across(200., lines("lines-wide"))),
+                    still("Equal", own(equal("equal").layout(ToolbarLayout::OneLine))),
+                    still("Equal, in lines", across(160., equal("equal-lines").layout(ToolbarLayout::Lines))),
+                ],
+            )
+            .note("A toolbar on one line is cut off where its room ends. One in lines is as high as it needs, but has no more than about three."),
+            section(
+                "At the end",
+                vec![
+                    still("More", across(220., five("more").more(more()))),
+                    still(
+                        "More, with its own icon",
+                        across(220., five("more-own").more(menu("Gear", "expui/general/settings.svg").dropdown(true))),
+                    ),
+                    still("More, too narrow", across(150., five("more-narrow").more(more()))),
+                    still("More, on one line", across(220., one_line("more-line").more(more()))),
+                    still("At the end", across(220., end(five("end")))),
+                    still("At the end, on one line", across(220., end(one_line("end-line")))),
+                    still("At the end, in lines", across(120., end(lines("end-lines")))),
+                    still("At the end, cut off", across(100., end(one_line("end-cut")))),
+                ],
+            )
+            .note("The button with the three dots has the actions that aren't on the toolbar."),
+            section(
+                "Separators and sizes",
+                vec![
+                    still("Titled separators", own(titled("titled"))),
+                    still("Titled separators, vertical", own(titled("titled-vertical").vertical())),
+                    still("Small", own(five("small").small())),
+                    still("Small, vertical", own(five("small-vertical").small().vertical())),
+                    still("Large buttons", own(five("large").button_size(gpui::size(30., 30.)))),
+                    still("Low buttons", own(five("low").button_size(gpui::size(16., 16.)))),
+                    still("Buttons further apart", own(five("apart").button_insets(4., 3.))),
+                    still("No room for the arrow", across(room, five("arrow").no_room_for_arrow())),
+                    still("Room for the arrow", across(room, five("arrow-room"))),
+                ],
+            )
+            .note("The small one goes into the middle of something else. Its buttons have no background with the mouse over them."),
             section(
                 "Over a list or table",
                 vec![

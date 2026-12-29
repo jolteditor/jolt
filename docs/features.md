@@ -572,6 +572,24 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
   differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
   mouse, as in IntelliJ.
 
+#### Toolbars
+
+`jolt_ui::action_toolbar` (`ActionToolbar`), horizontal or vertical, used by the tool windows, dialogs and popups.
+
+- **Works:**
+  - What doesn't fit hides behind an arrow, which shows the whole toolbar in a popup. The room for the arrow can be left out, and the
+    least width can keep the first button.
+  - Other layouts (`ToolbarLayout`): on one line that is cut off, and on several lines, with no more than about three. Either can give
+    every item the size of the largest.
+  - Buttons at the end, and one with the actions that aren't on the toolbar ("more"). Separators with a text. Insets of its own, other
+    sizes and distances of buttons, and the small toolbar that goes into the middle of something else.
+  - Split buttons, buttons with a text and components of the view's own.
+- **Missing:** its context menu with Customize Toolbar… (no toolbar can be customized yet). The layout that makes wide items narrower
+  first is the main toolbar's own (`main_toolbar.rs`).
+- **Differs:** where buttons at the end reach over others in a toolbar on one line, they are in front of them, not behind.
+- **Checked:** the gallery's Toolbars page against the reference in Islands Light and Dark, 27 kinds: only the icons' edges and letters
+  up to a device pixel off. The places also by tests. Seven views of the app at two sizes before and after: the same.
+
 #### Split buttons of toolbars
 
 `ActionButton::split` (`SplitButtonAction`): an icon that acts, and an arrow after it that opens a menu. Nothing in Jolt has one yet.
