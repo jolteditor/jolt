@@ -787,11 +787,11 @@ impl TextField {
         self.left_margin = Some(margin);
     }
 
-    /// Enables or disables the field: a disabled one shows its text in the inactive color.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
 
+    /// Enables or disables the field: a disabled one shows its text in the inactive color.
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.enabled != enabled {
             self.enabled = enabled;

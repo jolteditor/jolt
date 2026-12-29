@@ -624,9 +624,14 @@ pub fn chosen_at() -> Option<Point<Pixels>> {
 /// Chooses the enabled item `id` of the newest list popup that holds it, as `crate::popup_menu::choose_open` does.
 pub(crate) fn choose_open(id: &str, cx: &mut App) -> bool {
     let lists = OPEN_LISTS.with_borrow(|lists| lists.iter().filter_map(|list| list.upgrade()).collect::<Vec<_>>());
-    let holds = |entry: &ListEntry| matches!(entry, ListEntry::Item(item) if item.enabled && item.id.as_ref() == id);
-    let Some(list) = lists.into_iter().rev().find(|list| list.read(cx).entries.iter().any(holds)) else { return false };
+    let text = |entry: &ListEntry| match entry {
+        ListEntry::Item(item) if item.enabled && item.id.as_ref() == id => Some(item.text.clone()),
+        _ => None,
+    };
+    let found = lists.into_iter().rev().find_map(|list| list.read(cx).entries.iter().find_map(text).map(|text| (list, text)));
+    let Some((list, text)) = found else { return false };
     let id = SharedString::from(id.to_owned());
+    crate::popup_menu::ActionListener::before(&id, Some(text), cx);
     list.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(id)));
     true
 }
@@ -1687,6 +1692,7 @@ impl ListPopup {
         if on != is_on
             && let Some(toggles) = &self.toggles
         {
+            crate::popup_menu::ActionListener::before(&item.id, Some(item.text.clone()), cx);
             toggles.perform(item.id.clone(), Self::update_items, cx);
         }
         true
@@ -1696,6 +1702,7 @@ impl ListPopup {
     fn toggle_selected(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((item, _)) = self.selected_toggle() else { return false };
         if let Some(toggles) = &self.toggles {
+            crate::popup_menu::ActionListener::before(&item.id, Some(item.text.clone()), cx);
             toggles.perform(item.id.clone(), Self::update_items, cx);
         }
         true
@@ -1711,6 +1718,9 @@ impl ListPopup {
             && item.enabled
         {
             let button = self.selected_button.filter(|_| self.selected == Some(index)).and_then(|button| item.buttons.get(button));
+            if button.is_none() {
+                crate::popup_menu::ActionListener::before(&item.id, Some(item.text.clone()), cx);
+            }
             if button.is_none()
                 && let Some(toggles) = &self.toggles
                 && KeepPopup::of(&item.id, item.toggle).stays(clicked, cx)
@@ -2263,12 +2273,17 @@ const MINIMUM_HINT_WIDTH: f32 = 170.;
 
 /// A popup's width with an ad (`AbstractPopup.setAdText`): the label added to content `width`
 /// wide (its plain text in its border), then its text wrapped in a div as wide as the content
-/// within the label's border, at least `Popup.minimumHintWidth` (`wrapToSize`).
+/// within the label's border, at least `Popup.minimumHintWidth` (`wrapToSize`). A text of several lines, HTML in IntelliJ, keeps
+/// them and gets no other width.
 pub fn ad_width(text: &str, width: f32, window: &Window, cx: &App) -> f32 {
     let theme = cx.theme();
     let font = crate::fonts::ui_font(&theme.ui_font_family);
     let insets = ad_insets(cx);
     let border = f32::from(insets.left + insets.right);
+    if text.contains('\n') {
+        let runs = [Run::new(text.to_owned(), font, ad_colors(cx).1)];
+        return width.max(wrapped_text::natural_width(&runs, ad_font_size(cx).round(), window, cx).ceil() + border);
+    }
     let plain = f32::from(java_string_width(text, &font, ad_font_size(cx), window)) + border;
     let content = width.max(plain);
     content.max((content - border).max(MINIMUM_HINT_WIDTH) + border)
@@ -2291,7 +2306,8 @@ fn ad_insets(cx: &App) -> gpui::Edges<Pixels> {
 fn ad_lines(text: &SharedString, width: f32, window: &Window, cx: &App) -> (WrappedText, f32) {
     let theme = cx.theme();
     let insets = ad_insets(cx);
-    let room = (width - f32::from(insets.left + insets.right)).max(MINIMUM_HINT_WIDTH);
+    let least = if text.contains('\n') { 0. } else { MINIMUM_HINT_WIDTH };
+    let room = (width - f32::from(insets.left + insets.right)).max(least);
     let runs = vec![Run::new(text.clone(), crate::fonts::ui_font(&theme.ui_font_family), ad_colors(cx).1)];
     let size = ad_font_size(cx).round();
     let lines = wrapped_text::layout(&runs, room, size, false, window, cx);
@@ -3357,15 +3373,41 @@ impl PopupChain {
         perform: impl Fn(SharedString, &mut App) + 'static,
         cx: &mut App,
     ) -> Self {
+        Self::open_groups_captioned((title, None), entries, origin, parent, perform, |_| {}, cx)
+    }
+
+    /// The same with a text under the first list (`setAdText`), and with `on_closed` told once all of it has closed.
+    pub fn open_groups_with_ad(
+        ad: SharedString,
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        origin: impl FnOnce(gpui::Size<f32>, &App) -> Point<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        on_closed: impl FnOnce(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
+        Self::open_groups_captioned((None, Some(ad)), entries, origin, parent, perform, on_closed, cx)
+    }
+
+    fn open_groups_captioned(
+        (title, ad): (Option<SharedString>, Option<SharedString>),
+        entries: impl Fn(Option<&str>, &App) -> Vec<ListEntry> + 'static,
+        origin: impl FnOnce(gpui::Size<f32>, &App) -> Point<Pixels>,
+        parent: &Window,
+        perform: impl Fn(SharedString, &mut App) + 'static,
+        on_closed: impl FnOnce(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Self {
         use gpui::AppContext as _;
         let (entries, perform) = (std::rc::Rc::new(entries), std::rc::Rc::new(perform));
         let performed = perform.clone();
         let step = move |group: Option<SharedString>, cx: &mut App| {
             let (shown, perform, now) = (entries(group.as_deref(), cx), performed.clone(), entries.clone());
-            let title = title.clone().filter(|_| group.is_none());
+            let (title, ad) = (title.clone().filter(|_| group.is_none()), ad.clone().filter(|_| group.is_none()));
             cx.new(|cx| {
                 // `ActionPopupStep.isSpeedSearchEnabled`.
                 let mut popup = ListPopup::new(title, shown, cx).with_speed_search().with_steps_on_hover();
+                popup.ad_text = ad;
                 popup.set_toggles(Toggles::new(move |id, cx| perform(id, cx), move |cx| Some(now(group.as_deref(), cx))));
                 popup
             })
@@ -3393,7 +3435,7 @@ impl PopupChain {
                 perform(id.clone(), cx);
             }
         };
-        Self::open(first, origin, parent, on_event, |_| {}, cx)
+        Self::open(first, origin, parent, on_event, on_closed, cx)
     }
 
     /// Opens `popup` as the step of the item selected in the step at `level`, closing the steps

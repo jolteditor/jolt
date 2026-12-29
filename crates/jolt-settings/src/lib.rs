@@ -22,6 +22,7 @@ mod log_options;
 pub mod log_properties;
 mod pages;
 mod patterns_panel;
+pub mod presentation_assistant;
 pub use keymap::{Keymaps, Overrides};
 pub use keymap_schemes::KeymapSchemes;
 #[cfg(test)]
@@ -58,9 +59,9 @@ pub use kept_splitter::{kept_proportion, kept_splitter};
 pub use log_options::{LogOption, LogOptions};
 pub use log_properties::{LogColumn, LogProperties, LogPropertiesChanged};
 pub use pages::{
-    AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation, STICKY_LINES,
-    UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template, save_as_live_template, set_shows_intention_preview,
-    shows_breadcrumbs_for, shows_intention_preview,
+    AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation,
+    PRESENTATION_ASSISTANT, STICKY_LINES, UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template,
+    save_as_live_template, set_shows_intention_preview, shows_breadcrumbs_for, shows_intention_preview,
 };
 #[cfg(feature = "test-support")]
 pub use storage::use_test_folder;
@@ -254,7 +255,7 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
         ..Default::default()
     };
     // `SettingsDialog` builds its content in `init`, before it enters the modality.
-    let modal = jolt_ui::dialog::ModalGuard::new();
+    let modal = jolt_ui::dialog::ModalGuard::not_blocking();
     let task = cx.open_window(options, move |window, cx| {
         jolt_ui::dialog::show_native_title(window);
         jolt_ui::owned_window::decorate_window_header(window, cx);

@@ -303,6 +303,7 @@ impl Workbench {
             }
             _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
             "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
+            crate::presentation_assistant::TOGGLE => crate::presentation_assistant::toggle(cx),
             "EnableCommandCompletion" => {
                 let settings = jolt_editor::CompletionSettings::get(cx);
                 cx.set_global(jolt_editor::CompletionSettings { commands: !settings.commands, ..settings });
@@ -472,6 +473,19 @@ pub(super) fn places(tool: &ToolWindowInfo, cx: &App) -> Vec<MenuEntry> {
             MenuEntry::Item(item)
         })
         .collect()
+}
+
+impl Workbench {
+    /// The Presentation Assistant shows an action that is about to be performed.
+    pub(super) fn announce(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !crate::presentation_assistant::is_on(cx) {
+            return;
+        }
+        let tool = self.tool_windows.iter().find(|tool| activate_action(tool.id) == id);
+        if tool.is_none_or(|tool| self.available(tool)) {
+            crate::presentation_assistant::before_action(id, tool.map(|tool| tool.title.clone()), cx);
+        }
+    }
 }
 
 /// `ActivateToolWindowAction.Manager.getActionIdForToolWindow`: spaces left out.

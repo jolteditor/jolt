@@ -372,3 +372,5 @@ platform/icons/src/expui/ide/feedbackRating.svg
 platform/icons/src/expui/ide/feedbackRatingFocused.svg
 platform/icons/src/expui/ide/feedbackRatingFocusedOn.svg
 platform/icons/src/expui/ide/feedbackRatingOn.svg
+# The button beside the Presentation Assistant's popups
+platform/icons/src/actions/presentationAssistantSettings.svg

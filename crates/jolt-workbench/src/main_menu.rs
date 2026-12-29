@@ -562,15 +562,32 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
         let untrusted = state.root.as_deref().is_some_and(|root| !jolt_settings::trusted_projects::is_trusted(root));
         return Some(MenuPresentation { checked: false, visible: untrusted, enabled: untrusted, text: text.to_owned(), unported: false });
     }
-    // These hide only in the main menu (`RestoreDefaultLayoutAction`, `StoreDefaultLayoutAction`).
-    if matches!(id, "RestoreDefaultLayout" | "StoreDefaultLayout") {
-        return Some(MenuPresentation::new(text, id == "RestoreDefaultLayout" || !crate::workbench::is_factory_default_active(cx)));
-    }
     // `EditorToggleDecorationAction.update`.
     if id.starts_with("EditorToggleShow") {
         return Some(MenuPresentation { checked: false, visible: false, enabled: false, text: text.to_owned(), unported: false });
     }
-    present_action(id, text, state.search.editor, state, cx)
+    present_elsewhere(id, text, state.search.editor, state, cx)
+}
+
+/// How an action is presented where it is performed by its shortcut.
+pub(crate) fn present_by_keyboard(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+    let state = cx.try_global::<MainMenuContext>()?;
+    present_elsewhere(id, text, state.editor, state, cx)
+}
+
+/// How an action is presented outside of the main menu.
+fn present_elsewhere(
+    id: &str,
+    text: &str,
+    editor: Option<jolt_editor::EditMenuState>,
+    state: &MainMenuContext,
+    cx: &App,
+) -> Option<MenuPresentation> {
+    // These hide only in the main menu (`RestoreDefaultLayoutAction`, `StoreDefaultLayoutAction`).
+    if matches!(id, "RestoreDefaultLayout" | "StoreDefaultLayout") {
+        return Some(MenuPresentation::new(text, id == "RestoreDefaultLayout" || !crate::workbench::is_factory_default_active(cx)));
+    }
+    present_action(id, text, editor, state, cx)
 }
 
 /// The options of the classic UI and its toolbars, hidden in the New UI (`ExperimentalUI.isNewUI`,
@@ -628,6 +645,10 @@ fn present_action(
         }
         "ToggleCompactMode" => {
             return Some(MenuPresentation { checked: crate::workbench::is_compact(cx), ..MenuPresentation::new(text, true) });
+        }
+        crate::presentation_assistant::TOGGLE => {
+            let checked = crate::presentation_assistant::is_on(cx);
+            return Some(MenuPresentation { checked, ..MenuPresentation::new(text, true) });
         }
         _ if let Some(enabled) = crate::workbench::is_quick_switch_enabled(id, cx) => {
             return Some(MenuPresentation::new(text, enabled && projects > 0));

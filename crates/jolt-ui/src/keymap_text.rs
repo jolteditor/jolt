@@ -20,6 +20,11 @@ pub fn shortcut_text(strokes: &[Stroke]) -> String {
     text(strokes, MAC)
 }
 
+/// A shortcut as one of the systems writes it, whatever this one is (the Presentation Assistant's `getShortcutText`).
+pub fn shortcut_text_on(strokes: &[Stroke], mac: bool) -> String {
+    text_on(strokes, mac, MAC)
+}
+
 /// A shortcut's keys apart (`ShortcutTextList.getShortcutTexts`): each modifier, then the key, of
 /// each stroke.
 pub fn shortcut_keys(strokes: &[Stroke]) -> Vec<SharedString> {
@@ -44,6 +49,15 @@ pub fn double_shift_text() -> &'static str {
 
 fn text(strokes: &[Stroke], mac: bool) -> String {
     let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), mac) + &key_text(key, mac);
+    strokes.iter().map(stroke).collect::<Vec<_>>().join(", ")
+}
+
+/// `getKeystrokeText`: `here` is whether macOS writes it, where Java has signs for the keys in the others' texts too.
+fn text_on(strokes: &[Stroke], mac: bool, here: bool) -> String {
+    if mac || !here {
+        return text(strokes, mac);
+    }
+    let stroke = |&(ctrl, alt, shift, meta, key): &Stroke| prefix((ctrl, alt, shift, meta), false) + &awt_mac_key_text(key);
     strokes.iter().map(stroke).collect::<Vec<_>>().join(", ")
 }
 
@@ -76,6 +90,13 @@ fn mac_key_name(key: &str) -> String {
         "backspace" => "\u{232B} Del".into(),
         "escape" => "\u{238B} Esc".into(),
         "tab" => "\u{21E5} Tab".into(),
+        key => awt_mac_key_text(key),
+    }
+}
+
+/// `KeyEvent.getKeyText` on macOS.
+fn awt_mac_key_text(key: &str) -> String {
+    match key {
         "space" => "\u{2423}".into(),
         "numpad_add" => "\u{2328} +".into(),
         "numpad_subtract" => "\u{2328} -".into(),
@@ -140,6 +161,8 @@ fn mac_key_text(key: &str) -> String {
         "right" => "\u{2192}".into(),
         "enter" => "\u{23CE}".into(),
         "insert" => "Insert".into(),
+        "ctrl" => "\u{2303}".into(),
+        "alt" => "\u{2325}".into(),
         // The keypad's plus and minus read as the main keys'; its other keys get the keypad sign.
         "numpad_add" => "+".into(),
         "numpad_subtract" => "-".into(),
@@ -169,6 +192,8 @@ fn java_key_text(key: &str) -> String {
         "right" => "Right".into(),
         "enter" => "Enter".into(),
         "insert" => "Insert".into(),
+        "ctrl" => "Ctrl".into(),
+        "alt" => "Alt".into(),
         "," => "Comma".into(),
         "-" => "Minus".into(),
         "'" => "Quote".into(),
@@ -204,6 +229,17 @@ mod tests {
         assert_eq!(text(&[(false, false, true, true, "o")]), "\u{21E7}\u{2318}O");
         assert_eq!(text(&[(false, false, false, false, "f3")]), "F3");
         assert_eq!(keys(&[(true, false, true, false, "a")], true), ["\u{2303}", "\u{21E7}", "A"]);
+    }
+
+    /// The Presentation Assistant's texts in the other system's keymap.
+    #[test]
+    fn shortcuts_read_as_on_another_system() {
+        let clone_caret = |held: &'static str| [(false, false, false, false, held), (held == "ctrl", held == "alt", false, false, "down")];
+        assert_eq!(text_on(&clone_caret("alt"), true, true), "\u{2325}, \u{2325}\u{2193}");
+        assert_eq!(text_on(&clone_caret("ctrl"), false, true), "\u{2303}, Ctrl+\u{2193}");
+        assert_eq!(text_on(&clone_caret("ctrl"), false, false), "Ctrl, Ctrl+Down");
+        assert_eq!(text_on(&[(true, false, false, false, "numpad_add")], false, true), "Ctrl+\u{2328} +");
+        assert_eq!(text_on(&[(true, true, false, false, "space")], false, true), "Ctrl+Alt+\u{2423}");
     }
 
     /// The texts of IntelliJ's main menu on Windows.

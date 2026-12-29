@@ -101,6 +101,37 @@ impl WindowMouse {
     }
 }
 
+/// A drag of a popup by its content (`WindowMoveListener`) whose owner puts it where it goes, along with others.
+pub struct PopupDrag {
+    press: Option<platform::Press>,
+    /// Where the mouse went down on the screen, and the popup then.
+    location: Point<f32>,
+    origin: Point<Pixels>,
+}
+
+impl PopupDrag {
+    /// A press at `position` in the popup's `window`, which is at `origin`.
+    pub fn start(position: Point<Pixels>, origin: Point<Pixels>, window: &Window) -> Self {
+        let press = platform::press();
+        let location = press.as_ref().and_then(|_| platform::mouse_location()).unwrap_or_else(|| Self::location(position, origin, window));
+        Self { press, location, origin }
+    }
+
+    fn location(position: Point<Pixels>, origin: Point<Pixels>, window: &Window) -> Point<f32> {
+        platform::bounds(window).map_or_else(|| (origin + position).map(f32::from), |bounds| on_screen(bounds, position))
+    }
+
+    /// Where the popup goes for the mouse at `position` in its window, which is at `origin` now. As in [`WindowMouse::drag`], what the
+    /// system tells of the mouse goes before the event.
+    pub fn origin(&self, position: Point<Pixels>, origin: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
+        let location = match &self.press {
+            Some(_) => platform::mouse_location()?,
+            None => Self::location(position, origin, window),
+        };
+        Some(self.origin + (location - self.location).map(px))
+    }
+}
+
 /// `Window.setMinimumSize`: makes a window smaller than `minimum` that large, its top left staying.
 pub fn grow_to(minimum: Size<f32>, window: &mut Window, cx: &App) {
     let size = window.viewport_size().map(f32::from);

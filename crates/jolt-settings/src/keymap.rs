@@ -134,7 +134,7 @@ pub fn shortcut_text(shortcut: &Shortcut) -> String {
 }
 
 /// A shortcut's strokes, as jolt-ui takes them.
-pub(crate) fn strokes(shortcut: &Shortcut) -> Vec<(bool, bool, bool, bool, &str)> {
+pub fn strokes(shortcut: &Shortcut) -> Vec<(bool, bool, bool, bool, &str)> {
     let stroke = |stroke| {
         let KeyStroke { ctrl, alt, shift, meta, key }: &KeyStroke = stroke;
         (*ctrl, *alt, *shift, *meta, key.as_str())

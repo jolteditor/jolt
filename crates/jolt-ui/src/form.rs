@@ -107,7 +107,8 @@ pub struct BorderedField {
     /// See [`Self::forced_background`].
     forces_background: bool,
     outline: Option<Outline>,
-    enabled: bool,
+    /// None leaves it to the field.
+    enabled: Option<bool>,
     editable: bool,
     history: Option<Entity<SearchHistory>>,
     tooltip: Option<HelpTooltip>,
@@ -125,7 +126,7 @@ impl BorderedField {
             background: None,
             forces_background: false,
             outline: None,
-            enabled: true,
+            enabled: None,
             editable: true,
             history: None,
             tooltip: None,
@@ -153,7 +154,7 @@ impl BorderedField {
     /// A disabled field (`DarculaTextFieldUI.paintDarculaBackground` paints no background for
     /// it, and `paintComponentBorder` its outline in `Component.disabledBorderColor`).
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
+        self.enabled = Some(enabled);
         self
     }
 
@@ -200,7 +201,10 @@ impl BorderedField {
 impl RenderOnce for BorderedField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.field.read(cx).has_focus(window);
-        let enabled = self.enabled && self.field.read(cx).is_enabled();
+        if let Some(enabled) = self.enabled {
+            self.field.update(cx, |field, cx| field.set_enabled(enabled, cx));
+        }
+        let enabled = self.field.read(cx).is_enabled();
         let mut style = self.style.clone().unwrap_or_else(|| field_style(cx));
         if let Some(font) = self.font.clone() {
             style.font = font;

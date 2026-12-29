@@ -7,6 +7,7 @@ use gpui::{
     Window, div, point, px, size,
 };
 use jolt_ui::ActiveTheme as _;
+use jolt_ui::action_info_popup::{ActionInfo, ActionInfoOptions, ActionInfoPopups, PopupSize};
 use jolt_ui::badge::Badge;
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
@@ -324,6 +325,36 @@ pub fn list_popups(_: &mut Window, _: &mut App) -> Content {
                 }),
                 list("Empty", None, style, Vec::new),
             ],
+        )]
+    })
+}
+
+pub fn action_info(_: &mut Window, cx: &mut App) -> Content {
+    let popups = cx.new(|cx| ActionInfoPopups::new(Default::default(), cx));
+    let shows = move |name: &'static str, size: PopupSize, infos: fn() -> Vec<ActionInfo>| {
+        let popups = popups.clone();
+        opened(name, move |_, window, cx| {
+            popups.update(cx, |popups, cx| {
+                popups.close(cx);
+                popups.set_options(ActionInfoOptions { size, ..popups.options() }, cx);
+                popups.show(infos(), window, cx);
+            });
+        })
+    };
+    fn with_shortcuts() -> Vec<ActionInfo> {
+        vec![
+            ActionInfo::new("Go to Line:Column", None),
+            ActionInfo::new("⌘L", Some("macOS".into())),
+            ActionInfo::new("Ctrl+G", Some("Win/Linux".into())),
+        ]
+    }
+    let popups = [("Small", PopupSize::Small), ("Medium", PopupSize::Medium), ("Large", PopupSize::Large)];
+    Content::new(move |_, _| {
+        let mut shown: Vec<_> = popups.iter().map(|&(name, size)| shows(name, size, with_shortcuts)).collect();
+        shown.push(shows("Without a shortcut", PopupSize::Medium, || vec![ActionInfo::new("Bookmarks", None)]));
+        vec![section("Presentation popups", shown).note(
+            "What was just done, for an audience. They fade out unless the mouse is over them, can be dragged, and have a menu after the last \
+             one while the mouse is over them.",
         )]
     })
 }

@@ -127,7 +127,7 @@ fn keymap_entries(cx: &App) -> Vec<ListEntry> {
 fn view_mode_entries(full_screen: bool, cx: &App) -> Vec<ListEntry> {
     let mut entries = jolt_ui::popup_menu::ActionGroups::entries("ToggleFullScreenGroup", cx);
     entries.retain(|entry| matches!(entry, MenuEntry::Item(_)));
-    let assistant = "TogglePresentationAssistantAction";
+    let assistant = crate::presentation_assistant::TOGGLE;
     entries.push(MenuEntry::Item(MenuItem::new(assistant, message(ACTIONS, &format!("action.{assistant}.text"), &[], cx))));
     for entry in &mut entries {
         let MenuEntry::Item(item) = entry else { continue };
@@ -135,12 +135,14 @@ fn view_mode_entries(full_screen: bool, cx: &App) -> Vec<ListEntry> {
         if let Some(key) = mode_text(&id, full_screen, cx) {
             item.text = message(ACTIONS, &key, &[], cx).into();
         }
-        let ported = id != "TogglePresentationAssistantAction";
-        item.unported = !ported;
-        item.set_enabled(ported);
-        if matches!(id.as_str(), "ToggleCompactMode" | "TogglePresentationAssistantAction") {
-            item.icon = if id == "ToggleCompactMode" && is_compact(cx) { MenuIcon::Checked } else { MenuIcon::Unchecked };
-        }
+        item.unported = false;
+        item.set_enabled(true);
+        let is_on = match id.as_str() {
+            "ToggleCompactMode" => is_compact(cx),
+            crate::presentation_assistant::TOGGLE => crate::presentation_assistant::is_on(cx),
+            _ => continue,
+        };
+        item.icon = if is_on { MenuIcon::Checked } else { MenuIcon::Unchecked };
     }
     jolt_ui::list_popup::from_menu(entries)
 }

@@ -540,6 +540,7 @@ impl FileHistoryView {
             let (MenuIcon::Path(icon), false) = (item.icon.clone(), item.id == "Vcs.Log.ResumeIndexing") else { continue };
             let id = item.id.clone();
             let button = ActionButton::new(SharedString::from(format!("history-{id}")), icon).disabled(!self.can_perform(&id, cx));
+            let button = button.performs(id.clone());
             toolbar = toolbar.button(if id == PRESENTATION_SETTINGS {
                 let view = cx.weak_entity();
                 button.action(id, None).dropdown(true).on_click_bounds(move |bounds, window, cx| {

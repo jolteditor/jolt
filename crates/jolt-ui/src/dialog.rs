@@ -9,6 +9,8 @@
 //! button at the left and the actions at the right, in the order macOS gives them (the default
 //! action last). Escape cancels; Enter performs the default action.
 
+use std::cell::Cell;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -48,8 +50,12 @@ actions!(dialog, [CancelDialog, ConfirmDialog, FocusNextComponent, FocusPrevious
 
 const KEY_CONTEXT: &str = "Dialog";
 
-/// The modal dialogs open, each one a modality level (`LaterInvocator`'s modal entities).
-static MODAL_DIALOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// The modal dialogs open, each one a modality level (`LaterInvocator`'s modal entities).
+    static MODAL_DIALOGS: Cell<usize> = const { Cell::new(0) };
+    /// Those of them that block the other windows, which Settings doesn't (`SettingsNonModalDialog`).
+    static BLOCKING_DIALOGS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Whether the dialog that closed last was gone through with.
 static COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,24 +68,62 @@ pub fn take_completed() -> bool {
 /// How many modal dialogs are open: the modality a component made now belongs to
 /// (`ModalityState.defaultModalityState`).
 pub fn modal_dialogs() -> usize {
-    MODAL_DIALOGS.load(std::sync::atomic::Ordering::Relaxed)
+    MODAL_DIALOGS.get()
 }
 
 /// A modal dialog's place in the modality count, taken before its content's window opens (a
 /// `DialogWrapper` builds its content in `init`, before `show` enters the modality) and given up
 /// when the dialog goes.
-pub struct ModalGuard(());
+pub struct ModalGuard {
+    blocks: bool,
+}
 
 impl ModalGuard {
     pub fn new() -> Self {
-        MODAL_DIALOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self(())
+        BLOCKING_DIALOGS.set(BLOCKING_DIALOGS.get() + 1);
+        MODAL_DIALOGS.set(MODAL_DIALOGS.get() + 1);
+        Self { blocks: true }
+    }
+
+    /// Of a dialog that leaves the other windows usable.
+    pub fn not_blocking() -> Self {
+        MODAL_DIALOGS.set(MODAL_DIALOGS.get() + 1);
+        Self { blocks: false }
     }
 
     /// Keeps the dialog modal for as long as `dialog` lives.
     pub fn hold_for<T: 'static>(self, dialog: &Entity<T>, cx: &mut App) {
-        cx.observe_release(dialog, move |_, _| drop(self)).detach();
+        cx.observe_release(dialog, move |_, cx| {
+            drop(self);
+            if !is_blocked() {
+                for task in std::mem::take(&mut cx.default_global::<AfterModal>().0) {
+                    cx.defer(task);
+                }
+            }
+        })
+        .detach();
     }
+}
+
+/// What waits for the last modal dialog to close.
+#[derive(Default)]
+struct AfterModal(Vec<Box<dyn FnOnce(&mut App)>>);
+
+impl gpui::Global for AfterModal {}
+
+fn is_blocked() -> bool {
+    BLOCKING_DIALOGS.get() > 0
+}
+
+/// Runs `task` after what goes on now, and not before every modal dialog has closed (`invokeLater` with `ModalityState.nonModal`).
+pub fn later_not_modal(task: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    cx.defer(move |cx| {
+        if !is_blocked() {
+            task(cx);
+        } else {
+            cx.default_global::<AfterModal>().0.push(Box::new(task));
+        }
+    });
 }
 
 impl Default for ModalGuard {
@@ -90,7 +134,10 @@ impl Default for ModalGuard {
 
 impl Drop for ModalGuard {
     fn drop(&mut self) {
-        MODAL_DIALOGS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        MODAL_DIALOGS.set(MODAL_DIALOGS.get() - 1);
+        if self.blocks {
+            BLOCKING_DIALOGS.set(BLOCKING_DIALOGS.get() - 1);
+        }
     }
 }
 
@@ -1406,6 +1453,38 @@ mod tests {
         assert_eq!(owner, Some(frame.into()));
         let (_, owner) = open_from(modal, true);
         assert_eq!(owner, Some(modal));
+    }
+
+    #[gpui::test]
+    fn some_things_wait_for_modal_dialogs_to_close(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let frame = cx.add_window(|_, _| Content);
+        let open = |modal: bool, cx: &mut gpui::TestAppContext| {
+            frame.update(cx, |_, window, cx| {
+                let size = size(300., 100.);
+                let buttons = vec![DialogButton::default("OK")];
+                let options = DialogOptions { modal, buttons, ..DialogOptions::new("Test", cx.new(|_| Content), size) };
+                DialogWrapper::open(options, window, |_, _| {}, cx);
+            })
+        };
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        let run = |cx: &mut gpui::TestAppContext| {
+            let ran = ran.clone();
+            cx.update(|cx| later_not_modal(move |_| ran.set(ran.get() + 1), cx));
+            cx.run_until_parked();
+        };
+        open(false, cx).unwrap();
+        run(cx);
+        assert_eq!(ran.get(), 1);
+        let before = cx.windows();
+        open(true, cx).unwrap();
+        run(cx);
+        run(cx);
+        assert_eq!(ran.get(), 1);
+        let dialog = cx.windows().into_iter().find(|window| !before.contains(window)).expect("a dialog");
+        dialog.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 3);
     }
 
     #[gpui::test]

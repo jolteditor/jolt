@@ -110,6 +110,7 @@ mod partial_changes;
 mod permanent_graph;
 mod picked_commits;
 mod place_history;
+mod presentation_assistant;
 mod problem_files;
 mod problems_view;
 mod process_popup;
@@ -227,6 +228,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: project_view::is_ignored });
     annotate::follow_log_options(cx);
+    presentation_assistant::init(cx);
     let follow_mark_height =
         |cx: &mut App| jolt_ui::error_stripe::set_mark_min_height(jolt_editor::CodeEditingSettings::get(cx).mark_height, cx);
     follow_mark_height(cx);

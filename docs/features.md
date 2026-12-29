@@ -131,6 +131,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Editor color scheme](#editor-color-scheme) | Editor colors apart from the theme's | Partial |
 | [Sync theme with OS](#sync-theme-with-os) | Switching between light and dark with the system | Works |
 | [Quick Switch Scheme](#quick-switch-scheme) | Popups that change the theme, colors, keymap, view and layout (⌃`) | Partial |
+| [Presentation Assistant](#presentation-assistant) | Popups that name each action and its shortcuts | Partial |
 | Tree indent guides and smaller indents | Tree appearance options | Ported |
 | Tool window layouts | Side by side, widescreen, sizes; named layouts | Ported (see [Tool windows](#tool-windows)) |
 | Tool window names | Names under stripe icons, bars resized by dragging | Ported (see [Tool windows](#tool-windows)) |
@@ -1918,10 +1919,35 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - The question whether to change the theme as well, when the scheme's darkness is the other one.
   - Compact Mode as a toggle in View Mode and the View menu.
   - The [view modes](#view-modes).
-- **Missing (greyed out and marked):** Code Style Scheme; Presentation Assistant; Install Keymap…; Get More Themes….
+- **Missing (greyed out and marked):** Code Style Scheme; Install Keymap…; Get More Themes….
 - **Checked:** against the reference, light and dark: places, sizes and pixels of all; dark: the question. Answers Yes, No and Escape.
 - **Differs:** "Classic" for the keymap named after the product, so it sorts second.
 - **Not checked:** Windows and Linux.
+
+#### Presentation Assistant
+
+- **Works:**
+  - Popups over the bottom of the window name each action and its shortcut as it is performed: from the keyboard, the menus, list popups,
+    Search Everywhere and the buttons that have an action with an id. Caret movements and typing aren't named, as in IntelliJ. Once a
+    modal dialog that the action opened has closed, they name that action.
+  - The shortcuts of a second keymap beside them, each with its label, written as on its own system.
+  - They fade in and out, stay while the mouse is over them, and can be dragged elsewhere. The button that then shows beside them has a
+    menu with their size, their position and the settings.
+  - Settings | Appearance & Behavior | Presentation Assistant: on or off, size, duration, position, both keymaps and their labels. The
+    toggle is in Search Everywhere and in Quick Switch Scheme | View Mode.
+  - In the gallery, on the page Presentation popups.
+- **Missing:**
+  - Mouse shortcuts, and some buttons whose tooltip is Jolt's own text, aren't named.
+  - An action that isn't ported isn't named from the keyboard.
+- **Differs:** the lists of keymaps are sorted as on the Keymap page, with "Classic" for the one named after the product. The offer to
+  install the plugin with the macOS keymap isn't needed, as Jolt has all keymaps.
+- **Checked:**
+  - Against the reference, light and dark, but for the edges of letters: the popups in three sizes, with one and two keymaps, after eight
+    actions and seven buttons (places, sizes, texts); the button and its menu; dragged ones; the settings page with and without the second
+    keymap and after a drag, and its four lists.
+  - The texts of the 1,524 actions that both know: 40 differ, most of them because they are set while the program runs.
+  - By tests: the drag, the fading, the menu, dialogs, the options kept over a restart.
+- **Not checked:** dragging and the fading with a real mouse; Windows and Linux.
 
 ### Editor
 

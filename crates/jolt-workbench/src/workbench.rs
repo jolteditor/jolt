@@ -997,6 +997,19 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         use main_toolbar::ToolbarWidget;
+        // The other `ActionButton`s of the main toolbar whose actions have an id and a text.
+        let action = match widget {
+            ToolbarWidget::RunConfiguration => Some((
+                "RedesignedRunConfigurationSelector",
+                "messages.ExecutionBundle",
+                "run.configurations.combo.run.current.file.selected",
+            )),
+            ToolbarWidget::RunMore => Some(("MoreRunToolbarActions", "messages.IdeBundle", "inline.actions.more.actions.text")),
+            _ => None,
+        };
+        if let Some((id, bundle, text)) = action {
+            jolt_ui::popup_menu::ActionListener::before(id, ActionTexts::message(bundle, text, &[], cx), cx);
+        }
         match widget {
             // `GitToolbarWidgetAction`: the Branches popup.
             ToolbarWidget::Vcs => self.show_branches_popup_under(bounds, window, cx),
@@ -1015,7 +1028,10 @@ impl Workbench {
             ToolbarWidget::File => self.show_recent_files_under(bounds, window, cx),
             ToolbarWidget::CloseFile => self.editors.update(cx, |editors, cx| editors.close_shown_file(window, cx)),
             // `SearchEverywhereAction`: the popup on its All tab.
-            ToolbarWidget::SearchEverywhere => self.show_search_everywhere("AllTab", window, cx),
+            ToolbarWidget::SearchEverywhere => {
+                self.announce("SearchEverywhere", cx);
+                self.show_search_everywhere("AllTab", window, cx);
+            }
             ToolbarWidget::Update => self.update_button_clicked(bounds, window, cx),
         }
     }
@@ -3804,27 +3820,27 @@ impl Workbench {
                     // A hidden toolbar leaves the layout, giving the title the whole header.
                     .when(!icons_visible, |d| d.hidden())
                     .when(is_project, |d| {
-                        d.child(jolt_ui::with_bounds(
-                            div().flex_none().child(
-                                ActionButton::new("project-new", general::ADD)
-                                    // `NewElementAction.update` in the Project view.
-                                    .help(
-                                        HelpTooltip::new(
-                                            ActionTexts::message("messages.ActionsBundle", "action.NewElement.ProjectView.text", &[], cx)
-                                                .unwrap_or_default(),
-                                        )
-                                        .shortcut(ActionShortcuts::text("NewElement", cx)),
+                        d.child(
+                            ActionButton::new("project-new", general::ADD)
+                                // `NewElementAction.update` in the Project view.
+                                .help(
+                                    HelpTooltip::new(
+                                        ActionTexts::message("messages.ActionsBundle", "action.NewElement.ProjectView.text", &[], cx)
+                                            .unwrap_or_default(),
                                     )
-                                    .dropdown(true),
-                            ),
-                            cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx)),
-                        ))
+                                    .shortcut(ActionShortcuts::text("NewElement", cx)),
+                                )
+                                .performs("NewElement")
+                                .dropdown(true)
+                                .on_click_bounds(cx.listener(|this, bounds, window, cx| this.project_new(*bounds, window, cx))),
+                        )
                         .child(toolbar_separator(theme))
                         // `ProjectViewImpl.isSelectOpenedFileEnabled`.
                         .when(!self.project_view.read(cx).follows_editor(), |d| {
                             d.child(
                                 ActionButton::new("project-locate", general::LOCATE)
                                     .help(select_opened_file_tooltip(cx))
+                                    .performs("SelectInProjectView")
                                     .disabled(self.editors.read(cx).active_path().is_none())
                                     .on_click(cx.listener(|this, _, window, cx| this.select_opened_file(window, cx))),
                             )
@@ -3856,7 +3872,7 @@ impl Workbench {
                         )
                         .child(
                             ActionButton::new("project-collapse", general::COLLAPSE_ALL)
-                                .help(HelpTooltip::for_action("CollapseAll", Some(TOOLWINDOW_TITLE), cx))
+                                .action("CollapseAll", Some(TOOLWINDOW_TITLE))
                                 .disabled(self.project_view.read(cx).is_empty(cx))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.activate(layout::PROJECT, window, cx);
@@ -4307,11 +4323,13 @@ impl Render for Workbench {
                 jolt_ui::UiSettings::drag_keys_changed(window, cx);
                 jolt_ui::mnemonic::keys_changed(window, cx);
                 if this.double_shift.modifiers_changed(event.modifiers) {
+                    this.announce("SearchEverywhere", cx);
                     this.show_search_everywhere("AllTab", window, cx);
                 }
                 this.stripe_keys_changed(event.modifiers, this.stripe_press.is_some(), cx);
                 menu::keys_changed(&this.menu_bar, this.floating_menu_bar.as_ref(), window, cx);
             }))
+            .capture_action(cx.listener(|this, action: &jolt_ui::PerformAction, _, cx| this.announce(&action.id, cx)))
             .capture_any_mouse_down(|_, _, _| jolt_ui::menu_bar::other_pressed())
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 this.double_shift.key_pressed();

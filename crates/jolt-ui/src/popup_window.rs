@@ -655,6 +655,20 @@ pub fn normal_level(window: &Window) {
     let _ = window;
 }
 
+/// `WindowManager.setAlphaModeRatio`: how much a whole window covers, its shadow included, from 0 to 1. False where only what is in it
+/// can fade.
+pub fn set_opacity(window: &Window, opacity: f32) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = crate::drag_image::native_window(window) {
+        if native.alphaValue() != f64::from(opacity) {
+            native.setAlphaValue(f64::from(opacity));
+        }
+        return true;
+    }
+    let _ = (window, opacity);
+    false
+}
+
 /// `setFocusable(false)`: makes a newly opened popup window unable to take the focus from its owner.
 pub fn make_unfocusable(window: &Window) {
     crate::drag_image::make_unfocusable(window);

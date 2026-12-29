@@ -1192,6 +1192,7 @@ impl GitLogView {
             .button(
                 ActionButton::new("Git.New.Branch.In.Log", general::ADD)
                     .help(branch_action_tooltip("DvcsBundle", "new.branch.action.text", Some("Git.New.Branch.In.Log"), cx))
+                    .performs("Git.New.Branch.In.Log")
                     .disabled(!new_branch)
                     .on_click(emit("Git.New.Branch.In.Log")),
             )
@@ -1587,7 +1588,7 @@ impl GitLogView {
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path);
             // `VcsCherryPickAction.update`: Git's cherry-picker's title (`GitCherryPicker.getActionTitle`).
             let button = if item.id == "Vcs.CherryPick" {
-                button.help(branch_action_tooltip("DvcsBundle", "cherry.pick.action.text", None, cx))
+                button.help(branch_action_tooltip("DvcsBundle", "cherry.pick.action.text", None, cx)).performs(item.id.clone())
             } else {
                 button.action(item.id.clone(), None)
             };

@@ -426,6 +426,7 @@ pub fn load(cx: &mut App) {
     load_completion_statistics(cx);
     load_color_picker_settings(cx);
     crate::log_options::load(cx);
+    crate::presentation_assistant::load(cx);
     load_documentation_font_size(cx);
     crate::live_template_files::load(cx);
     remember_font_size_to_reset(cx);

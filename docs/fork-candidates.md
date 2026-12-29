@@ -3896,3 +3896,14 @@ Where Jolt is meant to differ from IntelliJ today.
   the stars.
 - **Jolt:** the same (`crates/jolt-ui/src/rating_field.rs`).
 - **Fork:** one stop for Tab, and arrows and digits that give the stars at once, as radio buttons do.
+
+### The Presentation Assistant's popups
+
+- **IntelliJ** (`ActionInfoPopupGroup`, `ShortcutPresenter`): another action while the mouse is over the popups hides their button and lets
+  them fade under the mouse. An action that opens a modal dialog is named only after that dialog has closed. A drag always leaves them where
+  they were dropped, never centered again. On macOS the shortcuts of the Windows keymap are written half with the signs of macOS
+  ("Ctrl+↓", "Ctrl+⌨ +").
+- **Jolt:** the same (`crates/jolt-ui/src/action_info_popup.rs`, `crates/jolt-workbench/src/presentation_assistant.rs`,
+  `shortcut_text_on` in `crates/jolt-ui/src/keymap_text.rs`).
+- **Fork:** stay while the mouse is over them; show over the dialog at once; snap to the centered positions while dragging; write each
+  shortcut as its system does.

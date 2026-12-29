@@ -102,6 +102,8 @@ pub struct ActionButton {
     help: Option<crate::help_tooltip::HelpTooltip>,
     /// The action the button presents, and the place it presents it at, for its tooltip.
     action: Option<(SharedString, Option<&'static str>)>,
+    /// See [`Self::performs`].
+    performs: Option<SharedString>,
     id: ElementId,
     icon: SharedString,
     /// The icon while the mouse is over the button (`Presentation.setHoveredIcon`).
@@ -194,6 +196,7 @@ impl ActionButton {
             unported: false,
             help: None,
             action: None,
+            performs: None,
             id: id.into(),
             icon: icon.into(),
             hovered_icon: None,
@@ -226,6 +229,13 @@ impl ActionButton {
     /// text there and its first keyboard shortcut (`ActionButton.updateToolTipText`).
     pub fn action(mut self, id: impl Into<SharedString>, place: Option<&'static str>) -> Self {
         self.action = Some((id.into(), place));
+        self
+    }
+
+    /// The id of the action that a button with a tooltip of its own performs, for those who listen to actions
+    /// (`AnActionListener`).
+    pub fn performs(mut self, id: impl Into<SharedString>) -> Self {
+        self.performs = Some(id.into());
         self
     }
 
@@ -551,6 +561,7 @@ impl ActionButton {
             crate::popup_menu::ActionTexts::text(id, *place, cx)?;
             Some(crate::help_tooltip::HelpTooltip::for_action(id, *place, cx))
         });
+        let own_text = help.as_ref().map(|help| help.title_text()).filter(|text| !text.is_empty());
         if let Some(help) = help {
             button = help.install_on(button, self.id.clone(), window, cx);
         }
@@ -643,9 +654,21 @@ impl ActionButton {
         if !self.draggable {
             button = button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         }
+        // `ActionButton.performAction`.
+        let (action, performs) = (self.action, self.performs.map(|id| (id, own_text)));
+        let before = move |cx: &mut App| {
+            if let Some((id, text)) = &performs {
+                crate::popup_menu::ActionListener::before(id, text.clone(), cx);
+            } else if let Some((id, place)) = &action {
+                let text = crate::popup_menu::ActionTexts::text(id, *place, cx);
+                crate::popup_menu::ActionListener::before(id, text, cx);
+            }
+        };
         if let Some(handler) = self.on_click {
+            let before = before.clone();
             button = button.on_click(move |event, window, cx| {
                 if !crate::press::skips(event) {
+                    before(cx);
                     handler(event, window, cx)
                 }
             });
@@ -657,6 +680,7 @@ impl ActionButton {
                 .child(gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .on_click(move |event, window, cx| {
                     if !crate::press::skips(event) {
+                        before(cx);
                         handler(&bounds.get(), window, cx)
                     }
                 });

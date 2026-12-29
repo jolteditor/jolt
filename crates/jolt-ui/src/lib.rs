@@ -5,6 +5,7 @@
 
 mod action_button;
 pub mod action_button_with_text;
+pub mod action_info_popup;
 pub mod action_toolbar;
 pub mod alert_dialog;
 pub mod animator;

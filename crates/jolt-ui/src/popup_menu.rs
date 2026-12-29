@@ -329,6 +329,21 @@ impl ActionAvailability {
     }
 }
 
+/// Told of an action before it is performed (`AnActionListener.beforeActionPerformed`): its id, and its text where it was chosen.
+/// Menus and buttons tell it of theirs; those that are no actions of the platform may be among them.
+#[derive(Clone)]
+pub struct ActionListener(pub std::rc::Rc<dyn Fn(&str, Option<SharedString>, &mut App)>);
+
+impl gpui::Global for ActionListener {}
+
+impl ActionListener {
+    pub fn before(id: &str, text: Option<SharedString>, cx: &mut App) {
+        if let Some(listener) = cx.try_global::<Self>().cloned() {
+            (listener.0)(id, text, cx);
+        }
+    }
+}
+
 /// The keymap's shortcuts of an action as popups show them, for lists built outside the action groups.
 #[derive(Clone)]
 pub struct ActionShortcuts(pub std::rc::Rc<dyn Fn(&str) -> Vec<SharedString>>);
@@ -568,20 +583,19 @@ thread_local! {
 /// Chooses the enabled item `id` (at any depth, without a submenu) in the newest popup menu that
 /// holds it, or list popup if none does, as a click on it does, for development tools; whether one was found.
 pub fn choose_open(id: &str, cx: &mut App) -> bool {
-    fn find(entries: &[MenuEntry], id: &str) -> bool {
-        entries.iter().any(|entry| match entry {
-            MenuEntry::Item(item) => {
-                (item.id.as_ref() == id && item.enabled && item.submenu.is_none())
-                    || item.submenu.as_ref().is_some_and(|children| find(children, id))
-            }
-            MenuEntry::Separator | MenuEntry::Header(_) => false,
+    fn find(entries: &[MenuEntry], id: &str) -> Option<SharedString> {
+        entries.iter().find_map(|entry| match entry {
+            MenuEntry::Item(item) if item.id.as_ref() == id && item.enabled && item.submenu.is_none() => Some(item.text.clone()),
+            MenuEntry::Item(item) => item.submenu.as_ref().and_then(|children| find(children, id)),
+            MenuEntry::Separator | MenuEntry::Header(_) => None,
         })
     }
     let menus = OPEN_MENUS.with_borrow(|menus| menus.iter().filter_map(|menu| menu.upgrade()).collect::<Vec<_>>());
-    let Some(menu) = menus.into_iter().rev().find(|menu| find(&menu.read(cx).entries, id)) else {
+    let Some((menu, text)) = menus.into_iter().rev().find_map(|menu| find(&menu.read(cx).entries, id).map(|text| (menu, text))) else {
         return crate::list_popup::choose_open(id, cx);
     };
     let id = SharedString::from(id.to_owned());
+    ActionListener::before(&id, Some(text), cx);
     menu.update(cx, |_, cx| cx.emit(PopupMenuEvent::Chosen(id)));
     true
 }
@@ -917,6 +931,9 @@ impl PopupMenu {
         }
         // `BegMenuItemUI.doClick`: a disabled item closes the menu too.
         let is_toggle = item.icon.state().is_some();
+        if item.enabled {
+            ActionListener::before(&item.id, Some(item.text.clone()), cx);
+        }
         match &self.toggles {
             Some(toggles) if KeepPopup::of(&item.id, is_toggle).stays(clicked, cx) => {
                 if item.enabled {
