@@ -56,6 +56,7 @@ pub mod editor_notification_panel;
 pub mod editor_skeleton;
 pub mod elements_chooser;
 pub mod error_label;
+pub mod error_stripe;
 pub mod expand_stripe_button;
 pub mod expandable_field;
 pub mod expandable_items;

@@ -1268,6 +1268,7 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   - Rows as high as what they show (`Tree::set_renderer_size`), and cells for them with an icon, a prefix and texts that go on in
     further lines where the view is too narrow (`multiline_cell.rs`). Nothing in Jolt uses them yet; in IntelliJ the messages of a
     build do.
+  - [Marks in the scroll bar](#marks-in-scroll-bars) for rows (`Tree::set_error_stripes`).
 - **Missing:** that setting itself, on the Advanced Settings page.
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
   the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's; cells with several
@@ -1353,6 +1354,22 @@ Settings are one.
   - Editors and text areas do so on Linux and Windows too, where IntelliJ doesn't while smooth scrolling is on.
 - **Checked** too: fading edges on one side and on all, with bars at them, at the end and under a header, in Islands Light and Dark.
 - **Not checked:** Linux and Windows; the jump and the wheel over a bar that takes room only by tests.
+
+#### Marks in scroll bars
+
+`jolt_ui::error_stripe` (`ErrorStripes`): colored marks in the scroll bar of a tree or another component, each for one of its rows, as
+the editor's bar has them for lines. The Project view uses them for files with errors.
+
+- **Works:**
+  - Marks as wide as the bar, under its thumb. As high as a row's share of the bar, at least as high as Settings | Editor | General
+    says for the editor's marks, or up to a height of its own, then at the top, the middle or the bottom of the share.
+  - Where rows share a place, the mark with the highest layer shows. A row can have several marks beside each other.
+  - The hand over a mark; a click on it selects its row and scrolls to it. F2 and ⇧F2 in the tree go to the next and previous marked
+    row, and on from the other end.
+- **Differs:** the marks change at once, also when rows open and close. IntelliJ waits 100 ms.
+- **Checked** against the reference in both Islands themes: the bars of a tree with 30 rows and of one with 400 (the same pixels), and
+  where five clicks lead.
+- **Not checked:** the hand with a real mouse, Linux and Windows.
 
 #### Dividers and collapsible groups
 
@@ -3693,6 +3710,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - After a move or rename the selection stays where it was, or goes to the row beside it. Empty folders have no arrow.
   - Names have their git status's color, those of ignored files and folders too, as in tabs and lists of files. Folders with changed
     files have one if Settings | Version Control | Confirmation says so.
+  - A red wave under the names of files in which the language servers found errors, and under those of the folders they are in up to
+    the project's, or of the file they are nested under. [Marks in the scroll bar](#marks-in-scroll-bars) for the same rows, but not
+    for folders that are open.
 - **Missing:**
   - The system's own icons for binary files of unknown type (`NativeIconProvider`), here and in all lists of files.
   - Compare takes only the clicked file.
@@ -3701,8 +3721,12 @@ What the language servers tell about a declaration, in a row of its own above it
   - Safe delete looks for no usages. Deleting read-only files asks nothing.
   - The Rename dialog: searching comments and strings, the scope and Preview (marked). "Search for references" works and is
     remembered, for files and folders apart.
-- **Differs:** folder comparison isn't a port: it is a list of differing files, IntelliJ has `DirDiff`.
+- **Differs:**
+  - Folder comparison isn't a port: it is a list of differing files, IntelliJ has `DirDiff`.
+  - The wave is under every file that a server reports. IntelliJ leaves out those that aren't open in the server.
 - **Checked** against the reference, dark: the questions before deleting folders, what Undo is called in the menu.
+- **Checked** in both Islands themes: the waves with four made-up files with errors, one of them in a closed folder; the marks for them
+  in dark, going through them by F2.
 
 #### Select In and File Path
 
@@ -4262,7 +4286,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - The Server Problem and Other severities can be hidden, but no server's problem has one of them.
   - A row's tooltip with the whole of a message of several lines.
   - Quick fixes in the Project Errors tab, as in IntelliJ, which offers them for the File tab only.
-  - The Project view's red underlines under files with errors.
   - Vulnerable Dependencies and other plugins' tabs.
 - **Checked:** against the reference with the same made-up problems, dark and light: the rows, a selected
   row, the tabs and counters, the toolbar, the preview and its divider, the options, context and gear

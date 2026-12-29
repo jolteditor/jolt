@@ -216,11 +216,11 @@ impl CellFont {
 /// by its `TextLayout` width (`SimpleColoredComponent.doPaintText`). Empty fragments take
 /// no room.
 pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx: &App) -> gpui::Div {
-    fragments_in(texts, &CellFont::label(cx.theme().ui_font_size, cx), window, cx)
+    fragments_in(texts, 0., &CellFont::label(cx.theme().ui_font_size, cx), window, cx)
 }
 
-/// `fragments` in a component with a font of its own.
-fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont, window: &Window, cx: &App) -> gpui::Div {
+/// `fragments` in a component with a font of its own, whose texts start at `start`.
+fn fragments_in(texts: impl IntoIterator<Item = Fragment>, start: f32, cell_font: &CellFont, window: &Window, cx: &App) -> gpui::Div {
     let (family, font_size, base) = (&cell_font.font.family, cell_font.size, &cell_font.font);
     let mut x = 0_f32;
     let mut row = div().relative().h_full().font(base.clone()).text_size(font_size);
@@ -246,28 +246,29 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, cell_font: &CellFont,
             let top = px(metrics.exact_ascent() - offset);
             div().absolute().left(px(line_x)).top(top).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
-        // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline.
+        // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline, which is a whole one unlike the line's top. The wave
+        // goes by its place in the component, not in the text.
         let wave = fragment.wave.map(|color| {
             let family = family.clone();
             let font = FontMetrics::new(&family, font_size, fragment.weight, cx);
-            let baseline = font.exact_ascent() + 1.;
+            let descent = font.descent.max(2) as f32;
             let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
-                let descent = font.descent.max(2) as f32;
                 let metrics = crate::text_effect::Metrics { family: &family, font_size, font, descent };
-                let (left, top) = (f32::from(bounds.left()), f32::from(bounds.top()));
+                let left = start + line_x;
                 crate::text_effect::paint(
                     crate::text_effect::Effect::WaveUnderscore,
+                    f32::from(bounds.left()) - left,
                     left,
-                    0.,
-                    f32::from(bounds.size.width),
-                    top + baseline,
+                    left + f32::from(bounds.size.width),
+                    f32::from(bounds.top()) + 1.,
                     color,
                     metrics,
                     window,
                     cx,
                 );
             };
-            gpui::canvas(|_, _, _| {}, paint).absolute().left(px(line_x)).top_0().w(px(line_width)).h_full()
+            let canvas = gpui::canvas(|_, _, _| {}, paint).absolute().left(px(line_x)).w(px(line_width));
+            canvas.top(px(font.exact_ascent())).h(px(1. + descent))
         });
         row = row
             .child(
@@ -606,9 +607,9 @@ impl RenderOnce for ColoredCell {
                     .chain(self.icon_layer.map(icon))
                     .map(|icon| div().absolute().left(px(icon_x + after_bookmark)).top(px(icon_y)).child(icon)),
             )
-            .child(place(fragments_in(first_pass, &font, window, cx)))
+            .child(place(fragments_in(first_pass, text_x, &font, window, cx)))
             .children(highlights)
-            .children(second_pass.map(|second| place(fragments_in(second, &font, window, cx))))
+            .children(second_pass.map(|second| place(fragments_in(second, text_x, &font, window, cx))))
             .children(links)
     }
 }

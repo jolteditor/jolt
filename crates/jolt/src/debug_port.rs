@@ -611,6 +611,9 @@ impl State {
                 }
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
+                // problemfiles [PATH ...]: files of the project, by their path in it, that the Project view shows as ones with
+                // errors until the servers find others.
+                "problemfiles" => return jolt_workbench::debug_problem_files(window, &args, cx),
                 // diagnose [START|END|SEVERITY|TAG|TOOLTIP|MESSAGE ;; ...]: shows made-up problems in the
                 // selected editor, as the reference's `diagnose` does.
                 "diagnose" => return jolt_workbench::debug_diagnose(window, &args.join(" "), cx),

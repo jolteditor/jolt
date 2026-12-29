@@ -86,6 +86,13 @@ pub fn text(_: &mut Window, cx: &mut App) -> Content {
                     still("Struck out", sized(cell(vec![Fragment::new("old name", color).strikeout(true)]))),
                     still("Underlined", sized(cell(vec![Fragment::new("a link", link).underline(true)]))),
                     still("Problem", sized(cell(vec![Fragment::new("broken.rs", color).wave(red)]))),
+                    still(
+                        "Problem after a text",
+                        sized(
+                            cell(vec![Fragment::new("a name, ", color), Fragment::new("broken.rs", color).wave(red)])
+                                .icon("expui/fileTypes/text.svg"),
+                        ),
+                    ),
                     still("Italic", sized(cell(vec![Fragment::new("a preview", color).italic(true)]))),
                     still("Smaller", sized(cell(vec![Fragment::new("details", gray).smaller()]))),
                 ],

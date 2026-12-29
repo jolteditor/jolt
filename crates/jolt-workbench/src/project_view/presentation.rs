@@ -101,11 +101,23 @@ pub(super) struct Presentation {
     pub deepest: usize,
     /// The files and folders cut to the clipboard.
     pub cut: HashSet<PathBuf>,
+    /// The files with errors, and what they are in.
+    pub with_problems: HashSet<PathBuf>,
 }
 
 impl Presentation {
     pub fn name(&self, path: &Path) -> String {
         self.labels.get(path).cloned().unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    }
+
+    /// `hasProblemFileBeneath`: `files` have errors, which shows on the folders they are in too, up to `root`, and on
+    /// the files they are nested under.
+    pub fn mark_problems<'a>(&mut self, files: impl Iterator<Item = &'a PathBuf>, root: &Path) {
+        self.with_problems.clear();
+        for file in files {
+            self.with_problems.extend(file.ancestors().take_while(|path| path.starts_with(root)).map(Path::to_owned));
+            self.with_problems.extend(self.parents.get(file).cloned());
+        }
     }
 
     pub fn build(
@@ -254,6 +266,19 @@ mod tests {
         assert_eq!(rows.compacted[&root.join("src")], last);
         assert_eq!(compact.children.len(), 2);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn files_with_errors_mark_what_they_are_under() {
+        let root = Path::new("/project");
+        let mut rows = Presentation::default();
+        rows.parents.insert(root.join("web/x.min.js"), root.join("web/x.js"));
+        let files = ["src/a/b.rs", "web/x.min.js"].map(|file| root.join(file));
+        rows.mark_problems(files.iter(), root);
+        let marked = ["", "src", "src/a", "src/a/b.rs", "web", "web/x.js", "web/x.min.js"].map(|path| root.join(path));
+        assert_eq!(rows.with_problems, HashSet::from(marked));
+        rows.mark_problems([].iter(), root);
+        assert!(rows.with_problems.is_empty());
     }
 
     #[test]

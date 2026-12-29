@@ -9,6 +9,9 @@
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 // - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/ProjectViewImpl.java
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/AbstractProjectViewPaneWithAsyncSupport.java (marks in the scroll bar)
+// - platform/lang-api/src/com/intellij/ide/projectView/ProjectViewNode.java (files with errors)
+// - platform/editor-ui-api/src/com/intellij/ide/util/treeView/AbstractTreeNode.java
 
 //! The Project tool window: a tree of the project's files.
 
@@ -44,6 +47,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Foc
 use jolt_ui::ActiveTheme;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree as tree_theme, window};
+use jolt_ui::error_stripe::ErrorStripe;
 use jolt_ui::icons::{file_types, nodes};
 use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
 
@@ -66,6 +70,8 @@ pub struct ProjectView {
     root: PathBuf,
     model: Model,
     rows: std::rc::Rc<std::cell::RefCell<Presentation>>,
+    /// The files with errors.
+    problem_files: HashSet<PathBuf>,
     states: HashMap<Pane, (HashSet<PathBuf>, Option<PathBuf>)>,
     follow: bool,
     single_files: bool,
@@ -126,6 +132,17 @@ impl ProjectView {
                 let cell = move |row: &_, height, cx: &App| project_cell(row, &root, &location, height, &rows.borrow(), cx);
                 tree.set_dragging(dragging::dragging(cell));
             }
+            let marked = rows.clone();
+            // `getStripe`: an open folder leaves its mark to the files in it.
+            tree.set_error_stripes(
+                move |path, expanded, cx| {
+                    let rows = marked.borrow();
+                    let is_open_folder = expanded && !rows.files_with_children.contains(path);
+                    let color = (!is_open_folder && rows.with_problems.contains(path)).then(|| problem_attributes(cx)?.error_stripe);
+                    Some(ErrorStripe::new(color??, 1))
+                },
+                cx,
+            );
             let rows = rows.clone();
             let root = root.clone();
             tree.set_cell_width(move |row, window, cx| {
@@ -180,6 +197,7 @@ impl ProjectView {
         .detach();
         let view = Self {
             rows,
+            problem_files: HashSet::new(),
             root: root.clone(),
             tree,
             navigation: None,
@@ -486,7 +504,21 @@ impl ProjectView {
     fn present(&self, mut rows: Presentation) {
         let mut shown = self.rows.borrow_mut();
         rows.cut = std::mem::take(&mut shown.cut);
+        self.mark_problems(&mut rows);
         *shown = rows;
+    }
+
+    fn mark_problems(&self, rows: &mut Presentation) {
+        rows.mark_problems(self.problem_files.iter().filter(|file| self.model.accepts(file, false)), &self.root);
+    }
+
+    /// Underlines the files with errors and the folders they are in (`ProblemListener`).
+    pub(crate) fn set_problem_files(&mut self, files: HashSet<PathBuf>, cx: &mut Context<Self>) {
+        if self.problem_files != files {
+            self.problem_files = files;
+            self.mark_problems(&mut self.rows.borrow_mut());
+            self.tree.update(cx, |tree, cx| tree.error_stripes_changed(cx));
+        }
     }
 
     /// Greys the rows of what is cut to the clipboard.
@@ -593,12 +625,17 @@ fn project_cell(
         file_cell(&row.id, file, &rows.exclusions, height)
     };
     let color = if is_cut { gpui::rgb(CUT).into() } else { file_color(&row.id, file, cx) };
+    // `NodeRenderer`: the attributes for errors are the name's, not those of what follows it.
+    let with_problems = |name: Fragment| match rows.with_problems.contains(&row.id).then(|| problem_attributes(cx)?.effect_color) {
+        Some(Some(wave)) => name.wave(jolt_ui::hsla(wave)),
+        _ => name,
+    };
     if is_root {
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
-        cell.append(Fragment::bold(name, color)).append(Fragment::new(location.clone(), window::info_foreground(theme)))
+        cell.append(with_problems(Fragment::bold(name, color))).append(Fragment::new(location.clone(), window::info_foreground(theme)))
     } else {
         let name = rows.name(&row.id);
-        let cell = cell.append(Fragment::new(name, color));
+        let cell = cell.append(with_problems(Fragment::new(name, color)));
         if let Some(details) = rows.details.get(&row.id) {
             let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
             cell.append(Fragment::new("  ", foreground)).append(Fragment::new(details.clone(), muted).smaller())
@@ -606,6 +643,11 @@ fn project_cell(
             cell
         }
     }
+}
+
+/// `AbstractTreeNode.FILESTATUS_ERRORS`: how files with errors look.
+fn problem_attributes(cx: &App) -> Option<jolt_theme::TextAttributes> {
+    cx.theme().ui_scheme().attributes_or_fallback("FILESTATUS_ERRORS").cloned()
 }
 
 /// The color of a file's or folder's name: its status's (`ProjectViewNode.getFileStatus`), else the tree's.

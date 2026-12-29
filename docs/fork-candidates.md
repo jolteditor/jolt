@@ -3880,3 +3880,11 @@ Where Jolt is meant to differ from IntelliJ today.
   to the actions above, which only Home does.
 - **Jolt:** the same (`crates/jolt-ui/src/tree.rs`, `step_to_leaf`).
 - **Fork:** go from the first branch to the last action.
+
+### Marks in scroll bars are hard to hit
+
+- **IntelliJ** (`Updater.findErrorStripeIndex`): the row for the mouse's place is worked out from its share of the bar's height, for that
+  pixel and three around it, not from where the marks are drawn. In a long tree several rows share a pixel and only some of them are
+  looked at, so over many marks there is no hand and a click does nothing, or leads to another row.
+- **Jolt:** the same (`crates/jolt-ui/src/error_stripe.rs`, `marked_at`).
+- **Fork:** take the mark that is drawn under the mouse, or the closest one within a few pixels, as the editor's bar does.

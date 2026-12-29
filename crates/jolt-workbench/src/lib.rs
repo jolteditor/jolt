@@ -206,6 +206,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         ("ChangesTree > Tree", changes_tree::ACTIONS_BELOW_THE_TREE.to_vec()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
+        (jolt_ui::tree::ERROR_STRIPES_KEY_CONTEXT, jolt_ui::tree::ERROR_ACTIONS.to_vec()),
         (jolt_ui::jb_list::KEY_CONTEXT, jolt_ui::jb_list::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (jolt_ui::table::KEY_CONTEXT, jolt_ui::table::ACTIONS.iter().map(|(id, _)| *id).collect()),
         (jolt_editor::SEARCH_BAR_KEY_CONTEXT, jolt_editor::SEARCH_BAR_ACTIONS.to_vec()),
@@ -225,6 +226,10 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 pub fn init(cx: &mut App) {
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: project_view::is_ignored });
     annotate::follow_log_options(cx);
+    let follow_mark_height =
+        |cx: &mut App| jolt_ui::error_stripe::set_mark_min_height(jolt_editor::CodeEditingSettings::get(cx).mark_height, cx);
+    follow_mark_height(cx);
+    cx.observe_global::<jolt_editor::CodeEditingSettings>(follow_mark_height).detach();
     // `TooltipActionProvider.SHOW_FIXES_KEY`.
     const SHOW_FIXES_KEY: &str = "tooltips.show.actions.in.key";
     cx.set_global(jolt_editor::ShowQuickFixes {
@@ -584,6 +589,16 @@ pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String>
     }
     lines.sort();
     Ok(if lines.is_empty() { "none".into() } else { lines.join("\n") })
+}
+
+/// For the debug port: has the Project view show `files` of the project as ones with errors.
+pub fn debug_problem_files(window: &gpui::Window, files: &[&str], cx: &mut App) -> Result<String, String> {
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    let (view, root) = (workbench.read(cx).project_view.clone(), workbench.read(cx).root().to_owned());
+    let files: std::collections::HashSet<_> = files.iter().map(|file| root.join(file)).collect();
+    let count = files.len();
+    view.update(cx, |view, cx| view.set_problem_files(files, cx));
+    Ok(format!("{count} files"))
 }
 
 /// For the debug port: makes `spec`, `E:TEXT ;; W:TEXT ;; O:TEXT ...`, what can be done everywhere in

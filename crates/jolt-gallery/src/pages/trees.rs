@@ -7,9 +7,11 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
+use jolt_theme::Color;
 use jolt_ui::checkbox_tree::{CheckPolicy, CheckboxTree};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::combo_box::{self, ComboBox};
+use jolt_ui::error_stripe::ErrorStripe;
 use jolt_ui::multiline_cell::{self, MultilineCell};
 use jolt_ui::scrollbar::pane_border;
 use jolt_ui::table::TableColumn;
@@ -242,6 +244,32 @@ fn with_combo_box<T: jolt_ui::tree::TreeId>(tree: Entity<Tree<T>>, cx: &mut App)
     tree
 }
 
+/// A tree whose scroll bar marks some of its rows.
+fn marked_tree(rows: usize, cx: &mut App) -> Entity<Tree<usize>> {
+    cx.new(|cx| {
+        let mut tree = Tree::new(
+            TreeLayout::from_theme(cx),
+            |row, state, _, cx| {
+                let color = current_theme::tree::foreground(cx.theme());
+                tree::paint_element(ColoredCell::new(state.row_height).append(Fragment::new(format!("Row {}", row.id), color)))
+            },
+            cx,
+        );
+        tree.set_roots((0..rows).map(TreeNode::leaf).collect(), cx);
+        tree.set_error_stripes(|row, _, _| mark_of(*row), cx);
+        tree
+    })
+}
+
+fn mark_of(row: usize) -> Option<ErrorStripe> {
+    let (red, yellow) = (Color::from_rgb(0xE05555), Color::from_rgb(0xEBC700));
+    match row {
+        3 | 12 | 200 | 398 => Some(ErrorStripe::new(red, 2)),
+        13 | 21 | 100..=130 | 201 => Some(ErrorStripe::new(yellow, 1)),
+        _ => None,
+    }
+}
+
 pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let regular = file_tree(|_, _| {}, cx);
     let several = file_tree(|tree, cx| tree.select_many(vec!["jolt/src", "jolt/Cargo.toml", "jolt/README.md"], cx), cx);
@@ -259,6 +287,7 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
     let edited = ["notes.txt", "main.rs", "editor"].map(|selected| edited_tree(selected, cx));
     let in_rows = with_combo_box(edited_tree("main.rs", cx), cx);
     let in_messages = with_combo_box(messages(false, 2, cx), cx);
+    let marked = [30, 400].map(|rows| marked_tree(rows, cx));
     let built = [(false, 3), (false, 2), (true, 3)].map(|(icon_in_middle, selected)| messages(icon_in_middle, selected, cx));
     Content::new(move |window, cx| {
         let built_in = |index: usize, width: f32, height: f32| div().w(px(width)).h(px(height)).child(built[index].clone());
@@ -302,6 +331,14 @@ pub fn tree(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("F2 shows a combo box in place of the row. Where rows have heights of their own, the row gets the combo box's."),
+            section(
+                "Marks in the scroll bar",
+                vec![
+                    focusable("A few rows", div().w(px(240.)).h(px(190.)).child(marked[0].clone())),
+                    focusable("Many rows", div().w(px(240.)).h(px(190.)).child(marked[1].clone())),
+                ],
+            )
+            .note("Each mark is for a row, wherever that is. A click on a mark selects its row."),
             section(
                 "Cells with several lines",
                 vec![

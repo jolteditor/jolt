@@ -15,6 +15,8 @@
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 // - platform/platform-api/src/com/intellij/ide/DefaultTreeExpander.kt
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/changes/ui/HoverChangesTree.kt
+// - platform/platform-impl/src/com/intellij/ui/stripe/TreeUpdater.java
+// - platform/platform-impl/src/com/intellij/ui/stripe/Updater.java
 
 //! A tree (`JTree` as IntelliJ's `Tree` sets it up): rows of nodes with their depth, an expand
 //! control before the expandable ones, a selection, the keyboard, a scroll bar over it, and a
@@ -45,6 +47,7 @@ use gpui::{
 
 use crate::copied_rows::CopiesRows;
 use crate::current_theme::tree;
+use crate::error_stripe::{ErrorStripe, ErrorStripes};
 use crate::gradient_viewport::GradientEdges;
 use crate::icons::general;
 use crate::list_selection::position_adjustment;
@@ -62,6 +65,12 @@ actions!(
 
 /// The key context of a focused tree, where the keymap's moves (`ACTIONS`) are bound too.
 pub const KEY_CONTEXT: &str = "Tree";
+
+/// The key context of a tree with marks in its scroll bar, where `ERROR_ACTIONS` are bound.
+pub const ERROR_STRIPES_KEY_CONTEXT: &str = "ErrorStripes";
+
+/// `getNextErrorShortcut` and `getPreviousErrorShortcut`.
+pub const ERROR_ACTIONS: [&str; 2] = ["GotoNextError", "GotoPreviousError"];
 
 /// `TreeActions`, by whose shortcuts the keymap moves a tree's selection. (Those `TreeAction` has no counterpart of, such
 /// as `Tree-selectChildExtendSelection`, do nothing.)
@@ -460,6 +469,7 @@ pub enum TreeEvent<T> {
 
 /// Whether a row is a separator, and the icon a row draws where its expand control would be.
 type RowCheck<T> = dyn Fn(&T) -> bool;
+type RowStripe<T> = dyn Fn(&T, bool, &App) -> Option<ErrorStripe>;
 type ControlIcon<T> = dyn Fn(&T) -> Option<SharedString>;
 
 /// UISettings.showTreeIndentGuides and compactTreeIndents.
@@ -585,6 +595,9 @@ pub struct Tree<T: TreeId> {
     popup: bool,
     /// Rows drawn as separators, which can't be selected (`createTreeSeparator`).
     separators: Option<Rc<RowCheck<T>>>,
+    /// The mark of a row in the scroll bar, and the rows the bar has those of. See [`Tree::set_error_stripes`].
+    error_stripes: Option<Rc<RowStripe<T>>>,
+    striped_rows: Option<u64>,
     /// Icons drawn in rows' control slots (`Control.CUSTOM_CONTROL`).
     custom_controls: Option<Rc<ControlIcon<T>>>,
     /// `RenderingUtil.CUSTOM_SELECTION_BACKGROUND` set to the focused selection: painted so
@@ -767,6 +780,8 @@ impl<T: TreeId> Tree<T> {
             view_right: None,
             expandable_seen: (None, 0, 0),
             rows_generation: 0,
+            error_stripes: None,
+            striped_rows: None,
             shrinks: false,
             shrinks_selection: false,
             enter_rows: None,
@@ -981,6 +996,60 @@ impl<T: TreeId> Tree<T> {
     /// `Tree.setFileColorsEnabled`: colors for whole rows, under the selection.
     pub fn set_row_background(&mut self, background: impl Fn(&T, &App) -> Option<gpui::Hsla> + 'static) {
         self.row_background = Some(Rc::new(background));
+    }
+
+    /// `TreeUpdater`: marks in the scroll bar for the rows that `stripe` gives one, asked with whether the row is
+    /// expanded. A click on a mark selects its row, as the shortcuts of `ERROR_ACTIONS` do with the next or previous one.
+    /// When the marks change without the rows, [`Tree::error_stripes_changed`] asks again.
+    pub fn set_error_stripes(&mut self, stripe: impl Fn(&T, bool, &App) -> Option<ErrorStripe> + 'static, cx: &mut Context<Self>) {
+        self.error_stripes = Some(Rc::new(stripe));
+        self.error_stripes_changed(cx);
+    }
+
+    pub fn error_stripes_changed(&mut self, cx: &mut Context<Self>) {
+        self.striped_rows = None;
+        cx.notify();
+    }
+
+    fn row_stripes(&self, cx: &App) -> Option<ErrorStripes> {
+        let stripe = self.error_stripes.clone()?;
+        let mut stripes = ErrorStripes::new(self.rows.len());
+        for (index, row) in self.rows.iter().enumerate() {
+            if let Some(stripe) = stripe(&row.id, row.expanded, cx) {
+                stripes.add(index, stripe);
+            }
+        }
+        Some(stripes)
+    }
+
+    fn update_error_stripes(&mut self, cx: &mut Context<Self>) {
+        if self.striped_rows == Some(self.rows_generation) {
+            return;
+        }
+        let Some(stripes) = self.row_stripes(cx) else { return };
+        self.striped_rows = Some(self.rows_generation);
+        let this = cx.weak_entity();
+        let select = Rc::new(move |index, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.select_row(index, cx)).ok();
+        });
+        self.scrollbar.update(cx, |bar, cx| bar.set_error_stripes(stripes, select, cx));
+    }
+
+    /// `TreeUtil.selectRow`.
+    fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get(index) {
+            self.select_visible_path(row.id.clone(), cx);
+        }
+    }
+
+    /// `Updater.selectNext` from the lowest selected row, or `selectPrevious` from the highest.
+    fn select_error_stripe(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(stripes) = self.row_stripes(cx) else { return cx.propagate() };
+        let mut selected = (0..self.rows.len()).filter(|&index| self.is_selected(&self.rows[index].id));
+        let index = if forward { stripes.next(selected.next_back()) } else { stripes.previous(selected.next()) };
+        if let Some(index) = index {
+            self.select_row(index, cx);
+        }
     }
 
     /// Replaces the renderer, as an owner does once it can hand the renderer itself.
@@ -2017,6 +2086,10 @@ impl<T: TreeId> Tree<T> {
 
     /// One of `ACTIONS`, for the keymap. They are off while the speed search shows, which has keys of its own.
     fn perform_action(&mut self, action: &crate::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        // Registered on the tree itself, so these work with the speed search too.
+        if ERROR_ACTIONS.contains(&action.id.as_ref()) {
+            return self.select_error_stripe(action.id == ERROR_ACTIONS[0], cx);
+        }
         if self.speed_search.is_active() {
             return cx.propagate();
         }
@@ -2812,6 +2885,11 @@ impl<T: TreeId> Tree<T> {
             crate::popup_window::contains_focus(&self.focus_handle, window, cx) && !self.is_editor_focused(window, cx)
         };
         let has_keys = !self.is_editor_focused(window, cx);
+        self.update_error_stripes(cx);
+        let mut key_context = gpui::KeyContext::parse(KEY_CONTEXT).unwrap_or_default();
+        if self.error_stripes.is_some() {
+            key_context.add(ERROR_STRIPES_KEY_CONTEXT);
+        }
         let theme = cx.theme();
         let foreground = tree::foreground(theme);
         let appearance = cx.try_global::<TreeAppearance>().copied().unwrap_or_default();
@@ -2875,7 +2953,7 @@ impl<T: TreeId> Tree<T> {
         let pointing = tooltip.is_some().then(|| cx.weak_entity());
         let tree = div()
             .id("tree")
-            .when(has_keys, |tree| Self::with_copy_keys(Self::with_speed_search_keys(tree, cx).key_context(KEY_CONTEXT), cx))
+            .when(has_keys, |tree| Self::with_copy_keys(Self::with_speed_search_keys(tree, cx).key_context(key_context), cx))
             .relative()
             .size_full()
             .flex()
@@ -3158,6 +3236,87 @@ mod tests {
     }
 
     /// What the reference's tree did when `src` collapsed and expanded again, by the rows selected before.
+    #[gpui::test]
+    fn marks_in_the_scroll_bar_lead_to_their_rows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let wrong = Rc::new(std::cell::RefCell::new(vec!["src", "7", "15"]));
+        let marked = wrong.clone();
+        let (tree, mut cx) = cx.add_window_view(|_, cx| {
+            let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+            let names = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18"];
+            let mut roots = vec![TreeNode::branch("src", names[..10].iter().map(|&name| TreeNode::leaf(name)).collect())];
+            roots.extend(names[10..].iter().map(|&name| TreeNode::leaf(name)));
+            tree.set_roots(roots, cx);
+            tree.set_error_stripes(
+                move |id, expanded, _| {
+                    let shows = marked.borrow().contains(id) && !(expanded && *id == "src");
+                    shows.then_some(ErrorStripe::new(jolt_theme::Color::from_rgb(0xFF0000), 1))
+                },
+                cx,
+            );
+            tree
+        });
+        let cx = &mut cx;
+        cx.simulate_resize(gpui::size(px(200.), px(100.)));
+        cx.run_until_parked();
+        // Ten rows with 10 pixels of the bar each: `src` and 15 have a mark.
+        let click = |y: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(point(px(195.), px(y)), gpui::Modifiers::default());
+            cx.run_until_parked();
+            tree.read_with(cx, |tree, _| tree.selected().copied())
+        };
+        assert_eq!((click(4., cx), click(64., cx)), (Some("src"), Some("15")));
+        let step = |forward: bool, cx: &mut gpui::VisualTestContext| {
+            tree.update(cx, |tree, cx| tree.select_error_stripe(forward, cx));
+            tree.read_with(cx, |tree, _| tree.selected().copied().unwrap_or_default())
+        };
+        assert_eq!([step(true, cx), step(true, cx), step(false, cx)], ["src", "15", "src"]);
+        // An open folder leaves the mark to what is in it.
+        tree.update(cx, |tree, cx| tree.set_expanded("src", true, cx));
+        cx.run_until_parked();
+        assert_eq!([step(true, cx), step(true, cx), step(true, cx)], ["7", "15", "7"]);
+        wrong.borrow_mut().retain(|id| *id != "7");
+        tree.update(cx, |tree, cx| tree.error_stripes_changed(cx));
+        cx.run_until_parked();
+        assert_eq!([step(true, cx), step(true, cx)], ["15", "15"]);
+    }
+
+    /// The rows and scroll positions that the same clicks lead to in the reference.
+    #[gpui::test]
+    fn clicks_on_marks_scroll_to_their_rows(cx: &mut gpui::TestAppContext) {
+        use crate::scrollbar::Style;
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        // Beside the marks, a bar that doesn't show leaves a click to the row under it, and one that does turns a page.
+        for (style, wanted) in [
+            (Style::Overlay, [(3, 0.), (13, 198.), (12, 198.), (15, 198.), (3, 28.)]),
+            (Style::Legacy, [(3, 0.), (13, 198.), (13, 388.), (13, 562.), (3, 28.)]),
+        ] {
+            cx.update(|cx| crate::scrollbar::fix_style(style, cx));
+            let (tree, mut cx) = cx.add_window_view(|_, cx| {
+                let mut tree = Tree::new(TreeLayout::from_theme(cx), |_, _, _, _| paint_nothing(), cx);
+                tree.set_roots((0..30).map(TreeNode::leaf).collect(), cx);
+                let red = ErrorStripe::new(jolt_theme::Color::from_rgb(0xFF0000), 1);
+                tree.set_error_stripes(move |id, _, _| [3, 12, 13, 21].contains(id).then_some(red), cx);
+                tree
+            });
+            let cx = &mut cx;
+            cx.simulate_resize(gpui::size(px(240.), px(190.)));
+            cx.run_until_parked();
+            // Until the thumb that shows at first is gone, a press on the bar is the bar's.
+            cx.advance_clock(std::time::Duration::from_secs(3));
+            cx.run_until_parked();
+            let led = [21., 81., 100., 187., 21.].map(|y| {
+                cx.simulate_click(point(px(231.), px(y)), gpui::Modifiers::default());
+                cx.run_until_parked_with_frame();
+                tree.read_with(cx, |tree, _| {
+                    let offset = tree.scroll_handle.0.borrow().base_handle.offset();
+                    (tree.selected().copied().unwrap_or(99), -f32::from(offset.y))
+                })
+            });
+            assert_eq!(led, wanted, "{style:?}");
+        }
+    }
+
     #[gpui::test]
     fn collapsing_takes_what_is_under_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));

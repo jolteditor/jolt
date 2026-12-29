@@ -139,7 +139,7 @@ pub struct Workbench {
     /// The list of the open projects, at the left.
     sidebar: Entity<ProjectSidebar>,
     tool_windows: Vec<ToolWindowInfo>,
-    project_view: Entity<ProjectView>,
+    pub(crate) project_view: Entity<ProjectView>,
     pub(crate) commit_view: Entity<CommitView>,
     pub(crate) log_view: Entity<GitLogView>,
     /// The histories of files, and whether their tab is selected in the Git tool window rather than the log's.
@@ -732,6 +732,11 @@ impl Workbench {
         observe_updates(cx);
         cx.observe_global::<crate::app_update::Shared>(move |_, cx| observe_updates(cx)).detach();
         cx.observe(&language_servers, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&language_servers, |this, servers, _: &crate::language_servers::ProblemsChanged, cx| {
+            let files = servers.read(cx).project_errors().into_keys().collect();
+            this.project_view.update(cx, |view, cx| view.set_problem_files(files, cx));
+        })
+        .detach();
         cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
         let structure_view =
             cx.new(|cx| crate::structure_view::StructureView::new(root.clone(), &editors, language_servers.clone(), window, cx));

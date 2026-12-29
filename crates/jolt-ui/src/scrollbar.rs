@@ -11,6 +11,7 @@
 // - platform/platform-api/src/com/intellij/ui/tabs/impl/singleRow/ScrollableSingleRowLayout.java
 // - platform/platform-api/src/com/intellij/ui/components/TabMacScrollBarUI.kt
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaScrollPaneBorder.kt
+// - platform/platform-impl/src/com/intellij/ui/stripe/Updater.java
 
 //! macOS scroll bars (`MacScrollBarUI`), in the style the system prefers (`NSScroller`):
 //! - overlay (a non-opaque `JBScrollBar`): an 11px thumb over the content that appears when it
@@ -33,6 +34,7 @@ use gpui::{
 };
 use jolt_theme::Color;
 
+use crate::error_stripe::ErrorStripes;
 use crate::{ActiveTheme, Theme, hsla};
 
 pub mod held;
@@ -159,6 +161,12 @@ fn prefers_jumps() -> bool {
     false
 }
 
+/// Has every bar in a test look and behave in `style`, whatever the system prefers.
+#[cfg(test)]
+pub(crate) fn fix_style(style: Style, cx: &mut App) {
+    cx.set_global(CurrentStyle { style, jumps: false, fixed: true });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
     Vertical,
@@ -205,7 +213,20 @@ pub struct Scrollbar {
     /// `MacScrollBarAnimationBehavior` hides the thumb in): while a dialog over it is open, the
     /// thumb stays shown.
     modality: usize,
+    stripes: Option<Stripes>,
 }
+
+/// The marks in a bar's track (`JBScrollBar.TRACK`, as `Updater` sets it), and what a click on one does.
+struct Stripes {
+    marks: Rc<ErrorStripes>,
+    select: Rc<SelectStripe>,
+    /// Whether the mouse is over a mark, which has the hand for its cursor.
+    is_over_mark: bool,
+    /// Where a mouse button went down on the bar: a click is one released at the same place.
+    pressed: Option<Point<Pixels>>,
+}
+
+type SelectStripe = dyn Fn(usize, &mut Window, &mut App);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -231,7 +252,24 @@ impl Scrollbar {
             held: Held::default(),
             last: Rc::new(Cell::new((px(-1.), Bounds::default()))),
             modality: crate::dialog::modal_dialogs(),
+            stripes: None,
         }
+    }
+
+    /// Marks in the track for the rows of what the bar scrolls. A click on one calls `select` with its row.
+    pub fn set_error_stripes(&mut self, marks: ErrorStripes, select: Rc<SelectStripe>, cx: &mut Context<Self>) {
+        match &mut self.stripes {
+            Some(stripes) if *stripes.marks == marks => return,
+            Some(stripes) => (stripes.marks, stripes.select) = (Rc::new(marks), select),
+            None => self.stripes = Some(Stripes { marks: Rc::new(marks), select, is_over_mark: false, pressed: None }),
+        }
+        cx.notify();
+    }
+
+    /// The row whose mark is at `position`.
+    fn marked_at(&self, position: Point<Pixels>, track: Bounds<Pixels>, cx: &App) -> Option<usize> {
+        let y = f32::from(position.y - track.origin.y).floor() as i32;
+        self.stripes.as_ref()?.marks.marked_at(y, f32::from(track.size.height) as i32, cx)
     }
 
     /// Where the owner writes the scrolled range.
@@ -373,8 +411,11 @@ impl Scrollbar {
     /// it would lie over has the mouse. An editor always has its vertical one
     /// (`EditorImpl`'s `VERTICAL_SCROLLBAR_ALWAYS`).
     fn is_left_out(&self) -> bool {
-        let range = self.range.get();
-        range.content <= range.viewport && !(self.scheme_colors && self.axis == Axis::Vertical)
+        self.range.get().max_offset() <= px(0.) && !self.is_always_there()
+    }
+
+    fn is_always_there(&self) -> bool {
+        self.scheme_colors && self.axis == Axis::Vertical
     }
 
     /// Whether a press at `position` is the bar's. One on a bar that doesn't show goes to the content under it
@@ -639,17 +680,20 @@ impl Render for Scrollbar {
         let style = style(cx);
         let tabs = self.tabs;
         let whole = self.track_hovered || self.thin;
-        let left_out = self.is_left_out();
+        let always_there = self.is_always_there();
         // `ThinMacScrollBarUI.updateStyle`: always an overlay.
         let colors = self.colors(cx.theme(), if self.thin { Style::Overlay } else { style });
         let track_frame = self.track.value();
         let thumb_frame = self.thumb.value();
+        let marks = self.stripes.as_ref().map(|stripes| (stripes.marks.clone(), stripes.is_over_mark));
         div().size_full().child(
             canvas(
                 // Not under what covers the bar.
                 |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
                 move |bounds, hitbox, window, cx| {
+                    // The owner may have written the range only as it was laid out for this frame.
                     let range = range.get();
+                    let left_out = range.max_offset() <= px(0.) && !always_there;
                     let geometry = Geometry::new(bounds, axis, range, track_frame);
                     // `updateThumbBounds` animates the thumb when the value or the track changes,
                     // the track's first bounds included: a bar shows its thumb as it is laid out.
@@ -666,6 +710,17 @@ impl Render for Scrollbar {
                         let fill = mix(colors.track, colors.track_hovered, track_frame);
                         if fill.a > 0. {
                             window.paint_quad(gpui::fill(Geometry::painted(geometry.track, axis, track_frame, style), fill));
+                        }
+                    }
+                    if let Some((marks, is_over_mark)) = marks.as_ref().filter(|_| !left_out) {
+                        let track = geometry.track;
+                        for mark in marks.layout(f32::from(track.size.height) as i32, cx) {
+                            let origin = point(track.origin.x, track.origin.y + px(mark.top as f32));
+                            let bounds = Bounds::new(origin, size(track.size.width, px(mark.height as f32)));
+                            window.paint_quad(gpui::fill(bounds, hsla(mark.color)));
+                        }
+                        if *is_over_mark {
+                            window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
                         }
                     }
                     // `paintThumb`: an opaque bar's thumb always shows, 1px in ("small"); then
@@ -721,6 +776,15 @@ impl Render for Scrollbar {
                             if !this.held.is_dragging() {
                                 this.track_hover(!left_out && geometry.is_hovered(event.position, tabs) && hover.is_hovered(window), cx);
                             }
+                            let is_over_mark =
+                                !left_out && hover.is_hovered(window) && this.marked_at(event.position, geometry.track, cx).is_some();
+                            if let Some(stripes) = &mut this.stripes {
+                                if stripes.is_over_mark != is_over_mark {
+                                    stripes.is_over_mark = is_over_mark;
+                                    cx.notify();
+                                }
+                                stripes.pressed = stripes.pressed.filter(|&pressed| pressed == event.position);
+                            }
                         });
                     });
                     let handler_entity = entity.clone();
@@ -730,6 +794,9 @@ impl Render for Scrollbar {
                         }
                         let geometry = Geometry::new(bounds, axis, range, track_frame);
                         handler_entity.update(cx, |this, cx| {
+                            if let Some(stripes) = &mut this.stripes {
+                                stripes.pressed = Some(event.position).filter(|_| !left_out);
+                            }
                             if !this.takes_press(event.position, &geometry, cx) {
                                 return;
                             }
@@ -746,11 +813,23 @@ impl Render for Scrollbar {
                     });
                     let handler_entity = entity.clone();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || event.button == MouseButton::Right {
+                        if phase != DispatchPhase::Bubble {
                             return;
                         }
                         let geometry = Geometry::new(bounds, axis, range, track_frame);
                         handler_entity.update(cx, |this, cx| {
+                            // `Updater`'s `mouseClicked`, with any button. It comes after what the rows under a bar
+                            // that doesn't show do with the same click.
+                            let pressed = this.stripes.as_mut().and_then(|stripes| stripes.pressed.take());
+                            if pressed == Some(event.position)
+                                && let Some(index) = this.marked_at(event.position, geometry.track, cx)
+                                && let Some(select) = this.stripes.as_ref().map(|stripes| stripes.select.clone())
+                            {
+                                window.defer(cx, move |window, cx| select(index, window, cx));
+                            }
+                            if event.button == MouseButton::Right {
+                                return;
+                            }
                             if this.held.release() {
                                 this.track_hover(geometry.is_hovered(event.position, tabs) && hitbox.is_hovered(window), cx);
                             }
