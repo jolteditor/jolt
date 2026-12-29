@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext};
-use gpui::{TitlebarOptions, WeakEntity, WindowBounds, WindowOptions};
+use gpui::{AsyncWindowContext, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions};
 
 /// A satellite is a view on the project's file state. Saving, conflict
 /// resolution, and crash recovery stay with the original editor area.
@@ -72,6 +72,7 @@ impl Render for Satellite {
         let frame = self.owner.upgrade().and_then(|owner| {
             owner.update(cx, |area, cx| {
                 let i = area.selected(side)?;
+                area.prepare_groups(cx);
                 let title = area.tab_title(i, cx);
                 if self.title != title {
                     self.title = title;
@@ -131,9 +132,27 @@ impl Render for Satellite {
             .children(resize)
     }
 }
+
+/// `WeakEntity::update_in` in the window that `cx` is of. That one takes the window that drew the area last, which may be any
+/// of those that its tabs were moved to.
+pub(super) fn update_here<R>(
+    area: &WeakEntity<EditorArea>,
+    cx: &mut AsyncWindowContext,
+    update: impl FnOnce(&mut EditorArea, &mut Window, &mut Context<EditorArea>) -> R,
+) -> gpui::Result<R> {
+    cx.update(|window, cx| area.update(cx, |area, cx| update(area, window, cx)))?
+}
+
 impl EditorArea {
     pub(super) fn floating_side(&self, window: &Window) -> Option<usize> {
         self.groups.floating.iter().find_map(|(&side, &handle)| (handle == window.window_handle()).then_some(side))
+    }
+    /// Brings a tab to the front, or the window that it was moved to.
+    pub(super) fn show_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.groups.floating.get(&self.tabs[index].side) {
+            Some(own) => _ = own.update(cx, |_, window, _| window.activate_window()),
+            None => self.activate(index, window, cx),
+        }
     }
     pub(super) fn window_index(&self, window: &Window) -> Option<usize> {
         match self.floating_side(window) {
@@ -221,7 +240,7 @@ impl EditorArea {
                     crate::context_menus::show_copy_reference(
                         area,
                         |this| &mut this.context_menu,
-                        std::slice::from_ref(&context.file.path),
+                        if context.file.tab_name.is_some() { &[] } else { std::slice::from_ref(&context.file.path) },
                         area.root.clone(),
                         None,
                         position,
@@ -234,7 +253,8 @@ impl EditorArea {
                     area.perform_on_bookmark(&id, bookmark, None, place, window, cx);
                 } else if id == crate::file_path_popup::ACTION {
                     let place = crate::file_path_popup::PopupPlace::at(area.tab_popup_location(index, position));
-                    crate::file_path_popup::show(area, |this| &mut this.context_menu, &context.file.path, place, window, cx);
+                    let (path, name) = (&context.file.path, context.file.tab_name.as_ref());
+                    crate::file_path_popup::show(area, |this| &mut this.context_menu, path, name, place, window, cx);
                 } else {
                     window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx);
                 }

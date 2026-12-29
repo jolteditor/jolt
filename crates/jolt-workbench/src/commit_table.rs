@@ -1974,6 +1974,8 @@ impl CommitTable {
         let table = div()
             .key_context(list_selection::TABLE_KEY_CONTEXT)
             .size_full()
+            // `VcsLogGraphTable.getTableBackground`, a tool window's wherever it is.
+            .bg(jolt_ui::current_theme::tool_window::background(cx.theme()))
             .child(div().key_context(list_selection::SCROLLING_KEY_CONTEXT).size_full().child(table));
         jolt_ui::scrollbar::vertical_pane(table, &scroll, &self.table_scrollbar, cx)
             .flex_1()

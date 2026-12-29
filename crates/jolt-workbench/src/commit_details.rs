@@ -320,6 +320,7 @@ fn date_and_time(time: i64) -> (String, String) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     ToolWindow,
+    Editor,
     Dialog,
 }
 
@@ -361,7 +362,7 @@ pub fn render_in(
     let gray = jolt_ui::color_util::gray();
     let background = match pane {
         Pane::ToolWindow => theme.color_or("ToolWindow.background", 0x191A1C),
-        Pane::Dialog => jolt_ui::current_theme::tree::background(theme),
+        Pane::Editor | Pane::Dialog => jolt_ui::current_theme::tree::background(theme),
     };
     // `FontUtil.getCommitMessageFont`, the editor's, and `getCommitMetadataFont`, the label's;
     // Swing's text views lay them out with integer metrics.

@@ -20,8 +20,8 @@ impl EditorArea {
     /// `EditorWindow.closeFile`: remembers tab `index`, which is about to close in `side`.
     pub(super) fn note_closed(&mut self, index: usize, side: usize, cx: &App) {
         let tab = &self.tabs[index];
-        // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`).
-        if tab.is_diff() {
+        // A comparison doesn't open again (`EditorHistoryManager` keeps no `DiffVirtualFile`), and the log isn't valid any more.
+        if !tab.has_file() {
             return;
         }
         let place = self.members(side, cx).iter().position(|&member| member == index).unwrap_or_default();
@@ -40,7 +40,7 @@ impl EditorArea {
 
     /// `ReopenClosedTabAction.isReopenAvailable` with the focus where it is now. Outside of the editors, the last file opens too.
     pub(crate) fn can_reopen(&self, window: &Window, cx: &App) -> bool {
-        self.has_closed(self.side()) || (!self.focus_handle.contains_focused(window, cx) && !self.history.recent.is_empty())
+        self.has_closed(self.side()) || (!self.focus_handle.contains_focused(window, cx) && self.history.files().next().is_some())
     }
 
     /// `ReopenClosedTabAction.actionPerformed`.
@@ -48,10 +48,9 @@ impl EditorArea {
         let side = self.side();
         if self.has_closed(side) {
             self.reopen_closed_in(side, window, cx);
-        } else if !self.focus_handle.contains_focused(window, cx)
-            && let Some(last) = self.history.recent.first().filter(|path| self.has_file(path))
-        {
-            self.open(last.clone(), window, cx);
+        } else if !self.focus_handle.contains_focused(window, cx) {
+            let last = self.history.files().next().filter(|path| self.has_file(path)).cloned();
+            last.into_iter().for_each(|last| self.open(last, window, cx));
         }
     }
 

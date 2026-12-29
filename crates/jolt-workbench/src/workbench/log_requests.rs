@@ -9,7 +9,7 @@
 
 //! What a tab of the log asks of the workbench, and going to a commit in the log.
 
-use jolt_ui::popup_menu::ContextMenu;
+use jolt_ui::popup_menu::MenuEntry;
 use jolt_ui::tool_window_balloon::BalloonLink;
 
 use super::*;
@@ -21,7 +21,7 @@ use crate::main_menu::log_message;
 impl Workbench {
     pub(super) fn log_request(&mut self, view: &Entity<GitLogView>, request: &LogRequest, window: &mut Window, cx: &mut Context<Self>) {
         match request {
-            LogRequest::ContextMenu(position) => self.show_log_menu(view, *position, window, cx),
+            LogRequest::ContextMenu(position) => self.show_log_menu(view, *position, cx),
             // `ContentMainUiHolder`: the tab takes the log's new name.
             LogRequest::DisplayNameChanged => cx.notify(),
             LogRequest::ChooseBranchToCompare => self.choose_branch_to_compare(view, window, cx),
@@ -34,36 +34,25 @@ impl Workbench {
                 self.tell_commit_not_shown(target.clone(), log, window, cx)
             }
             LogRequest::NotAHash(text) => self.tell_no_hash(text, cx),
+            LogRequest::OpenInEditor => self.open_log_in_editor(view.read(cx).filters(), window, cx),
             LogRequest::CollapseBranches(collapses) => self.collapse_branches(view.clone(), *collapses, window, cx),
             LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
                 let refs = RefsState::read(&repository);
                 let entries = ref_menu(*kind, name, &refs, cx);
-                ContextMenu::show(
-                    self,
-                    |this| &mut this.context_menu,
-                    entries,
-                    *position,
-                    move |_, id, window, cx| {
-                        let Some((action, kind, name)) = parse_ref_action(&id) else { return };
-                        let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
-                        run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
-                    },
-                    window,
-                    cx,
-                );
+                let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                    let Some((action, kind, name)) = parse_ref_action(&id) else { return };
+                    let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
+                    run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
+                };
+                self.show_menu_in_log(view, entries, *position, choose, cx);
             }
             LogRequest::ChangesMenu(position) => {
-                let (entries, view) = (view.read(cx).changes_menu(cx), view.clone());
-                ContextMenu::show(
-                    self,
-                    |this| &mut this.context_menu,
-                    entries,
-                    *position,
-                    move |_, id, _, cx| view.update(cx, |log, cx| log.perform_on_changes(&id, cx)),
-                    window,
-                    cx,
-                );
+                let (entries, log) = (view.read(cx).changes_menu(cx), view.clone());
+                let choose = move |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+                    log.update(cx, |log, cx| log.perform_on_changes(&id, cx));
+                };
+                self.show_menu_in_log(view, entries, *position, choose, cx);
             }
             LogRequest::Files(request) => self.perform_on_files(request.clone(), window, cx),
             LogRequest::Perform(id) => {
@@ -76,6 +65,27 @@ impl Workbench {
             }
             LogRequest::BranchToolbar { action, refs, head } => self.perform_on_branches(action, refs, *head, window, cx),
         }
+    }
+
+    /// Opens a menu in the window that shows the log.
+    pub(super) fn show_menu_in_log(
+        &self,
+        view: &Entity<GitLogView>,
+        entries: Vec<MenuEntry>,
+        position: gpui::Point<Pixels>,
+        on_choose: impl Fn(&mut Self, SharedString, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (workbench, view) = (cx.weak_entity(), view.clone());
+        let choose = move |id: SharedString, window: &mut Window, cx: &mut App| {
+            _ = workbench.update(cx, |this, cx| on_choose(this, id, window, cx));
+        };
+        let shown_in = self.window_of_log(&view, cx);
+        cx.defer(move |cx| {
+            _ = shown_in.update(cx, |_, window, cx| {
+                view.update(cx, |log, cx| log.show_menu(entries, position, choose, window, cx));
+            });
+        });
     }
 
     /// `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the selected branch, Delete of each selected

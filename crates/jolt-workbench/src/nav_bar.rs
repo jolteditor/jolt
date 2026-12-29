@@ -40,7 +40,7 @@ use crate::status_bar::{font, text_at_baseline};
 
 mod items;
 
-pub(crate) use items::{BrowsedItem, Item, RevisionItem, file};
+pub(crate) use items::{BrowsedItem, Item, LogItem, RevisionItem, file};
 use items::{Expanded, Members};
 #[cfg(test)]
 pub(crate) use items::{children, trail};

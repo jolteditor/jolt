@@ -236,7 +236,7 @@ impl EditorArea {
         });
         cx.spawn_in(window, async move |this, cx| {
             let (texts, read, staged) = task.await?;
-            let made = this.update_in(cx, |this, window, cx| {
+            let made = super::floating::update_here(&this, cx, |this, window, cx| {
                 let staged = staged.and_then(|staged| this.staged_editor(staged, window, cx));
                 let made = path.zip(read).and_then(|(path, read)| {
                     let had_document = this.entry(&path).is_some();

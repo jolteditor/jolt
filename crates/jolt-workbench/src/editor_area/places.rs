@@ -193,7 +193,10 @@ impl EditorArea {
             while editor.read_with(cx, |editor, _| editor.is_scrolling()) {
                 cx.background_executor().timer(FRAME).await;
             }
-            area.update_in(cx, |area, window, cx| area.show_line_status_popup(&editor, &path, range, None, window, cx)).ok();
+            super::floating::update_here(&area, cx, |area, window, cx| {
+                area.show_line_status_popup(&editor, &path, range, None, window, cx)
+            })
+            .ok();
         }));
     }
 

@@ -35,20 +35,24 @@ fn presentable_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
+/// For a tab without a file, `name` is all there is to show.
 pub(crate) fn show<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut ContextMenu,
     path: &Path,
+    name: Option<&SharedString>,
     place: PopupPlace,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    let paths: Vec<PathBuf> = path.ancestors().map(Path::to_path_buf).collect();
+    let paths: Vec<PathBuf> = path.ancestors().filter(|_| name.is_none()).map(Path::to_path_buf).collect();
     let entry = |(index, path): (usize, &PathBuf)| {
         let icon = if path.is_dir() { jolt_icons::expui::nodes::FOLDER } else { crate::file_type::file_icon_for(path) };
         ListEntry::Item(ListItem::new(index.to_string(), presentable_name(path)).icon(icon))
     };
-    let entries = paths.iter().enumerate().map(entry).collect();
+    // `EmptyIcon.ICON_16`.
+    let of_tab = name.map(|name| ListEntry::Item(ListItem::new("tab", name.clone()).icon(jolt_ui::list_popup::EMPTY_ICON)));
+    let entries = of_tab.into_iter().chain(paths.iter().enumerate().map(entry)).collect();
     let title = Some(crate::context_menus::reveal_text().into());
     let style = ListStyle { above: place.above, ..Default::default() };
     let choose = move |_: &mut V, id: SharedString, _: &mut Window, cx: &mut Context<V>| {

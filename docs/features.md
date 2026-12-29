@@ -2967,6 +2967,7 @@ What the language servers tell about a declaration, in a row of its own above it
     how many steps the movement had.
 - **Missing:**
   - A detached window's tab can only go back as a whole: not to a place or side of a group, nor into another window.
+  - Splitting a comparison's tab. In its menu and a log's: Show Diff in Separate Window.
   - The buttons for editor and preview beside a Markdown file's tabs.
   - IntelliJ's advanced settings for a double click on a tab: doing nothing, or maximizing the split too.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
@@ -3692,6 +3693,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Recent Files (⌘E) and Recently Changed Files: the tool windows and the files side by side, Show edited only (⌘E
     again), speed search over both, opening in a tab, a right split (⇧Enter, the row's icon) or a new window (⇧F4),
     several files at once, Delete closing a file or hiding a tool window, F2 to the next file with errors.
+    Open comparisons and logs are among the files.
   - The Switcher (⌃Tab): goes when Control is let go; a tool window's key opens it.
   - Recent Locations (⇧⌘E): each place with the lines around it, Show edited only (⇧⌘E again), typing filters by file,
     symbol and code, several places at once, Delete taking places out of the history; its size and place are kept.
@@ -3701,6 +3703,7 @@ What the language servers tell about a declaration, in a row of its own above it
   light and dark, searching, with and without matches, and edited only: size, place and pixels.
 - **Differs:**
   - Next Method follows IntelliJ's rule for Java in every language.
+  - In Recent Files the line below tells a comparison's name; IntelliJ's shows an internal one, as "/TabPreviewDiffVirtualFile".
   - In Recent Locations the dark line number is the last match's or the first line's; IntelliJ's stays where the last
     search left it.
 - **Missing:**
@@ -5186,12 +5189,20 @@ Apache 2.0.
   - A tab behind takes in new commits when it comes to the front.
   - The commits' table gets the focus with the Git window or a tab.
   - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files.
+  - The log in an editor tab (`editor_area/logs.rs`), from the arrow's popup, or with the log's filters from its toolbar and Find Action.
+    - Its tab has the name of its filters, and splits, pins, sorts and moves like the others, also into a window of its own. Its
+      menus open there; comparisons and the Changes window open in the frame.
+    - A comparison opened from it closes with it, and Escape goes back to the log.
+    - These logs come back with the project too, one of those without filters. The navigation bar, Recent Files and the Switcher have them.
 - **Checked** against the reference: one to three tabs, opened, closed, pinned and stepped through; the tab's menu, the list of tabs and
   the arrow's popup with their places; the balloon with its links; light. In Jolt only: a restart, "View in new tab", a comparison
   opened from one tab and closed from another.
-- **Not checked:** dark; tabs that don't fit.
+  - In an editor tab, light and dark: without filters, with a branch and a path, a commit selected, the branches open; the new button's
+    and the tab's tooltip, the tab's menu, Recent Files. In Jolt only: a restart, a window of its own, a split, comparisons.
+- **Not checked:** the tool window's further tabs in dark, and those that don't fit; a fetch while the log is in an editor tab.
+- **Differs:** a new editor tab has its name at once. IntelliJ's shows an internal number until its filters change.
 - **Missing:**
-  - The log in an editor tab, Worktrees and Open External Git Repository Log (marked in the arrow's popup).
+  - Worktrees and Open External Git Repository Log (marked in the arrow's popup).
   - "Merge Tabs to 'Log' Group" (marked), which puts the tabs behind one with a list.
   - The Console tab.
 
@@ -5482,12 +5493,15 @@ Apache 2.0.
   - Toolbar: New Branch, Delete, Toggle Favorite, Navigate Log to Branch, Expand and Collapse All.
   - Its right-click menu runs the branches popup's actions.
   - Hide Branches folds it to a stripe with a "Branches" button, which is kept for the project.
+  - The open folders and the selection are kept for the project.
   - Order: current branch, favorites, folders with favorites, other folders, other refs.
   - An empty repository's current branch shows before its first commit.
 - **Checked:** a branch selected, a favorite toggled, navigating, folded, the stripe hovered and clicked.
 - **Not checked** against the reference: Cmd+F, which needs the real focus there.
-- **Differs:** the branch node icon's line sits half a pixel higher (IntelliJ recolors the light
-  artwork; the rule is still to be found).
+- **Differs:**
+  - The branch node icon's line sits half a pixel higher (IntelliJ recolors the light
+    artwork; the rule is still to be found).
+  - Another log opens with the folders and selection as they were left last; IntelliJ's with those from when the project opened.
 - **Missing:** Compare with Current (enabled, not ported); Show My Branches and settings are
   marked; Hide Branches isn't in Find Action; selecting a branch does nothing (as IntelliJ by default).
 

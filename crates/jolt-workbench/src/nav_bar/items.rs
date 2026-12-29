@@ -69,6 +69,15 @@ pub(crate) enum Item {
     RevisionFolder(Rc<RevisionItem>),
     /// A file or folder of a commit in the Repositories tool window (`VcsVirtualFile`, `GitDirectoryVirtualFile`).
     Browsed(BrowsedItem),
+    /// A tab of the log in the editor (`DefaultVcsLogFile`), which is in no folder.
+    Log(Rc<LogItem>),
+}
+
+pub(crate) struct LogItem {
+    /// Its tab's path.
+    pub path: PathBuf,
+    pub name: SharedString,
+    pub icon: &'static str,
 }
 
 #[derive(Clone)]
@@ -133,6 +142,7 @@ impl PartialEq for Item {
                 a == b && in_a.keys[*at_a] == in_b.keys[*at_b]
             }
             (Self::Revision(a), Self::Revision(b)) | (Self::RevisionFolder(a), Self::RevisionFolder(b)) => a.path == b.path,
+            (Self::Log(a), Self::Log(b)) => a.path == b.path,
             (Self::Browsed(a), Self::Browsed(b)) => Arc::ptr_eq(&a.commit, &b.commit) && a.entry == b.entry,
             _ => false,
         }
@@ -146,6 +156,7 @@ impl Item {
             Self::Revision(revision) => &revision.path,
             Self::RevisionFolder(revision) => revision.path.parent().unwrap_or(&revision.path),
             Self::Browsed(browsed) => &browsed.path,
+            Self::Log(log) => &log.path,
         }
     }
 
@@ -161,6 +172,7 @@ impl Item {
             Self::Revision(revision) => return revision.name.clone(),
             Self::RevisionFolder(revision) => return revision.folder.clone(),
             Self::Browsed(browsed) => return browsed.text().into(),
+            Self::Log(log) => return log.name.clone(),
             _ => {}
         }
         match self.symbol() {
@@ -180,6 +192,7 @@ impl Item {
             Self::Folder(_) | Self::RevisionFolder(_) => jolt_ui::icons::nodes::FOLDER,
             Self::File { icon, .. } => icon,
             Self::Revision(revision) => revision.icon,
+            Self::Log(log) => log.icon,
             Self::Browsed(browsed) if browsed.is_folder() => jolt_ui::icons::nodes::FOLDER,
             Self::Browsed(browsed) => crate::file_type::file_icon_for(&browsed.entry.path),
             Self::Symbol { members, id, .. } => crate::search_everywhere::symbol_icon(members.nodes.all[*id].symbol.kind),
@@ -230,6 +243,7 @@ pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, us
     match target {
         Item::Revision(ref revision) => return vec![Item::RevisionFolder(revision.clone()), target],
         Item::Browsed(browsed) => return browsed.trail(),
+        Item::Log(_) => return vec![target],
         _ => {}
     }
     let scratches = crate::project_view::scratch_dir();
@@ -258,7 +272,7 @@ pub(crate) fn children(item: &Item, exclusions: &Exclusions, members: Option<&Rc
             .collect(),
         Item::File { path, .. } => members.map(|members| members.items(path, &members.nodes.top)).unwrap_or_default(),
         Item::Symbol { path, members, id } => members.items(path, &members.nodes.all[*id].children),
-        Item::Revision(_) => Vec::new(),
+        Item::Revision(_) | Item::Log(_) => Vec::new(),
         Item::RevisionFolder(revision) => vec![Item::Revision(revision.clone())],
         Item::Browsed(browsed) => browsed.children(),
     };

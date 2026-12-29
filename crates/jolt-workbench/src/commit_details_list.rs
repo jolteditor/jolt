@@ -42,6 +42,7 @@ pub(crate) struct CommitDetailsList {
     requested: usize,
     /// Whether they show without references and signatures ([`Self::show_only`]).
     is_plain: bool,
+    pane: commit_details::Pane,
     /// The selected commits, whose details may still load.
     shown: Vec<String>,
     /// Whether a change of the selection has left it empty (`onEmptySelection`), which turns the
@@ -75,6 +76,7 @@ impl CommitDetailsList {
             refs_states: Vec::new(),
             requested: 0,
             is_plain: false,
+            pane: commit_details::Pane::ToolWindow,
             shown: Vec::new(),
             selection_emptied: false,
             signatures: Default::default(),
@@ -85,9 +87,14 @@ impl CommitDetailsList {
         }
     }
 
+    /// Where it shows.
+    pub(crate) fn set_pane(&mut self, pane: commit_details::Pane) {
+        self.pane = pane;
+    }
+
     /// `CommitDetailsListPanel.setCommits`: the messages, authors and hashes of commits, as a dialog shows them.
     pub(crate) fn show_only(&mut self, commits: &[Commit], cx: &mut Context<Self>) {
-        self.is_plain = true;
+        (self.is_plain, self.pane) = (true, commit_details::Pane::Dialog);
         self.shown = commits.iter().map(|commit| commit.hash.clone()).collect();
         let details = |commit: &Commit| Details {
             message: self.message_text(&commit.hash, &commit.message, cx),
@@ -300,8 +307,7 @@ impl CommitDetailsList {
             let open: OpenLink = std::rc::Rc::new(move |link, _, cx| {
                 view.update(cx, |this, cx| this.follow_link(index, link, cx)).ok();
             });
-            let pane = if self.is_plain { commit_details::Pane::Dialog } else { commit_details::Pane::ToolWindow };
-            let (panel, panel_height) = commit_details::render(details, refs, width, pane, &self.scroll, &open, window, cx);
+            let (panel, panel_height) = commit_details::render(details, refs, width, self.pane, &self.scroll, &open, window, cx);
             list = list.child(panel);
             height += panel_height;
         }

@@ -468,6 +468,8 @@ impl Workbench {
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let vcs_tabs = log_tabs::VcsTabs::restored(&root, &log_view, window, cx);
+        let log_data = log_view.read(cx).data().clone();
+        editors.update(cx, |editors, _| editors.set_log(log_data));
         let file_histories = cx.new(|cx| crate::file_history_view::FileHistories::new(root.clone(), cx));
         cx.observe(&file_histories, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&file_histories, window, |this, _, (view, request), window, cx| this.history_request(view, request, window, cx))
@@ -568,7 +570,7 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
                 DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
                 DiffSource::Log(log) => {
-                    this.log_by_id(*log).inspect(|log| log.update(cx, |view, cx| view.select_shown(request, cx)));
+                    this.log_by_id(*log, cx).inspect(|log| log.update(cx, |view, cx| view.select_shown(request, cx)));
                 }
                 DiffSource::Changes => this.changes_window.update(cx, |views, cx| views.select_shown(request, cx)),
                 DiffSource::History(..) | DiffSource::Chain => {}
@@ -576,15 +578,21 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
                 DiffSource::Commit => this.activate("Commit", window, cx),
                 DiffSource::Log(log) => {
-                    if let Some(log) = this.log_by_id(*log) {
-                        this.select_log(&log, cx);
-                        log.update(cx, |view, cx| view.focus_changes(window, cx));
+                    if let Some(log) = this.log_by_id(*log, cx) {
+                        this.bring_log_to_front(&log, window, cx);
+                        // A log in a window of its own kept its focus.
+                        if this.editors.read(cx).own_window_of(&log).is_none() {
+                            log.update(cx, |view, cx| view.focus_changes(window, cx));
+                        }
                     }
                 }
                 DiffSource::Changes => this.show_tool_window(layout::CHANGES, window, cx),
                 DiffSource::History(..) => this.activate(VCS_TOOL_WINDOW, window, cx),
                 DiffSource::Chain => {}
             },
+            crate::editor_area::EditorAreaEvent::LogOpened(log) => {
+                Self::listen_to_log(log, window, cx).into_iter().for_each(Subscription::detach)
+            }
             crate::editor_area::EditorAreaEvent::FileAction { id, path } => {
                 let annotated = this.editors.read(cx).is_annotated(path, cx);
                 let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
@@ -2093,7 +2101,7 @@ impl Workbench {
 
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
         self.fetching = fetching;
-        for log in self.logs() {
+        for log in self.all_logs(cx) {
             log.update(cx, |log, cx| log.set_fetching(fetching, cx));
         }
         cx.notify();
@@ -2619,6 +2627,8 @@ impl Workbench {
             // `VcsShowLogAction`: the tool window with the main log.
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
             log_tabs::OPEN_ANOTHER_TAB => self.open_another_log_tab(window, cx),
+            // With the filters of the log that has the focus, which hears of it first ([`LogRequest::OpenInEditor`]).
+            crate::log_view::OPEN_IN_EDITOR => self.open_log_in_editor(Default::default(), window, cx),
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
             "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
             // `GotoClassAction` and `GotoSymbolAction`: on the Classes and Symbols tabs.
@@ -3401,7 +3411,11 @@ impl Workbench {
 
     /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
     fn show_copy_reference(&mut self, context: &FileContext, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let files = if context.selection.is_empty() { std::slice::from_ref(&context.path) } else { &context.selection };
+        let files = match &context.selection {
+            _ if context.tab_name.is_some() => &[],
+            files if files.is_empty() => std::slice::from_ref(&context.path),
+            files => files,
+        };
         context_menus::show_copy_reference(self, |this| &mut this.context_menu, files, self.root.clone(), None, position, window, cx);
     }
 
@@ -3514,6 +3528,17 @@ impl Workbench {
     pub(super) fn show_tool_window(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(float) = self.floating.get(id) {
             let _ = float.update(cx, |_, w, _| w.activate_window());
+            return;
+        }
+        // From a window of its own (a floating tool window, an editor tab): it shows in the frame, which comes to the front.
+        if window.window_handle() != self.main_window {
+            let (main, this) = (self.main_window, cx.entity());
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    this.update(cx, |this, cx| this.show_tool_window(id, window, cx));
+                });
+            });
             return;
         }
         if self.tool_windows.iter().any(|tw| tw.id == id && tw.visible) {

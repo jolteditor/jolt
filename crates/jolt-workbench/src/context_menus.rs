@@ -56,8 +56,10 @@ pub(crate) struct FileContext {
     pub annotated: bool,
     /// Whether it is the project's own folder.
     pub is_project_root: bool,
-    /// Whether it isn't the file at `path` but a revision of it.
+    /// Whether it isn't the file at `path` but a revision of it, or a tab without a file.
     pub is_revision: bool,
+    /// The name that a tab without a file (a comparison or the log) goes by.
+    pub tab_name: Option<gpui::SharedString>,
     /// The selected editor's file (`FileEditorManager.getSelectedFiles`), where it matters.
     pub active_editor: Option<PathBuf>,
     /// All the selected files (`VIRTUAL_FILE_ARRAY`) when there are more than `path`.
@@ -137,6 +139,11 @@ impl FileContext {
         Self { is_revision: true, ..Self::of(path) }
     }
 
+    /// A tab that has no file.
+    pub fn of_tab(path: &Path, name: gpui::SharedString) -> Self {
+        Self { is_revision: true, tab_name: Some(name), ..Self::of(path) }
+    }
+
     /// The same where `known` may be its repository.
     pub fn read_in(path: &Path, annotated: bool, staging: bool, known: Option<&KnownRepository>) -> Self {
         let is_directory = path.is_dir();
@@ -188,6 +195,7 @@ impl FileContext {
             annotated: false,
             is_project_root: false,
             is_revision: false,
+            tab_name: None,
             active_editor: None,
             selection: Vec::new(),
             exclusion: Default::default(),
@@ -765,7 +773,7 @@ pub(crate) fn entry_point_menu(group: &str, context: &TabContext, cx: &App) -> V
     })
 }
 
-/// Whether an action isn't for a file's revision, which is no file on the disk (`RenameFileAction`, `LocalHistoryGroup`,
+/// Whether an action isn't for a file's revision or a tab without a file, which is no file on the disk (`RenameFileAction`, `LocalHistoryGroup`,
 /// `RevealFileAction.findLocalFile`).
 fn needs_local_file(id: &str) -> bool {
     matches!(id, "RenameFile" | "OverrideFileTypeAction" | "LocalHistory" | "RevealIn" | "OpenInAssociatedApplication")
@@ -1298,7 +1306,7 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             true
         }
         // `VcsShowLogAction` and `RefreshAction`: a project with a repository.
-        "Vcs.Show.Log" | "Vcs.Log.OpenAnotherTab" | "ChangesView.Refresh" => {
+        "Vcs.Show.Log" | "Vcs.Log.OpenAnotherTab" | "Vcs.Log.OpenAnotherTabInEditor" | "ChangesView.Refresh" => {
             item.set_enabled(true);
             true
         }
@@ -1559,7 +1567,8 @@ mod tests {
 const COPY_POPUP_WIDTH: f32 = 500.;
 
 /// `CopyReferencePopup`'s list: what each action would copy beside its name, in a popup 500 wide.
-/// Several files' paths are copied one to a line (`getQualifiedName`).
+/// Several files' paths are copied one to a line (`getQualifiedName`). Without a file there is nothing to copy, which an ordinary
+/// popup says.
 pub(crate) fn show_copy_reference<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
@@ -1571,6 +1580,12 @@ pub(crate) fn show_copy_reference<V: 'static>(
     cx: &mut gpui::Context<V>,
 ) {
     use jolt_ui::list_popup::{ListEntry, ListItem};
+    if files.is_empty() {
+        let title = crate::main_menu::message("messages.ActionsBundle", "group.CopyReferencePopupGroup.text", &[], cx);
+        let (entries, style) = (jolt_ui::list_popup::empty_menu(), Default::default());
+        let title = Some(title.into());
+        return jolt_ui::popup_menu::ContextMenu::show_list_with(view, menu, title, entries, position, style, |_, _, _, _| {}, window, cx);
+    }
     let repositories: Vec<_> = files.iter().map(|path| Repository::discover(path).map(|repository| repository.root().to_owned())).collect();
     let mut texts: std::collections::HashMap<gpui::SharedString, String> = Default::default();
     let entries = ActionGroups::entries("CopyReferencePopupGroup", cx)

@@ -22,7 +22,7 @@ use crate::contents::ContentManager;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistories, FileHistoryView};
 use crate::log_filters::Filters;
-use crate::log_view::{LogFilters, LogRequest};
+use crate::log_view::{LogFilters, LogRequest, OPEN_IN_EDITOR};
 
 /// `OpenAnotherLogTabAction.InToolWindow`.
 pub(super) const OPEN_ANOTHER_TAB: &str = "Vcs.Log.OpenAnotherTab";
@@ -124,7 +124,10 @@ impl Workbench {
         let preview = source.clone();
         [
             cx.subscribe_in(view, window, |this, view, request: &LogRequest, window, cx| this.log_request(view, request, window, cx)),
-            cx.subscribe_in(view, window, move |this, _, event: &ShowDiff, window, cx| {
+            cx.subscribe_in(view, window, move |this, view, event: &ShowDiff, window, cx| {
+                if this.editors.read(cx).own_window_of(view).is_some() {
+                    window.activate_window();
+                }
                 let (chain, index, source) = (event.0.clone(), event.1, source.clone());
                 this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, source, window, cx));
             }),
@@ -134,13 +137,36 @@ impl Workbench {
         ]
     }
 
-    /// All tabs of the log, the project's first.
+    /// All tabs of the log in the tool window, the project's first.
     pub(super) fn logs(&self) -> impl Iterator<Item = &Entity<GitLogView>> {
         std::iter::once(&self.log_view).chain(self.vcs_tabs.logs.iter().map(|log| &log.view))
     }
 
-    pub(super) fn log_by_id(&self, id: EntityId) -> Option<Entity<GitLogView>> {
-        self.logs().find(|log| log.entity_id() == id).cloned()
+    /// The window that shows the log: the frame, its floating tool window, or one that its editor tab was moved to.
+    pub(super) fn window_of_log(&self, view: &Entity<GitLogView>, cx: &App) -> gpui::AnyWindowHandle {
+        let floating = || self.floating.get(VCS_TOOL_WINDOW).filter(|_| self.logs().any(|log| log == view));
+        self.editors.read(cx).own_window_of(view).or_else(|| floating().map(|window| (*window).into())).unwrap_or(self.main_window)
+    }
+
+    /// Those and the ones in the editor.
+    pub(super) fn all_logs(&self, cx: &App) -> Vec<Entity<GitLogView>> {
+        self.logs().chain(self.editors.read(cx).logs()).cloned().collect()
+    }
+
+    pub(super) fn log_by_id(&self, id: EntityId, cx: &App) -> Option<Entity<GitLogView>> {
+        self.all_logs(cx).into_iter().find(|log| log.entity_id() == id)
+    }
+
+    /// A number that no tab of the log has.
+    fn free_log_number(&self, cx: &App) -> u64 {
+        let in_tool_window = self.vcs_tabs.logs.iter().map(|log| log.number);
+        in_tool_window.chain(self.editors.read(cx).log_numbers()).max().unwrap_or(0) + 1
+    }
+
+    /// `openAnotherEditorLogTab`: another tab of the log in the editor.
+    pub(super) fn open_log_in_editor(&mut self, filters: LogFilters, window: &mut Window, cx: &mut Context<Self>) {
+        let number = self.free_log_number(cx);
+        self.editors.update(cx, |editors, cx| editors.open_log(number, filters, window, cx));
     }
 
     /// The first further tab that is filtered by just that (`IdeVcsLogManager.findLogUi`).
@@ -199,7 +225,7 @@ impl Workbench {
 
     /// `VcsLogTabsManager.openAnotherToolWindowLogTab`: another tab of the log, in front and with the focus.
     pub(super) fn open_log_tab(&mut self, filters: LogFilters, window: &mut Window, cx: &mut Context<Self>) -> Entity<GitLogView> {
-        let number = self.vcs_tabs.logs.iter().map(|log| log.number).max().unwrap_or(0) + 1;
+        let number = self.free_log_number(cx);
         LogProperties::of_tab(&self.root, number).forget();
         let view = self.vcs_tabs.add(&self.root, &self.log_view, number, Some(filters), window, cx);
         self.vcs_tabs.keep(&self.root);
@@ -225,6 +251,10 @@ impl Workbench {
             let MenuEntry::Item(mut item) = entry else { return Some(entry) };
             match item.id.as_ref() {
                 LOG_SETTINGS => item.set_enabled(true),
+                OPEN_IN_EDITOR => {
+                    item.text = crate::main_menu::own_text(&item.id, cx).map_or(item.text, |text| text.text.into());
+                    item.set_enabled(true);
+                }
                 SHOW_HISTORY => {
                     let shown = crate::main_menu::present_main_menu(&item.id, &item.text, cx).filter(|shown| shown.visible)?;
                     item.text = shown.text.into();
@@ -244,8 +274,16 @@ impl Workbench {
         let entries = list_popup::shown_icons(list_popup::from_menu(entries), cx);
         let project = (self.toolbar.project_name.clone(), self.root.clone());
         let (main, origin) = (window.window_handle(), under_button(*button, window));
+        let this = cx.weak_entity();
         let choose = move |id: SharedString, cx: &mut App| match id.as_ref() {
             LOG_SETTINGS => jolt_settings::open_at(Some(project), "vcs.log", cx),
+            // The header belongs to no log whose filters it could take.
+            OPEN_IN_EDITOR => {
+                let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_log_in_editor(LogFilters::default(), window, cx)
+                };
+                _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| open(this, window, cx)));
+            }
             _ => _ = main.update(cx, |_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)),
         };
         self.toolbar_popup = Some(PopupWindow::open(None, entries, jolt_ui::list_popup::ListStyle::actions(), origin, window, choose, cx));
@@ -259,6 +297,9 @@ impl Workbench {
                 // Which takes its tab away ([`Self::remove_histories_tab`]).
                 VcsTab::Histories => self.file_histories.update(cx, |histories, cx| histories.close_all(cx)),
                 VcsTab::FurtherLog(number) => {
+                    if let Some(source) = self.vcs_tabs.log(tab).map(|log| DiffSource::Log(log.view.entity_id())) {
+                        self.editors.update(cx, |editors, cx| editors.close_preview(&source, cx));
+                    }
                     self.vcs_tabs.remove(tab);
                     LogProperties::of_tab(&self.root, number).forget();
                 }
@@ -283,7 +324,14 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Brings a tab of the log to the front.
+    /// Brings a log to the front, in the editor or among the tool window's tabs.
+    pub(super) fn bring_log_to_front(&mut self, log: &Entity<GitLogView>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editors.update(cx, |editors, cx| editors.select_log(log, window, cx)) {
+            self.select_log(log, cx);
+        }
+    }
+
+    /// Brings a tab of the log in the tool window to the front.
     pub(super) fn select_log(&mut self, log: &Entity<GitLogView>, cx: &mut Context<Self>) {
         let number = self.vcs_tabs.logs.iter().find(|tab| tab.view == *log).map(|tab| tab.number);
         self.select_vcs_tab(number.map_or(VcsTab::Log, VcsTab::FurtherLog), cx);

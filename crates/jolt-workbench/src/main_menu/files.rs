@@ -74,6 +74,8 @@ pub(crate) struct TabsState {
     pub has_closed: bool,
     pub preview: bool,
     pub pinned: bool,
+    /// It can't be in two groups (`FileEditorManagerImpl.forbidSplitFor`).
+    pub is_single: bool,
     pub split: bool,
     /// How many groups of tabs there are (`EditorsSplitters.getSplitCount`).
     pub groups: usize,
@@ -124,7 +126,8 @@ impl TabsState {
             "StretchSplitToTop" | "StretchSplitToBottom" => self.stretches[1],
             "MaximizeEditorInSplit" => self.maximizes.is_some(),
             "NextSplitter" | "PrevSplitter" => self.split,
-            "CloseContent" | "CloseAllEditors" | "SplitVertically" | "SplitHorizontally" | "PinActiveEditorTab" => self.count > 0,
+            "CloseContent" | "CloseAllEditors" | "PinActiveEditorTab" => self.count > 0,
+            "SplitVertically" | "SplitHorizontally" => self.count > 0 && !self.is_single,
             // `CloseAllEditorsButActiveAction`.
             "CloseAllEditorsButActive" | "MoveTabRight" | "MoveTabDown" => self.count > 1,
             "CloseAllUnmodifiedEditors" => self.unmodified,
@@ -132,9 +135,8 @@ impl TabsState {
             "CloseAllToTheLeft" => self.before,
             "CloseAllToTheRight" => self.after,
             "CloseAllReadonly" => self.read_only,
-            "MoveEditorToOppositeTabGroup" | "OpenEditorInOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => {
-                self.split
-            }
+            "OpenEditorInOppositeTabGroup" => self.split && !self.is_single,
+            "MoveEditorToOppositeTabGroup" | "ChangeSplitOrientation" | "Unsplit" | "UnsplitAll" => self.split,
             "KeepTabOpen" => self.preview,
             // `TabListAction`.
             "TabList" => self.overflows,

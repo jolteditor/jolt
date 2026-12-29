@@ -20,7 +20,7 @@ use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
-use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuEntry, MenuItem, present};
+use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem, present};
 
 use super::commit_editing::{Editing, why_not_rewritable};
 use super::{Workbench, notify, notify_error, notify_success};
@@ -172,13 +172,7 @@ pub(super) fn present_commit_action(item: &mut MenuItem, commits: &[Commit]) {
 
 impl Workbench {
     /// The commits table's popup menu (`Vcs.Log.ContextMenu`).
-    pub(super) fn show_log_menu(
-        &mut self,
-        view: &Entity<GitLogView>,
-        position: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn show_log_menu(&mut self, view: &Entity<GitLogView>, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let log = view.read(cx);
         let commits = log.table().read(cx).action_commits();
         let Some(commit) = commits.first() else { return };
@@ -256,20 +250,13 @@ impl Workbench {
             entries.splice(at..at, operations);
         }
         let table = log.table().clone();
-        ContextMenu::show(
-            self,
-            |this| &mut this.context_menu,
-            entries,
-            position,
-            move |this, id, window, cx| match id.as_ref() {
-                GO_TO_PARENT | GO_TO_CHILD => {
-                    table.update(cx, |table, cx| table.go_to_relative(id == GO_TO_PARENT, window, cx));
-                }
-                id => this.perform_on_commits(id, commits.clone(), window, cx),
-            },
-            window,
-            cx,
-        );
+        let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            GO_TO_PARENT | GO_TO_CHILD => {
+                table.update(cx, |table, cx| table.go_to_relative(id == GO_TO_PARENT, window, cx));
+            }
+            id => this.perform_on_commits(id, commits.clone(), window, cx),
+        };
+        self.show_menu_in_log(view, entries, position, choose, cx);
     }
 
     /// Does something with a commit's files.

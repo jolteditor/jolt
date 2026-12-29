@@ -239,9 +239,15 @@ impl Workbench {
     ) -> bool {
         match id {
             "CopyReferencePopupGroup" => self.show_copy_reference(context, place.position, window, cx),
-            crate::file_path_popup::ACTION => {
-                crate::file_path_popup::show(self, |this| &mut this.context_menu, &context.path, place, window, cx)
-            }
+            crate::file_path_popup::ACTION => crate::file_path_popup::show(
+                self,
+                |this| &mut this.context_menu,
+                &context.path,
+                context.tab_name.as_ref(),
+                place,
+                window,
+                cx,
+            ),
             ACTION => self.show_select_in(context.path.clone(), place, window, cx),
             _ => return false,
         }

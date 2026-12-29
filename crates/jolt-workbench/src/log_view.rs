@@ -16,6 +16,7 @@
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
 
+mod branches_state;
 mod graph_options;
 mod kept_filters;
 mod view_options;
@@ -44,7 +45,7 @@ use jolt_ui::expand_stripe_button::ExpandStripeButton;
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::list_popup::PopupChain;
 use jolt_ui::loading_decorator::LoadingDecorator;
-use jolt_ui::popup_menu::MenuEntry;
+use jolt_ui::popup_menu::{ContextMenu, MenuEntry};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 
 pub(crate) use kept_filters::LogFilters;
@@ -117,6 +118,8 @@ type MeasuredFilters = (AppliedText, log_filters::Filters);
 
 /// `VcsLogClassicFilterUi.VCS_LOG_TEXT_FILTER_HISTORY`.
 const TEXT_HISTORY_KEY: &str = "Vcs.Log.Text.Filter.History";
+/// `OpenAnotherLogTabAction.InEditor`.
+pub(crate) const OPEN_IN_EDITOR: &str = "Vcs.Log.OpenAnotherTabInEditor";
 /// What the log asks of the workbench: its context menu at a window position, or a commit to
 /// cherry-pick (`VcsCherryPickAction`).
 pub enum LogRequest {
@@ -161,6 +164,8 @@ pub enum LogRequest {
     NotAHash(String),
     /// To collapse all linear branches of the graph, or to expand them (`CollapseOrExpandGraphAction`).
     CollapseBranches(bool),
+    /// Another tab of the log in the editor, with the same filters (`OpenAnotherLogTabAction.InEditor`).
+    OpenInEditor,
 }
 
 /// A commit to go to, and the file to select among its changes, from the repository's root.
@@ -217,6 +222,7 @@ pub struct GitLogView {
     /// The selected commits' details.
     details: Entity<CommitDetailsList>,
     options_popup: Option<PopupChain>,
+    menu: ContextMenu,
     compared: Option<view_options::ComparedBranch>,
     /// How many comparisons were asked for.
     comparisons: usize,
@@ -243,6 +249,8 @@ pub struct GitLogView {
     branch_filtering: Option<gpui::Task<()>>,
     /// Whether the filter left no ref, which the field shows (`noHits`).
     branch_no_hits: bool,
+    /// What was open and selected in the tree.
+    branches_look: branches_state::BranchesLook,
     /// The text filter (`VcsLogTextFilter`) and its regex and match case options.
     text_filter: Entity<jolt_ui::text_field::TextField>,
     text_history: Entity<jolt_ui::search_history::SearchHistory>,
@@ -258,6 +266,8 @@ pub struct GitLogView {
     /// Whether the branches show ([`SHOW_BRANCHES`]).
     branches_property: LogProperty,
     is_in_front: bool,
+    /// It is in a tab of the editor rather than in the tool window.
+    in_editor: bool,
     /// Something was read that it doesn't show yet.
     is_behind: bool,
     /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
@@ -332,6 +342,13 @@ impl GitLogView {
         view.is_behind = !data.read(cx).log().graph.is_empty();
         view.update_progress(cx);
         view
+    }
+
+    /// Has it look as in a tab of the editor.
+    pub(crate) fn in_editor(mut self, cx: &mut Context<Self>) -> Self {
+        self.in_editor = true;
+        self.details.update(cx, |details, _| details.set_pane(crate::commit_details::Pane::Editor));
+        self
     }
 
     fn with(
@@ -424,6 +441,9 @@ impl GitLogView {
         // The branches tree's popup (`BranchesTreeComponent`'s `Git.Branch` actions for the ref) and
         // the changes browser's (`Vcs.RepositoryChangesBrowserMenu`).
         cx.subscribe(&branches_tree, |this: &mut Self, tree, event: &jolt_ui::tree::TreeEvent<String>, cx| {
+            if let jolt_ui::tree::TreeEvent::SelectionChanged(_) | jolt_ui::tree::TreeEvent::ExpansionChanged(_) = event {
+                this.branches_used(cx);
+            }
             // The branches toolbar's actions follow the tree's selection.
             if let jolt_ui::tree::TreeEvent::SelectionChanged(_) = event {
                 cx.notify();
@@ -498,6 +518,7 @@ impl GitLogView {
             properties,
             branches_property,
             is_in_front: false,
+            in_editor: false,
             is_behind: false,
             data,
             log: WholeLog::default(),
@@ -521,6 +542,7 @@ impl GitLogView {
             branch_pattern: String::new(),
             branch_filtering: None,
             branch_no_hits: false,
+            branches_look: Default::default(),
             changes_tree,
             preview,
             preview_is_due: true,
@@ -554,6 +576,7 @@ impl GitLogView {
             reading_changes: Progress::default(),
             details,
             options_popup: None,
+            menu: ContextMenu::default(),
             compared: None,
             comparisons: 0,
             balloons: LabelBalloons::new(|this: &mut Self| &mut this.balloons),
@@ -600,7 +623,7 @@ impl GitLogView {
         Ok(())
     }
 
-    /// Whether the tab is the one in front. Another one waits with what is read (`PostponableLogRefresher`).
+    /// Tells whether the tab is the one in front. Another one waits with what is read (`PostponableLogRefresher`).
     pub(crate) fn set_in_front(&mut self, is_in_front: bool, cx: &mut Context<Self>) {
         self.is_in_front = is_in_front;
         if is_in_front {
@@ -831,7 +854,7 @@ impl GitLogView {
 
     /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no filter, the text
     /// filter's field emptied (`addSetFilterListener`).
-    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.text_filter.update(cx, |field, cx| field.set_text("", cx));
         self.applied_filter.clear();
         self.filter.set = Default::default();
@@ -1275,17 +1298,19 @@ impl GitLogView {
                     .unported(),
             )
             // The tree's expander (`DefaultTreeExpander`): with rows.
+            .button(ActionButton::new("ExpandAll", "expui/general/expandAll.svg").action("ExpandAll", None).disabled(!has_rows).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.branches_tree.update(cx, |tree, cx| tree.expand_all(cx));
+                    this.branches_used(cx);
+                }),
+            ))
             .button(
-                ActionButton::new("ExpandAll", "expui/general/expandAll.svg")
-                    .action("ExpandAll", None)
-                    .disabled(!has_rows)
-                    .on_click(cx.listener(|this, _, _, cx| this.branches_tree.update(cx, |tree, cx| tree.expand_all(cx)))),
-            )
-            .button(
-                ActionButton::new("CollapseAll", "expui/general/collapseAll.svg")
-                    .action("CollapseAll", None)
-                    .disabled(!has_rows)
-                    .on_click(cx.listener(|this, _, _, cx| this.branches_tree.update(cx, |tree, cx| tree.collapse_all(cx)))),
+                ActionButton::new("CollapseAll", "expui/general/collapseAll.svg").action("CollapseAll", None).disabled(!has_rows).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.branches_tree.update(cx, |tree, cx| tree.collapse_all(cx));
+                        this.branches_used(cx);
+                    }),
+                ),
             );
         div()
             .flex_none()
@@ -1413,13 +1438,15 @@ impl GitLogView {
         self.branch_no_hits = matcher.is_some() && roots.iter().all(|root| root.children.is_empty());
         let filtering = matcher.is_some();
         self.branches_tree.update(cx, |tree, cx| {
-            let first = tree.roots().is_empty();
             tree.set_roots(roots, cx);
             // `expandTreeOnSearchUpdateComplete`: every node while filtering.
-            if first || filtering {
+            if filtering {
                 tree.expand_all(cx);
             }
         });
+        if !filtering {
+            self.restore_branches(cx);
+        }
         best
     }
 
@@ -1499,11 +1526,26 @@ impl GitLogView {
                     .child(
                         SearchFieldWithExtension::new("Branch or tag")
                             .editor(self.branch_search.clone())
+                            .when_some(self.field_background(cx), |field, color| field.background(color))
                             .when(self.branch_no_hits, |field| field.background(no_hits)),
                     ),
             )
-            .child(under_toolbar(self.branches_tree.clone(), self.branches_tree.read(cx).is_scrolled(), cx.theme()))
+            .child(self.under_toolbar(self.branches_tree.clone(), self.branches_tree.read(cx).is_scrolled(), cx))
             .into_any_element()
+    }
+
+    /// The search fields' background in the editor: the one they are made with (`DarculaSearchFieldWithExtensionUI.installUI`), as only
+    /// a tool window sets the backgrounds in it again, which gives them the text fields' (`SearchFieldWithExtension.setBackground`).
+    fn field_background(&self, cx: &App) -> Option<gpui::Hsla> {
+        self.in_editor.then(|| cx.theme().color_chain(&["SearchFieldWithExtension.background", "*.background"], 0x191A1C))
+    }
+
+    /// A tree under its toolbar. `EditorCompositePanel.setComponent` takes away the borders of all scroll panes in an editor.
+    fn under_toolbar(&self, tree: impl IntoElement, is_scrolled: bool, cx: &App) -> gpui::Div {
+        match self.in_editor {
+            true => div().flex_1().min_h_0().child(tree),
+            false => under_toolbar(tree, is_scrolled, cx.theme()),
+        }
     }
 
     /// The log's toolbar (`VcsLogComponents.createActionsToolbar`), a `MigLayout` row of three:
@@ -1540,6 +1582,7 @@ impl GitLogView {
                 SearchFieldWithExtension::new("Text or hash")
                     .editor(self.text_filter.clone())
                     .history(&self.text_history)
+                    .when_some(self.field_background(cx), |field, color| field.background(color))
                     // `createTooltipText`: VcsLogBundle `vcs.log.filter.text.hash.tooltip` and the
                     // shortcut of `Vcs.Log.FocusTextFilter`.
                     .tooltip(
@@ -1589,17 +1632,23 @@ impl GitLogView {
         let toolbar_insets = jolt_ui::action_toolbar::insets(cx.theme());
         let main_height = filter_height.max(jolt_ui::action_toolbar::BUTTON_HEIGHT) + toolbar_insets.top + toolbar_insets.bottom;
         let mut toolbar = ActionToolbar::new("log-filters").height(main_height);
-        let mut items_width = 0.;
         for kind in FilterKind::ALL {
             let (width, component) = self.filter_component(kind, window, cx);
-            items_width += width;
             toolbar = toolbar.custom(width, component);
         }
-        let main_width = toolbar_insets.left + toolbar_insets.right + items_width + jolt_ui::action_toolbar::BUTTON_WIDTH;
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
-        // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
-        // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
+        // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`), and after a separator the
+        // log toolbar group (`Vcs.Log.Toolbar.Internal`), which shows nothing in a tool window.
         let toolbar = toolbar.button(self.graph_options_button(cx));
+        let toolbar = if self.in_editor {
+            // `OpenAnotherLogTabAction.getText`.
+            let text = crate::main_menu::own_text(OPEN_IN_EDITOR, cx).map(|text| text.text).unwrap_or_default();
+            let another = ActionButton::new("log-in-editor", "expui/general/openNewTab.svg").action(OPEN_IN_EDITOR, None).tooltip(text);
+            toolbar.separator().button(another.on_click(cx.listener(|_, _, _, cx| cx.emit(LogRequest::OpenInEditor))))
+        } else {
+            toolbar
+        };
+        let main_width = toolbar.preferred_width(cx.theme());
 
         // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
         let mut corner = ActionToolbar::new("log-corner");
@@ -1911,7 +1960,8 @@ impl GitLogView {
                 },
             ));
         let is_scrolled = changes.read(cx).is_scrolled(cx);
-        let browser = div().size_full().flex().flex_col().child(toolbar).child(under_toolbar(changes, is_scrolled, cx.theme()));
+        let changes = self.under_toolbar(changes, is_scrolled, cx);
+        let browser = div().size_full().flex().flex_col().child(toolbar).child(changes);
         // `ShowDetailsAction` off: the changes take the details' place too.
         if !self.show_details {
             return browser.into_any_element();
@@ -1990,8 +2040,21 @@ impl Render for GitLogView {
             None => main,
         };
         let content = div().flex_1().min_w_0().h_full().child(beside);
-        let view = div().size_full().flex().child(strip).child(content).children(self.balloons.render(&cx.entity(), window, cx));
-        self.with_go_to_ref(view, cx).into_any_element()
+        // `UIUtil.getPanelBackground`: a tool window has its own behind all of it.
+        let background = self.in_editor.then(|| cx.theme().color_or("Panel.background", 0x191A1C));
+        let view = div()
+            .size_full()
+            .when_some(background, |view, color| view.bg(color))
+            .flex()
+            .child(strip)
+            .child(content)
+            .children(self.balloons.render(&cx.entity(), window, cx))
+            .children(self.menu.render(window));
+        let open_in_editor = cx.listener(|_, action: &jolt_ui::PerformAction, _, cx| match action.id.as_ref() {
+            OPEN_IN_EDITOR => cx.emit(LogRequest::OpenInEditor),
+            _ => cx.propagate(),
+        });
+        self.with_go_to_ref(view, cx).on_action(open_in_editor).into_any_element()
     }
 }
 

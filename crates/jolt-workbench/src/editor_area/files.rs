@@ -117,14 +117,14 @@ impl EditorArea {
             None => self.active,
         };
         // A comparison isn't a text editor, whose state the widgets show (`StatusBarUtil.getCurrentTextEditor`).
-        let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| !tab.is_diff()) else { return vec![] };
+        let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| tab.has_file()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
         let (position, indent) = match content {
             TabContent::Editor(editor) => {
                 let editor = editor.read(cx);
                 (editor.position_text(), IndentState::of(&tab.path, editor.document(), !tab.is_read_only(), cx))
             }
-            TabContent::Notice(_) | TabContent::Diff(_) => Default::default(),
+            TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => Default::default(),
         };
         let endings = tab.file.as_ref().map(|state| state.format.endings).unwrap_or_default();
         let mut widgets = vec![
@@ -147,7 +147,7 @@ impl EditorArea {
     pub(crate) fn column_mode(&self, cx: &App) -> Option<bool> {
         match &self.tabs.get(self.active?)?.content {
             TabContent::Editor(editor) => Some(editor.read(cx).column_mode()),
-            TabContent::Notice(_) | TabContent::Diff(_) => None,
+            TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -421,7 +421,7 @@ impl EditorArea {
                     };
                     let editor = match &tab.content {
                         TabContent::Editor(editor) => Some(editor.clone()),
-                        TabContent::Notice(_) | TabContent::Diff(_) => None,
+                        TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => None,
                     };
                     (storage::read(path).ok().flatten(), None, editor)
                 }

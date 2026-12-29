@@ -465,9 +465,7 @@ impl EditorArea {
         if let Some(t) = self.tabs.get_mut(i) {
             t.order = tab_drag::raised_order();
             self.groups.activity.entry(t.side).or_default().selected();
-            if !t.is_diff() {
-                self.history.visit(&t.path);
-            }
+            self.history.visit(&t.path);
             self.groups.selected.insert(t.side, t.path.clone());
             self.active = Some(i);
         }
@@ -608,12 +606,7 @@ impl EditorArea {
                 let doomed = if id == "CloseAllToTheLeft" { &members[..place] } else { &members[place + 1..] };
                 self.close_unpinned(side, |other, _| doomed.contains(&other), window, cx);
             }
-            "CloseAllReadonly" => self.close_unpinned(
-                side,
-                |_, path| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()),
-                window,
-                cx,
-            ),
+            "CloseAllReadonly" => self.close_unpinned(side, |_, tab| tab.is_read_only(), window, cx),
             "SplitVertically"
             | "SplitHorizontally"
             | "OpenEditorInOppositeTabGroup"
@@ -866,6 +859,7 @@ impl EditorArea {
             }
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             Some(TabContent::Diff(diff)) => diff.view.clone().into_any_element(),
+            Some(TabContent::Log(log)) => log.view.clone().into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
         let options = TabOptions::get(cx);

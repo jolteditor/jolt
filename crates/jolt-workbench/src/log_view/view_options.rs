@@ -10,14 +10,15 @@
 //! The View Options of the log (`Vcs.Log.PresentationSettings`): what its table shows of the commits and which it highlights.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Context, Pixels, Window};
+use gpui::{App, Context, Pixels, Point, SharedString, Window};
 use jolt_settings::log_properties::LogProperty;
 use jolt_settings::{LogColumn, LogOption, LogProperties};
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
-use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry};
 use jolt_ui::tool_window_balloon::MessageType;
 
 use super::{GitLogView, LogRequest};
@@ -105,6 +106,24 @@ impl GitLogView {
 
     pub(super) fn show_view_options(&mut self, button: &gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         PopupChain::open_groups_below(button, Self::view_option_entries, Self::choose_view_option, Self::options_popup, window, cx);
+    }
+
+    /// Opens a menu in the window that shows the log.
+    pub(crate) fn show_menu(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        position: Point<Pixels>,
+        on_choose: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_choose = Rc::new(on_choose);
+        // What is chosen may change the log.
+        let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+            let on_choose = on_choose.clone();
+            window.defer(cx, move |window, cx| on_choose(id, window, cx));
+        };
+        ContextMenu::show(self, |log| &mut log.menu, entries, position, choose, window, cx);
     }
 
     pub(super) fn options_popup(&mut self) -> &mut Option<PopupChain> {

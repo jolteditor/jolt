@@ -174,6 +174,9 @@ impl Workbench {
                     };
                     return Some(Target { item: Item::Revision(item.into()), caret: None });
                 }
+                if let Some(log) = editors.active_log() {
+                    return Some(Target { item: Item::Log(log.into()), caret: None });
+                }
                 let shown = editors.active_file(cx)?;
                 let path = self.root.join(&shown.path);
                 let caret = editors.active_path().and_then(|_| editors.cached_editor(&path)).map(|editor| editor.read(cx).caret_offset());
@@ -216,6 +219,7 @@ impl Workbench {
         match (item, item.symbol()) {
             (Item::Folder(path), _) => self.select_in_project(path, window, cx),
             (Item::Browsed(browsed), _) if browsed.is_folder() => {}
+            (Item::Log(_), _) => self.editors.update(cx, |editors, cx| editors.focus_active(window, cx)),
             (Item::Browsed(browsed), _) => {
                 let (commit, path) = (browsed.commit.clone(), browsed.entry.path.clone());
                 self.editors.update(cx, |editors, cx| editors.open_browsed(commit, vec![path], window, cx));
@@ -232,7 +236,7 @@ impl Workbench {
     pub(super) fn nav_bar_selection(&self, window: &Window, cx: &App) -> Option<PathBuf> {
         let bar = self.nav_bar.read(cx);
         let item = bar.focus_handle(cx).is_focused(window).then(|| bar.selection(cx)).flatten()?;
-        item.symbol().is_none().then(|| item.path().to_owned())
+        (item.symbol().is_none() && !matches!(item, Item::Log(_))).then(|| item.path().to_owned())
     }
 
     /// `ShowNavBarAction`.

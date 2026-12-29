@@ -166,9 +166,9 @@ impl RevisionFiles {
 }
 
 impl EditorTab {
-    /// Whether it shows a file on the disk: neither a comparison nor a file's revision.
+    /// Whether it shows a file on the disk: neither a comparison or the log nor a file's revision.
     pub(super) fn is_file(&self) -> bool {
-        !self.is_diff() && self.revision.is_none()
+        self.has_file() && self.revision.is_none()
     }
 
     /// Where its file is, or was.
@@ -178,7 +178,7 @@ impl EditorTab {
 
     /// Whether nothing can be written into its file (`VirtualFile.isWritable`).
     pub(super) fn is_read_only(&self) -> bool {
-        self.revision.is_some() || self.stamp.is_some_and(|stamp| stamp.readonly)
+        self.revision.is_some() || matches!(self.content, TabContent::Log(_)) || self.stamp.is_some_and(|stamp| stamp.readonly)
     }
 
     /// Has the editors of a revision refuse changes; false for another tab.
@@ -261,7 +261,7 @@ impl EditorArea {
         let files = cx.background_spawn(async move { files() });
         cx.spawn_in(window, async move |area, cx| {
             for file in files.await {
-                area.update_in(cx, |area, window, cx| match file {
+                super::floating::update_here(&area, cx, |area, window, cx| match file {
                     Ok(file) => _ = area.open_revision(file, tab.clone(), None, window, cx),
                     Err((path, error)) => cannot_load(&path, &error, window, cx),
                 })
@@ -319,7 +319,7 @@ impl EditorArea {
             let lines = match select(lines, cx.background_executor().timer(PROGRESS_DELAY)).await {
                 Either::Left((lines, _)) => lines,
                 Either::Right((_, lines)) => {
-                    area.update_in(cx, show).ok();
+                    super::floating::update_here(&area, cx, show).ok();
                     lines.await
                 }
             };
@@ -328,7 +328,7 @@ impl EditorArea {
                 Some(Err(error)) => return log::error!("cannot annotate: {error}"),
                 None => return,
             };
-            area.update_in(cx, |area, window, cx| {
+            super::floating::update_here(&area, cx, |area, window, cx| {
                 show(area, window, cx);
                 if let Some(editor) = area.cached_editor(&key) {
                     crate::annotate::show(&editor, path, lines, cx);

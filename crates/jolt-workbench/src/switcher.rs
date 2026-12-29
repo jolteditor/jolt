@@ -67,8 +67,8 @@ const COMPARATOR: Comparator = Comparator::TREE;
 #[derive(Clone)]
 pub(crate) struct FileItem {
     pub path: PathBuf,
-    /// Where it is, or was, on the disk.
-    pub place: PathBuf,
+    /// Where it is, or was, on the disk; none for a tab without a file.
+    pub place: Option<PathBuf>,
     pub name: SharedString,
     /// The folder, once another file of the project is known to have the same name (`pathText`).
     pub folder: String,
@@ -370,8 +370,13 @@ impl Switcher {
     /// Looks for other files of the same names, whose rows then tell the folder.
     fn find_folders(&self, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let names: HashSet<_> =
-            self.items.files.iter().chain(&self.items.edited).filter_map(|file| file.place.file_name().map(ToOwned::to_owned)).collect();
+        let names: HashSet<_> = self
+            .items
+            .files
+            .iter()
+            .chain(&self.items.edited)
+            .filter_map(|file| Some(file.place.as_ref()?.file_name()?.to_owned()))
+            .collect();
         if names.is_empty() {
             return;
         }
@@ -381,8 +386,10 @@ impl Switcher {
             this.update(cx, |this, cx| {
                 let root = &this.root;
                 for file in this.items.files.iter_mut().chain(&mut this.items.edited) {
-                    if file.place.file_name().is_some_and(|name| twice.contains(name)) {
-                        file.folder = folder_text(root, &file.place);
+                    if let Some(place) = &file.place
+                        && place.file_name().is_some_and(|name| twice.contains(name))
+                    {
+                        file.folder = folder_text(root, place);
                     }
                 }
                 cx.notify();
@@ -811,8 +818,11 @@ impl Switcher {
         let Some(&index) = list.shown.get(row) else { return String::new() };
         match self.side {
             Side::Files => {
-                let path = &self.all_files()[index].place;
-                crate::search_everywhere::user_home_relative(path.parent().unwrap_or(path))
+                let file = &self.all_files()[index];
+                match &file.place {
+                    Some(path) => crate::search_everywhere::user_home_relative(path.parent().unwrap_or(path)),
+                    None => file.name.to_string(),
+                }
             }
             Side::Tools => match self.left_item(index) {
                 LeftItem::Tool(tool) => {
@@ -992,6 +1002,8 @@ impl Switcher {
                 (None, content.into_any_element())
             }
         };
+        // `OpenInRightSplitAction.canOpenInRightSplit`.
+        let can_split = side == Side::Files && (first_selected || hovered) && self.all_files()[index].place.is_some();
         let background = match (selected, hovered) {
             (true, _) => Some(jolt_ui::jb_list::selection_background(theme, active)),
             (_, true) => Some(hover_color()),
@@ -1006,9 +1018,7 @@ impl Switcher {
             .overflow_hidden()
             .children(background.map(|color| div().absolute().inset_0().bg(color)))
             .child(div().relative().size_full().when_some(line, |content, color| content.border_t_1().border_color(color)).child(content))
-            .children(
-                (side == Side::Files && (first_selected || hovered)).then(|| self.render_split_icon(row, first_selected, hovered, cx)),
-            )
+            .children(can_split.then(|| self.render_split_icon(row, first_selected, hovered, cx)))
             .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                 let list = this.list_mut(side);
                 if *inside {

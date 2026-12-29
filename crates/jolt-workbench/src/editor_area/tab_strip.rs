@@ -370,10 +370,10 @@ impl EditorArea {
         cx: &App,
     ) -> jolt_ui::help_tooltip::HelpTooltip {
         let options = TabOptions::get(cx);
-        // `DiffEditorTabTitleProvider`: a comparison has its title.
-        let path = match tab.is_diff() {
-            true => name.to_owned(),
-            false => crate::search_everywhere::user_home_relative(&self.root.join(tab.file_path())),
+        // `DiffEditorTabTitleProvider`, `DefaultVcsLogFileTabTitleProvider`: a comparison or the log has its title.
+        let path = match tab.has_file() {
+            false => name.to_owned(),
+            true => crate::search_everywhere::user_home_relative(&self.root.join(tab.file_path())),
         };
         let preview =
             tab.preview.then(|| ActionTexts::message("messages.LangBundle", "preview.editor.tab.tooltip.text", &[], cx)).flatten();

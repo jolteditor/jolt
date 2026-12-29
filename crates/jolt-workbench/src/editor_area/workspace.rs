@@ -23,6 +23,11 @@ pub(super) struct History {
     pub views: Vec<(PathBuf, ViewState)>,
 }
 impl History {
+    /// Those that are files, or were.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.recent.iter().filter(|path| !super::is_key_of_other(path))
+    }
+
     pub fn visit(&mut self, path: &Path) {
         Self::put_first(&mut self.recent, path);
     }
@@ -86,8 +91,11 @@ impl EditorArea {
         let tabs: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| !t.preview && t.is_file())
+            .filter(|t| !t.preview && (t.is_file() || matches!(t.content, TabContent::Log(_))))
             .map(|t| {
+                if let Some(log) = Self::kept_log(t) {
+                    return log;
+                }
                 let mirrors: Vec<_> = t.mirrors.iter().map(|(n, c)| (n, view(c, cx))).collect();
                 json!({
                     "path":t.path, "side":t.side, "pinned":t.pinned,
@@ -96,8 +104,9 @@ impl EditorArea {
             })
             .collect();
         let active = self.active.and_then(|i| self.tabs.get(i)).map(|t| &t.path);
-        // Revisions are gone with this run.
-        let kept: Vec<_> = self.history.recent.iter().filter(|path| self.revisions.get(path).is_none()).collect();
+        // Revisions and comparisons are gone with this run (`isPersistedInEditorHistory`).
+        let kept: Vec<_> =
+            self.history.recent.iter().filter(|path| self.revisions.get(path).is_none() && !super::is_diff_key(path)).collect();
         let back = self.places.back_places().filter(|place| self.revisions.get(&place.path).is_none());
         ProjectProperties::set(
             &self.root,
@@ -122,8 +131,14 @@ impl EditorArea {
         self.groups.next = self.groups.layout.max_id().max(data["next"].as_u64().unwrap_or_default() as usize);
         if let Some(tabs) = data["tabs"].as_array() {
             for row in tabs {
-                let Some(path) = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) else { continue };
-                let i = self.open_tab(0, None, path, false, window, cx);
+                let path = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+                let i = match path {
+                    Some(path) => self.open_tab(0, None, path, false, window, cx),
+                    None => {
+                        let Some(log) = self.restore_log(row, cx) else { continue };
+                        log
+                    }
+                };
                 let tab = &mut self.tabs[i];
                 tab.side = row["side"].as_u64().map_or(usize::from(row["side"] == true), |n| n as usize);
                 if !self.groups.layout.contains(tab.side) {
@@ -183,18 +198,24 @@ impl EditorArea {
             });
         }
     }
-    /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first.
+    /// Whether Recent Files lists what the tab of `path` shows, or showed: a file that still exists, or a comparison or log that
+    /// is open (`isAllowedInRecentFilesModel`; `DefaultVcsLogFile` ends with its tab).
+    fn is_listed(&self, path: &Path) -> bool {
+        self.has_file(path) || self.tabs.iter().any(|tab| tab.path == path)
+    }
+
+    /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first (`RecentlySelectedEditorListener`).
     pub(crate) fn switcher_items(&self, recent: bool, cx: &App) -> crate::switcher::Items {
-        let open: Vec<&PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| &tab.path).collect();
+        let open: Vec<&PathBuf> = self.tabs.iter().map(|tab| &tab.path).collect();
         let item = |path: &PathBuf| self.recent_file(path, cx);
-        let history = self.history.recent.iter().filter(|path| if recent { self.has_file(path) } else { open.contains(path) });
+        let history = self.history.recent.iter().filter(|path| if recent { self.is_listed(path) } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
         if !recent && files.len() < 2 {
             // Too few tabs to switch between: the files that were open too.
-            files = self.history.recent.iter().filter(|path| self.has_file(path)).map(item).collect();
+            files = self.history.recent.iter().filter(|path| self.is_listed(path)).map(item).collect();
         }
-        let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| !tab.is_diff()).map(|tab| tab.path.clone());
+        let current = self.active.and_then(|index| self.tabs.get(index)).map(|tab| tab.path.clone());
         crate::switcher::Items {
             files,
             edited: self.history.changed.iter().filter(|path| path.is_file()).map(item).collect(),
@@ -204,11 +225,23 @@ impl EditorArea {
     }
 
     fn recent_file(&self, path: &PathBuf, cx: &App) -> crate::switcher::FileItem {
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.path == *path && !tab.has_file()) {
+            return crate::switcher::FileItem {
+                path: path.clone(),
+                place: None,
+                name: tab.name.clone(),
+                folder: String::new(),
+                icon: tab.icon,
+                color: None,
+                background: None,
+                has_problems: false,
+            };
+        }
         let revision = self.revisions.get(path);
         let name = || path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         crate::switcher::FileItem {
             name: revision.map_or_else(name, |revision| revision.name()).into(),
-            place: revision.map_or(path.as_path(), |revision| revision.path()).to_owned(),
+            place: Some(revision.map_or(path.as_path(), |revision| revision.path()).to_owned()),
             folder: String::new(),
             icon: crate::project_view::file_icon_for(path),
             color: crate::file_statuses::FileStatuses::color(path, cx),
@@ -218,9 +251,14 @@ impl EditorArea {
         }
     }
 
-    /// The files that were open, the last one first (`EditorHistoryManager.fileList`).
+    /// The files that were open, the last one first, and the logs that are (`EditorHistoryManager.fileList`).
     pub(crate) fn recent_files(&self, cx: &App) -> Vec<crate::switcher::FileItem> {
-        self.history.recent.iter().filter(|path| self.has_file(path)).map(|path| self.recent_file(path, cx)).collect()
+        self.history
+            .recent
+            .iter()
+            .filter(|path| self.is_listed(path) && !super::is_diff_key(path))
+            .map(|path| self.recent_file(path, cx))
+            .collect()
     }
 
     /// Opens what was chosen in Recent Files (`navigate`).
@@ -233,14 +271,17 @@ impl EditorArea {
     ) {
         use crate::switcher::OpenIn;
         self.remember(cx);
-        if open == OpenIn::RightSplit {
-            return self.open_all_in_right_split(paths, window, cx);
+        if open == OpenIn::RightSplit && paths.iter().any(|path| self.has_file(path)) {
+            return self.open_all_in_right_split(paths.into_iter().filter(|path| self.has_file(path)).collect(), window, cx);
         }
         for path in paths.into_iter() {
-            if !self.has_file(&path) {
+            if self.has_file(&path) {
+                self.open_at_path(path, OpenMode::Focus, window, cx);
+            } else if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+                self.show_tab(index, window, cx);
+            } else {
                 continue;
             }
-            self.open_at_path(path, OpenMode::Focus, window, cx);
             if let Some(index) = self.active.filter(|_| open == OpenIn::NewWindow) {
                 self.detach(index, None, window, cx);
             }
@@ -249,7 +290,7 @@ impl EditorArea {
 
     /// `SwitcherPanel.closeTabOrToolWindow`: takes the file off the recent ones and closes its tabs.
     pub(crate) fn close_recent(&mut self, path: &Path, edited: bool, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| tab.path == path && !tab.is_diff()) {
+        while let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             let count = (self.tabs.len(), self.tabs[index].mirrors.len());
             self.close_tab(index, window, cx);
             let left = self.tabs.get(index).map_or(0, |tab| tab.mirrors.len());
