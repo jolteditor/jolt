@@ -1,6 +1,7 @@
 //! The settings pages Jolt has ported, by their configurable ids.
 
 mod actions_on_save;
+mod advanced;
 mod appearance;
 mod breadcrumbs;
 mod code_editing;
@@ -37,6 +38,7 @@ use gpui::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Render,
 use crate::SettingsDialog;
 
 pub use actions_on_save::ActionsOnSavePage;
+pub use advanced::AdvancedSettingsPage;
 pub use appearance::{AppearanceOptions, AppearancePage, MainMenuMode, NavBarLocation};
 pub use breadcrumbs::{BreadcrumbsPage, shows_breadcrumbs_for};
 pub use code_editing::CodeEditingPage;
@@ -235,6 +237,11 @@ macro_rules! settings_page {
             self.preferred_width()
         }
     };
+    (@show_found) => {
+        fn search(&mut self, option: &str, cx: &mut Context<Self>) {
+            self.show_found(option, cx);
+        }
+    };
     (@minimum_width) => {
         fn minimum_width(&self, window: &Window, cx: &App) -> f32 {
             self.minimum_width(window, cx)
@@ -262,6 +269,7 @@ settings_page!(ConfirmationPage, Dsl { set_width preferred_width });
 settings_page!(LogPage, Dsl { set_width preferred_width });
 settings_page!(PresentationAssistantPage, Dsl { set_width preferred_width });
 settings_page!(DefaultExclusionsPage, Dsl, scrolls_itself: true {});
+settings_page!(AdvancedSettingsPage, Dsl, scrolls_itself: true { set_width show_found });
 settings_page!(FileEncodingsPage, Dsl, scrolls_itself: true { minimum_width });
 settings_page!(InlayHintsPage, Panel, scrolls_itself: true { set_width });
 settings_page!(PostfixTemplatesPage, Panel, scrolls_itself: true { set_width });
@@ -363,7 +371,7 @@ fn create<P: SettingsPage>(new: impl FnOnce(&mut Context<P>) -> P, cx: &mut App)
 }
 
 /// The pages Jolt has ported, but for those of the color scheme ([`color_scheme::PAGES`]).
-const PORTED: [PortedPage; 32] = {
+const PORTED: [PortedPage; 33] = {
     use language_smart_keys::{JSON, LanguageSmartKeysPage, MARKDOWN, WEB, YAML};
     macro_rules! page {
         ($id:expr, $new:expr $(, $hits:expr)?) => {
@@ -409,6 +417,7 @@ const PORTED: [PortedPage; 32] = {
         page!(live_templates::ID, LiveTemplatesPage::new, live_templates::search_hits),
         page!(postfix_templates::ID, PostfixTemplatesPage::new, postfix_templates::search_hits),
         page!(actions_on_save::ID, ActionsOnSavePage::new, actions_on_save::search_hits),
+        page!(advanced::ID, AdvancedSettingsPage::new, advanced::search_hits),
     ]
 };
 

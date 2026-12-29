@@ -10,6 +10,9 @@
 
 use std::ops::Range;
 
+use jolt_ui::advanced_settings::{
+    AT_CARET, ENTIRE_LINE_ABOVE_CARET, PASTE_COPIED_LINE, SKIP_COPY_WITHOUT_SELECTION, SKIP_SELECTING_COPIED_LINE, TRIM_IF_MIDDLE_LINE,
+};
 use jolt_ui::clipboard::{self, system_selection};
 
 use super::carets::Change;
@@ -60,10 +63,14 @@ impl Editor {
         }
     }
 
+    fn selects_something(&self) -> bool {
+        self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret)
+    }
+
     /// `prepareSelectionToCopy`: with nothing selected, the lines of the carets are, which stay where they are. Whether nothing
     /// was.
     fn select_lines_to_copy(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret) {
+        if self.selects_something() {
             return false;
         }
         let mut carets: Vec<_> =
@@ -105,6 +112,9 @@ impl Editor {
     }
 
     pub(super) fn copy(&mut self, id: &str, cx: &mut Context<Self>) {
+        if SKIP_COPY_WITHOUT_SELECTION.is_on() && !self.selects_something() {
+            return;
+        }
         let cuts = id == "$Cut";
         let (own, others, steps) = (self.own_caret(), self.other_carets(), self.undo.len());
         let lines = self.select_lines_to_copy(cx);
@@ -150,9 +160,20 @@ impl Editor {
         }
         let ranges: Vec<_> = self.ranges().iter().map(|(start, end)| self.char_index(*start)..self.char_index(*end)).collect();
         let rich = self.rich(&ranges, id, cx);
-        clipboard::write_copied(text, clipboard::Copied { lines, carets, raw }, rich, cx);
+        // Pasting at the caret, IntelliJ doesn't say that it was a line.
+        let copied = clipboard::Copied { lines: lines && PASTE_COPIED_LINE.choice() != AT_CARET, carets, raw };
+        clipboard::write_copied(text, copied, rich, cx);
         if !cuts {
             self.end_sticky_selection(cx);
+            // `restoreCaretStateIfNeeded`: the lines only show what was copied.
+            if lines && SKIP_SELECTING_COPIED_LINE.is_on() {
+                self.put_other_carets(others);
+                self.put_own_caret(own);
+                if self.field_font.is_none() {
+                    self.mark_ranges(ranges.into_iter().map(|range| (range, "SEARCH_RESULT_ATTRIBUTES")).collect(), cx);
+                }
+                cx.notify();
+            }
             return;
         }
         if self.secondary.is_empty() {
@@ -177,21 +198,30 @@ impl Editor {
     }
 
     pub(super) fn paste(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(text) = text_to_paste(id, cx) else { return };
+        let Some(mut text) = text_to_paste(id, cx) else { return };
         let simple = id == "EditorPasteSimple";
-        let selects = self.selection().is_some() || self.secondary.iter().any(|(anchor, caret)| anchor != caret);
-        // `ENTIRE_LINE_ABOVE_CARET`.
         let copied = clipboard::copied(cx).filter(|_| id != PASTE_SELECTION);
-        let lines = copied.as_ref().is_some_and(|copied| copied.lines) && !selects && !self.one_line;
+        let mode = if copied.as_ref().is_some_and(|copied| copied.lines) { PASTE_COPIED_LINE.choice() } else { AT_CARET };
+        let lines = mode == ENTIRE_LINE_ABOVE_CARET && !self.selects_something() && !self.one_line;
+        // `insertStringAtCaret`: elsewhere than at a line's start.
+        let trims = |end: Position| mode == TRIM_IF_MIDDLE_LINE && end.column > 0;
         if !lines && self.fill_virtual_space(false, cx) {
             self.join_next_step();
         }
         if !self.secondary.is_empty() {
             let carets = copied.map(|copied| copied.carets).filter(|carets| !carets.is_empty());
-            let parts = text_per_caret(&text, carets.as_deref(), self.secondary.len() + 1);
+            let mut parts = text_per_caret(&text, carets.as_deref(), self.secondary.len() + 1);
+            for (part, (_, end)) in parts.iter_mut().zip(self.ranges()) {
+                if trims(end) {
+                    *part = part.trim().to_owned();
+                }
+            }
             return if lines { self.paste_lines_at_carets(parts, cx) } else { self.paste_at_carets(parts, cx) };
         }
         let (start, end) = self.selected_chars();
+        if trims(self.position_of(end)) {
+            text = text.trim().to_owned();
+        }
         let edit = if simple && !lines || self.one_line {
             SmartEdit::new(start..end, text.clone(), text.chars().count())
         } else if lines {
@@ -261,7 +291,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::*, text_per_caret};
+    use super::*;
 
     #[gpui::test]
     fn a_viewer_takes_no_text_at_several_carets(cx: &mut gpui::TestAppContext) {
@@ -296,6 +326,70 @@ mod tests {
                 assert!(!editor.select_lines_to_copy(cx));
             })
             .expect("the window");
+    }
+
+    /// An editor with the caret in the second line of three.
+    fn in_the_second_line(cx: &mut gpui::TestAppContext) -> gpui::WindowHandle<Editor> {
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            jolt_ui::clipboard::keep_private(Some("before".into()), cx);
+        });
+        let window = cx.add_window(|window, cx| Editor::new(Arc::new(Document::from_text("one\n  two\nend")), window, cx));
+        let at = Position { line: 1, column: 3 };
+        window.update(cx, |editor, _, _| editor.put_carets(vec![(at, at)], 0)).expect("the window");
+        window
+    }
+
+    /// The text, the caret and what is selected after the actions `ids`.
+    fn after(ids: &[&str], window: gpui::WindowHandle<Editor>, cx: &mut gpui::TestAppContext) -> (String, Position, String) {
+        let perform = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            for id in ids {
+                editor.perform(&PerformAction { id: (*id).into() }, window, cx);
+            }
+            let (start, end) = editor.selected_chars();
+            (editor.text(), editor.own_caret().caret, editor.document().text(start, end))
+        };
+        window.update(cx, perform).expect("the window")
+    }
+
+    #[gpui::test]
+    fn without_a_selection_nothing_is_copied_if_so_set(cx: &mut gpui::TestAppContext) {
+        let window = in_the_second_line(cx);
+        jolt_ui::advanced_settings::load([(SKIP_COPY_WITHOUT_SELECTION.id, "true")]);
+        for id in ["$Copy", "$Cut"] {
+            let (text, caret, selected) = after(&[id], window, cx);
+            assert_eq!((text.as_str(), caret, selected.as_str()), ("one\n  two\nend", Position { line: 1, column: 3 }, ""));
+        }
+        assert_eq!(cx.update(|cx| jolt_ui::clipboard::read(cx)).as_deref(), Some("before"));
+        let (text, ..) = after(&["EditorSelectWord", "$Cut"], window, cx);
+        assert_eq!(text, "one\n  \nend");
+    }
+
+    #[gpui::test]
+    fn a_copied_line_can_stay_unselected(cx: &mut gpui::TestAppContext) {
+        let window = in_the_second_line(cx);
+        assert_eq!(after(&["$Copy"], window, cx).2, "  two\n");
+        let window = in_the_second_line(cx);
+        jolt_ui::advanced_settings::load([(SKIP_SELECTING_COPIED_LINE.id, "true")]);
+        assert_eq!(after(&["$Copy"], window, cx).2, "");
+        assert_eq!(cx.update(|cx| jolt_ui::clipboard::read(cx)).as_deref(), Some("  two\n"));
+        // Cutting takes the line all the same.
+        assert_eq!(after(&["$Cut"], window, cx).0, "one\nend");
+    }
+
+    #[gpui::test]
+    fn a_copied_line_is_pasted_as_set(cx: &mut gpui::TestAppContext) {
+        let pasted = |mode: &str, ids: &[&str], cx: &mut gpui::TestAppContext| {
+            let window = in_the_second_line(cx);
+            jolt_ui::advanced_settings::load([(SKIP_SELECTING_COPIED_LINE.id, "true"), (PASTE_COPIED_LINE.id, mode)]);
+            after(ids, window, cx).0
+        };
+        let paste: &[&str] = &["$Copy", "$Paste"];
+        assert_eq!(pasted("ENTIRE_LINE_ABOVE_CARET", paste, cx), "one\n  two\n  two\nend");
+        assert_eq!(pasted("AT_CARET", paste, cx), "one\n  t  two\nwo\nend");
+        assert_eq!(pasted("TRIM_IF_MIDDLE_LINE", paste, cx), "one\n  ttwowo\nend");
+        // At a line's start it goes in as it is.
+        assert_eq!(pasted("TRIM_IF_MIDDLE_LINE", &["$Copy", "EditorTextStart", "$Paste"], cx), "  two\none\n  two\nend");
     }
 
     #[test]

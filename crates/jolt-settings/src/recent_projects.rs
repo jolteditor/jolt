@@ -13,9 +13,6 @@ use serde_json::{Value, json};
 
 const FILE: &str = "recentProjects.json";
 
-/// `ide.max.recent.projects`.
-const MAX_PROJECTS: usize = 50;
-
 /// A recent project (`RecentProjectMetaInfo`): its path and when it was last activated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentProject {
@@ -51,7 +48,7 @@ pub fn project_opened(path: &Path) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
     projects.insert(0, RecentProject { path: path.to_path_buf(), activation_timestamp: now });
     // `trimRecentProjects`.
-    projects.truncate(MAX_PROJECTS);
+    projects.truncate(jolt_ui::advanced_settings::MAX_RECENT_PROJECTS.most());
     save(&projects);
 }
 

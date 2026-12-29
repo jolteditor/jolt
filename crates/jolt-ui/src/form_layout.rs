@@ -11,7 +11,8 @@
 //! each with 6 pixels above and below, aligned on their baselines with their visual paddings (the
 //! focus room around fields, the check box's insets) left out of the spacing.
 
-use crate::text_metrics::java_string_width;
+use crate::marked_label::MarkedLabel;
+use crate::text_metrics::{java_advances_width, java_string_width};
 use crate::{ActiveTheme, FontMetrics};
 use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
@@ -207,6 +208,27 @@ impl Cell {
         cell
     }
 
+    /// A label with what a search marks in it.
+    pub fn marked_label(label: &MarkedLabel, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
+        let size = label.size(window, cx);
+        let element = label.render(theme.color_or("Label.foreground", 0xD1D3D9), window, cx);
+        let mut cell = Self::new(element, size.width, size.height, Padding::default(), Some(metrics.ascent));
+        cell.is_label = true;
+        cell.search.push(label.text().clone());
+        cell
+    }
+
+    /// The check box of [`crate::checkbox::CheckBox::marked`].
+    pub fn marked_checkbox(check_box: crate::checkbox::CheckBox, label: MarkedLabel, window: &Window, cx: &App) -> Self {
+        let size = crate::checkbox::CheckBox::marked_size(&label, window, cx);
+        let text = label.text().clone();
+        let mut cell = Self::checkbox(check_box.marked(label), size.width).searchable(text);
+        cell.height = size.height;
+        cell
+    }
+
     /// A check box: insets (4, 4, 4, 0) around what is drawn, baseline 17.
     pub fn checkbox(element: impl IntoElement, width: f32) -> Self {
         let (top, left, bottom, right) = crate::checkbox::INSETS;
@@ -382,6 +404,25 @@ impl Cell {
         self
     }
 
+    /// Its width without its focus room.
+    pub fn visible_width(&self) -> f32 {
+        self.width - self.padding.left - self.padding.right
+    }
+
+    /// In the middle of a room `width` wide (`AlignX.CENTER`).
+    pub fn centered(mut self, width: f32) -> Self {
+        let left = ((width - self.visible_width()) / 2.).floor() - self.padding.left;
+        self.element = div().w(px(width)).pl(px(left)).child(self.element).into_any_element();
+        (self.width, self.padding.left, self.padding.right) = (width, 0., 0.);
+        self
+    }
+
+    /// Takes no room above and below (`VerticalComponentGap.NONE`).
+    pub fn without_gaps(mut self) -> Self {
+        self.is_panel = true;
+        self
+    }
+
     /// A nested panel (`panel { … }`): its rows laid out on their own grid, `width` wide when
     /// given (a two-column row's shared column); no gaps above or below it.
     pub fn panel(rows: Vec<Row>, width: Option<f32>, window: &Window, cx: &App) -> Self {
@@ -548,6 +589,11 @@ impl Row {
         Self { own_grid: true, ..Self::group_rows_range(title) }
     }
 
+    /// [`Row::group`] with what a search marks in its title.
+    pub fn marked_group(title: &MarkedLabel, window: &Window, cx: &App) -> Self {
+        Self { head: Some(Cell::marked_label(title, window, cx)), ..Self::group(title.text().clone()) }.independent()
+    }
+
     /// `separator()`: a line to the panel's right edge.
     pub fn line() -> Self {
         Self { line: true, ..Self::new(Vec::new()) }
@@ -571,13 +617,15 @@ impl Row {
         let (font, size) = (crate::fonts::ui_font(&theme.ui_font_family), theme.ui_font_size - px(1.));
         let width = |text: &str| java_string_width(text, &font, size, window);
         let (limit, is_limited) = (width("0") * columns as f32, text.encode_utf16().count() > columns);
+        // `FlowView.FlowStrategy.layoutRow` goes by the exact widths.
+        let fits = |text: &str| java_advances_width(text, &font, size, window) <= limit;
         let mut lines: Vec<String> = Vec::new();
         for paragraph in text.replace("<nobr>", "").replace("<nobr/>", "").replace("</nobr>", "").split("<br>") {
             let mut words = paragraph.split(' ');
             let mut line = words.next().unwrap_or_default().to_owned();
             for word in words {
                 let longer = format!("{line} {word}");
-                if !is_limited || width(&longer) <= limit {
+                if !is_limited || fits(&longer) {
                     line = longer;
                 } else {
                     lines.push(std::mem::replace(&mut line, word.to_owned()));
@@ -760,7 +808,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         // text to the edge.
         if let Some(title) = row.separator {
             let indent = row.indent as f32 * INDENT;
-            let label = Cell::label(title, window, cx);
+            let label = label.unwrap_or_else(|| Cell::label(title, window, cx));
             let line_x = indent + label.width + crate::titled_separator::SEPARATOR_LEFT_INSET;
             let height = label.height + 2. * COMPONENT_GAP;
             let bounds = gpui::Bounds::new(gpui::point(indent, y + COMPONENT_GAP), gpui::size(label.width, label.height));
@@ -802,7 +850,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
         let mut x = row.indent as f32 * INDENT;
         let count = cells.len();
         let toggles: Vec<bool> = cells.iter().map(|cell| cell.is_toggle).collect();
-        let visible_width = |cell: &Cell| cell.width - cell.padding.left - cell.padding.right;
+        let visible_width = Cell::visible_width;
         let gap_after = |cell_index: usize, cell: &Cell| {
             if cell_index + 1 == count {
                 0.

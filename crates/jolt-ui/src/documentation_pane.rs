@@ -109,7 +109,7 @@ const TEXT_LENGTHS: (f32, f32) = (200., 1000.);
 const MIN_CELL_WIDTH: f32 = 75.;
 
 /// A length of the style sheets in pixels. Swing takes a `px` for 1.3 pixels, and lays out whole ones.
-const fn css(length: i32) -> f32 {
+pub(crate) const fn css(length: i32) -> f32 {
     (length * 13 / 10) as f32
 }
 

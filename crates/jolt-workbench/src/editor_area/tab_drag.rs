@@ -19,6 +19,7 @@ use std::ops::Range;
 
 use gpui::{MouseMoveEvent, MouseUpEvent, Point, WeakEntity};
 use jolt_ui::UiSettings;
+use jolt_ui::advanced_settings::KEEP_PINNED_TABS_ON_LEFT;
 use jolt_ui::jb_tabs::drag::{Dragged, MetLabel, START_DISTANCE, most_overlapping};
 use jolt_ui::jb_tabs::drop::{DROP_TOLERANCE, DropSide, drop_area_background, label_place};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
@@ -109,7 +110,7 @@ impl DropPlace {
     /// `DockableEditorTabbedContainer.isSameWindowCenterDrop`: nothing happens to a tab dropped over the middle of its own group's
     /// editors, or on its own place unless that says whether it is pinned.
     fn keeps(self, start: usize, from: usize, options: &TabOptions) -> bool {
-        let is_own_place = || !options.pinned_apart && self.place_without(start, from).is_none_or(|place| place == start);
+        let is_own_place = || !options.shows_pinned_apart() && self.place_without(start, from).is_none_or(|place| place == start);
         self.side == from && (self.zone == Some(DropSide::Center) || self.zone.is_none() && is_own_place())
     }
 
@@ -372,7 +373,8 @@ impl EditorArea {
             None => DropSide::at(position, bounds),
         };
         // A row of theirs at the bottom doesn't count.
-        let in_pinned_row = options.pinned_apart && options.placement == 0 && (0. ..strip.row_height()).contains(&strip.across(position));
+        let in_pinned_row =
+            options.shows_pinned_apart() && options.placement == 0 && (0. ..strip.row_height()).contains(&strip.across(position));
         Some(DropPlace { side, index, zone, in_pinned_row })
     }
 
@@ -556,7 +558,7 @@ impl EditorArea {
 /// Whether a tab dropped before the one at `place` is pinned there (`DockableEditorTabbedContainer.add`): among the pinned ones it
 /// is, whatever it was.
 fn is_pinned_at(place: Option<usize>, others: &[bool], pinned: bool) -> bool {
-    let Some(place) = place else { return pinned };
+    let Some(place) = place.filter(|_| KEEP_PINNED_TABS_ON_LEFT.is_on()) else { return pinned };
     let next = others.get(place).copied();
     if pinned { place == 0 || next == Some(true) || others.get(place - 1) == Some(&true) } else { next == Some(true) }
 }
@@ -604,6 +606,11 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 4].map(|place| is_pinned_at(Some(place), &others, true)), [true, true, true, false, false]);
         assert_eq!([0, 1, 2, 3, 4].map(|place| is_pinned_at(Some(place), &others, false)), [true, true, false, false, false]);
         assert!(is_pinned_at(None, &others, true));
+        // Where pinned tabs can be anywhere, it stays what it was.
+        jolt_ui::advanced_settings::load([(KEEP_PINNED_TABS_ON_LEFT.id, "false")]);
+        assert_eq!([0, 1, 2].map(|place| is_pinned_at(Some(place), &others, false)), [false; 3]);
+        assert_eq!([0, 1, 4].map(|place| is_pinned_at(Some(place), &others, true)), [true; 3]);
+        jolt_ui::advanced_settings::load([]);
     }
 
     #[test]

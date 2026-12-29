@@ -6,6 +6,7 @@ use jolt_ui::combo_box::{ComboBox, ItemEnd, ItemKind};
 use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::combo_box_label::ComboBoxLabel;
 use jolt_ui::list_popup::{ListEntry, ListItem};
+use jolt_ui::marked_label::{Marked, MarkedLabel};
 use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
 use jolt_ui::rating_field::RatingField;
 use jolt_ui::slider::Slider;
@@ -20,9 +21,9 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
     let states = kept([Some(true), None, Some(false)]);
     let (letter, chosen_way) = (kept(true), kept(0));
     let chosen_later = kept(None::<usize>);
-    Content::new(move |_, cx| {
+    Content::new(move |window, cx| {
         let (group, ways) = (RadioGroup::default(), RadioGroup::default());
-        let info = current_theme::window::info_foreground(cx.theme());
+        let (info, foreground) = (current_theme::window::info_foreground(cx.theme()), current_theme::window::foreground(cx.theme()));
         let checkbox = |id: &'static str, text: &'static str, value: &std::rc::Rc<std::cell::Cell<bool>>| {
             let value = value.clone();
             CheckBox::new(id, text, value.get()).on_toggle(move |on, window, _| set(&value, on, window))
@@ -47,6 +48,8 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                 .in_group(&group)
                 .on_toggle(move |_, window, _| set(&chosen, index, window))
         };
+        let found = |text: &'static str, ranges: &[std::ops::Range<usize>]| MarkedLabel::new(Marked::new(text, ranges.to_vec()));
+        let with_setting = found("Show zoom indicator", &[5..9]).code(Marked::new("editor.show.zoom.indicator", vec![12..16]));
         let undecided = RadioGroup::default();
         let later = |index: usize, text: &'static str| {
             let chosen = chosen_later.clone();
@@ -83,6 +86,18 @@ pub fn checkboxes(_: &mut Window, _: &mut App) -> Content {
                     still("Note", CheckBox::new("note", "Compact mode", false).note("  Restart needed", info)),
                     still("More lines", CheckBox::new("lines", "Search in comments", true).more_lines(vec!["and in strings".into()])),
                     still("Not working yet", CheckBox::new("unported", "Safe delete", false).unported()),
+                ],
+            ),
+            section(
+                "What a search found",
+                vec![
+                    still("Check box", CheckBox::new("found", "Show zoom indicator", true).marked(found("Show zoom indicator", &[5..9]))),
+                    still(
+                        "Check box with its setting",
+                        CheckBox::new("found-setting", "Show zoom indicator", false).marked(with_setting.clone()),
+                    ),
+                    still("Label", found("Line number's font delta:", &[0..4]).render(foreground, window, cx)),
+                    still("Label with its setting", with_setting.render(foreground, window, cx)),
                 ],
             ),
             section(

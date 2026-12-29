@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use jolt_syntax::{Literal, Typing};
+use jolt_ui::advanced_settings::CARET_DOWN_AFTER_COMMENT;
 
 use crate::Document;
 use crate::line_actions::blanks;
@@ -440,7 +441,8 @@ pub(crate) fn toggle_lines(document: &Document, selections: &[Range<usize>], aga
                 debug_assert!(commented || !prefix.is_empty());
                 Place::Selection(caret..caret)
             } else if last.is_empty() {
-                Place::Below(follow(edits, selection.start, false))
+                let caret = follow(edits, selection.start, false);
+                if CARET_DOWN_AFTER_COMMENT.is_on() { Place::Below(caret) } else { Place::Selection(caret..caret) }
             } else {
                 // `RESTORE_SELECTION` where whole lines are selected.
                 let end = comments.end(comments.line(selection.end.saturating_sub(1))) + 1;
@@ -571,6 +573,13 @@ mod tests {
             }
         }
         chars.into_iter().collect()
+    }
+
+    #[test]
+    fn the_caret_can_stay_in_its_line() {
+        jolt_ui::advanced_settings::load([(CARET_DOWN_AFTER_COMMENT.id, "false")]);
+        assert_eq!(apply("a.rs", "    a|();\n", true), "    // a|();\n");
+        jolt_ui::advanced_settings::load([]);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::{
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use jolt_ui::advanced_settings::KEEP_PINNED_TABS_ON_LEFT;
 use jolt_ui::{
     checkbox::RadioGroup,
     combo_box::{ComboBox, ComboBoxEvent},
@@ -139,6 +140,10 @@ impl TabOptions {
     }
     pub fn hidden(self) -> bool {
         self.placement == 4
+    }
+    /// `TabLayout.showPinnedTabsSeparately`.
+    pub fn shows_pinned_apart(self) -> bool {
+        self.pinned_apart && KEEP_PINNED_TABS_ON_LEFT.is_on()
     }
     /// `JBTabsImpl.isSingleRow`.
     pub fn single_row(self) -> bool {
@@ -338,7 +343,7 @@ impl Render for TabsPage {
                 .bottom_gap(SMALL_ROW_GAP),
             check(
                 "checkbox.show.pinned.tabs.in.a.separate.row",
-                (options.pinned_apart, horizontal),
+                (options.pinned_apart, horizontal && KEEP_PINNED_TABS_ON_LEFT.is_on()),
                 |options, on| options.pinned_apart = on,
                 cx,
             ),

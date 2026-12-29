@@ -614,9 +614,9 @@ in Jolt has one yet.
   Surround, Comment and Reformat, without Extract in formats such as JSON, and More. The mouse opens a menu by resting on its button, Tab
   and Shift+Tab go to the next and the one before, a click on the button closes it. ⌥⏎ shows its list under the toolbar. It scrolls
   with the text and goes by Escape, typing, a press elsewhere, another window or a popup over it; the selection stays. "Don't Show
-  Toolbar" turns it off (`selectionToolbar` in the settings).
-- **Missing:** "Customize Toolbar…". A place in the Settings dialog to turn it on again (IntelliJ: Advanced Settings). Markdown's own
-  toolbar, with bold, italic, lists and headings. The buttons for expressions while debugging.
+  Toolbar" turns it off, [Advanced Settings](#advanced-settings-page) on again.
+- **Missing:** "Customize Toolbar…". Markdown's own toolbar, with bold, italic, lists and headings. The buttons for expressions while
+  debugging.
 - **Differs:** the mouse coming back to a button whose menu shows leaves that open. IntelliJ opens it anew.
 - **Checked:** the toolbar with each of its menus and tooltips against the reference in Islands Light and Dark: only letter edges differ,
   and what can be done in the file. When it shows and goes, by tests and in the app. **Not checked:** its edges and shadow on screen, a real
@@ -1302,13 +1302,12 @@ a shortcut of the user's own.
   - Hover follows the mouse only (a key press leaves it).
   - Tooltips for rows (`set_tooltips`), and the icon that turns in the corner while a tree loads (`set_busy`), as the Push
     dialog's does.
-  - A node that collapses closes those under it (IntelliJ's "When collapsing a node, also collapse all expanded nodes under it",
-    which is on by default), and is selected if something under it was.
+  - A node that collapses closes those under it, unless [Advanced Settings](#advanced-settings-page) has it otherwise, and is selected
+    if something under it was.
   - Rows as high as what they show (`Tree::set_renderer_size`), and cells for them with an icon, a prefix and texts that go on in
     further lines where the view is too narrow (`multiline_cell.rs`). Nothing in Jolt uses them yet; in IntelliJ the messages of a
     build do.
   - [Marks in the scroll bar](#marks-in-scroll-bars) for rows (`Tree::set_error_stripes`).
-- **Missing:** that setting itself, on the Advanced Settings page.
 - **Checked:** the Select Paths to Filter by dialog; collapsing over seven selections, against the reference's tree; the keys in the Project, Bookmarks and Keymap trees;
   the keymap's actions on trees, tables and lists with one row and with several to select, against the reference's; cells with several
   lines at three widths in both Islands themes (the same pixels), and where lines break at six widths, in a unit test.
@@ -2764,7 +2763,7 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 - **Differs:** Java draws emoji smaller, and an accent over a wide space elsewhere. Kana beside each other are kerned by the system,
   up to 0.8 points a pair, IntelliJ's aren't.
 - **Missing:**
-  - The advanced setting that turns the names off (`editor.show.special.chars`): there is no Advanced Settings page yet.
+  - The advanced setting that turns the names off (`editor.show.special.chars`).
   - Text that runs from right to left isn't laid out so, and there is no banner about it.
 - **Not checked:** letter spacing, comparisons, lines too long to lay out at once.
 
@@ -2941,6 +2940,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Select Next, Previous and Last Tab and Select Tab #1 to #9. In an active tool window they step through its tabs, or the Project
     window's views.
   - A double click on a tab or beside the tabs hides the tool windows and brings them back; on a preview tab it makes it stay.
+    [Advanced Settings](#advanced-settings-page) can turn that off, or have it maximize the split.
     A middle or ⇧-click closes the tab where the button is released, ⌥⇧-click the others; ⌘-click lists the file's folders.
   - The Editor Tabs menu while a tool window is active: closing works on all splits then, and the focus stays.
   - Tooltips: the file's path, with "Preview Tab" before it; what its icon stands for over that; the button's.
@@ -2984,7 +2984,6 @@ What the language servers tell about a declaration, in a row of its own above it
   - A detached window's tab can only go back as a whole: not to a place or side of a group, nor into another window.
   - Splitting a comparison's tab. In its menu and a log's: Show Diff in Separate Window.
   - The buttons for editor and preview beside a Markdown file's tabs.
-  - IntelliJ's advanced settings for a double click on a tab: doing nothing, or maximizing the split too.
   - Detached windows hold a single tab: no dropping other tabs in, no splits; only closing, saving,
     encoding, pinning, bookmarks, Go to Line and Copy Reference are handled there. Its ⋮ menu's recent files and Go to File don't.
 
@@ -4752,10 +4751,10 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 
 #### Settings dialog
 
-- **Works:** 38 of 66 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
+- **Works:** 44 of 68 pages (the Color Scheme pages, Inlay Hints, Live Templates, Postfix Completion, Code Editing, Code Folding, Code
   Completion and its Popup, Smart Keys and its YAML, JSON, Markdown and HTML/CSS, Appearance, System Settings, Editor Appearance, Font, Tabs, Keymap, Git,
-  [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), [Log](#log), Default Exclusions, Actions on Save, Diff & Merge); the rest are
-  empty.
+  [Commit](#commit), [Confirmation](#new-moved-and-deleted-files), [Log](#log), Default Exclusions, Actions on Save, Diff & Merge,
+  [Advanced Settings](#advanced-settings-page)); the rest are empty.
 - **The tree:** scrolled, the name of the group at the top stays there, and what goes under it fades. The arrows keep two more rows in
   view past the chosen one, below that name. Checked against the reference: seven places while it scrolls, and 34 steps of the arrows
   down and up.
@@ -4778,7 +4777,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Code Folding: the JSON group. HTML colors: the levels of the tag tree. Keymap: the groups Tool Windows, External Tools,
     External Build Systems and Debugger Actions. Actions on Save: Rearrange code, Update copyright, Build project and
     the choice of an inspection profile.
-  - Pages that the tree lacks: Gutter Icons, Advanced Settings, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
+  - Pages that the tree lacks: Gutter Icons, Auto Import, Console, Copyright, Emmet, Language Injections, Natural
     Languages, TextMate Bundles, Passwords.
   - Empty under Version Control: Changelists, Directory Mappings, File Status Colors, Issue Navigation, Shelf.
   - Inlay Hints: only Code vision.
@@ -4980,6 +4979,29 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 - **Checked:** saving after a pause and not before, problems from `cargo check` showing without an
   explicit save, a file that can't be written; the page's pixels, dark and light.
 - **Not checked:** input methods, Windows and Linux.
+
+#### Advanced Settings page
+
+`pages/advanced.rs` in `jolt-settings` (`AdvancedSettingsConfigurable`); the settings are in `advanced_settings.rs` in `jolt-ui`, and what
+differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
+
+- **Works:**
+  - 20 settings: copying, cutting and pasting without a selection (4), the zoom indicator, the size of line numbers, the caret after a
+    line comment, the toolbar over selected text, a double click on tabs (2), pinned tabs on the left, the numbers of usages, results
+    and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows, menu items on the right
+    button's release (not on Windows), the arrows from a list's end to its start, and double presses of ⇧ and other modifiers.
+  - Its search, which starts when the typing stops: by text, by the title of a group and by parts of an id, which then shows below the
+    text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
+  - The dialog's search shows what it found on the page.
+- **Missing:**
+  - Settings of what Jolt has: names of special characters (`editor.show.special.chars`), tabs drawn as arrows
+    (`editor.tab.painting`), the margin of the Distraction Free Mode, undoing without a stop at the caret's moves, dragging a tool
+    window by its header, the Settings dialog in front of the project only, shortcuts in macOS's symbols, and those of Git.
+  - Those of what Jolt doesn't have, which it leaves out.
+- **Checked** against the reference with only Jolt's settings on its page, in Islands Dark and Light: all, scrolled, changed, modified only,
+  five searches and none found: only letter edges differ. The marks on a line copied without selecting it and the size of line numbers in the
+  editor, against the reference. The rest by tests and in the app.
+- **Not checked:** Linux and Windows.
 
 #### Keymap page
 

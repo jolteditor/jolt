@@ -633,15 +633,19 @@ impl RenderOnce for ColoredCell {
     }
 }
 
+/// `UIUtil.getSearchMatchGradientStartColor`.
+pub fn search_match_start(cx: &App) -> Hsla {
+    cx.theme().color_chain(&["SearchMatch.startBackground", "SearchMatch.startColor"], 0xFFEAA2)
+}
+
 /// `UIUtil.drawSearchMatch` from `start` to `end` in a component `height` tall: on a HiDPI screen
 /// a rounded box 2 in from the top and bottom; otherwise a box from 3 down, and where it is wider
 /// than 4, its ends drawn a pixel out and shaded, and its top and bottom rows shaded.
 pub fn search_match(start: f32, end: f32, height: i32, scale: f32, cx: &App) -> Vec<gpui::AnyElement> {
     use gpui::IntoElement as _;
-    let theme = cx.theme();
     // The gradient runs from `SearchMatch.startBackground` to `endBackground`, which the themes
     // set alike.
-    let color = theme.color_chain(&["SearchMatch.startBackground", "SearchMatch.startColor"], 0xFFEAA2);
+    let color = search_match_start(cx);
     let block = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
         div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(color).into_any_element()
     };

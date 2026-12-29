@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use gpui::{App, BorrowAppContext as _, SharedString, px};
+use jolt_ui::advanced_settings::{self, Setting};
 use jolt_ui::ide_scale::IdeScale;
 use jolt_ui::{ActiveTheme, SchemesOfThemes, Theme};
 use serde_json::{Map, Value, json};
@@ -194,6 +195,8 @@ pub fn load(cx: &mut App) {
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
     });
     crate::view_modes::load(cx);
+    let advanced = options.get("advanced").and_then(Value::as_object).into_iter().flatten();
+    advanced_settings::load(advanced.filter_map(|(id, value)| Some((id.as_str(), value.as_str()?))));
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));
     cx.set_global(GeneralOptions::load(options.get("general").unwrap_or(&Value::Null)));
     cx.set_global(UpdateOptions::load());
@@ -302,9 +305,6 @@ pub fn load(cx: &mut App) {
         }
         if let Some(value) = editor.get("intentionBulb").and_then(Value::as_bool) {
             settings.intention_bulb = value;
-        }
-        if let Some(value) = editor.get("selectionToolbar").and_then(Value::as_bool) {
-            settings.selection_toolbar = value;
         }
         let marks = &mut settings.change_marks;
         for (key, mark) in [
@@ -929,6 +929,12 @@ fn change_properties(path: &Path, change: impl FnOnce(&mut Map<String, Value>)) 
     }
 }
 
+/// Uses this value of an advanced setting from now on.
+pub fn set_advanced(setting: &'static Setting, value: jolt_ui::advanced_settings::Value, cx: &mut App) {
+    setting.set(value, cx);
+    save(cx);
+}
+
 /// Uses these settings of the editors from now on.
 pub fn set_editor_settings(settings: EditorSettings, cx: &mut App) {
     cx.set_global(settings);
@@ -954,6 +960,7 @@ pub fn save(cx: &App) {
         options.insert("showInplaceComments".into(), json!(tree.file_details));
         options.insert("fileNestingRules".into(), json!(tree.rules));
     }
+    options.insert("advanced".into(), json!(advanced_settings::saved()));
     options.insert("editorTabs".into(), crate::TabOptions::get(cx).json());
     options.insert("general".into(), GeneralOptions::get(cx).json());
     options.insert("openInPreviewTabIfPossible".into(), json!(cx.try_global::<PreviewTabs>().is_some_and(|v| v.0)));
@@ -1026,7 +1033,6 @@ pub fn save(cx: &App) {
     }
     editor.insert("codeLens".into(), json!(settings.code_lens));
     editor.insert("intentionBulb".into(), json!(settings.intention_bulb));
-    editor.insert("selectionToolbar".into(), json!(settings.selection_toolbar));
     editor.insert("changeMarks".into(), json!(settings.change_marks.in_gutter));
     editor.insert("changeMarksOnScrollBar".into(), json!(settings.change_marks.on_scroll_bar));
     editor.insert("whitespaceChanges".into(), json!(settings.change_marks.whitespace));

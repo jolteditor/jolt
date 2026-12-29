@@ -12,9 +12,8 @@
 use super::*;
 use crate::place_history::Place;
 use jolt_editor::line_status::{self, LineStatusRange};
+use jolt_ui::advanced_settings::MAX_RECENT_LOCATIONS;
 
-/// `UISettingsState.recentLocationsLimit`.
-const RECENT_LOCATIONS: usize = 25;
 /// How often to see whether the view has stopped.
 const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
@@ -88,7 +87,7 @@ impl EditorArea {
         let places: &mut dyn Iterator<Item = &Place> =
             if edited { &mut self.places.change_places() } else { &mut self.places.back_places() };
         for place in places {
-            if found.len() == RECENT_LOCATIONS {
+            if found.len() >= MAX_RECENT_LOCATIONS.most() {
                 break;
             }
             if !found.iter().any(|other| other.is_same(place)) && place.path.is_file() {

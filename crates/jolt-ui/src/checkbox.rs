@@ -22,6 +22,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
+use crate::marked_label::MarkedLabel;
 use crate::text_metrics::java_string_width;
 use crate::{ActiveTheme, FontMetrics};
 
@@ -157,6 +158,8 @@ pub struct CheckBox {
     bold: Option<std::ops::Range<usize>>,
     /// The text's color while enabled, where it isn't the theme's (`setForeground`).
     color: Option<gpui::Hsla>,
+    /// The label with what a search marks in it, in place of the plain text.
+    marked: Option<MarkedLabel>,
     /// Text after the label in a color of its own (`<font color>` in `<html>` text).
     note: Option<(SharedString, gpui::Hsla)>,
     on_toggle: Option<ToggleHandler>,
@@ -214,6 +217,7 @@ impl CheckBox {
             bold: None,
             color: None,
             note: None,
+            marked: None,
             on_toggle: None,
             small: false,
             stretched: None,
@@ -289,6 +293,19 @@ impl CheckBox {
         self
     }
 
+    /// Shows the label as a search marks it.
+    pub fn marked(mut self, label: MarkedLabel) -> Self {
+        self.marked = Some(label);
+        self
+    }
+
+    /// The preferred size with such a label.
+    pub fn marked_size(label: &MarkedLabel, window: &Window, cx: &App) -> gpui::Size<f32> {
+        let text = label.size(window, cx);
+        let height = if label.has_code() { Self::text_layout(text.height as i32).1 } else { HEIGHT };
+        gpui::size(ICON_SIZE + TEXT_GAP + text.width, height)
+    }
+
     /// The preferred width with `range` of the text in bold.
     pub fn width_with_bold(label: &str, range: std::ops::Range<usize>, window: &Window, cx: &App) -> f32 {
         let last = Self::pieces(label, Some(range), cx.theme().ui_font_size, window, cx).pop();
@@ -346,7 +363,10 @@ impl CheckBox {
     /// Where the icon and such a text start, which goes at the icon's top (`verticalTextPosition TOP`), and the height:
     /// `AbstractButtonLayout.getPreferredSize` adds the insets to the text only, and the two are centered in it.
     fn multi_line_layout(lines: usize, line_height: i32) -> (i32, f32) {
-        let text = lines as i32 * line_height;
+        Self::text_layout(lines as i32 * line_height)
+    }
+
+    fn text_layout(text: i32) -> (i32, f32) {
         let label = text.max(ICON_SIZE as i32);
         let height = label.max(text + INSETS.2 as i32) + INSETS.0 as i32;
         (height / 2 - label / 2, height as f32)
@@ -407,7 +427,12 @@ impl CheckBox {
             let note = Self::pieces(text, None, size, window, cx).into_iter();
             pieces.extend(note.map(|(text, weight, x, width)| ((text, weight, start + x, width), Some(*color))));
         }
-        let width = ICON_SIZE + TEXT_GAP + pieces.last().map_or(0., |((_, _, x, width), _)| x + width);
+        let marked_size = self.marked.as_ref().map(|label| label.size(window, cx));
+        if marked_size.is_some() {
+            pieces.clear();
+        }
+        let width = marked_size.map_or_else(|| pieces.last().map_or(0., |((_, _, x, width), _)| x + width), |size| size.width);
+        let width = ICON_SIZE + TEXT_GAP + width;
         let theme = cx.theme();
         let icon = match self.partly {
             true => three_state_icon_path(None, self.enabled, focused),
@@ -424,6 +449,9 @@ impl CheckBox {
         let lines = 1 + self.more_lines.len();
         let (icon_top, baseline, preferred) = if lines > 1 || self.multi_line_html {
             let (top, height) = Self::multi_line_layout(lines, metrics.height);
+            (top as f32, top + metrics.ascent, height)
+        } else if let Some(size) = marked_size.filter(|_| self.marked.as_ref().is_some_and(MarkedLabel::has_code)) {
+            let (top, height) = Self::text_layout(size.height as i32);
             (top as f32, top + metrics.ascent, height)
         } else {
             (0., centered, HEIGHT)
@@ -447,6 +475,10 @@ impl CheckBox {
                 .text_color(color)
                 .whitespace_nowrap()
                 .child(line)
+        });
+        let marked = self.marked.as_ref().map(|label| {
+            let place = div().absolute().left(px(ICON_SIZE + TEXT_GAP)).top(px((baseline - metrics.ascent) as f32));
+            place.child(label.render(color, window, cx))
         });
         let underline = self.mnemonic.filter(|_| crate::mnemonic::shows_letters(window, cx)).and_then(|index| {
             let place = (ICON_SIZE + TEXT_GAP, baseline as f32);
@@ -474,6 +506,7 @@ impl CheckBox {
             .h(px(height))
             .child(div().absolute().left_0().top(px(icon_top)).child(crate::icon(icon).size(px(ICON_SIZE))))
             .children(more)
+            .children(marked)
             .children(underline)
             .children(pieces.into_iter().map(|((text, weight, x, _), own_color)| {
                 div()

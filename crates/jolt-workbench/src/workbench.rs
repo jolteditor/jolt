@@ -37,6 +37,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
+use jolt_ui::advanced_settings::NO_DOUBLE_MODIFIERS;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
 use jolt_ui::current_theme::{islands, main_toolbar as main_toolbar_theme, tool_window, window as window_theme};
@@ -546,7 +547,11 @@ impl Workbench {
                 this.language_servers.update(cx, |servers, cx| servers.document_changed(path, change, cx));
                 crate::autosave::user_activity(cx);
             }
-            crate::editor_area::EditorAreaEvent::HideToolWindows => _ = this.perform_window_action("HideAllWindows", window, cx),
+            crate::editor_area::EditorAreaEvent::HideToolWindows(maximized) => {
+                if this.tool_windows_are_hidden().is_some_and(|hidden| maximized.is_none_or(|maximized| maximized == hidden)) {
+                    this.perform_window_action("HideAllWindows", window, cx);
+                }
+            }
             crate::editor_area::EditorAreaEvent::ToggleProblems(path) => this.toggle_problems(path, window, cx),
             crate::editor_area::EditorAreaEvent::WentToProblem(path, problem) => this.select_problem(path, problem, cx),
             crate::editor_area::EditorAreaEvent::Refreshed(path) => this.language_servers.read(cx).document_refreshed(path, cx),
@@ -3642,9 +3647,9 @@ impl Workbench {
         };
         // `InternalDecoratorImpl.updateActiveAndHoverState`: the header's toolbar and the tab
         // toolbar show while the tool window is active or under the mouse, and always while it is
-        // narrower than 120 pixels (`showsHeaderIconsAlways`).
+        // narrower than 120 pixels, or if a setting says so (`showsHeaderIconsAlways`).
         let popup_showing = self.header_menu_tool == Some(id) && self.context_menu.is_open();
-        let icons_visible = active || self.hovered_tool_window == Some(id) || popup_showing || self.has_narrow_header(tw, window, cx);
+        let icons_visible = active || self.hovered_tool_window == Some(id) || popup_showing || self.shows_header_icons(tw, window, cx);
 
         // `ToolWindowHeader`, a `BorderLayout`: the toolbar at the east keeps its preferred width
         // against the right edge, overflowing past the left one when the header is narrower; the
@@ -4347,7 +4352,7 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, window, cx| {
                 jolt_ui::UiSettings::drag_keys_changed(window, cx);
                 jolt_ui::mnemonic::keys_changed(window, cx);
-                if this.double_shift.modifiers_changed(event.modifiers) {
+                if this.double_shift.modifiers_changed(event.modifiers) && !NO_DOUBLE_MODIFIERS.is_on() {
                     this.announce("SearchEverywhere", cx);
                     this.show_search_everywhere("AllTab", window, cx);
                 }

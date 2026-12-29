@@ -12,13 +12,13 @@
 use std::ops::Range;
 use std::time::Duration;
 
+use jolt_ui::advanced_settings::HIDE_SELECTION_TOOLBAR;
 use jolt_ui::hint_toolbar::{HintButton, HintToolbar};
 use jolt_ui::list_popup;
 use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::popup_window;
 
 use super::*;
-use crate::settings::EditorSettings;
 use crate::surrounding::{Surrounding, surroundings};
 
 /// How long the last wish to show or hide it waits for another one (`hintRequests.debounce`).
@@ -93,18 +93,18 @@ impl Editor {
     }
 
     /// `isEnabled`.
-    fn is_selection_toolbar_enabled(&self, cx: &App) -> bool {
-        EditorSettings::get(cx).selection_toolbar && !self.viewer && !self.is_write_protected() && self.selection_toolbar.gave_way.is_none()
+    fn is_selection_toolbar_enabled(&self) -> bool {
+        !HIDE_SELECTION_TOOLBAR.is_on() && !self.viewer && !self.is_write_protected() && self.selection_toolbar.gave_way.is_none()
     }
 
     /// `canBeShownAtCurrentSelection`.
-    pub(super) fn can_show_selection_toolbar(&self, cx: &App) -> bool {
-        self.has_selection_toolbar() && self.is_selection_toolbar_enabled(cx) && self.has_selection() && !self.fills_in()
+    pub(super) fn can_show_selection_toolbar(&self) -> bool {
+        self.has_selection_toolbar() && self.is_selection_toolbar_enabled() && self.has_selection() && !self.fills_in()
     }
 
     /// `scheduleShow` and `scheduleHide`.
     fn request_selection_toolbar(&mut self, shows: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if shows && (self.selection_toolbar.prevented || !self.is_selection_toolbar_enabled(cx)) {
+        if shows && (self.selection_toolbar.prevented || !self.is_selection_toolbar_enabled()) {
             return;
         }
         self.selection_toolbar.request = Some(cx.spawn_in(window, async move |this, cx| {
@@ -136,7 +136,7 @@ impl Editor {
             self.selection_toolbar.prevented = is_double_click;
         }
         // `DisableCodeFloatingToolbarAction`.
-        if self.selection_toolbar.shown.is_some() && !EditorSettings::get(cx).selection_toolbar {
+        if self.selection_toolbar.shown.is_some() && HIDE_SELECTION_TOOLBAR.is_on() {
             self.request_selection_toolbar(false, window, cx);
         }
     }
@@ -195,7 +195,7 @@ impl Editor {
     /// `showIfHidden`.
     fn show_selection_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selection_toolbar.prevented = true;
-        if self.selection_toolbar.shown.is_some() || !self.can_show_selection_toolbar(cx) {
+        if self.selection_toolbar.shown.is_some() || !self.can_show_selection_toolbar() {
             return;
         }
         let buttons = self.selection_toolbar_buttons(cx);
@@ -232,7 +232,7 @@ impl Editor {
     /// Shows it if it can be shown for what is selected, for the list of what can be done to go under it
     /// (`IntentionHintComponent.showPopupFromToolbar`).
     pub fn selection_toolbar_for_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<HintToolbar>> {
-        if self.can_show_selection_toolbar(cx) {
+        if self.can_show_selection_toolbar() {
             self.selection_toolbar.request = None;
             self.show_selection_toolbar(window, cx);
         }
@@ -639,7 +639,7 @@ mod tests {
         let mut tried = Tried::new("one.rs", TEXT, cx);
         tried.drag((1, 8), (1, 13));
         assert!(tried.shows());
-        tried.cx.update(|_, cx| cx.set_global(EditorSettings { selection_toolbar: false, ..EditorSettings::get(cx) }));
+        tried.cx.update(|_, cx| HIDE_SELECTION_TOOLBAR.set(jolt_ui::advanced_settings::Value::Flag(true), cx));
         tried.with(|_, _, cx| cx.notify());
         tried.wait(60);
         assert!(!tried.shows());

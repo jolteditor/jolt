@@ -297,10 +297,13 @@ impl ScrollModel {
     }
 }
 
-/// `JBTabsImpl.groupPinnedFirst` (the advanced setting `editor.keep.pinned.tabs.on.left`, on by default): which tabs change
+/// `JBTabsImpl.groupPinnedFirst` (`editor.keep.pinned.tabs.on.left`): which tabs change
 /// places. A pinned one doesn't go before the others: it takes the place of the first that isn't pinned, which takes its.
 pub fn pinned_first(pinned: &[bool]) -> Vec<(usize, usize)> {
     let mut swaps = vec![];
+    if !crate::advanced_settings::KEEP_PINNED_TABS_ON_LEFT.is_on() {
+        return swaps;
+    }
     let mut first_other = None;
     for (place, &pinned) in pinned.iter().enumerate() {
         match first_other.as_mut() {

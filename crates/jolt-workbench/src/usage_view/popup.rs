@@ -24,6 +24,7 @@ use gpui::{
 use jolt_editor::Editor;
 use jolt_settings::{AppProperties, ProjectProperties};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
+use jolt_ui::advanced_settings::USAGES_PAGE_SIZE;
 use jolt_ui::balloon::Position;
 use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE};
 use jolt_ui::editor_hint::{EditorHint, HintLink};
@@ -47,8 +48,6 @@ use crate::find_files::{ALL_PLACES, PROJECT_FILES, SearchSource, usages_at};
 use crate::search_everywhere::{info_height, info_row};
 use crate::usage_preview::{Previewed, UsagePreview};
 
-/// `ide.usages.page.size`.
-const PAGE_SIZE: usize = 100;
 /// How long the search may take before the popup shows without its results.
 const SHOW_DELAY: Duration = Duration::from_millis(300);
 /// The preview follows the selection after this (`previewUpdater`).
@@ -271,7 +270,7 @@ impl ShowUsages {
             settings,
             filters: Filters::load(),
             found: Vec::new(),
-            limit: PAGE_SIZE,
+            limit: USAGES_PAGE_SIZE.most(),
             more: false,
             outside: 0,
             searching: false,
@@ -474,7 +473,7 @@ impl ShowUsages {
                 self.leave(cx, move |area, window, cx| area.navigate_to(path, offset, true, window, cx));
             }
             Some(Row::Text(TextRow::More, _)) => {
-                self.limit += PAGE_SIZE;
+                self.limit += USAGES_PAGE_SIZE.most();
                 self.search(cx);
             }
             // `showUsagesInMaximalScope`.
@@ -486,7 +485,7 @@ impl ShowUsages {
     fn set_scope(&mut self, scope: usize, cx: &mut Context<Self>) {
         if self.scope != scope {
             self.scope = scope;
-            self.limit = PAGE_SIZE;
+            self.limit = USAGES_PAGE_SIZE.most();
             self.search(cx);
         }
     }

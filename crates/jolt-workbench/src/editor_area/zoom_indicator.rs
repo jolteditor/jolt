@@ -13,6 +13,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use jolt_editor::{Editor, GeneralSettings};
+use jolt_ui::advanced_settings::SHOW_ZOOM_INDICATOR;
 use jolt_ui::balloon::{self, BalloonStyle};
 use jolt_ui::grid_layout_manager::Rectangle;
 use jolt_ui::link_label::LinkLabel;
@@ -53,7 +54,8 @@ impl EditorArea {
     /// `createOrGetBalloon`. A balloon that already shows tells the new size by itself.
     pub(crate) fn show_zoom_indicator(&mut self, editor: Entity<Editor>, cx: &mut Context<Self>) {
         cx.notify();
-        if self.zoom_indicator.shown.as_ref().is_some_and(|shown| shown.editor == editor) {
+        let shows = self.zoom_indicator.shown.as_ref().is_some_and(|shown| shown.editor == editor);
+        if shows || !SHOW_ZOOM_INDICATOR.is_on() {
             return;
         }
         let area = cx.weak_entity();

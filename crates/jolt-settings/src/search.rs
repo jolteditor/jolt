@@ -58,7 +58,7 @@ pub fn words_without_stemming(text: &str) -> Vec<String> {
 }
 
 /// `collectProcessedWords`: the stems of the lowercase words of `text` that are not stop words.
-fn processed_words(text: &str) -> HashSet<String> {
+pub fn processed_words(text: &str) -> HashSet<String> {
     let stop = stop_words();
     split_words(&text.to_lowercase()).into_iter().filter(|word| !stop.contains(*word)).filter_map(stem).collect()
 }
@@ -127,6 +127,46 @@ pub fn marked_ranges(text: &str, filter: &str) -> Vec<Range<usize>> {
     }
     between(&mut ranges, position, text.len());
     ranges
+}
+
+/// `SearchUtil.markup`: the parts of each of `lines`, which are one text, that a filter marks: each of the filter's words that the
+/// text contains, and the stems of the others that are stems of the text's words too, wherever they are in it.
+pub fn markup_ranges(lines: &[&str], filter: &str) -> Vec<Vec<Range<usize>>> {
+    let text = lines.join("\n");
+    let lower = text.to_lowercase();
+    // `quoteStrictOccurrences`, `processFilter`.
+    let (strict, rest): (Vec<&str>, Vec<&str>) = filter.split(' ').filter(|part| !part.is_empty()).partition(|part| lower.contains(*part));
+    let stems = processed_words(&rest.join(" "));
+    let known = processed_words(&text);
+    let mut stems: Vec<&str> = stems.intersection(&known).map(String::as_str).collect();
+    stems.sort_unstable();
+    let parts: Vec<Vec<char>> = stems
+        .into_iter()
+        .chain(strict.into_iter().filter(|part| !stop_words().contains(*part)))
+        .map(|part| part.chars().flat_map(char::to_lowercase).collect())
+        .collect();
+    let marked = |line: &&str| {
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for part in &parts {
+            let mut from = 0;
+            while let Some((start, end)) = find_ignoring_case(line, part, from) {
+                // One that is partly marked already has a tag in it, and so isn't found.
+                if ranges.iter().all(|range| range.end <= start || end <= range.start) {
+                    ranges.push(start..end);
+                }
+                from = end;
+            }
+        }
+        ranges.sort_unstable_by_key(|range| range.start);
+        ranges
+    };
+    lines.iter().map(marked).collect()
+}
+
+/// `isMatch`: whether `text` has all of `words`, which are stems, as words or as parts of them.
+pub fn has_words(words: &HashSet<String>, text: &str) -> bool {
+    let (known, lower) = (processed_words(text), text.to_lowercase());
+    words.iter().all(|word| known.contains(word) || lower.contains(word.as_str()))
 }
 
 /// Where the lowercase `part` next is in `text` from `from`, as bytes.

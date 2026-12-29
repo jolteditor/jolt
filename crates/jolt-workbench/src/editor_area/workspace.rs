@@ -7,10 +7,10 @@
 use super::*;
 use jolt_editor::ViewState;
 use jolt_settings::ProjectProperties;
+use jolt_ui::advanced_settings::MAX_RECENT_FILES;
 use serde_json::{Value, json};
 type Location = (PathBuf, usize);
 const KEY: &str = "editor.workspace";
-const RECENT_FILES: usize = 50;
 /// The places kept for the next start.
 const KEPT_PLACES: usize = 25;
 
@@ -42,7 +42,7 @@ impl History {
         }
         files.retain(|p| p != path);
         files.insert(0, path.to_owned());
-        files.truncate(RECENT_FILES);
+        files.truncate(MAX_RECENT_FILES.most());
     }
 }
 fn view(content: &TabContent, cx: &App) -> Option<ViewState> {
@@ -73,7 +73,7 @@ impl EditorArea {
             let views = &mut self.history.views;
             views.retain(|(path, _)| *path != tab.path);
             views.push((tab.path.clone(), view));
-            views.drain(..views.len().saturating_sub(RECENT_FILES));
+            views.drain(..views.len().saturating_sub(MAX_RECENT_FILES.most()));
         }
     }
 
@@ -330,11 +330,12 @@ mod tests {
     #[test]
     fn visits_are_bounded_unique_and_most_recent_first() {
         let mut history = History::default();
-        for i in 0..=RECENT_FILES {
+        let most = MAX_RECENT_FILES.most();
+        for i in 0..=most {
             history.visit(Path::new(&i.to_string()));
         }
         history.visit(Path::new("1"));
-        assert_eq!(history.recent.len(), RECENT_FILES);
+        assert_eq!(history.recent.len(), most);
         assert_eq!(history.recent[0], Path::new("1"));
         assert!(!history.recent.contains(&PathBuf::from("0")));
         assert_eq!(history.recent.iter().filter(|p| p.as_path() == Path::new("1")).count(), 1);

@@ -73,6 +73,7 @@ use gpui::{
 };
 use jolt_editor::{ContextAction, Editor, EditorEvent, Opened};
 use jolt_settings::{NextTab, TabOptions};
+use jolt_ui::advanced_settings::{HIDE_SELECTION_TOOLBAR, Value};
 use jolt_ui::current_theme::{editor, editor_tabs};
 use jolt_ui::editor_notification_panel::EditorNotificationPanel;
 use jolt_ui::hover::Hover;
@@ -393,8 +394,9 @@ pub enum EditorAreaEvent {
     ShowUsages(crate::usage_view::UsageSearch),
     /// Ask for the options of a search for usages, then run it (`ShowSettingsAndFindUsages`).
     ShowUsagesOptions(crate::usage_view::LanguageUsages),
-    /// A double click on a tab hides the tool windows, or shows those that it hid.
-    HideToolWindows,
+    /// A double click on a tab hides the tool windows, or shows those that it hid. If it does the like with the other groups too,
+    /// whether that one's had all the room.
+    HideToolWindows(Option<bool>),
     /// A click on a file's inspection widget: its problems in the Problems tool window.
     ToggleProblems(PathBuf),
     /// The caret of a file went to a problem.
@@ -1594,8 +1596,7 @@ impl EditorArea {
             }
             // `DisableCodeFloatingToolbarAction`.
             jolt_editor::selection_toolbar::DISABLE => {
-                let settings = jolt_editor::EditorSettings { selection_toolbar: false, ..jolt_editor::EditorSettings::get(cx) };
-                jolt_settings::set_editor_settings(settings, cx);
+                jolt_settings::set_advanced(&HIDE_SELECTION_TOOLBAR, Value::Flag(true), cx);
             }
             id if breadcrumbs::ACTIONS.contains(&id) => {
                 let content = self.floating_side(window).and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);

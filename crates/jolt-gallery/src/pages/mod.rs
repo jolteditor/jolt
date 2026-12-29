@@ -74,7 +74,7 @@ pub const PAGES: &[Page] = &[
     page!("tags", "Tags that can be removed", BUTTONS, ["tag_button", "tag_row", "inplace_button"], tags::tags),
     page!("plugin-parts", "Parts of plugin pages", BUTTONS, ["plugin_button", "tag", "rating", "count"], plugins::plugins),
     page!("links", "Links", BUTTONS, ["link_label", "browser_link", "hyperlink_label", "drop_down_link", "linked_label"], buttons::links),
-    page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),
+    page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox", "marked_label"], choices::checkboxes),
     page!("combo-boxes", "Combo boxes", INPUTS, ["combo_box", "combo_box_button", "combo_box_label"], choices::combo_boxes),
     page!("multi-select", "Multi-select combo boxes", INPUTS, ["multi_select_combo_box"], choices::multi_select),
     page!("slider", "Slider", INPUTS, ["slider"], choices::slider),
@@ -184,6 +184,7 @@ const LETTERS: &str = "Alt and the underlined letter press a control; the underl
 /// The modules without a page, and why.
 #[cfg(test)]
 const NOT_SHOWN: &[(&str, &str)] = &[
+    ("advanced_settings", "settings"),
     ("animator", "timing"),
     ("application_activation", "whether the application has the focus"),
     ("clipboard", "the clipboard"),

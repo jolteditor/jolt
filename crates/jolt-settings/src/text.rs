@@ -23,6 +23,11 @@ pub fn message(bundle: &str, key: &str, cx: &mut App) -> SharedString {
     }
 }
 
+/// `messageOrNull`: the text for `key`, if there is one.
+pub fn optional_message(bundle: &str, key: &str, cx: &App) -> Option<SharedString> {
+    ActionTexts::message(bundle, key, &[], cx)
+}
+
 /// The text of a control, with its mnemonic marked (`jolt_ui::mnemonic::MNEMONIC`).
 pub fn control_text(bundle: &str, key: &str, cx: &App) -> SharedString {
     jolt_ui::mnemonic::replace_mnemonic_ampersand(&text(bundle, key, &[], cx)).into()

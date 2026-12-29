@@ -18,6 +18,7 @@
 use super::*;
 use crate::tab_navigation::TabStep;
 use gpui::Div;
+use jolt_ui::advanced_settings::{HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK, MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK};
 use jolt_ui::splitter::Splitter;
 
 use serde::{Deserialize, Serialize};
@@ -719,14 +720,23 @@ impl EditorArea {
         true
     }
     /// `EditorTabbedContainer.doProcessDoubleClick`, on a tab or on the row beside them: a preview tab is kept; otherwise the tool
-    /// windows hide or come back, as `editor.maximize.on.double.click` has it by default.
+    /// windows hide or come back, and the group gets the most room or all get the same, as far as the settings have it.
     pub(super) fn double_click_tabs(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         match index.and_then(|index| self.tabs.get_mut(index)) {
             Some(tab) if tab.preview => {
                 tab.preview = false;
                 cx.notify();
             }
-            _ => cx.emit(EditorAreaEvent::HideToolWindows),
+            _ => {
+                let (proportions, may_grow) = self.groups.layout.maximized(self.side());
+                let maximizes = MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK.is_on() && !proportions.is_empty();
+                if HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK.is_on() {
+                    cx.emit(EditorAreaEvent::HideToolWindows(maximizes.then_some(!may_grow)));
+                }
+                if maximizes {
+                    self.move_splitters(proportions, cx);
+                }
+            }
         }
     }
     /// The button was released outside a tab, but perhaps on another, which hears of it after this.

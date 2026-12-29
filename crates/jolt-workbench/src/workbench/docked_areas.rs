@@ -16,6 +16,7 @@
 use std::ops::Range;
 
 use jolt_settings::AppearanceOptions;
+use jolt_ui::advanced_settings::ALWAYS_SHOW_HEADER_ICONS;
 use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE, around_line, drag_proportion, layout_with_divider};
 
 use super::*;
@@ -23,7 +24,7 @@ use crate::tool_window::DEFAULT_WEIGHT;
 
 /// `ide.mainSplitter.min.size`: the least size of the editor area and of each docked area.
 const SPLITTER_MIN_SIZE: Pixels = px(30.);
-/// `InternalDecoratorImpl.showsHeaderIconsAlways`: a header narrower than this always shows its icons.
+/// `InternalDecoratorImpl.showsHeaderIconsAlways`: a header narrower than this always shows its icons, and any if that is on.
 const NARROW_HEADER: Pixels = px(120.);
 
 /// How the docked areas are arranged (Settings | Appearance | Tool Windows).
@@ -414,8 +415,8 @@ impl Workbench {
         if Arrangement::get(cx).is_side_by_side(anchor) { self.area_size(anchor, window, cx) } else { self.area_length(anchor, window, cx) }
     }
 
-    /// Whether the header of `tool` is so narrow that it always shows its icons.
-    pub(super) fn has_narrow_header(&self, tool: &ToolWindowInfo, window: &Window, cx: &App) -> bool {
+    /// Whether the header of `tool` always shows its icons.
+    pub(super) fn shows_header_icons(&self, tool: &ToolWindowInfo, window: &Window, cx: &App) -> bool {
         let across = match tool.anchor {
             Anchor::Bottom => self.area_length(tool.anchor, window, cx),
             _ => self.area_size(tool.anchor, window, cx),
@@ -428,7 +429,7 @@ impl Workbench {
         } else {
             across
         };
-        width < NARROW_HEADER
+        width < NARROW_HEADER || ALWAYS_SHOW_HEADER_ICONS.is_on()
     }
 
     /// `ToolWindowHeader.paintComponent` in the New UI: a line along the header's last row for a tool window at the bottom,

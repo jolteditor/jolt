@@ -11,8 +11,7 @@
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-/// The advanced setting `ide.usages.page.size`, at its default (`ShowUsagesAction.getUsagesPageSize`).
-const USAGES_PAGE_SIZE: usize = 100;
+use jolt_ui::advanced_settings::USAGES_PAGE_SIZE;
 
 #[derive(Default)]
 pub(super) struct SearchState {
@@ -31,7 +30,9 @@ pub(super) struct SearchState {
 impl SearchState {
     /// The matches a page looks for: a page at first, then half of one (`beginLoadMorePass`).
     pub fn page_limit(load_more: bool) -> usize {
-        if load_more { USAGES_PAGE_SIZE / 2 } else { USAGES_PAGE_SIZE }
+        // `ShowUsagesAction.getUsagesPageSize`.
+        let page = USAGES_PAGE_SIZE.most();
+        if load_more { page / 2 } else { page }
     }
 
     pub fn file_count(&self) -> usize {

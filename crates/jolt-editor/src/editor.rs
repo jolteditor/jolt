@@ -124,6 +124,7 @@ use gpui::{
     TextAlign, TextRun, Window, canvas, div, fill, point, px, size,
 };
 use gpui::{ElementInputHandler, EntityInputHandler, StatefulInteractiveElement as _, UTF16Selection, prelude::FluentBuilder as _};
+use jolt_ui::advanced_settings::LINE_NUMBER_FONT_SIZE_DELTA;
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
 use jolt_ui::words::{CaretStop, CharClass, char_class};
 use jolt_ui::{ActiveTheme, FontMetrics, PerformAction, Theme, hsla};
@@ -164,8 +165,6 @@ fn mirrored_text_inset(cx: &App) -> Pixels {
 }
 /// `ToggleAreaThumbRenderer.getDrawArea`.
 const AREA_BAR_WIDTH: f32 = 3.;
-/// `editor.gutter.linenumber.font.size.delta`'s default.
-const LINE_NUMBER_FONT_SIZE_DELTA: f32 = -1.;
 /// `editor.virtual.lines`: empty lines the editor can scroll past the end (`getAdditionalLinesCount`).
 const VIRTUAL_LINES: f32 = 5.;
 /// `EditorSettingsState.myAdditionalColumnsCount`: columns it can scroll past the widest line.
@@ -4358,7 +4357,7 @@ impl Editor {
         let expanded_from = self.expanded_from.as_ref().map(|from| from.range);
         let theme = cx.theme();
         let metrics = self.metrics(cx);
-        let number_font_size = (self.font_size.unwrap_or(theme.editor_font_size) + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
+        let number_font_size = line_number_font_size(self.font_size.unwrap_or(theme.editor_font_size));
         let projection = self.projection(cx);
         let pos = |q| projection.as_ref().map_or(q, |p| p.visual(q));
         let span = |(a, b)| (pos(a), projection.as_ref().filter(|_| a < b).map_or_else(|| pos(b), |view| view.visual_end(b)));
@@ -6250,10 +6249,15 @@ fn gutter_layout(
     }
 }
 
+/// `getFontForLineNumbers`.
+fn line_number_font_size(font_size: Pixels) -> Pixels {
+    (font_size + px(LINE_NUMBER_FONT_SIZE_DELTA.count() as f32)).max(px(1.))
+}
+
 /// `calcLineNumbersAreaWidth`.
 fn line_number_width(number: usize, font_size: Pixels, cx: &App) -> f32 {
     let theme = cx.theme();
-    let size = (font_size + px(LINE_NUMBER_FONT_SIZE_DELTA)).max(px(1.));
+    let size = line_number_font_size(font_size);
     let text_system = cx.text_system();
     let id = text_system.resolve_font(&theme.editor_font());
     let digits = number.to_string();

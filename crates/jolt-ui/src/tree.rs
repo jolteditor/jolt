@@ -320,9 +320,11 @@ pub(crate) fn visible_rows<T: TreeId>(roots: &[TreeNode<T>], depth: usize, expan
     rows
 }
 
-/// The expanded nodes that show under a node, the last ones first: they collapse with it (`Tree.collapsePath`, with
-/// `ide.tree.collapse.recursively` as it is by default).
+/// The expanded nodes that show under a node, the last ones first: they collapse with it, if that is on (`Tree.collapsePath`).
 pub(crate) fn expanded_under<T: TreeId>(node: &TreeNode<T>, expanded: &HashSet<T>) -> Vec<T> {
+    if !crate::advanced_settings::COLLAPSE_RECURSIVELY.is_on() {
+        return Vec::new();
+    }
     let rows = visible_rows(&node.children, 1, expanded);
     rows.into_iter().rev().filter(|row| row.expanded).map(|row| row.id).collect()
 }

@@ -220,6 +220,12 @@ impl Workbench {
         }
     }
 
+    /// Whether `HideAllWindows` would bring the tool windows back; none if it would do nothing.
+    pub(super) fn tool_windows_are_hidden(&self) -> Option<bool> {
+        let hides = self.tool_windows.iter().any(|tool| self.is_docked_open(tool));
+        if hides { Some(false) } else { self.layout_to_restore.as_ref().map(|_| true) }
+    }
+
     /// Runs one of the actions above; false for one it doesn't know or that doesn't apply.
     pub(super) fn perform_window_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let active = self.active_tool_window(window, cx);

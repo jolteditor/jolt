@@ -588,14 +588,16 @@ fn move_by(selection: &mut ListSelection, viewport: &mut Viewport, direction: is
     selection.set_interval(index as usize, index as usize);
 }
 
-/// `ScrollingUtil._move` with cycling (`UISettings.cycleScrolling`, on by default): past an end it
-/// goes on at the other.
+/// `ScrollingUtil._move`: past an end it goes on at the other, if that is on (`UISettings.cycleScrolling`).
 pub fn move_cyclic(selection: &mut ListSelection, viewport: &mut Viewport, direction: isize) {
     if viewport.rows == 0 {
         return;
     }
     let index = selection.lead().map_or(-1, |lead| lead as isize) + direction;
     let last = viewport.rows as isize - 1;
+    if !(0..=last).contains(&index) && !crate::advanced_settings::CYCLIC_SCROLLING.is_on() {
+        return;
+    }
     let index = if index < 0 {
         last
     } else if index > last {

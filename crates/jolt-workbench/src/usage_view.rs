@@ -31,6 +31,7 @@ use gpui::{
     Point, Render, SharedString, Styled as _, WeakEntity, Window, div, prelude::*, px,
 };
 use jolt_editor::{DocumentChange, Editor};
+use jolt_ui::advanced_settings::MANY_RESULTS;
 use jolt_ui::button::Button;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree, window as window_theme};
@@ -53,8 +54,6 @@ pub(crate) use settings::ViewSettings;
 
 /// The preview's `OnePixelSplitter(false, 0.5f, 0.1f, 0.9f)`.
 const PREVIEW_PROPORTIONS: (f32, f32) = (0.1, 0.9);
-/// `ide.find.result.count.warning.limit`: more results are asked about.
-const RESULTS_LIMIT: usize = 1000;
 /// `expandAll` runs by itself for fewer usages than this.
 const EXPAND_LIMIT: usize = 10000;
 /// The least time between two updates of the tree while a search runs.
@@ -239,7 +238,8 @@ impl UsageView {
         let (search, cancel, buffers) = (self.search.clone(), self.cancel.clone(), self.buffers(cx));
         let asks = search.find().is_none_or(|request| request.asks);
         // Search Everywhere asks once the limit is reached, the others once it is passed.
-        let unasked = RESULTS_LIMIT - usize::from(matches!(search, UsageSearch::Everywhere(_)));
+        let limit = MANY_RESULTS.most();
+        let unasked = limit - usize::from(matches!(search, UsageSearch::Everywhere(_)));
         let places = if let UsageSearch::Language(usages) = &search { Some((usages.ask(cx), usages.scope.clone())) } else { None };
         let root = self.root.clone();
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
@@ -276,7 +276,7 @@ impl UsageView {
                 count += targets.len();
                 if !asked && count + usages.len() > unasked {
                     asked = true;
-                    let rest = usages.split_off(RESULTS_LIMIT.saturating_sub(count).min(usages.len()));
+                    let rest = usages.split_off(limit.saturating_sub(count).min(usages.len()));
                     count += usages.len();
                     let (sender, answer) = async_channel::bounded(1);
                     let shown = this.update(cx, |this, cx| {

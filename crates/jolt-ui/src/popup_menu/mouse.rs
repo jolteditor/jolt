@@ -285,8 +285,8 @@ impl PopupMenu {
             return false;
         }
         let Some(place) = place.filter(|_| counts) else { return false };
-        // `ide.trigger.menu.actions.on.rmb.release`.
-        if !is_group(place) && (event.button == MouseButton::Left || !IS_WINDOWS && self.is_click_or_drag(cx)) {
+        let is_on = !IS_WINDOWS && crate::advanced_settings::MENU_ITEMS_ON_RELEASE.is_on();
+        if !is_group(place) && (event.button == MouseButton::Left || is_on && self.is_click_or_drag(cx)) {
             self.choose(place.0, place.1, Some(event.modifiers), cx);
         }
         true

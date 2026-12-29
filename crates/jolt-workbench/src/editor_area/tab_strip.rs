@@ -510,7 +510,7 @@ impl EditorArea {
             f32::from(if vertical { label.geometry.height } else { label.geometry.width.min(most) })
         };
         // `EditorTabs.createRowLayout`.
-        if !vertical && (!options.one_row || options.pinned_apart || !options.scroll) {
+        if !vertical && (!options.one_row || options.shows_pinned_apart() || !options.scroll) {
             let label = |label: &StripLabel| RowLabel {
                 length: length(label),
                 insets: label.geometry.tab_insets(),
@@ -525,7 +525,7 @@ impl EditorArea {
             return TabsLayout::Rows(Rows {
                 has_entry: true,
                 arrangement,
-                pinned_apart: options.pinned_apart,
+                pinned_apart: options.shows_pinned_apart(),
                 room: size.width.into(),
                 title: 0.,
                 actions: (insets.left.into(), insets.right.into()),

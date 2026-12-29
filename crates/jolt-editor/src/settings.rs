@@ -60,8 +60,6 @@ pub struct EditorSettings {
     pub code_lens: bool,
     /// `isShowIntentionBulb`.
     pub intention_bulb: bool,
-    /// The toolbar over text selected with the mouse (`floating.codeToolbar.hide`, the other way round).
-    pub selection_toolbar: bool,
     /// `HIGHLIGHT_SELECTION_OCCURRENCES`.
     pub highlight_occurrences: bool,
     pub tag_tree: TagTree,
@@ -140,7 +138,6 @@ impl Default for EditorSettings {
             hugging_highlighting: None,
             code_lens: true,
             intention_bulb: true,
-            selection_toolbar: true,
             highlight_occurrences: true,
             tag_tree: TagTree::default(),
             editor_font_in_hints: false,
