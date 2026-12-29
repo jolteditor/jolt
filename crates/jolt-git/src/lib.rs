@@ -67,7 +67,7 @@ pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
-pub use worktrees::{LinkedWorktree, NewWorktree, Worktree, WorktreeFailure};
+pub use worktrees::{LinkedWorktree, NewWorktree, OnlyThere, Worktree, WorktreeFailure};
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
 /// from the `PATH`, as the detected default does.

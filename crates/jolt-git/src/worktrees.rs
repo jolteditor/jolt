@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{Error, Progress, Repository};
+use crate::{Error, Progress, Repository, git_in};
 
 /// A folder that has a branch of the repository checked out (`GitWorkingTree`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +48,15 @@ pub struct NewWorktree {
     pub branch: Option<String>,
     /// Whether what is checked out may name programs that git then runs.
     pub is_trusted: bool,
+}
+
+/// What a worktree has that is nowhere else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OnlyThere {
+    /// Files with changes, and new ones that git doesn't ignore.
+    pub files: usize,
+    /// Commits that no other branch, remote branch or tag has.
+    pub commits: usize,
 }
 
 /// Why git didn't make a worktree.
@@ -150,6 +159,32 @@ impl Repository {
             }
             Err(error) => Some(Err(failed(Error(format!("cannot run git: {error}"))))),
         }
+    }
+
+    /// `git worktree remove` with the changes in it (`GitImpl.deleteWorkingTree`).
+    pub fn remove_worktree(&self, folder: &Path) -> Result<(), Error> {
+        self.run(self.git().args(["worktree", "remove"]).arg(folder).arg("--force")).map(drop)
+    }
+
+    /// What is gone with one of the repository's worktrees and its branch. In one that is not trusted git runs nothing of its own.
+    pub fn only_in_worktree(&self, worktree: &Worktree, is_trusted: bool) -> OnlyThere {
+        let mut status = git_in(&worktree.path);
+        if !is_trusted {
+            status.args(self.without_programs());
+        }
+        status.args(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"]);
+        let files = self.run(&mut status).map_or(0, |output| String::from_utf8_lossy(&output.stdout).lines().count());
+        let tip = match (&worktree.branch, &worktree.detached_at) {
+            (Some(branch), _) => format!("refs/heads/{branch}"),
+            (None, Some(hash)) => hash.clone(),
+            (None, None) => return OnlyThere { files, commits: 0 },
+        };
+        let mut count = self.git();
+        count.args(["rev-list", "--count", &tip, "--not"]);
+        count.args(worktree.branch.iter().map(|branch| format!("--exclude={branch}")));
+        let counted = self.run(count.args(["--branches", "--tags", "--remotes"]));
+        let commits = counted.ok().and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse().ok());
+        OnlyThere { files, commits: commits.unwrap_or(0) }
     }
 
     /// Settings for git that keep it from running what a branch has: the hooks and the monitor of the repository's settings can be files
@@ -511,6 +546,51 @@ mod tests {
         };
         assert_eq!(add("review", false), "");
         assert_eq!(add("own", true), "filter\nhook\n");
+    }
+
+    #[test]
+    fn what_goes_with_a_worktree() {
+        let folder = repository();
+        let app = folder.path.join("app");
+        std::fs::write(app.join(".gitignore"), "out\n").expect("it is written");
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "-q", "-m", "Ignore"]);
+        for (name, of) in [("side", vec!["-b", "side"]), ("loose", vec!["--detach"])] {
+            let path = folder.path.join(name);
+            git(&app, &[&["worktree", "add", "-q"], &of[..], &[&path.display().to_string()]].concat());
+            git(&path, &["commit", "-q", "--allow-empty", "-m", name]);
+        }
+        let side = folder.path.join("side");
+        for name in ["new/a.txt", "new/b.txt", "out", ".gitignore"] {
+            std::fs::create_dir_all(side.join("new")).expect("a folder");
+            std::fs::write(side.join(name), "out\nmore\n").expect("it is written");
+        }
+        let repository = Repository::locate(&app).expect("a repository");
+        let only = |name: &str| {
+            let worktrees = repository.worktrees();
+            let worktree = worktrees.iter().find(|worktree| worktree.path.ends_with(name)).expect("it is there");
+            let [trusted, other] = [true, false].map(|is_trusted| repository.only_in_worktree(worktree, is_trusted));
+            assert_eq!(trusted, other);
+            (trusted.files, trusted.commits)
+        };
+        assert_eq!((only("side"), only("loose")), ((3, 1), (0, 1)));
+        // A commit that another branch, a remote one or a tag has isn't lost.
+        git(&app, &["update-ref", "refs/remotes/origin/side", "side"]);
+        git(&app, &["tag", "--no-sign", "kept", &repository.worktrees()[1].detached_at.clone().expect("a commit")]);
+        assert_eq!((only("side"), only("loose")), ((3, 0), (0, 0)));
+
+        assert_eq!(repository.remove_worktree(&side), Ok(()));
+        assert!(!side.exists());
+        assert_eq!(told(&repository, &folder).len(), 2);
+        // The branch stays. One that is locked is told of, and one whose folder is gone goes.
+        assert!(repository.refs().expect("the branches").iter().any(|r| r.name == "side"));
+        let loose = folder.path.join("loose");
+        git(&app, &["worktree", "lock", &loose.display().to_string()]);
+        assert!(repository.remove_worktree(&loose).is_err_and(|error| error.0.contains("locked")));
+        git(&app, &["worktree", "unlock", &loose.display().to_string()]);
+        std::fs::remove_dir_all(&loose).expect("it is gone");
+        assert_eq!(repository.remove_worktree(&loose), Ok(()));
+        assert_eq!(told(&repository, &folder).len(), 1);
     }
 
     #[cfg(unix)]

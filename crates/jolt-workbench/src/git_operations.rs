@@ -33,7 +33,7 @@ const MAX_SUGGESTION_SHOW_COUNT: i64 = 3;
 
 /// `VcsUtil.joinWithAnd`: "a", "a and b", "a, b and c", or the first `limit - 1` and "and N
 /// others".
-fn join_with_and(strings: &[String], limit: usize) -> String {
+pub(crate) fn join_with_and(strings: &[String], limit: usize) -> String {
     let size = strings.len();
     match size {
         0 => return String::new(),

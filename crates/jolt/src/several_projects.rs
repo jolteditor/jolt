@@ -917,4 +917,29 @@ fn new_worktree(cx: &mut TestAppContext) {
     assert_eq!((open(cx), cx.windows().len()), (vec!["app".to_owned(), "app-main".to_owned(), "APP-ONE-TWO".to_owned()], 1));
     assert_eq!(trusted_projects::state(&made), TrustedState::Yes);
     assert_eq!(std::fs::read_to_string(app.join(".git/worktrees/app-one-two/HEAD")).expect("its branch"), "ref: refs/heads/fix/one-two\n");
+
+    // Deleted from the menu of its line: what isn't saved goes with it, and the repository's own folder comes to the front.
+    std::fs::write(made.join("text.txt"), "text\n").expect("a file");
+    let delete = |branch: &str, keys: &str, cx: &mut TestAppContext| {
+        let lines = cx.read(jolt_workbench::describe_sidebar);
+        let row = lines[1..].iter().position(|line| line.contains(branch)).expect("its line");
+        let place = gpui::point(gpui::px(100.), gpui::px(line_at(row as f32)));
+        let mut list = VisualTestContext::from_window(window, cx);
+        list.simulate_mouse_down(place, gpui::MouseButton::Right, Default::default());
+        list.simulate_mouse_up(place, gpui::MouseButton::Right, Default::default());
+        settle(cx);
+        // The menu has its keys from the window that it is over.
+        VisualTestContext::from_window(window, cx).simulate_keystrokes("up enter");
+        settle(cx);
+        let question = cx.windows().last().and_then(|front| front.downcast::<jolt_ui::alert_dialog::AlertDialog>());
+        assert!(question.is_some());
+        press(keys, cx);
+    };
+    delete("fix/one-two", "escape", cx);
+    assert!(made.exists());
+    delete("fix/one-two", "shift-tab space enter", cx);
+    assert_eq!((made.exists(), open(cx)), (false, vec!["APP".to_owned(), "app-main".to_owned()]));
+    assert_eq!(trusted_projects::state(&made), TrustedState::Unsure);
+    assert!(!app.join(".git/refs/heads/fix/one-two").exists());
+    assert!(!cx.read(jolt_workbench::describe_sidebar).iter().any(|line| line.contains("one-two")));
 }

@@ -11,7 +11,7 @@ use jolt_ui::tree::TreeNode;
 
 use super::ProjectSidebar;
 use super::listing::{Item, Row, name_of};
-use crate::{context_menus, projects_window};
+use crate::{context_menus, projects_window, worktree_operations};
 
 /// How many worktrees show below a project, the open ones first and then those that were used last.
 const SHOWN: usize = 3;
@@ -236,17 +236,23 @@ impl ProjectSidebar {
 
     pub(super) fn show_worktree_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
+        let main = self.main_of_worktree(&root).map(Path::to_owned);
+        let mut delete = MenuItem::new("delete", "Delete Worktree\u{2026}");
+        delete.set_enabled(main.as_deref().is_some_and(|main| self.can_have_worktrees(main)));
         let entries = vec![
             if self.row(&root).is_some() { item("close", "Close") } else { item("open", "Open") },
             MenuEntry::Separator,
             item("CopyAbsolutePath", "Copy Path"),
             MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
+            MenuEntry::Separator,
+            MenuEntry::Item(delete),
         ];
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "open" => this.open_item(&Item::Worktree(root.clone()), window, cx),
             "close" => projects_window::close_projects(vec![root.clone()], cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
+            "delete" => main.iter().for_each(|main| worktree_operations::delete_worktree(main.clone(), root.clone(), cx)),
             _ => {}
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);

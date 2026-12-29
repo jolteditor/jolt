@@ -1844,13 +1844,14 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     - The open ones are first, then those used last, three in all, and the others after Show N more.
     - A line has the branch. If a program made up its name (`agent-a074cbb1`), it has the message of the last commit there instead, and
       without a branch the name of the folder.
-    - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path and Reveal. The project stays in the list while
+    - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path, Reveal and
+      [Delete Worktree…](#new-worktree-and-delete-worktree) The project stays in the list while
       one is open, and Remove from List takes its worktrees out of the recent projects too.
     - The worktrees have the settings of the repository's own folder (`ProjectProperties`), its color, and its name and icon in the
       toolbar, beside their branch. Each has open files, bookmarks, tabs of the log, the layout of the window (at first that of the
       repository's own folder) and a commit message that is being written for itself.
     - Pinning and moving a project takes its worktrees along. The field finds them by name, branch and folder.
-    - + on a project's line and New Worktree… in its menu [make a worktree](#new-worktree) of it, open or closed. The menu's entry is
+    - + on a project's line and New Worktree… in its menu [make a worktree](#new-worktree-and-delete-worktree) of it, open or closed. The menu's entry is
       disabled in safe mode and without a commit.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
@@ -1872,8 +1873,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. Deleting
-  worktrees, and a page with all of a project.
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. A page
+  with all worktrees of a project.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
@@ -1883,7 +1884,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
 - **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method. The
   list as a tree, with closed projects and worktrees in it, on Windows and Linux.
 
-#### New Worktree
+#### New Worktree and Delete Worktree
 
 `new_worktree_dialog.rs` and `worktree_operations.rs`, from IntelliJ's `git4idea.workingTrees`. What starts it: the list of projects, the
 branches popup (for the repository and for each branch and tag), the Git menu, and the action by name.
@@ -1896,12 +1897,18 @@ branches popup (for the repository and for each branch and tag), the Git menu, a
   - Trust, Jolt's own: a new branch from the default branch, or from one that is open in a trusted folder, is trusted. Any other
     worktree opens in safe mode with its own question, which the dialog says, unless all worktrees or its location are trusted. For
     such a one git runs without hooks, `core.fsmonitor` and filters other than Git LFS's.
+  - Delete Worktree… in the menu of a worktree in the list: one question, Jolt's own, that counts the changed files, commits without a
+    branch and other worktrees in the folder that will be lost, and says that an open project will be closed. Its check box deletes the
+    branch too, with the number of its unpushed commits, unless it is protected, the default one or in another worktree; the
+    notification can restore it. Main comes to the front for a worktree that was there. IntelliJ's second try on Windows, when a
+    program still has the folder open.
 - **Missing:** the group Copy Local Project Setup with `.worktreeinclude`, the setup script, the box for the repository in a project with
-  several, the banner about submodules, completion of the new branch's name, and help.
+  several, the banner about submodules, completion of the new branch's name, and help. Locking, unlocking and
+  pruning worktrees; git tells that a locked one can't be deleted.
 - **Checked:** the dialog, its list and the question in the dark theme against the reference, pixel by pixel, with and without a new
-  branch; the Tab order, errors, a narrow window, and the light theme. `several_projects`, `new_worktree_dialog` and `jolt-git`'s
+  branch; the Tab order, errors, a narrow window, and the light theme. Deleting an open worktree with its branch. `several_projects`, `new_worktree_dialog` and `jolt-git`'s
   `worktrees` have tests.
-- **Not checked:** Windows and Linux.
+- **Not checked:** Windows and Linux, and the second try there.
 
 #### No project
 
