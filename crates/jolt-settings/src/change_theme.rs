@@ -36,8 +36,8 @@ pub fn change_theme_if_necessary(old: &str, new: &str, cx: &mut App) {
         if choice == Some(0) {
             // The first theme it comes with, else the usual one.
             let os = jolt_theme::Os::current();
-            let id = jolt_theme::BUNDLED_THEMES
-                .iter()
+            let id = jolt_theme::shown_themes(os)
+                .into_iter()
                 .find(|theme| jolt_theme::load_theme(theme.id, os).is_ok_and(|theme| theme.editor_scheme() == Some(name.as_str())))
                 .map_or(jolt_theme::default_theme_id(dark), |theme| theme.id);
             if let Err(error) = Theme::set_keeping_scheme(id, cx) {

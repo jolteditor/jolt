@@ -144,10 +144,11 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 
 #### New UI and Islands themes
 
-- **Works:** all 9 bundled themes load.
-- **Missing:**
-  - The non-Islands themes (Dark, Light, Darcula) still get rounded island panels; IntelliJ draws
-    islands only when the theme asks for them.
+- **Works:**
+  - Islands Dark, Islands Light, Islands Darcula and High Contrast, which is based on Islands Dark.
+  - A saved setting that names an older theme opens the Islands theme of the same brightness.
+- **Left out on purpose:** the themes without islands (Dark, Light, Light with Light Header, Darcula). Their files stay as the
+  parents of the Islands themes, and their editor color schemes can still be chosen.
 
 #### Excluded folders
 

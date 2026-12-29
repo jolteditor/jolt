@@ -136,7 +136,7 @@ pub fn open(page: Option<&str>, capture: bool, cx: &mut App) -> Task<anyhow::Res
 }
 
 fn themes() -> Vec<(&'static str, SharedString)> {
-    jolt_theme::shown_themes(Os::current()).into_iter().flatten().map(|theme| (theme.id, theme.name.into())).collect()
+    jolt_theme::shown_themes(Os::current()).into_iter().map(|theme| (theme.id, theme.name.into())).collect()
 }
 
 impl Gallery {

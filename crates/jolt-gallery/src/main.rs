@@ -53,9 +53,8 @@ fn arguments() -> Result<Arguments, String> {
             page => return Err(format!("no page {page}; --list has them")),
         }
     }
-    let known = |theme: &str| theme == "all" || jolt_theme::find_bundled_theme(theme).is_some();
-    if let Some(theme) = read.themes.iter().find(|theme| !known(theme)) {
-        let ids = jolt_theme::BUNDLED_THEMES.iter().map(|theme| theme.id).collect::<Vec<_>>();
+    let ids: Vec<_> = jolt_theme::shown_themes(jolt_theme::Os::current()).iter().map(|theme| theme.id).collect();
+    if let Some(theme) = read.themes.iter().find(|theme| *theme != "all" && !ids.contains(&theme.as_str())) {
         return Err(format!("no theme {theme}; there are {}", ids.join(", ")));
     }
     Ok(read)

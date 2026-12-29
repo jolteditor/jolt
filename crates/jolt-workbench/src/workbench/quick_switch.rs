@@ -288,19 +288,14 @@ impl Workbench {
         self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, on_close, cx));
     }
 
-    /// `QuickChangeLookAndFeel`: the shown themes in their groups, numbered, the current one
+    /// `QuickChangeLookAndFeel`: the shown themes, numbered, the current one
     /// selected, centered in the window (`showCenteredInCurrentWindow`). Moving the selection
     /// switches to its theme half a second later (`ide.instant.theme.switch`); choosing keeps it,
     /// and closing the popup otherwise goes back to the theme it opened with.
     pub(super) fn show_theme_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let initial = cx.theme().id().to_owned();
-        let mut entries = Vec::new();
-        for group in jolt_theme::shown_themes(jolt_theme::Os::current()) {
-            if !entries.is_empty() {
-                entries.push(ListEntry::Separator);
-            }
-            entries.extend(group.into_iter().map(|theme| ListEntry::Item(ListItem::new(theme.id, theme.name))));
-        }
+        let themes = jolt_theme::shown_themes(jolt_theme::Os::current()).into_iter();
+        let mut entries: Vec<_> = themes.map(|theme| ListEntry::Item(ListItem::new(theme.id, theme.name))).collect();
         // `ShowPluginsWithSearchOptionAction` ("laf.action.install.theme"): no plugins to get yet.
         entries.push(ListEntry::Separator);
         entries.push(ListEntry::Item(ListItem {

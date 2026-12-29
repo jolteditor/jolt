@@ -237,7 +237,7 @@ pub use ui_settings::UiSettings;
 
 use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 
-/// Loads the bundled fonts and makes `theme_id` the active theme. Call once at startup.
+/// Loads the bundled fonts and makes `theme_id` the active theme, or the one that stands in for it. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
     application_activation::init(cx);
     drag_image::init();
@@ -247,7 +247,7 @@ pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> 
     dialog::bind_keys(cx);
     alert_dialog::bind_keys(cx);
     help_tooltip::hide_on_actions(cx);
-    Theme::set(theme_id, cx)
+    Theme::set(jolt_theme::theme_to_use(theme_id), cx)
 }
 
 /// A toolbar separator (`ActionToolbarImpl.MySeparator`) among buttons outside an

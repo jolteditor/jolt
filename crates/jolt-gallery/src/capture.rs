@@ -49,7 +49,7 @@ pub fn run(folder: PathBuf, pages: Vec<String>, themes: Vec<String>, cx: &mut Ap
     let pages: Vec<&'static Page> =
         if pages.is_empty() { PAGES.iter().collect() } else { pages.iter().filter_map(|id| pages::find(id)).collect() };
     let themes = if themes.iter().any(|theme| theme == "all") {
-        jolt_theme::shown_themes(jolt_theme::Os::current()).into_iter().flatten().map(|theme| theme.id.to_owned()).collect()
+        jolt_theme::shown_themes(jolt_theme::Os::current()).into_iter().map(|theme| theme.id.to_owned()).collect()
     } else if themes.is_empty() {
         vec![jolt_theme::ISLANDS_DARK_ID.to_owned(), jolt_theme::ISLANDS_LIGHT_ID.to_owned()]
     } else {

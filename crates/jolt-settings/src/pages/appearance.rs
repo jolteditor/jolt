@@ -365,17 +365,11 @@ pub struct AppearancePage {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The theme combo's items (`LafComboBoxModelWrapper`): the shown themes' names in their groups,
-/// then "Get More Themes…"; and which start a group, with a line above them (`LafManagerImpl.getLookAndFeelCellRenderer`).
+/// The theme combo's items (`LafComboBoxModelWrapper`): the shown themes' names, then
+/// "Get More Themes…"; and which start a group, with a line above them (`LafManagerImpl.getLookAndFeelCellRenderer`).
 fn theme_items(cx: &mut App) -> (Vec<&'static str>, Vec<SharedString>, Vec<(usize, SharedString)>) {
-    let groups = jolt_theme::shown_themes(jolt_theme::Os::current());
-    let mut lines = Vec::new();
-    let mut count = 0;
-    for group in &groups {
-        count += group.len();
-        lines.push((count, SharedString::default()));
-    }
-    let themes: Vec<_> = groups.into_iter().flatten().collect();
+    let themes = jolt_theme::shown_themes(jolt_theme::Os::current());
+    let lines = vec![(themes.len(), SharedString::default())];
     let ids = themes.iter().map(|theme| theme.id).collect();
     let mut names: Vec<SharedString> = themes.into_iter().map(|theme| theme.name.into()).collect();
     names.push(message(IDE, "link.get.more.themes", cx));
@@ -405,7 +399,7 @@ fn preferred_entries(group: Option<&str>, cx: &App) -> Vec<ListEntry> {
         None => vec![next(PREFERRED_THEME), next(PREFERRED_SCHEME)],
         // `PreferredLafAction`.
         Some(PREFERRED_THEME) => {
-            let themes: Vec<_> = jolt_theme::shown_themes(os).into_iter().flatten().collect();
+            let themes = jolt_theme::shown_themes(os);
             let mut entries = Vec::new();
             for (key, dark) in [("preferred.theme.dark.header", true), ("preferred.theme.light.header", false)] {
                 entries.push(ListEntry::Header(ide_text(key, cx)));

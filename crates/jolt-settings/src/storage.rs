@@ -270,10 +270,10 @@ pub fn load(cx: &mut App) {
             settings.enabled = enabled;
         }
         if let Some(dark) = sync.get("preferredDark").and_then(Value::as_str) {
-            settings.preferred_dark = dark.to_owned();
+            settings.preferred_dark = jolt_theme::theme_to_use(dark).to_owned();
         }
         if let Some(light) = sync.get("preferredLight").and_then(Value::as_str) {
-            settings.preferred_light = light.to_owned();
+            settings.preferred_light = jolt_theme::theme_to_use(light).to_owned();
         }
         let scheme = |key: &str| sync.get(key).and_then(Value::as_str).map(str::to_owned);
         settings.preferred_dark_scheme = scheme("preferredDarkScheme");
