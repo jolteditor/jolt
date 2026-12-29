@@ -111,7 +111,12 @@ impl Editor {
     /// The same, but none if it is the theme's scheme's, which colors the island that the editor is in.
     pub(super) fn own_background(&self, cx: &App) -> Option<Hsla> {
         let read_only = self.scheme(cx).color("READONLY_BACKGROUND").filter(|_| self.is_write_protected());
-        read_only.or_else(|| self.own_scheme.as_ref().map(|scheme| scheme.default_background())).map(hsla)
+        // `createConsoleColorScheme`.
+        let console = || {
+            let scheme = self.scheme(cx);
+            (self.kind == EditorKind::Console).then(|| scheme.color("CONSOLE_BACKGROUND_KEY").unwrap_or(scheme.default_background()))
+        };
+        read_only.or_else(console).or_else(|| self.own_scheme.as_ref().map(|scheme| scheme.default_background())).map(hsla)
     }
 
     /// The marks as they are painted, the topmost first (`LayerComparator`: the shorter, then those with a color).

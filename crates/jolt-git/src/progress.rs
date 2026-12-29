@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::console::{Lines, Recording};
+
 /// How often it looks whether git has ended.
 const INTERVAL: Duration = Duration::from_millis(10);
 
@@ -89,12 +91,8 @@ impl Progress {
 
     /// Runs a command to its end; none once cancelled.
     pub(crate) fn output(&self, command: &mut Command) -> std::io::Result<Option<Output>> {
-        let read = |stdout: Option<ChildStdout>| {
-            let reader = thread::spawn(move || {
-                let mut bytes = Vec::new();
-                stdout.map(|mut stdout| stdout.read_to_end(&mut bytes));
-                bytes
-            });
+        let read = |stdout: Option<ChildStdout>, lines: Lines| {
+            let reader = thread::spawn(move || lines.read(stdout));
             move || reader.join().unwrap_or_default()
         };
         self.run(command, read)
@@ -111,17 +109,17 @@ impl Progress {
             }
             Some(())
         };
-        self.run(command, |stdout| {
+        self.run(command, |stdout, _| {
             read(stdout);
             Vec::new
         })
     }
 
-    /// Runs a command. `read` takes what it prints, and gives that once it has ended.
+    /// Runs a command. `read` takes what it prints, with what shows it in the Console, and gives that once it has ended.
     fn run<R: FnOnce() -> Vec<u8>>(
         &self,
         command: &mut Command,
-        read: impl FnOnce(Option<ChildStdout>) -> R,
+        read: impl FnOnce(Option<ChildStdout>, Lines) -> R,
     ) -> std::io::Result<Option<Output>> {
         if self.is_cancelled() {
             return Ok(None);
@@ -129,12 +127,15 @@ impl Progress {
         let mut child = spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         *locked(&self.0.child) = Some(child);
+        let recording = Recording::of(command);
+        let mut messages = recording.as_ref().map_or_else(Lines::hidden, Recording::messages);
         let state = self.0.clone();
         let stderr = thread::spawn(move || {
             let (mut bytes, mut buffer) = (Vec::new(), [0; 4096]);
             let Some(mut stderr) = stderr else { return bytes };
             while let Ok(count @ 1..) = stderr.read(&mut buffer) {
                 bytes.extend_from_slice(&buffer[..count]);
+                messages.take(&buffer[..count]);
                 if let Some(line) = last_line(&bytes) {
                     *locked(&state.line) = line;
                 }
@@ -145,7 +146,7 @@ impl Progress {
         if self.is_cancelled() {
             self.cancel();
         }
-        let printed = read(stdout);
+        let printed = read(stdout, recording.as_ref().map_or_else(Lines::hidden, Recording::printed));
         let status = loop {
             let ended = locked(&self.0.child).as_mut().map(Child::try_wait).transpose()?.flatten();
             match ended {

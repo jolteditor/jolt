@@ -11,7 +11,7 @@
 
 use std::process::Output;
 
-use crate::{Repository, UpdateFailure, mentions, update_outcome};
+use crate::{Repository, UpdateFailure, console, mentions, update_outcome};
 
 /// What `git checkout` takes the work tree to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,7 +141,7 @@ impl Repository {
             Checkout::Detached(reference) => command.arg(format!("{reference}^0")),
             Checkout::NewBranch { name, start, reset } => command.args([if *reset { "-B" } else { "-b" }, name, start]),
         };
-        or_unmerged(update_outcome(command.arg("--").output(), &[]))
+        or_unmerged(update_outcome(console::output(command.arg("--")), &[]))
     }
 
     /// `GitImpl.reset`: takes the current branch to `commit`, or to where it is.
@@ -151,7 +151,7 @@ impl Repository {
         if !commit.trim().is_empty() {
             command.arg(commit.trim());
         }
-        reset_outcome(command.output())
+        reset_outcome(console::output(&mut command))
     }
 }
 

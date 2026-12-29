@@ -162,6 +162,8 @@ platform/dvcs-impl/shared/resources/icons/new/currentBranchLabel.svg
 platform/dvcs-impl/shared/resources/icons/new/currentBranchFavoriteLabel.svg
 platform/icons/src/expui/general/chevronLeft.svg
 platform/icons/src/expui/general/delete.svg
+platform/icons/src/expui/general/scrollDown.svg
+platform/icons/src/expui/general/softWrap.svg
 platform/icons/src/expui/general/search.svg
 platform/icons/src/expui/vcs/fetch.svg
 platform/icons/src/expui/vcs/update.svg

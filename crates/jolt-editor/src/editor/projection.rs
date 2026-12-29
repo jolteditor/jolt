@@ -293,42 +293,44 @@ fn wrap_offsets(doc: &Document, lines: Range<usize>, room: &Room, folds: &Map, i
         let mut row_indent = None;
         while first < row.len() {
             let mut x = row_indent.map_or(0., |columns| room.text_start(columns, indent));
-            let mut limit = first;
-            for (i, &c) in row.iter().enumerate().skip(first) {
-                x = room.end_of(c, x + hint_before(i), tab);
-                if x > room.width {
-                    break;
+            // The row ends after `least` and up to `most`. A folded part is one element, and what is before it isn't looked at.
+            let (mut least, mut most, mut is_after_fold, mut overflows) = (None, None, false, false);
+            let mut start = first;
+            while start < row.len() {
+                let fold = folds.0.get(folds.0.partition_point(|(_, d)| d.end <= base + start));
+                let fold = fold.map(|(_, d)| d).filter(|d| d.start == base + start);
+                let end = fold.map_or(start + 1, |d| d.end - base);
+                for (column, &c) in row.iter().enumerate().take(end).skip(start) {
+                    x = room.end_of(c, x + hint_before(column), tab);
                 }
-                if x + sign_before <= room.width || i + 1 == row.len() {
-                    limit = i + 1
+                let fits = x + sign_before <= room.width;
+                if least.is_none() || fits && fold.is_some() {
+                    (least, is_after_fold) = (Some(end), fold.is_some());
+                } else {
+                    if !fits && most.is_none() {
+                        most = Some(start);
+                        least = least.max(most.filter(|_| fold.is_some()));
+                    }
+                    if x > room.width {
+                        overflows = true;
+                        break;
+                    }
                 }
+                start = end;
             }
-            if limit == row.len() {
-                break;
-            }
-            limit = limit.max(first + 1);
-            if limit >= row.len() {
-                break;
-            }
-            // SoftWrapEngine.findWrapPosition, then the default language-independent rules.
+            let (Some(least), Some(most), true) = (least, most, overflows) else { break };
+            // `SoftWrapEngine.calcSoftWrapOffset`, with the default language-independent rules.
             let basic = |c: char| matches!(c, ' ' | '\t' | '\u{2f00}'..='\u{ffff}');
-            let mut at = if basic(row[limit]) {
-                limit
+            let at = if least >= most {
+                least
+            } else if basic(row[most]) {
+                most
             } else {
-                (first..limit)
-                    .rev()
-                    .take(BASIC_LOOK_BACK_LENGTH)
-                    .find(|&i| basic(row[i]))
-                    .map(|i| i + 1)
-                    .or_else(|| crate::text_actions::wrap_position(&row[first..], limit - first).map(|at| first + at))
-                    .unwrap_or(limit)
+                let before = least - 1;
+                let near = (before..most).rev().take(BASIC_LOOK_BACK_LENGTH).find(|&i| basic(row[i])).map(|i| i + 1);
+                let found = near.or_else(|| crate::text_actions::wrap_position(&row[before..], most - before).map(|at| before + at));
+                found.unwrap_or(if is_after_fold { least } else { most }).clamp(least, most)
             };
-            let n = folds.0.partition_point(|(_, d)| d.end <= base + at);
-            if let Some((_, d)) = folds.0.get(n)
-                && d.start < base + at
-            {
-                at = if d.start > base + first { d.start - base } else { d.end - base };
-            }
             if at < row.len() {
                 let indent = *row_indent.get_or_insert_with(|| {
                     let own = row.iter().position(|c| !matches!(c, ' ' | '\t')).filter(|start| *start < at).unwrap_or(0);
@@ -752,7 +754,8 @@ mod tests {
         let source = Arc::new(Document::from_text("abcdefghij"));
         let p = Projection::build(source, 7, &[(2..7, "...".into())], None, Beside::default());
         let shown = |r| p.shown_ranges(r).into_iter().map(|r| p.doc.text(r.start, r.end)).collect::<Vec<_>>();
-        assert_eq!(p.doc.contents(), "ab⤦\n⤥...hij");
+        // Rather after what is folded than before it.
+        assert_eq!(p.doc.contents(), "ab...⤦\n⤥hij");
         assert_eq!(shown(0..10), ["ab", "hij"]);
         assert_eq!(shown(1..8), ["b", "h"]);
         assert_eq!(shown(3..6), Vec::<String>::new());
@@ -808,6 +811,15 @@ mod tests {
         // A wrap at the place itself isn't before it, nor is an empty row above a line one.
         assert_eq!([0, 4, 5, 14, 27].map(|offset| narrow.wraps_before(offset)), [0, 0, 1, 2, 4]);
         assert_eq!(Projection::build(source, 80, &[], None, Beside::default()).wraps_before(27), 0);
+    }
+
+    #[test]
+    fn a_wrap_is_looked_for_after_a_fold() {
+        let doc = Arc::new(Document::from_text("a git options commit -F /private/some/long/path/of/a/file"));
+        let row = |folds: &[_]| Projection::build(doc.clone(), 46, folds, None, Beside::default()).doc.line(0).to_string();
+        // A blank counts more than a slash, but less so the farther before it the blank is, counted from the fold.
+        assert_eq!(row(&[]), "a git options commit -F ⤦");
+        assert_eq!(row(&[(6..13, "...".into())]), "a git ... commit -F /private/some/long/path⤦");
     }
 
     #[test]

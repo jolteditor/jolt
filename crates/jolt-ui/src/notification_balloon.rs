@@ -77,6 +77,11 @@ impl NotificationAction {
         Self { text: text.into(), run: Rc::new(run), expire: true, unported: false }
     }
 
+    /// `NotificationAction.createSimple`: the notification stays.
+    pub fn simple(text: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { text: text.into(), run: Rc::new(run), expire: false, unported: false }
+    }
+
     /// An action that isn't ported: its link or button shows, marked, and does nothing.
     pub fn unported(text: impl Into<SharedString>) -> Self {
         Self { text: text.into(), run: Rc::new(|_, _| {}), expire: false, unported: true }

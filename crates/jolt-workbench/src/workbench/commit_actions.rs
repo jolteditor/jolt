@@ -23,7 +23,7 @@ use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html}
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem, present};
 
 use super::commit_editing::{Editing, why_not_rewritable};
-use super::{Workbench, notify, notify_error, notify_success};
+use super::{Workbench, notify, notify_error_with_details, notify_success};
 use crate::branch_actions::{self, BranchAction};
 use crate::branches_popup::{RefsState, parse_ref_action, quoted, ref_action_id, ref_menu, run_ref_action, truncate_branch_name};
 use crate::change_diff::{ChangeRequest, short_hash};
@@ -357,7 +357,7 @@ impl Workbench {
                 cx.update(|cx| {
                     if let Err(error) = result {
                         let title = message(GIT, "branch.worker.could.not.create.tag", &[&name, "1", &root], cx);
-                        notify_error(&workbench, "git.tag.not.created", &title, &error.presentable(), cx);
+                        notify_error_with_details(&workbench, "git.tag.not.created", &title, &error.presentable(), cx);
                     }
                     workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
                 });

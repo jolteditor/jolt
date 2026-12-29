@@ -6,8 +6,8 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/OpenAnotherLogTabAction.java
 // - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/TabbedContentTabLabel.java
 
-//! The tabs of the Git tool window: the log, further ones of it with filters and a look of their own, and the histories of files,
-//! which share one.
+//! The tabs of the Git tool window: the log, further ones of it with filters and a look of their own, the console, and the histories
+//! of files, which share one.
 
 use gpui::EntityId;
 use jolt_settings::LogProperties;
@@ -28,6 +28,7 @@ use crate::log_view::{LogFilters, LogRequest, OPEN_IN_EDITOR};
 pub(super) const OPEN_ANOTHER_TAB: &str = "Vcs.Log.OpenAnotherTab";
 const LOG_SETTINGS: &str = "Vcs.Log.ShowSettingsAction";
 const SHOW_HISTORY: &str = "Vcs.ShowTabbedFileHistory";
+pub(super) const SHOW_CONSOLE: &str = "Vcs.ShowConsoleTab";
 
 /// Which tab of the Git tool window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub(super) enum VcsTab {
     Log,
     /// A further one, by its number.
     FurtherLog(u64),
+    /// What git says to the commands that change something.
+    Console,
     /// The commits of all updates.
     Updates,
     Histories,
@@ -114,6 +117,17 @@ impl VcsTabs {
         if LogProperties::open_tabs(root) != numbers {
             LogProperties::set_open_tabs(root, &numbers);
         }
+    }
+
+    /// `ChangesViewContentManager.addIntoCorrectPlace`: after the project's log, before all that has no order of its own.
+    pub(super) fn add_console(&mut self) {
+        if self.position(VcsTab::Console).is_none() {
+            self.tabs.insert(1, VcsTab::Console);
+        }
+    }
+
+    pub(super) fn selected(&self) -> VcsTab {
+        self.selected
     }
 
     fn position(&self, tab: VcsTab) -> Option<usize> {
@@ -301,6 +315,7 @@ impl Workbench {
 
     /// `Vcs.Log.ToolWindow.TabActions.DropDown`: what else can be opened, below its button.
     pub(super) fn show_tab_actions(&mut self, button: &gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let can_show_console = self.can_show_console();
         let present = |entry: MenuEntry| {
             let MenuEntry::Item(mut item) = entry else { return Some(entry) };
             match item.id.as_ref() {
@@ -314,8 +329,8 @@ impl Workbench {
                     item.text = shown.text.into();
                     item.set_enabled(shown.enabled);
                 }
-                // Shows only once it was closed; there is none yet.
-                "Vcs.ShowConsoleTab" => return None,
+                SHOW_CONSOLE if !can_show_console => return None,
+                SHOW_CONSOLE => item.set_enabled(true),
                 id => {
                     if let Some(text) = crate::main_menu::own_text(id, cx) {
                         item.text = text.text.into();
@@ -365,6 +380,10 @@ impl Workbench {
                     self.vcs_tabs.remove(tab);
                     LogProperties::of_tab(&self.root, number).forget();
                 }
+                VcsTab::Console => {
+                    self.vcs_console.tab = None;
+                    self.vcs_tabs.remove(tab);
+                }
                 VcsTab::Log => {}
             }
         }
@@ -379,6 +398,7 @@ impl Workbench {
         match tab {
             VcsTab::Histories => self.file_histories.update(cx, |histories, cx| histories.toggle_pinned_tab(cx)),
             VcsTab::Updates => self.vcs_tabs.updates_are_pinned = !self.vcs_tabs.updates_are_pinned,
+            VcsTab::Console => self.vcs_console.tab.iter_mut().for_each(|tab| tab.pinned = !tab.pinned),
             tab => {
                 let logs = &mut self.vcs_tabs.logs;
                 logs.iter_mut().filter(|log| VcsTab::FurtherLog(log.number) == tab).for_each(|log| log.pinned = !log.pinned);
@@ -445,6 +465,11 @@ impl Workbench {
                     ..HeaderTab::new(updates.group_title(&name))
                 }
             }
+            VcsTab::Console => HeaderTab {
+                is_closeable: true,
+                pinned: self.vcs_console.tab.as_ref().map(|tab| tab.pinned),
+                ..HeaderTab::new(crate::main_menu::message("messages.VcsBundle", "vcs.console.toolwindow.display.name", &[], cx).into())
+            },
             VcsTab::FurtherLog(_) => {
                 let log = self.vcs_tabs.log(*tab);
                 let title = log.map(|log| log.view.read(cx).display_name()).unwrap_or_default();
@@ -466,6 +491,7 @@ impl Workbench {
             let id = match tab {
                 VcsTab::Log => "vcs-tab-log".to_owned(),
                 VcsTab::FurtherLog(number) => format!("vcs-tab-log-{number}"),
+                VcsTab::Console => "vcs-tab-console".to_owned(),
                 VcsTab::Updates => "vcs-tab-updates".to_owned(),
                 VcsTab::Histories => "vcs-tab-history".to_owned(),
             };

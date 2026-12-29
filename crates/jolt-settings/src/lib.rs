@@ -8,6 +8,7 @@ mod annotations;
 mod app_flags;
 mod change_theme;
 pub mod commit_message_inspections;
+mod console_options;
 pub mod default_exclusions;
 mod dialog;
 pub mod encoding_choice;
@@ -58,6 +59,7 @@ use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, 
 pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use app_flags::AppFlags;
 pub use change_theme::change_theme_if_necessary;
+pub use console_options::ConsoleOption;
 pub use dialog::SettingsDialog;
 pub use kept_splitter::{kept_proportion, kept_splitter};
 pub use log_options::{LogOption, LogOptions};

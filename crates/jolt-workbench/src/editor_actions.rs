@@ -3,8 +3,15 @@
 // - platform/platform-impl/src/com/intellij/ide/actions/SearchWebAction.java
 // - platform/util/src/com/intellij/util/io/URLUtil.java
 
+/// `SearchWebAction`, which copies the text first.
+pub(super) fn search_web(text: String, cx: &mut gpui::App) {
+    let url = web_search_url(&text);
+    jolt_ui::clipboard::write(text, cx);
+    cx.open_url(&url);
+}
+
 /// URLUtil.encodeURIComponent operates on UTF-8 bytes and uses %20 for spaces.
-pub(super) fn web_search_url(query: &str) -> String {
+fn web_search_url(query: &str) -> String {
     use std::fmt::Write;
     let mut url = String::from("https://www.google.com/search?q=");
     for b in query.bytes() {

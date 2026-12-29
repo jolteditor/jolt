@@ -3,6 +3,7 @@
 // - platform/util/src/com/intellij/util/io/URLUtil.java (`findUrl`)
 // - platform/vcs-impl/shared/src/com/intellij/openapi/vcs/IssueNavigationConfiguration.java (`findIssueLinks`)
 // - platform/lang-impl/src/com/intellij/openapi/paths/GlobalPathReferenceProvider.java (`isWebReferenceUrl`)
+// - platform/consoleView/impl/src/com/intellij/execution/filters/UrlFilter.java
 
 //! The web addresses written in a text that lead to their pages (`WebReference`).
 
@@ -81,6 +82,23 @@ pub fn with_links(text: &str) -> String {
     html + &escape(&text[end..])
 }
 
+/// The addresses in the characters `range` of a console, which are whole lines (`UrlFilter`).
+pub(crate) fn console_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
+    let rope = document.rope();
+    let mut links = Vec::new();
+    let mut start = rope.char_to_byte(range.start);
+    for line in rope.slice(range).lines() {
+        if line.len_bytes() <= LONGEST_LINE {
+            links.extend(links_in(&line.to_string()).into_iter().map(|(found, address)| {
+                let range = rope.byte_to_char(start + found.start)..rope.byte_to_char(start + found.end);
+                WebLink { range, address, is_colored: true }
+            }));
+        }
+        start += line.len_bytes();
+    }
+    links
+}
+
 /// The addresses that lead somewhere in the characters `range`, which are whole lines.
 pub(crate) fn web_links(document: &Document, range: Range<usize>) -> Vec<WebLink> {
     let Some(syntax) = document.syntax() else { return Vec::new() };
@@ -141,6 +159,14 @@ mod tests {
         document.set_language(std::path::Path::new(name));
         document.parse(None);
         web_links(&document, 0..document.len_chars()).into_iter().map(|link| link.address).collect()
+    }
+
+    #[test]
+    fn addresses_in_a_console() {
+        let document = Document::from_text("\u{e9} http://a.example\nsee www.b.example, (https://c.example/d)\n");
+        let links = console_links(&document, document.char_index(1, 0)..document.len_chars());
+        let found: Vec<_> = links.iter().map(|link| (link.range.clone(), link.address.as_str())).collect();
+        assert_eq!(found, [(23..36, "http://www.b.example"), (39..58, "https://c.example/d")]);
     }
 
     #[test]

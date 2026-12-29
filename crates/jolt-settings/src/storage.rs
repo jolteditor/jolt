@@ -430,6 +430,7 @@ pub fn load(cx: &mut App) {
     load_color_picker_settings(cx);
     crate::app_flags::load::<crate::LogOption>(cx);
     crate::app_flags::load::<crate::VcsAppOption>(cx);
+    crate::app_flags::load::<crate::ConsoleOption>(cx);
     crate::presentation_assistant::load(cx);
     load_documentation_font_size(cx);
     crate::live_template_files::load(cx);

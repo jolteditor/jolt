@@ -117,7 +117,9 @@ mod select_in;
 mod stripe_drag;
 mod stripes;
 mod transfers;
+mod vcs_console;
 mod vcs_listener;
+pub(crate) use vcs_console::offer_details;
 mod view_modes;
 pub(crate) use transfers::{action_text, can_copy, can_move};
 pub(crate) use view_modes::{TopRow, has_compact_header, header_height, mode_text, top_rows};
@@ -150,6 +152,7 @@ pub struct Workbench {
     file_histories: Entity<crate::file_history_view::FileHistories>,
     /// The tabs of the Git tool window.
     vcs_tabs: log_tabs::VcsTabs,
+    vcs_console: vcs_console::VcsConsole,
     /// When the list of the histories' tab was closed.
     history_list_closed: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
@@ -358,6 +361,7 @@ impl Workbench {
         let tool_window_balloon = cx.new(|_| ToolWindowBalloon::default());
         let stripe_bounds = StripeBounds::default();
         let stripe_buttons = StripeButtons::default();
+        let console_has_lines = ConsoleHasLines::default();
         let workbench = cx.weak_entity();
         let id = workbench.entity_id();
         cx.default_global::<OpenNotifications>().0.insert(
@@ -369,6 +373,7 @@ impl Workbench {
                 tool_window_balloon: tool_window_balloon.downgrade(),
                 stripe_bounds: stripe_bounds.clone(),
                 stripe_buttons: stripe_buttons.clone(),
+                console_has_lines: console_has_lines.clone(),
             },
         );
         cx.on_release(move |_, cx| {
@@ -471,6 +476,7 @@ impl Workbench {
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let vcs_tabs = log_tabs::VcsTabs::restored(&root, &log_view, window, cx);
+        let vcs_console = vcs_console::VcsConsole::listen(&root, console_has_lines, window, cx);
         let log_data = log_view.read(cx).data().clone();
         editors.update(cx, |editors, _| editors.set_log(log_data));
         let file_histories = cx.new(|cx| crate::file_history_view::FileHistories::new(root.clone(), cx));
@@ -708,6 +714,7 @@ impl Workbench {
             file_histories,
             history_list_closed: Default::default(),
             vcs_tabs,
+            vcs_console,
             editors,
             docked: Default::default(),
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
@@ -956,7 +963,7 @@ impl Workbench {
                         };
                         match result {
                             Ok(()) => notify_success(&workbench, success_id, "", &succeeded, cx),
-                            Err(error) => notify_error(&workbench, error_id, &failed_title, &error.presentable(), cx),
+                            Err(error) => notify_error_with_details(&workbench, error_id, &failed_title, &error.presentable(), cx),
                         }
                         workbench
                             .update(cx, |this, cx| {
@@ -1531,7 +1538,7 @@ impl Workbench {
                     let result = task.await;
                     cx.update(|cx| {
                         if let Err(error) = result {
-                            notify_error(&workbench, "git.reset.failed", "Resetting HEAD\u{2026}", &error.presentable(), cx);
+                            notify_error_with_details(&workbench, "git.reset.failed", "Resetting HEAD\u{2026}", &error.presentable(), cx);
                         }
                         workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
                     });
@@ -1583,7 +1590,9 @@ impl Workbench {
                     let result = task.await;
                     cx.update(|cx| match result {
                         Ok(()) => notify_success(&workbench, "git.tag.created", &name, &format!("Created tag {name} successfully."), cx),
-                        Err(error) => notify_error(&workbench, "git.tag.not.created", "Could not create tag", &error.presentable(), cx),
+                        Err(error) => {
+                            notify_error_with_details(&workbench, "git.tag.not.created", "Could not create tag", &error.presentable(), cx)
+                        }
                     });
                 })
                 .detach();
@@ -1847,7 +1856,7 @@ impl Workbench {
                                 notification.display_id = Some("git.stash.successful".into());
                                 notify(&workbench, notification, cx);
                             }
-                            Err(error) => notify_error(
+                            Err(error) => notify_error_with_details(
                                 &workbench,
                                 "git.stash.failed",
                                 &format!("Failed to stash '{root_name}'"),
@@ -2628,6 +2637,7 @@ impl Workbench {
             // `VcsShowLogAction`: the tool window with the main log.
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
             log_tabs::OPEN_ANOTHER_TAB => self.open_another_log_tab(window, cx),
+            log_tabs::SHOW_CONSOLE => self.show_console(window, cx),
             // With the filters of the log that has the focus, which hears of it first ([`LogRequest::OpenInEditor`]).
             crate::log_view::OPEN_IN_EDITOR => self.open_log_in_editor(Default::default(), window, cx),
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
@@ -3318,11 +3328,11 @@ impl Workbench {
                         ),
                         // GitBundle `notification.title.unstash.failed.index.conflict`.
                         Err(jolt_git::StashPopFailure::IndexConflict(message)) => {
-                            notify_error(window, "git.unstash.failed", "Unstash failed due to an index conflict", &message, cx)
+                            notify_error_with_details(window, "git.unstash.failed", "Unstash failed due to an index conflict", &message, cx)
                         }
                         // GitBundle `notification.title.unstash.failed`.
                         Err(jolt_git::StashPopFailure::Error(message)) => {
-                            notify_error(window, "git.unstash.failed", "Unstash failed", &message, cx)
+                            notify_error_with_details(window, "git.unstash.failed", "Unstash failed", &message, cx)
                         }
                         Err(_) => notify_error(
                             window,
@@ -3455,6 +3465,8 @@ impl Workbench {
             Some(self.bookmarks_view.focus_handle(cx))
         } else if let Some(history) = self.shown_history(cx).filter(|_| id == VCS_TOOL_WINDOW) {
             Some(history.focus_handle(cx))
+        } else if let Some(console) = self.shown_console().filter(|_| id == VCS_TOOL_WINDOW) {
+            Some(console.focus_handle(cx))
         } else if id == VCS_TOOL_WINDOW && self.log_view.read(cx).data().read(cx).repository().is_some() {
             // `MainFrame.MyFocusPolicy`: the table comes first.
             Some(self.shown_log().read(cx).table().focus_handle(cx))
@@ -3984,6 +3996,8 @@ impl Workbench {
             self.bookmarks_view.clone().into_any_element()
         } else if let Some(history) = self.shown_history(cx).filter(|_| id == VCS_TOOL_WINDOW) {
             history.into_any_element()
+        } else if let Some(console) = self.shown_console().filter(|_| id == VCS_TOOL_WINDOW) {
+            console.clone().into_any_element()
         } else if id == VCS_TOOL_WINDOW {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {
@@ -4682,6 +4696,9 @@ struct StripeButton {
 /// Each tool window's button.
 type StripeButtons = std::rc::Rc<std::cell::RefCell<HashMap<&'static str, StripeButton>>>;
 
+/// Whether the Git window's console has anything, for those that can't ask the workbench as it is at work itself.
+type ConsoleHasLines = std::rc::Rc<std::cell::Cell<bool>>;
+
 /// What a project shows notifications in.
 #[derive(Clone)]
 pub(crate) struct ProjectNotifications {
@@ -4691,6 +4708,7 @@ pub(crate) struct ProjectNotifications {
     tool_window_balloon: gpui::WeakEntity<ToolWindowBalloon>,
     stripe_bounds: StripeBounds,
     stripe_buttons: StripeButtons,
+    console_has_lines: ConsoleHasLines,
 }
 
 /// The notifications of each open project, by its workbench.
@@ -4757,7 +4775,7 @@ fn run_update_from(
         cx.update(|cx| {
             let result = outcome.result;
             for notice in outcome.notifications {
-                notify(&workbench, notice.notification(), cx);
+                notice.show(&workbench, cx);
             }
             received_commits::tell_updated(result, received, &workbench, cx);
             workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
@@ -5027,6 +5045,23 @@ fn capitalize(text: &str) -> String {
 
 /// `VcsNotifier.notifyError`: an error in the important group's sticky balloon.
 pub(crate) fn notify_error(target: &(impl NotificationTarget + ?Sized), display_id: &str, title: &str, message: &str, cx: &mut App) {
+    notify(target, error_notification(display_id, title, message), cx);
+}
+
+/// [`notify_error`] with "Show details in console" (`showDetailsAction`).
+pub(crate) fn notify_error_with_details(
+    target: &(impl NotificationTarget + ?Sized),
+    display_id: &str,
+    title: &str,
+    message: &str,
+    cx: &mut App,
+) {
+    let mut notification = error_notification(display_id, title, message);
+    offer_details(target, &mut notification, cx);
+    notify(target, notification, cx);
+}
+
+fn error_notification(display_id: &str, title: &str, message: &str) -> Notification {
     let mut notification = Notification::new(
         "Vcs Important Notifications",
         title.to_owned(),
@@ -5035,7 +5070,7 @@ pub(crate) fn notify_error(target: &(impl NotificationTarget + ?Sized), display_
     );
     notification.display_id = Some(display_id.to_owned().into());
     notification.sticky = true;
-    notify(target, notification, cx);
+    notification
 }
 
 /// `ShowNotificationCommitResultHandler.reportResult`: in the important group's balloon, how many
@@ -5051,6 +5086,7 @@ pub(crate) fn notify_commit_result(
         jolt_ui::popup_menu::ActionTexts::message("messages.VcsBundle", key, args, cx).map(|text| text.to_string()).unwrap_or_default()
     };
     let commit = result.as_ref().ok().cloned().flatten();
+    let has_failed = result.is_err();
     let (title, content, kind, display_id) = match result {
         Ok(_) => (
             vcs("vcs.commit.files.committed", &[&files.to_string()]),
@@ -5076,6 +5112,9 @@ pub(crate) fn notify_commit_result(
     notification.sticky = true;
     if let (Some(commit), Some(project)) = (commit, target.notifications(cx)) {
         commit_editing::offer_reword(&mut notification, commit, project.workbench, cx);
+    }
+    if has_failed {
+        offer_details(target, &mut notification, cx);
     }
     notify(target, notification, cx);
 }

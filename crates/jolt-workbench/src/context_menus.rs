@@ -1456,7 +1456,7 @@ fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: O
 }
 
 /// The paste group's Paste action, whose shortcut and icon the group shows.
-fn paste_action(item: &MenuItem) -> Option<MenuItem> {
+pub(crate) fn paste_action(item: &MenuItem) -> Option<MenuItem> {
     item.submenu.as_ref()?.iter().find_map(|entry| match entry {
         MenuEntry::Item(child) if child.id.as_ref() == "$Paste" => Some(child.clone()),
         _ => None,
@@ -1565,6 +1565,8 @@ mod tests {
 
 /// `CopyReferencePopup.DEFAULT_WIDTH`.
 const COPY_POPUP_WIDTH: f32 = 500.;
+/// LangBundle `popup.title.copy`.
+const COPY_POPUP_TITLE: &str = "Copy";
 
 /// `CopyReferencePopup`'s list: what each action would copy beside its name, in a popup 500 wide.
 /// Several files' paths are copied one to a line (`getQualifiedName`). Without a file there is nothing to copy, which an ordinary
@@ -1613,11 +1615,10 @@ pub(crate) fn show_copy_reference<V: 'static>(
     jolt_ui::popup_menu::ContextMenu::show_list_with(
         view,
         menu,
-        // LangBundle `popup.title.copy`.
-        Some("Copy".into()),
+        Some(COPY_POPUP_TITLE.into()),
         entries,
         position,
-        jolt_ui::list_popup::ListStyle { min_width: COPY_POPUP_WIDTH, ..jolt_ui::list_popup::ListStyle::actions() },
+        copy_popup_style(),
         move |_, id, _, cx| {
             if let Some(text) = texts.get(&id) {
                 jolt_ui::clipboard::write(text.clone(), cx);
@@ -1626,6 +1627,28 @@ pub(crate) fn show_copy_reference<V: 'static>(
         window,
         cx,
     );
+}
+
+/// `CopyReferencePopup` in an editor whose text is of no file.
+pub(crate) fn show_nothing_to_copy<V: 'static>(
+    view: &mut V,
+    menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
+    position: gpui::Point<gpui::Pixels>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<V>,
+) {
+    let mut entries = jolt_ui::list_popup::empty_menu();
+    for entry in &mut entries {
+        if let jolt_ui::list_popup::ListEntry::Item(item) = entry {
+            item.custom = Some(copy_row(item.text.clone(), None, Default::default(), cx));
+        }
+    }
+    let (title, style) = (Some(COPY_POPUP_TITLE.into()), copy_popup_style());
+    jolt_ui::popup_menu::ContextMenu::show_list_with(view, menu, title, entries, position, style, |_, _, _, _| {}, window, cx);
+}
+
+fn copy_popup_style() -> jolt_ui::list_popup::ListStyle {
+    jolt_ui::list_popup::ListStyle { min_width: COPY_POPUP_WIDTH, ..jolt_ui::list_popup::ListStyle::actions() }
 }
 
 /// `CopyReferencePopup`'s renderer: a `GridBagLayout` of the action's name,

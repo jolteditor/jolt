@@ -5,11 +5,10 @@
 //! leaves files that stay the same alone. [`Repository::rebase_by`] has git do it, which can stop at conflicts.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use crate::{Commit, Error, Repository, Result, UpdateFailure, rebase_outcome};
+use crate::{Commit, Error, Repository, Result, UpdateFailure, console, rebase_outcome, run_with_input};
 
 /// What becomes of a commit (`GitRebaseEntry.Action`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,7 +213,7 @@ impl Repository {
         self.plan_rebase(entries).map_err(|error| UpdateFailure::Error(error.to_string()))?;
         let editor = format!("sh '{}'", shell_path(&self.plan_folder().join(LIST_EDITOR)));
         let mut command = self.rebase_command(&args);
-        let result = rebase_outcome(command.env("GIT_SEQUENCE_EDITOR", editor).output());
+        let result = rebase_outcome(console::output(command.env("GIT_SEQUENCE_EDITOR", editor)));
         self.forget_finished_plan();
         result
     }
@@ -364,21 +363,7 @@ impl Repository {
 
     /// Runs git with `input`, and gives what it writes.
     fn fed(&self, command: &mut Command, input: &[u8]) -> Result<Vec<u8>> {
-        let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = spawned.map_err(|error| Error(format!("cannot run git: {error}")))?;
-        // It may write before it has read everything.
-        let writer = child.stdin.take().map(|mut stdin| {
-            let input = input.to_vec();
-            std::thread::spawn(move || stdin.write_all(&input))
-        });
-        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if !output.status.success() {
-            return Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
-        }
-        if let Some(Ok(Err(error))) = writer.map(|writer| writer.join()) {
-            return Err(Error(error.to_string()));
-        }
-        Ok(output.stdout)
+        Self::checked(run_with_input(command, input)?).map(|output| output.stdout)
     }
 
     /// Moves the branch from the commit `old` to `new`, with the files that differ between them. What is staged and changed elsewhere

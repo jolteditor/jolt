@@ -116,6 +116,10 @@ impl Attributes {
         for keys in std::iter::once(&span.keys).chain(&span.outer) {
             let Some(attributes) = keys.iter().find_map(|key| scheme.attributes(key)) else { continue };
             let above = merged.unwrap_or_default();
+            if super::console::TERMINAL_COLORS.contains(keys) {
+                merged = Some(Self { foreground: above.foreground.or(attributes.foreground), ..above });
+                continue;
+            }
             merged = Some(Self {
                 foreground: above.foreground.or(attributes.foreground),
                 background: above.background.or(attributes.background.filter(|_| !has_backdrop(keys))),
@@ -520,6 +524,11 @@ mod tests {
         let both = of(&["MARKDOWN_BOLD"], &[&["MARKDOWN_ITALIC"], &["MARKDOWN_TEXT"], &["DEFAULT_KEYWORD"]]);
         assert_eq!(both.font_style(), SchemeFontStyle::BoldItalic);
         assert_eq!(both.foreground, scheme.attributes("DEFAULT_KEYWORD").unwrap().foreground);
+        // A terminal's color is that of the text alone.
+        let red = scheme.attributes("CONSOLE_RED_OUTPUT").unwrap();
+        assert!(red.background.is_some());
+        let shown = of(&["CONSOLE_RED_OUTPUT", "CONSOLE_NORMAL_OUTPUT"], &[]);
+        assert_eq!((shown.foreground, shown.background), (red.foreground, None));
         // Code has its background from the backdrops.
         assert_eq!(of(&["MARKDOWN_CODE_SPAN"], &[]).background, None);
     }

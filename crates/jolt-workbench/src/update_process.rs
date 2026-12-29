@@ -22,6 +22,8 @@
 use jolt_git::{FetchTagsMode, RefKind, Repository, RepositoryState, StashPopFailure, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
+use crate::workbench::{NotificationTarget, notify, offer_details};
+
 use crate::git_operations::VCS_NOTIFICATIONS;
 
 pub(crate) const IMPORTANT: &str = "Vcs Important Notifications";
@@ -98,10 +100,25 @@ pub(crate) struct Notice {
     title: String,
     content: String,
     kind: NotificationType,
+    /// It offers what git said (`showDetailsAction`).
+    has_details: bool,
 }
 
 impl Notice {
-    pub(crate) fn notification(self) -> Notification {
+    pub(crate) fn show(self, target: &(impl NotificationTarget + ?Sized), cx: &mut gpui::App) {
+        let has_details = self.has_details;
+        let mut notification = self.notification();
+        if has_details {
+            offer_details(target, &mut notification, cx);
+        }
+        notify(target, notification, cx);
+    }
+
+    fn with_details(self) -> Self {
+        Self { has_details: true, ..self }
+    }
+
+    fn notification(self) -> Notification {
         let mut notification = Notification::new(self.group, self.title, self.content, self.kind);
         notification.display_id = Some(self.display_id.into());
         notification.sticky = self.group == IMPORTANT;
@@ -121,7 +138,7 @@ impl UpdateOutcome {
 }
 
 fn notification(group: &'static str, display_id: &'static str, title: &str, content: String, kind: NotificationType) -> Notice {
-    Notice { group, display_id, title: title.to_owned(), content, kind }
+    Notice { group, display_id, title: title.to_owned(), content, kind, has_details: false }
 }
 
 /// `GitConflictResolver.notifyUnresolvedRemain`: conflicts left after an operation.
@@ -380,6 +397,7 @@ pub(crate) fn restore(repository: &Repository, with_index: bool) -> Option<Notic
     Some(match failure {
         StashPopFailure::IndexConflict(error) => {
             notification(IMPORTANT, "git.unstash.failed", "Unstash failed due to an index conflict", escape_html(&error), NotificationType::Error)
+                .with_details()
         }
         StashPopFailure::Conflicts => notification(
             IMPORTANT,
@@ -403,6 +421,8 @@ pub(crate) fn restore(repository: &Repository, with_index: bool) -> Option<Notic
             "Your local changes would be overwritten by unstash.".to_owned(),
             NotificationType::Error,
         ),
-        StashPopFailure::Error(error) => notification(IMPORTANT, "git.unstash.failed", "Unstash failed", escape_html(&error), NotificationType::Error),
+        StashPopFailure::Error(error) => {
+            notification(IMPORTANT, "git.unstash.failed", "Unstash failed", escape_html(&error), NotificationType::Error).with_details()
+        }
     })
 }

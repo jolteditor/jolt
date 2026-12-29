@@ -13,7 +13,7 @@ use std::ops::Range;
 use jolt_ui::popup_menu::{ActionClickTexts, ActionShortcuts, ActionTexts};
 
 use super::*;
-use crate::web_links::{WebLink, web_links};
+use crate::web_links::{WebLink, console_links, web_links};
 
 /// Characters of the text that lead somewhere.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,7 +107,7 @@ impl Editor {
     pub(super) fn web_link_at(&self, offset: usize) -> Option<WebLink> {
         let line = self.document.position_of(offset).0;
         let start = self.document.char_index(line, 0);
-        let mut links = web_links(&self.document, start..start + self.document.line_len(line)).into_iter();
+        let mut links = self.web_links(start..start + self.document.line_len(line)).into_iter();
         links.find(|link| (link.range.start..=link.range.end).contains(&offset))
     }
 
@@ -118,6 +118,9 @@ impl Editor {
 
     /// What the popup says over a link, and the characters it is for.
     pub(super) fn link_tooltip_at(&self, offset: usize, cx: &App) -> Option<(Range<usize>, SharedString)> {
+        if self.kind == EditorKind::Console {
+            return None;
+        }
         if let Some(link) = self.web_link_at(offset) {
             return Some((link.range, with_shortcuts(&open_in_browser(cx), cx)));
         }
@@ -151,6 +154,11 @@ impl Editor {
         true
     }
 
+    /// The web addresses in the characters `range`, which are whole lines.
+    pub(super) fn web_links(&self, range: Range<usize>) -> Vec<WebLink> {
+        if self.kind == EditorKind::Console { console_links(&self.document, range) } else { web_links(&self.document, range) }
+    }
+
     /// The links in the lines shown, under everything else.
     pub(super) fn painted_links(&self, place: diagnostics::Place, cx: &App) -> Vec<diagnostics::PaintedDiagnostic> {
         let theme = cx.theme();
@@ -158,8 +166,12 @@ impl Editor {
         // `MarkdownHighlighterColors.AUTO_LINK`.
         let colored = theme.scheme_attributes("MARKDOWN_AUTO_LINK").or_else(|| theme.scheme_attributes("HYPERLINK_ATTRIBUTES"));
         let shown = self.shown_characters(cx);
-        let own = web_links(&self.document, shown.clone());
-        let own = own.into_iter().map(|link| (link.range, if link.is_colored { colored } else { inactive }));
+        let own = self.web_links(shown.clone());
+        let own = own.into_iter().map(|link| {
+            let console = self.console_link_key(&link).and_then(|key| theme.scheme_attributes(key));
+            let attributes = console.or(if link.is_colored { colored } else { inactive });
+            (link.range, attributes)
+        });
         let known = self.links.found.iter().filter(|link| link.range.start < shown.end && shown.start < link.range.end);
         let links = own.chain(known.map(|link| (link.range.clone(), inactive)));
         let painted = links

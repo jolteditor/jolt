@@ -42,6 +42,7 @@ pub(crate) mod code_lens;
 pub(crate) mod color_sample;
 pub(crate) mod commands;
 pub(crate) mod completion;
+pub mod console;
 pub(crate) mod context_actions;
 mod declarations;
 pub(crate) mod decorations;
@@ -544,6 +545,9 @@ pub enum EditorKind {
     Sample,
     /// A sample of the gutter's change markers and annotations (`VcsPreviewPanel`).
     ChangesSample,
+    /// The output of programs (`ConsoleViewUtil.setupConsoleEditor`): the folding outline alone beside it, and none of the
+    /// marks that code has.
+    Console,
 }
 
 impl EditorKind {
@@ -551,14 +555,14 @@ impl EditorKind {
     /// (`ErrorStripeEditorCustomization`) and a diff's (`DiffUtil`), not by a preview, whose
     /// scroll bar is a plain one with no marks and no inspection widget above it.
     fn error_stripe_visible(self) -> bool {
-        use EditorKind::{ChangesSample, Definition, Example, Preview, Template, Viewer};
-        !matches!(self, Preview | Definition | Template | Example | Viewer | ChangesSample)
+        use EditorKind::{ChangesSample, Console, Definition, Example, Preview, Template, Viewer};
+        !matches!(self, Preview | Definition | Template | Example | Viewer | ChangesSample | Console)
     }
 
     /// `EditorSettings.getAdditionalLinesCount` and `getAdditionalColumnsCount`.
     fn additional(self) -> (f32, f32) {
         match self {
-            EditorKind::Preview | EditorKind::Example | EditorKind::Sample => (0., 0.),
+            EditorKind::Preview | EditorKind::Example | EditorKind::Sample | EditorKind::Console => (0., 0.),
             EditorKind::Definition => (1., 1.),
             _ => (VIRTUAL_LINES, ADDITIONAL_COLUMNS),
         }
@@ -594,6 +598,8 @@ enum FirstScroll {
     Top,
     /// `scrollToCaret(ScrollType.RELATIVE)`.
     Relative,
+    /// The end of a console.
+    End,
 }
 
 pub struct Editor {
@@ -675,6 +681,7 @@ pub struct Editor {
     /// The scheme that the text shows in, if not the editors'.
     own_scheme: Option<Arc<jolt_theme::EditorColorsScheme>>,
     sample: Option<color_sample::Sample>,
+    console: Option<console::Console>,
     /// The font that the text shows in, if not the editors'.
     own_font: Option<font_sample::EditorFont>,
     preview_text: Option<font_sample::PreviewText>,
@@ -1390,7 +1397,7 @@ impl Editor {
             return layout.without_line_markers(scale.gaps);
         }
         let layout = match self.kind {
-            EditorKind::Sample => GutterLayout::only_folding(scale),
+            EditorKind::Sample | EditorKind::Console => GutterLayout::only_folding(scale),
             EditorKind::Preview => layout.without_folding_area(),
             EditorKind::MainEditor if self.embedded.is_none() && !self.has_arrows(cx) => layout.without_folding_outline(),
             _ => layout,
@@ -1487,6 +1494,7 @@ impl Editor {
                 this.update(cx, |editor, cx| {
                     editor.scroll.y = offset;
                     editor.clamp_scroll(cx);
+                    editor.scrolled_by_hand(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1723,6 +1731,7 @@ impl Editor {
             blinker: usage_example::Blinker::default(),
             own_scheme: None,
             sample: None,
+            console: None,
             own_font: None,
             preview_text: None,
             painted: Rc::default(),
@@ -2223,6 +2232,9 @@ impl Editor {
         self.scroll.x -= delta.x;
         self.scroll.y -= delta.y;
         self.clamp_scroll(cx);
+        if !event.modifiers.shift {
+            self.scrolled_by_hand(cx);
+        }
         // One with nothing more to show leaves the wheel to the pane around it (`JBScrollPane`), but for the part of a
         // slanted swipe that it ignored.
         if self.scroll != before || delta != swipe && delta == Point::default() {
@@ -3204,6 +3216,7 @@ impl Editor {
         }
         if event.button == MouseButton::Left {
             self.press_placeholder(event.position, window, cx);
+            self.press_console(event.position);
         }
         self.press_link(event, window, cx);
         let spot = self.place_under(event.position, window, cx);
@@ -3765,6 +3778,9 @@ impl Editor {
             self.other_humps = true;
             self.perform_action(&PerformAction { id: id.replace("InDifferentHumpsMode", "").into() }, window, cx);
             self.other_humps = false;
+            return;
+        }
+        if id == "EditorEnter" && self.open_console_link(self.caret_offset(), cx) {
             return;
         }
         let (base, extend) = match id.strip_suffix("WithSelection") {
@@ -4400,6 +4416,7 @@ impl Editor {
             EditorKind::Diff => colors.caret_row = None,
             // `setPaintBackground(false)`.
             EditorKind::Viewer | EditorKind::Sample => colors.separator = None,
+            EditorKind::Console => (colors.caret_row, colors.separator) = (None, None),
             _ => {}
         }
         // `paintWhitespaceSeparator`: `shouldMinimizeCustomHeader`, in every editor.
@@ -4416,7 +4433,11 @@ impl Editor {
         Frame {
             sticky: false,
             // `SimpleEditorPreview.navigate`: a click on any character of a sample chooses its key.
-            has_link: self.link().is_some() || self.is_over_hint_link() || self.is_over_lens() || self.sample.is_some(),
+            has_link: self.link().is_some()
+                || self.is_over_hint_link()
+                || self.is_over_lens()
+                || self.is_over_console_link()
+                || self.sample.is_some(),
             thumbnail: false,
             waves: self.waves(&near, cx),
             unnumbered: self.unnumbered_lines(&near),
@@ -4507,7 +4528,8 @@ impl Editor {
             },
             right_margin_shown: match self.field_margin {
                 Some(margin) => margin.shown,
-                None => self.embedded.is_none() && (self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin),
+                None if self.embedded.is_some() || self.kind == EditorKind::Console => false,
+                None => self.kind == EditorKind::Sample || EditorSettings::get(cx).right_margin,
             },
             has_separators: EditorSettings::get(cx).method_separators
                 && matches!(self.kind, EditorKind::MainEditor | EditorKind::Diff | EditorKind::Preview | EditorKind::Definition),
@@ -4736,6 +4758,7 @@ impl Render for Editor {
                     Some(FirstScroll::Center) => self.scroll_caret_to_center(cx),
                     Some(FirstScroll::Top) => self.scroll_caret_to_top(cx),
                     Some(FirstScroll::Relative) => self.scroll_to_caret(cx),
+                    Some(FirstScroll::End) => self.show_console_end(cx),
                 }
                 self.from_top_pending = None;
             } else {
@@ -4843,6 +4866,7 @@ impl Render for Editor {
                     this.move_over_unchanged(Some(event.position), cx);
                 }
                 this.move_over_selection(event, window, cx);
+                this.move_over_console(Some(event.position), window, cx);
             }))
             .on_modifiers_changed(cx.listener(Self::on_link_keys))
             .on_modifiers_changed(cx.listener(|this, _, window, cx| this.key_released_over_selection(window, cx)))
@@ -4855,6 +4879,7 @@ impl Render for Editor {
                     this.hover_annotation(None, cx);
                     this.update_hovered_lens(None, cx);
                     this.move_over_unchanged(None, cx);
+                    this.move_over_console(None, window, cx);
                 }
             }))
             .child(self.watch_icon_tooltip(cx))
@@ -4877,6 +4902,7 @@ impl Render for Editor {
                         cx.notify();
                     }
                     this.release_link(event, window, cx);
+                    this.release_console(event.position, window, cx);
                     this.release_selection(event.click_count, window, cx);
                 }),
             )

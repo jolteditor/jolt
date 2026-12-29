@@ -491,6 +491,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 
 ## Version control
 
+### Backslashes at the end of an argument in the Git console
+
+- **IntelliJ** (`ParametersListUtil.escape`): an argument in quotes that ends with backslashes is written with them after the closing
+  quote: `"two "\\`. Pasted into a terminal, the command is another one.
+- **Jolt:** the same (`escaped` in `crates/jolt-git/src/console.rs`).
+- **Fork:** write the command as a shell would take it.
+
+### Blanks between two colors are lost in the Git console
+
+- **IntelliJ** (`VcsConsoleLine.create`): a part of a line that is only blanks is left out, also between two parts with different
+  colors, which then stand together.
+- **Jolt:** the same (`Lines::end_line` in `crates/jolt-git/src/console.rs`).
+- **Fork:** leave out only lines that are blank as a whole.
+
 ### Choosing the display of changes that is already shown switches to the other
 
 - **IntelliJ:** Configure Local Changes has "Staging Area" and "Changelists", of which one is checked. Choosing the checked one switches

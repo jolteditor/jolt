@@ -138,7 +138,7 @@ impl Operation {
                 let work = move || preserving(&repository, &name, with_index, |repository| attempt(repository, false));
                 let Some((result, notice)) = self.in_background(cx, work).await else { return Ok(()) };
                 if let Some(notice) = notice {
-                    self.in_window(cx, |_, _, cx| notify(&cx.weak_entity(), notice.notification(), cx));
+                    self.in_window(cx, |_, _, cx| notice.show(&cx.weak_entity(), cx));
                 }
                 match result {
                     Some(result) => result.map_err(|failure| Refused { failure, is_known: false }),

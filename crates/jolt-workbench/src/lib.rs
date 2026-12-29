@@ -38,6 +38,7 @@ mod commit_signatures;
 mod commit_table;
 mod commit_view;
 mod compared_changes;
+mod console_view;
 mod content_chooser;
 mod contents;
 mod context_menus;
@@ -1109,6 +1110,25 @@ pub fn debug_update_info(window: &gpui::Window, args: &[&str], cx: &mut App) -> 
     let result = if *success == "true" { update_process::UpdateResult::Success } else { update_process::UpdateResult::Error };
     let workbench = workbench.downgrade();
     cx.defer(move |cx| workbench::received_commits::tell_updated(result, received, &workbench, cx));
+    Ok("ok".into())
+}
+
+/// For the debug port: shows the Git window's console for `show`, else a line `KIND|TEXT` in it.
+pub fn debug_vcs_console(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    if spec == "show" {
+        workbench.update(cx, |workbench, cx| workbench.show_console(window, cx));
+        return Ok("ok".into());
+    }
+    let (kind, text) = spec.split_once('|').ok_or("expected KIND|TEXT")?;
+    let kind = match kind {
+        "system" => jolt_git::ConsoleKind::System,
+        "normal" => jolt_git::ConsoleKind::Normal,
+        "error" => jolt_git::ConsoleKind::Error,
+        _ => return Err("expected system, normal or error".into()),
+    };
+    let root = workbench.read(cx).root().to_owned();
+    jolt_git::print_to_console(&root, kind, &text.replace("\\e", "\u{1b}"));
     Ok("ok".into())
 }
 

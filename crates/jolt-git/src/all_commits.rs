@@ -222,7 +222,7 @@ impl Repository {
         }
         let mut command = self.log_command();
         command.args(["--no-walk", "--stdin"]);
-        let input = hashes.iter().map(|hash| format!("{hash}\n")).collect();
+        let input: String = hashes.iter().map(|hash| format!("{hash}\n")).collect();
         let output = Self::checked(run_with_input(&mut command, input)?)?;
         Ok(Commit::parse_all(&String::from_utf8_lossy(&output.stdout)))
     }

@@ -26,7 +26,7 @@ use crate::push_dialog::{PushRequest, PushTarget};
 use crate::push_divergence::{self, PushDivergence, dvcs_message, force_push_question};
 use crate::update_process::{self, UpdateMethod, UpdateResult};
 use crate::workbench::received_commits::{self, Received};
-use crate::workbench::{Workbench, expire_notification, hide_problem_notifications, notify};
+use crate::workbench::{Workbench, expire_notification, hide_problem_notifications, notify, offer_details};
 
 /// `GitPushOperation.MAX_PUSH_ATTEMPTS`.
 const MAX_PUSH_ATTEMPTS: usize = 10;
@@ -250,7 +250,7 @@ impl Push {
         let outcome = cx.background_spawn(async move { update_process::update(&repository, method, tags, false) }).await;
         cx.update(|cx| {
             for notice in outcome.notifications {
-                notify(&self.workbench, notice.notification(), cx);
+                notice.show(&self.workbench, cx);
             }
         });
         updates.result = Some(updates.result.map_or(outcome.result, |result| result.max(outcome.result)));
@@ -292,6 +292,12 @@ impl Push {
             let request = PushRequest { expected_hash: divergence.remote_tip().to_owned(), ..(*self.request).clone() };
             let leased = Self { force: ForceMode::WithLease, offers_force: false, request: Arc::new(request), ..self.clone() };
             leased.offer("push.notification.force.push.action", question, &mut notification, cx);
+        }
+        if matches!(done.result.kind, PushResultType::Error | PushResultType::RejectedOther)
+            || is_stale
+            || done.result.kind == PushResultType::RejectedNoFf
+        {
+            offer_details(&self.workbench, &mut notification, cx);
         }
         notification
     }

@@ -1,6 +1,6 @@
 // Copyright 2000-2023 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from
-// platform/platform-impl/src/com/intellij/platform/feedback/dialog/components/RatingComponent.kt.
+// platform/feedback/src/com/intellij/platform/feedback/dialog/components/RatingComponent.kt.
 
 //! Five stars to rate something with (`RatingComponent`). A click gives as many as it is on, and takes them back where they are given
 //! already. With the focus, the arrows, Tab and the digits go from star to star, and Enter does what a click does. Tab leaves it from

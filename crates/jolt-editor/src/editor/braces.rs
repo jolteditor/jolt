@@ -20,7 +20,9 @@ impl Editor {
     /// The brackets highlighted now (`BackgroundHighlightingUtil.needMatching`): none while something is selected or a
     /// snippet is filled in, or for a caret beside a wrap. Nor by a bracket in folded text (`doHighlight`, `highlightScope`).
     pub(super) fn highlighted_braces(&self, cx: &App) -> Rc<Highlighted> {
-        let kept = self.highlights_at_caret() && self.selection().is_none() && !self.fills_in();
+        // A console has no `PsiFile`.
+        let has_braces = self.highlights_at_caret() && self.kind != EditorKind::Console;
+        let kept = has_braces && self.selection().is_none() && !self.fills_in();
         let settings = CodeEditingSettings::get(cx);
         if !kept || !settings.matched_brace || self.document.needs_parsing() {
             return Rc::default();

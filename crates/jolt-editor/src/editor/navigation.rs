@@ -142,7 +142,7 @@ impl Editor {
     pub(super) fn on_link_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.update_hint_link(event.position, event.modifiers, window, cx);
         self.update_hovered_lens(Some(event.position).filter(|_| event.pressed_button.is_none()), cx);
-        if event.pressed_button.is_some() {
+        if event.pressed_button.is_some() || self.kind == EditorKind::Console {
             return;
         }
         let action = action_of(event.modifiers, MouseButton::Left, cx);
@@ -199,7 +199,7 @@ impl Editor {
     }
 
     pub(super) fn press_link(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
-        let single = event.click_count == 1 && self.embedded.is_none();
+        let single = event.click_count == 1 && self.embedded.is_none() && self.kind != EditorKind::Console;
         self.navigation.pressed_with = Some((event.modifiers, event.button, event.click_count));
         self.navigation.pressed =
             (single && self.offset_under(event.position, window, cx).is_some()).then_some((event.modifiers, event.button));
@@ -249,6 +249,12 @@ impl Editor {
 
     pub(super) fn go(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.navigation.over_hint = self.hint.is_some() || self.hint_hidden;
+        if self.kind == EditorKind::Console && links::follows_links(action) {
+            if !self.open_console_link(self.caret_offset(), cx) {
+                self.no_declaration(cx);
+            }
+            return;
+        }
         if links::follows_links(action)
             && let Some(link) = self.web_link_at(self.caret_offset())
         {

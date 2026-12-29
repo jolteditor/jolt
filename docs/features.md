@@ -2743,6 +2743,7 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
     by Extend Selection's caret, which stays now), clicks and drags; the signs' places; switching wrapping on and off, light.
 - **Differs:** files over 2.5 MB don't wrap by themselves. The sign at a row's end can be one point off where the row ends on a
   whole pixel: IntelliJ's sums of character widths fall just below it there.
+- **Checked:** wraps after a folded part of a row, in the Git window's console.
 - **Missing:** languages' own places to wrap (`LineWrapPositionStrategy` of Markdown, Java, JSON, Python and XML).
   Showing whitespace in wrapped rows marks their indentation too; an edit in wrapped lines in a split
   editor wraps the whole text again. Bold text in a font that isn't monospaced counts as wide as plain text.
@@ -4611,7 +4612,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Show History for Selection.
   - Marked: New Tag.
-  - The Console tab.
   - Branches filtered by lately aren't kept.
 
 #### Files at a revision
@@ -5268,7 +5268,6 @@ Apache 2.0.
 - **Missing:**
   - Worktrees and Open External Git Repository Log (marked in the arrow's popup).
   - "Merge Tabs to 'Log' Group" (marked), which puts the tabs behind one with a list.
-  - The Console tab.
 
 **Table and selection**
 
@@ -5702,10 +5701,35 @@ Apache 2.0.
   - IntelliJ's advanced settings for the check of the remote, for the question before a force push and for `--force-with-lease`; Jolt
     does all three.
   - Pull and update can't be cancelled, nor the update between two pushes.
-  - A push's notification has no "Show details" (no Console tab).
   - With updating made the rule, a rebase of merge commits isn't asked about.
   - Automatic fetch is saved but never runs.
   - Update always stashes.
+
+#### Console
+
+- **Works** (`workbench/vcs_console.rs`, `console_view.rs`, `jolt-git`'s `console.rs`):
+  - The Git window's Console tab, with each command that changes something or talks to a remote, and what git said to it. It comes with
+    the first line, isn't selected by itself, and can be closed; the next line brings it back with the last 1000 lines.
+  - The options that Jolt gives git and the progress git shows are folded. A click unfolds them.
+  - Web addresses are links. The colors of terminal codes.
+  - Wrapping long lines, which all consoles share and which is kept; going to the end, where new lines keep the view; Clear All.
+  - The menu: Copy, Create Scratch File, Compare with Clipboard, Search with Google, Clear All. ⌘F finds in the text.
+  - "Show details in console" in the notifications of errors: of pushes, commits, tags, resets, stashes, and of what can't be aborted.
+  - "Show VCS Console Tab" in the popup of the window's arrow.
+- **Checked** against the reference, with the same lines printed in both: the text, folded and unfolded, wrapped, scrolled aside, light
+  and dark; the buttons' tooltips; the menu with and without a selection, and with nothing in the console; the popup of the arrow;
+  closing the tab and its return; finding; typing, which says that the view is read-only. In Jolt only: a real fetch, a push that the
+  remote refused and its notification, a click on an address.
+- **Not checked:** the console while the Git window floats.
+- **Differs:**
+  - With two windows on one repository, or on folders in it, the commands of both show in both.
+  - An address may have parentheses in it. IntelliJ ends it there.
+  - After finding ends, the other places with the found word stay marked, as in every editor.
+- **Missing:**
+  - The settings page Console (what is folded, how much is kept, the font), and "Fold Lines Like This" (marked in the menu), which
+    adds to it.
+  - Terminal codes for bold, italic, underlined and crossed-out text, for backgrounds and for more than 16 colors.
+  - `file:` addresses as links.
 
 #### Merge and rebase
 
@@ -5868,7 +5892,6 @@ Apache 2.0.
   - The page's options that are marked: checking for conflicts with the server, highlighting files
     changed lately, restoring the workspace of a branch, limiting the history.
   - The notification that offers to add files of `.idea`.
-  - What git says when it fails is only in the log file; IntelliJ has it in the Git window's Console.
 
 #### Cherry-pick
 

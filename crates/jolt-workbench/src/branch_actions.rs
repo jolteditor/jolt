@@ -19,7 +19,7 @@ use jolt_ui::notification_balloon::{Notification, NotificationAction, Notificati
 
 use crate::main_menu::message;
 use crate::smart_operation::{Operation, Refused};
-use crate::workbench::{Workbench, notify, notify_error, notify_success, notify_success_with_links};
+use crate::workbench::{Workbench, notify, notify_error, notify_error_with_details, notify_success, notify_success_with_links};
 
 /// A branch operation and the branch it acts on.
 #[derive(Clone, Debug)]
@@ -550,7 +550,7 @@ fn delete_remote_tag(repository: Repository, name: String, target: String, workb
             if !deletion.errors.is_empty() {
                 let title = message(GIT, "delete.remote.tag.operation.failed.to.delete.tag.on.remotes", &[&name, form], cx);
                 let errors: Vec<String> = deletion.errors.iter().map(jolt_git::Error::presentable).collect();
-                notify_error(&workbench, "git.tag.remote.deletion.error", &title, &errors.join("\n"), cx);
+                notify_error_with_details(&workbench, "git.tag.remote.deletion.error", &title, &errors.join("\n"), cx);
             }
             workbench.update(cx, |this, cx| this.refresh_branch(cx)).ok();
         });

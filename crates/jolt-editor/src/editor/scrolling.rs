@@ -182,6 +182,14 @@ impl Editor {
         self.clamp_scroll(cx);
     }
 
+    /// `scrollTo(ScrollType.RELATIVE)` with the start of a line.
+    pub(super) fn scroll_to_line_start(&mut self, line: usize, cx: &App) {
+        self.begin_scroll();
+        let vertical = self.vertical(Position { line, column: 0 }, cx);
+        self.scroll = point(px(0.), px(vertical.relative(f32::from(self.scroll.y) as i32) as f32));
+        self.clamp_scroll(cx);
+    }
+
     /// `scrollToCaret(ScrollType.MAKE_VISIBLE)`: to the center unless the caret is in view.
     pub fn make_caret_visible(&mut self, cx: &mut Context<Self>) {
         self.begin_scroll();

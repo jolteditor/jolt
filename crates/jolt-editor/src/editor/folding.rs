@@ -354,6 +354,25 @@ impl Folds {
         self.0.sort_by_key(|region| (region.range.start, region.range.end));
     }
 
+    /// Adds the collapsed regions of a console's text. The first one goes on from the lines before it, where it begins, if
+    /// `goes_on` has the start of the last of those and its own: it takes the place of theirs, and expands with it.
+    pub fn add_console_folds(&mut self, found: Vec<(Range<usize>, SharedString)>, goes_on: Option<(usize, usize)>) {
+        for (mut range, placeholder) in found {
+            let mut collapsed = true;
+            if let Some((before, _)) = goes_on.filter(|(_, start)| *start == range.start)
+                && let Some(at) = self.0.iter().position(|region| region.range.contains(&before))
+            {
+                let region = self.0.remove(at);
+                (range.start, collapsed) = (region.range.start, region.collapsed);
+            }
+            if range.is_empty() || self.0.iter().any(|region| region.range == range || crosses(&range, &region.range)) {
+                continue;
+            }
+            self.0.push(Region { range, collapsed, placeholder, by_default: None, unchanged: None });
+        }
+        self.0.sort_by_key(|region| (region.range.start, region.range.end));
+    }
+
     /// Adds a collapsed region.
     pub fn add_collapsed(&mut self, range: Range<usize>, placeholder: SharedString) {
         if self.add(range.clone()) {
@@ -487,7 +506,14 @@ impl Folds {
 
     /// `FoldingAnchorsOverlayStrategy.getAnchorsToDisplay`: the arrows of the rows that show the characters `shown`, in which a
     /// character's row is `row`, and those for the regions' ends if `endings`.
-    fn arrows(&self, shown: Range<usize>, endings: bool, line: impl Fn(usize) -> usize, row: impl Fn(usize) -> usize) -> Vec<Arrow> {
+    /// Those in one line have none, unless `in_line` and they go on in another row (`isAllowSingleLogicalLineFolding`).
+    fn arrows(
+        &self,
+        shown: Range<usize>,
+        (endings, in_line): (bool, bool),
+        line: impl Fn(usize) -> usize,
+        row: impl Fn(usize) -> usize,
+    ) -> Vec<Arrow> {
         let hidden: Vec<_> = self.outermost().map(|region| &region.range).collect();
         let is_visible = |region: &&Region| {
             let around = hidden[..hidden.partition_point(|hidden| hidden.start <= region.range.start)].last();
@@ -499,8 +525,8 @@ impl Folds {
         regions.sort_by_key(|region| std::cmp::Reverse(region.range.end));
         let mut arrows: HashMap<usize, Arrow> = HashMap::new();
         for region in regions {
-            // A region in one line has no arrow.
-            if line(region.range.start) == line(region.range.end) {
+            let is_wrapped = || in_line && !region.collapsed && row(region.range.start) < row(region.range.end - 1);
+            if line(region.range.start) == line(region.range.end) && !is_wrapped() {
                 continue;
             }
             // `skipFoldingAnchor`: a comparison's folded parts have none (`HIDE_GUTTER_RENDERER_FOR_COLLAPSED`).
@@ -1125,8 +1151,8 @@ impl Editor {
             EditorKind::MainEditor => {
                 self.embedded.is_none() && CodeFoldingSettings::get(cx).arrows && !jolt_ui::ide_scale::is_presentation_mode(cx)
             }
-            // `DiffUtil.setFoldingModelSupport`.
-            EditorKind::Diff => true,
+            // `DiffUtil.setFoldingModelSupport`; `setupConsoleEditor`.
+            EditorKind::Diff | EditorKind::Console => true,
             _ => false,
         }
     }
@@ -1174,7 +1200,8 @@ impl Editor {
             let place = self.position_of(offset);
             view.as_ref().map_or(place, |view| view.visual(place)).line
         };
-        let arrows = self.layout.folds.arrows(shown, settings.bottom_arrows, |offset| self.document.position_of(offset).0, row);
+        let kinds = (settings.bottom_arrows, self.kind == EditorKind::Console);
+        let arrows = self.layout.folds.arrows(shown, kinds, |offset| self.document.position_of(offset).0, row);
         self.folding.drawn = arrows.clone();
         let scale = self.gutter_scale(cx);
         let (size, (left, width)) = (scale.icon(ARROW_SIZE), gutter.folding_area());
@@ -1335,7 +1362,7 @@ mod tests {
         let line = |offset: usize| offset / 10;
         let mut folds = folds(&[5..95, 8..45, 12..15, 50..85]);
         let shown = |folds: &Folds, endings| {
-            let arrows = folds.arrows(0..100, endings, line, line).into_iter();
+            let arrows = folds.arrows(0..100, (endings, false), line, line).into_iter();
             arrows.map(|arrow| (arrow.row, arrow.kind, arrow.range.start)).collect::<Vec<_>>()
         };
         assert_eq!(shown(&folds, false), [(0, ArrowKind::Top, 8), (5, ArrowKind::Top, 50)]);

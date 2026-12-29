@@ -35,8 +35,10 @@
 pub mod ref_name;
 
 mod all_commits;
+mod ansi_escapes;
 mod checkout;
 mod cloning;
+mod console;
 mod file_history;
 mod hashes;
 mod progress;
@@ -51,14 +53,14 @@ mod tags;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::{Arc, RwLock};
 
 pub use all_commits::{CommitHash, LogQuery, QueryText, RecentCommits, TimedCommit};
 pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use cloning::{clone, clone_fraction, clone_name, clone_url, is_clone_url};
+pub use console::{ConsoleKind, ConsoleLine, listen_to_console, print_to_console};
 pub use file_history::FileRevision;
 pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
@@ -109,15 +111,9 @@ fn git_in(folder: &Path) -> Command {
 }
 
 /// Runs a command that reads `input`.
-fn run_with_input(command: &mut Command, input: String) -> Result<Output> {
-    let error = |error: std::io::Error| Error(format!("cannot run git: {error}"));
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(error)?;
-    let stdin = child.stdin.take();
-    // Written beside reading what it answers, which could fill its pipe before it has read all.
-    let writer = std::thread::spawn(move || stdin.map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes())));
-    let output = child.wait_with_output().map_err(error)?;
-    let _ = writer.join();
-    Ok(output)
+fn run_with_input(command: &mut Command, input: impl Into<Vec<u8>>) -> Result<Output> {
+    let run = console::Run { input: Some(input.into()), ..console::Run::default() };
+    console::run(command, run).map_err(|error| Error(format!("cannot run git: {error}")))
 }
 
 /// A Git repository: its working tree root and its `.git` directory.
@@ -590,7 +586,7 @@ fn pruned_ref(line: &str) -> Option<&str> {
 /// `GitImplBase.looksLikeProgress`: a progress line ("Receiving objects: 50% (1/2)", or one of
 /// the indicators, perhaps after "remote: "), which the error output leaves out; also a line git
 /// redraws with a carriage return, or an empty one.
-fn is_progress_line(line: &str) -> bool {
+pub fn is_progress_line(line: &str) -> bool {
     const INDICATORS: [&str; 11] = [
         "Counting objects: ",
         "Enumerating objects: ",
@@ -835,7 +831,7 @@ impl Repository {
     }
 
     fn run(&self, command: &mut Command) -> Result<Output> {
-        Self::checked(command.output().map_err(|error| Error(format!("cannot run git: {error}")))?)
+        Self::checked(console::output(command).map_err(|error| Error(format!("cannot run git: {error}")))?)
     }
 
     /// What a command printed, or its messages if it failed.
@@ -1139,18 +1135,7 @@ impl Repository {
     }
 
     fn hash(&self, options: &[&str], content: &[u8]) -> Result<String> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut command = self.git();
-        command.args(["hash-object", "--stdin"]).args(options);
-        let spawned = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = spawned.map_err(|error| Error(format!("cannot run git: {error}")))?;
-        let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(content));
-        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if !output.status.success() {
-            return Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
-        }
-        written.map_err(|error| Error(error.to_string()))?;
+        let output = Self::checked(run_with_input(self.git().args(["hash-object", "--stdin"]).args(options), content)?)?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
@@ -1374,7 +1359,7 @@ impl Repository {
             command.arg("--index");
         }
         command.args(stash);
-        let output = command.output().map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
+        let output = console::output(&mut command).map_err(|error| StashPopFailure::Error(format!("cannot run git: {error}")))?;
         // It lists the changed files, whose names can have any of these words.
         if output.status.success() {
             return Ok(());
@@ -1442,7 +1427,6 @@ impl Repository {
     /// (read from standard input, where IntelliJ writes a file), forced if asked, on `object` or
     /// HEAD.
     pub fn create_tag(&self, name: &str, force: bool, message: &str, object: &str) -> Result<()> {
-        use std::io::Write as _;
         let annotated = !message.trim().is_empty();
         let mut command = self.git();
         command.arg("tag");
@@ -1459,15 +1443,7 @@ impl Repository {
         if !object.trim().is_empty() {
             command.arg(object.trim());
         }
-        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut child = command.spawn().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            if annotated {
-                stdin.write_all(message.as_bytes()).map_err(|error| Error(error.to_string()))?;
-            }
-        }
-        let output = child.wait_with_output().map_err(|error| Error(format!("cannot run git: {error}")))?;
-        if output.status.success() { Ok(()) } else { Err(Error(String::from_utf8_lossy(&output.stderr).trim().to_owned())) }
+        Self::checked(run_with_input(&mut command, message)?).map(|_| ())
     }
 
     /// Whether tracked files have changes, staged or not (`git status --porcelain
@@ -1527,7 +1503,7 @@ impl Repository {
     pub fn pull(&self, remote: &str, branch: &str, options: &[&str]) -> std::result::Result<(), UpdateFailure> {
         let mut command = self.git();
         command.args(["pull", "--no-stat"]).args(options).args(["-v", "--progress", remote, branch]);
-        update_outcome(command.output(), &["Automatic merge failed; fix conflicts and then commit the result"])
+        update_outcome(console::output(&mut command), &["Automatic merge failed; fix conflicts and then commit the result"])
     }
 
     /// `GitMergeDialog.loadUnmergedBranchesForRoot`: the branches, local and remote, not merged
@@ -1548,7 +1524,7 @@ impl Repository {
         let mut command = self.git();
         command.arg("merge").args(options).arg(branch);
         let conflicts = ["Automatic merge failed; fix conflicts and then commit the result"];
-        checkout::or_unmerged(update_outcome(command.output(), &conflicts))
+        checkout::or_unmerged(update_outcome(console::output(&mut command), &conflicts))
     }
 
     /// `CherryPickProcess` through `GitImpl.cherryPick`: `git cherry-pick`, with `-x` for the
@@ -1561,7 +1537,7 @@ impl Repository {
             command.arg("-x");
         }
         command.arg(hash);
-        update_outcome(command.output(), &["after resolving the conflicts", "CONFLICT ("])
+        update_outcome(console::output(&mut command), &["after resolving the conflicts", "CONFLICT ("])
     }
 
     /// Whether a commit is published (`GitCherryPicker.shouldAddSuffix`'s check): a remote branch
@@ -1581,7 +1557,7 @@ impl Repository {
     pub fn revert_commit(&self, hash: &str) -> std::result::Result<(), UpdateFailure> {
         let mut command = self.git();
         command.args(["revert", "--no-edit", hash]);
-        update_outcome(command.output(), &["after resolving the conflicts", "CONFLICT ("])
+        update_outcome(console::output(&mut command), &["after resolving the conflicts", "CONFLICT ("])
     }
 
     /// `collectRecentCheckoutBranches`: the branches the last 50 checkouts in the reflog moved to,
@@ -1651,10 +1627,7 @@ impl Repository {
     /// `GitImpl.branchDelete`: `git branch -d` (or `-D` when forced); whether git refused because
     /// the branch is not fully merged (`GitSimpleEventDetector.BRANCH_NOT_FULLY_MERGED`).
     pub fn delete_branch(&self, name: &str, force: bool) -> std::result::Result<(), DeleteFailure> {
-        let output = self
-            .git()
-            .args(["branch", if force { "-D" } else { "-d" }, name])
-            .output()
+        let output = console::output(self.git().args(["branch", if force { "-D" } else { "-d" }, name]))
             .map_err(|error| DeleteFailure::Error(format!("cannot run git: {error}")))?;
         if output.status.success() {
             return Ok(());
@@ -1674,7 +1647,7 @@ impl Repository {
 
     /// `GitMergeUpdater.doUpdate`: `git merge <upstream> --no-stat -v`.
     pub fn merge_update(&self, upstream: &str) -> std::result::Result<(), UpdateFailure> {
-        let output = self.git().args(["merge", upstream, "--no-stat", "-v"]).output();
+        let output = console::output(self.git().args(["merge", upstream, "--no-stat", "-v"]));
         update_outcome(output, &["Automatic merge failed; fix conflicts and then commit the result"])
     }
 
@@ -1685,13 +1658,19 @@ impl Repository {
 
     /// `GitRebaser.rebase`: `git rebase <upstream>`, with the comment character no message uses.
     pub fn rebase_update(&self, upstream: &str) -> std::result::Result<(), UpdateFailure> {
-        self.rebase_with(&[upstream.to_owned()])
+        self.run_rebase(&[upstream.to_owned()], true)
     }
 
     /// `GitImpl.rebase`: `git rebase` with the arguments (`GitRebaseParams.asCommandLineArguments`),
     /// its comment char one no message starts with, and no editor to wait for.
     pub fn rebase_with(&self, args: &[String]) -> std::result::Result<(), UpdateFailure> {
-        let result = rebase_outcome(self.rebase_command(args).output());
+        self.run_rebase(args, false)
+    }
+
+    /// `shows_output` is whether the Console has what it prints, too.
+    fn run_rebase(&self, args: &[String], shows_output: bool) -> std::result::Result<(), UpdateFailure> {
+        let run = console::Run { shows_output, ..console::Run::default() };
+        let result = rebase_outcome(console::run(&mut self.rebase_command(args), run));
         self.forget_finished_plan();
         result
     }

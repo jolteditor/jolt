@@ -6,6 +6,7 @@
 //! The actions on scratch files.
 
 use super::*;
+use crate::file_type::FileType;
 use crate::main_menu::message;
 use crate::scratches::{self, Chosen};
 
@@ -18,6 +19,18 @@ impl Workbench {
             let text = editor.read(cx).selected_text().filter(|text| !text.is_empty())?;
             Some((scratches::language_of_selection(&path), text))
         });
+        self.new_scratch_file_with(path, selected, in_editor, window, cx);
+    }
+
+    /// The new file may take the `selected` text of a language.
+    pub(super) fn new_scratch_file_with(
+        &mut self,
+        path: Option<PathBuf>,
+        selected: Option<(&'static FileType, String)>,
+        in_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let folder = path.map(|path| if path.is_dir() { path } else { path.parent().map(Path::to_path_buf).unwrap_or_default() });
         let title: SharedString = message("messages.ActionsBundle", "action.NewScratchFile.text.with.new", &[], cx).into();
         let selection = selected.as_ref().map(|(language, _)| *language);

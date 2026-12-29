@@ -1639,10 +1639,7 @@ impl EditorArea {
             "$SearchWeb" => {
                 let TabContent::Editor(editor) = &tab.content else { return };
                 if let Some(text) = editor.read(cx).selected_text() {
-                    // SearchWebAction performs Copy before opening the search.
-                    let url = crate::editor_actions::web_search_url(&text);
-                    jolt_ui::clipboard::write(text, cx);
-                    cx.open_url(&url);
+                    crate::editor_actions::search_web(text, cx);
                 }
             }
             "Generate" => {

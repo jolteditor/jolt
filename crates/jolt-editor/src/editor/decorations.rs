@@ -54,7 +54,7 @@ impl Editor {
                 indent_guides: own.indent_guides.unwrap_or(false),
             };
         }
-        let is_template = matches!(self.kind, EditorKind::Template | EditorKind::Viewer);
+        let is_template = matches!(self.kind, EditorKind::Template | EditorKind::Viewer | EditorKind::Console);
         let is_sample = self.kind == EditorKind::Sample;
         let is_example = self.kind == EditorKind::Example || is_sample;
         Decorations {

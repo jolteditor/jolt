@@ -171,12 +171,7 @@ impl ClipboardDiff {
                 let before = part.map_or(0, |part| part.start);
                 DiffSide::part_of(&source, before + own.start..before + own.end, title)
             }
-            (None, None) => DiffSide::text(editor.text(), viewer.is_editable(side), title),
-            (None, Some(own)) => {
-                let (first_line, inspected) = (editor.document().position_of(own.start).0, jolt_editor::Inspected::Not);
-                let text = editor.document().text(own.start, own.end);
-                DiffSide { first_line, inspected, ..DiffSide::text(text, false, title) }
-            }
+            (None, own) => SideText::own_text(editor, own, viewer.is_editable(side), title),
         };
         SideText { shown, path, caret_line }
     }
@@ -229,6 +224,21 @@ impl ClipboardDiff {
 }
 
 impl SideText {
+    /// The text of an editor without a file.
+    pub(crate) fn of_viewer(editor: &Editor, cx: &App) -> Self {
+        let (start, end) = editor.selected_range();
+        let selection = (start < end).then_some(start..end);
+        let title = Self::title(None, selection.is_some(), cx);
+        Self { shown: Self::own_text(editor, selection, false, title), path: None, caret_line: editor.caret().line }
+    }
+
+    fn own_text(editor: &Editor, selection: Option<std::ops::Range<usize>>, is_editable: bool, title: DiffTitle) -> DiffSide {
+        let Some(own) = selection else { return DiffSide::text(editor.text(), is_editable, title) };
+        let (first_line, inspected) = (editor.document().position_of(own.start).0, jolt_editor::Inspected::Not);
+        let text = editor.document().text(own.start, own.end);
+        DiffSide { first_line, inspected, ..DiffSide::text(text, false, title) }
+    }
+
     /// `DiffRequestFactoryImpl.getContentTitle` for a file's text, or "Editor", and whether it is of a selection.
     pub(super) fn title(path: Option<&std::path::Path>, is_selection: bool, cx: &App) -> DiffTitle {
         let title = match path {
