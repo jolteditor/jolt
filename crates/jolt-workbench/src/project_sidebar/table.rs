@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use gpui::{AnyElement, App, Entity, IntoElement as _, SharedString};
 
-use super::listing::{Item, name_of};
+use super::listing::{Changed, Item, name_of};
 use super::{BRANCH, ProjectSidebar};
 use crate::cloning::CloneState;
 use crate::main_toolbar::{closed_avatar, project_avatar};
@@ -18,6 +18,7 @@ pub(crate) struct TableLine {
     pub item: Item,
     pub name: SharedString,
     pub branch: Option<SharedString>,
+    pub changed: Option<Changed>,
     /// When it was used last, in seconds since the epoch.
     pub used: Option<i64>,
     /// How far a clone is, instead.
@@ -30,7 +31,7 @@ pub(crate) struct TableLine {
 impl TableLine {
     /// One that only has a name.
     pub fn named(item: Item, name: SharedString) -> Self {
-        Self { item, name, branch: None, used: None, status: None, is_open: false, below: None }
+        Self { item, name, branch: None, changed: None, used: None, status: None, is_open: false, below: None }
     }
 
     /// The folder of its project.
@@ -72,8 +73,8 @@ impl ProjectSidebar {
                 let checked_out = || self.worktree(root)?.used?.duration_since(UNIX_EPOCH).ok();
                 let used = self.used.get(root).map(|time| Duration::from_millis(*time)).or_else(checked_out);
                 TableLine {
-                    // A worktree mostly has the name of its branch.
-                    branch: self.branch_of(root).filter(|branch| *branch != line.name),
+                    branch: self.branch_of(root),
+                    changed: self.row(root).and_then(|row| row.changed),
                     used: used.map(|time| time.as_secs() as i64),
                     is_open: self.row(root).is_some(),
                     below: (count > 0).then(|| (count, self.is_expanded(root))),

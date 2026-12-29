@@ -258,6 +258,8 @@ pub struct Workbench {
     stripe_buttons: StripeButtons,
     /// A fetch runs (`GitFetchSupport.isFetchRunning`), which disables Fetch.
     fetching: bool,
+    /// How often something has changed the repository.
+    repository_changes: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -777,6 +779,7 @@ impl Workbench {
             stripe_bounds,
             stripe_buttons,
             fetching: false,
+            repository_changes: 0,
             _subscriptions: vec![
                 subscription,
                 project_menu,
@@ -1164,6 +1167,11 @@ impl Workbench {
     /// What the list of projects reads of the toolbar.
     pub(crate) fn toolbar(&self) -> &MainToolbarModel {
         &self.toolbar
+    }
+
+    /// What the list of projects compares to know whether there may be other commits.
+    pub(crate) fn repository_changes(&self) -> usize {
+        self.repository_changes
     }
 
     /// How many files have changed in the project.
@@ -2133,6 +2141,8 @@ impl Workbench {
 
     /// The Git views read the repository again, after an operation changed it.
     pub(crate) fn refresh_vcs(&mut self, cx: &mut Context<Self>) {
+        self.repository_changes += 1;
+        cx.notify();
         self.log_view.update(cx, |log, cx| log.refresh(cx));
         self.commit_view.update(cx, |view, cx| view.refresh(cx));
         crate::main_menu::refresh_shown(&self.root, cx);
@@ -3589,7 +3599,7 @@ impl Workbench {
         }
     }
 
-    fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool_window("Commit", window, cx);
     }
 

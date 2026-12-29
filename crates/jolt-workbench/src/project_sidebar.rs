@@ -43,7 +43,7 @@ pub(crate) mod worktrees;
 pub(crate) use found::folder;
 use found::{Found, Texts};
 use listing::{CLOSED, CloneRow, Row};
-pub(crate) use listing::{Item, name_of};
+pub(crate) use listing::{Changed, Item, name_of};
 pub(crate) use table::TableLine;
 
 /// How the list shows.

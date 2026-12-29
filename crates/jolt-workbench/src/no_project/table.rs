@@ -8,10 +8,11 @@ use gpui::{
 };
 use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::general;
+use jolt_ui::link_label::LinkLabel;
 use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
 
-use super::{NoProject, PADDING, PAGE_BOTTOM};
+use super::{NoProject, PADDING, PAGE_BOTTOM, changes};
 use crate::project_sidebar::{self, FEWER_TEXT, Item, ProjectSidebar, TableLine, folder, more_text};
 use crate::repositories::{self, Found};
 
@@ -24,6 +25,8 @@ const WORKTREE_INDENT: f32 = 26.;
 /// Between the columns.
 const COLUMN_GAP: f32 = 8.;
 const BRANCH_WIDTH: f32 = 150.;
+/// Of two links.
+const CHANGES_WIDTH: f32 = 184.;
 const USED_WIDTH: f32 = 110.;
 /// Of up to three buttons.
 const BUTTONS_WIDTH: f32 = 66.;
@@ -53,6 +56,7 @@ struct Repositories {
 #[derive(Clone, Copy)]
 struct Columns {
     branch: bool,
+    changes: bool,
     used: bool,
 }
 
@@ -60,10 +64,11 @@ impl Columns {
     fn new(room: f32) -> Self {
         let mut room = room - 2. * PADDING - LEAST_NAME - COLUMN_GAP - BUTTONS_WIDTH;
         let mut has = |width: f32| {
-            room -= COLUMN_GAP + width;
-            room >= 0.
+            let has = room >= COLUMN_GAP + width;
+            room -= if has { COLUMN_GAP + width } else { 0. };
+            has
         };
-        Self { used: has(USED_WIDTH), branch: has(BRANCH_WIDTH) }
+        Self { branch: has(BRANCH_WIDTH), changes: has(CHANGES_WIDTH), used: has(USED_WIDTH) }
     }
 }
 
@@ -90,11 +95,12 @@ impl NoProject {
             });
             self.table.repositories = Some(Repositories { found: None, _search: search });
         }
+        self.read_changes(false, cx);
         cx.notify();
     }
 
     /// The rows, the one that shows the other closed projects too.
-    fn lines(&self, cx: &App) -> Vec<TableLine> {
+    pub(super) fn lines(&self, cx: &App) -> Vec<TableLine> {
         if let Some(repositories) = &self.table.repositories {
             let line = |found: &Found| TableLine::repository(found.path.clone(), found.branch.clone().map(Into::into), found.changed);
             return repositories.found.iter().flatten().map(line).collect();
@@ -111,6 +117,7 @@ impl NoProject {
     fn open_line(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         if *item == Item::More {
             self.table.shows_all = !self.table.shows_all;
+            self.read_changes(false, cx);
             return cx.notify();
         }
         self.sidebar.update(cx, |list, cx| list.open_item(item, window, cx));
@@ -235,6 +242,7 @@ impl NoProject {
             .text_color(muted)
             .child(title(if is_repositories { "Repository" } else { "Project" }).flex_1().min_w_0())
             .when(columns.branch, |head| head.child(title("Branch").flex_none().w(px(BRANCH_WIDTH))))
+            .when(columns.changes, |head| head.child(title("Changes").flex_none().w(px(CHANGES_WIDTH))))
             .when(columns.used, |head| {
                 head.child(title(if is_repositories { "Last changed" } else { "Last used" }).flex_none().w(px(USED_WIDTH)))
             })
@@ -300,8 +308,10 @@ impl NoProject {
             .child(div().flex_none().w(px(ICON as f32)).flex().justify_center().child(picture))
             .child(text(line.name.clone()).when(!line.is_open || is_more, |name| name.text_color(muted)))
             .children(place.or(count).map(|note| text(note).text_color(muted)));
-        let branch = cell(BRANCH_WIDTH)
-            .when_some(line.branch.clone(), |cell, branch| cell.child(icon(project_sidebar::BRANCH).size(px(16.))).child(text(branch)));
+        // A worktree mostly has the name of its branch.
+        let head = line.branch.clone().filter(|branch| *branch != line.name);
+        let branch =
+            cell(BRANCH_WIDTH).when_some(head, |cell, branch| cell.child(icon(project_sidebar::BRANCH).size(px(16.))).child(text(branch)));
         let used = match &line.status {
             Some((status, has_failed)) => {
                 let error = theme.color_or("Label.errorForeground", 0xF0717A);
@@ -309,13 +319,20 @@ impl NoProject {
             }
             None => cell(USED_WIDTH).children(line.used.map(|time| text(used_text(time)))),
         };
-        // A press on them isn't one on the row.
-        let buttons = div()
+        // A press on a link or button isn't one on the row.
+        let apart = || div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let links = changes::texts(changes::pending(line, cx)).into_iter().zip([false, true]);
+        let links = links.filter_map(|(text, commits)| {
+            let (root, id) = (line.root()?.clone(), if commits { "home-commits" } else { "home-files" });
+            let link = LinkLabel::new((id, index), text?).action().focusable(false);
+            Some(apart().flex_none().child(link.on_click(move |_, _, cx| changes::show(root.clone(), commits, cx))))
+        });
+        let changes = cell(CHANGES_WIDTH).gap(px(12.)).overflow_hidden().children(links);
+        let buttons = apart()
             .flex_none()
             .w(px(BUTTONS_WIDTH))
             .flex()
             .justify_end()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .invisible()
             .group_hover(ROW_GROUP, |style| style.visible())
             .children(buttons);
@@ -347,6 +364,7 @@ impl NoProject {
             )
             .child(name)
             .when(columns.branch, |row| row.child(branch))
+            .when(columns.changes, |row| row.child(changes))
             .when(columns.used, |row| row.child(used))
             .child(buttons)
             .child(Releases::closing(("home-close-clicks", index), move |_, _, cx| list.update(cx, |list, cx| list.close(&closes, cx))))
@@ -365,8 +383,9 @@ impl NoProject {
             let inner = if line.is_worktree() { "  " } else { "" };
             let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| format!(" +{count}")).unwrap_or_default();
             let closed = if line.is_open || line.root().is_none() { "" } else { " (closed)" };
+            let changes = changes::texts(changes::pending(&line, cx)).into_iter().flatten().collect::<Vec<_>>().join(", ");
             let used = line.status.map(|(status, _)| status).or(line.used.map(used_text)).unwrap_or_default();
-            format!("{mark} {inner}{}{count}{closed}\t{}\t{used}", line.name, line.branch.unwrap_or_default())
+            format!("{mark} {inner}{}{count}{closed}\t{}\t{changes}\t{used}", line.name, line.branch.unwrap_or_default())
         };
         std::iter::once(kind.to_owned()).chain(self.lines(cx).into_iter().map(row)).collect()
     }

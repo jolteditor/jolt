@@ -23,7 +23,7 @@ use crate::push_operation::{ForceMode, Push, RunningProcess};
 
 impl Workbench {
     /// `VcsPushAction`: the Push dialog for the project's repository, and what is checked out there.
-    pub(super) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.push_branch(None, window, cx);
     }
 

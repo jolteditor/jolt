@@ -2,6 +2,7 @@
 //! there are. For a project that is being cloned it says how far that is. Jolt's own: IntelliJ has a window of another kind for it, the
 //! welcome screen.
 
+mod changes;
 mod table;
 
 use std::rc::Rc;
@@ -12,6 +13,7 @@ use gpui::{
     MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, img, px, size,
 };
+use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::button::{self, Button};
 use jolt_ui::current_theme::{islands, window as window_theme};
 use jolt_ui::floating_menu_bar::FloatingMenuBar;
@@ -63,6 +65,7 @@ pub(crate) struct NoProject {
     /// The project on its way here that this is about.
     clone: Option<(Entity<Cloning>, Subscription)>,
     table: table::Table,
+    changes: changes::Changes,
     /// What the main menu knows of the window.
     full_screen: Option<bool>,
     scroll: ScrollHandle,
@@ -93,11 +96,20 @@ impl NoProject {
             header_height: px(0.),
             clone: None,
             table: table::Table::default(),
+            changes: changes::Changes::default(),
             full_screen: None,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         };
+        // Others may have worked on the projects in the meantime.
+        cx.observe_global::<ApplicationActivation>(|this, cx| {
+            if ApplicationActivation::is_active(cx) {
+                this.read_changes(true, cx);
+            }
+        })
+        .detach();
         this.update_table(Task::ready(()), cx);
+        this.read_changes(true, cx);
         this
     }
 

@@ -724,6 +724,71 @@ fn at_home(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn have_their_changes_on_the_home() {
+    run_alone("several_projects::changes_at_home");
+}
+
+#[gpui::test]
+#[ignore = "have_their_changes_on_the_home runs it in a process of its own"]
+fn changes_at_home(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = folder.path();
+    let git = |args: &[&str]| git(folder, args);
+    // One is open, one is closed, and one that isn't trusted has changes too.
+    let roots = ["a", "b", "c"].map(|name| folder.join(name));
+    for (root, name) in roots.iter().zip(["a", "b", "c"]) {
+        git(&["init", "-q", "-b", "main", name]);
+        for file in ["one.txt", "two.txt"] {
+            std::fs::write(root.join(file), "text\n").expect("a file");
+        }
+        git(&["-C", name, "add", "."]);
+        git(&["-C", name, "commit", "-q", "-m", "one"]);
+        git(&["-C", name, "branch", "-q", "upstream"]);
+        git(&["-C", name, "branch", "-q", "--set-upstream-to=upstream"]);
+        std::fs::write(root.join("one.txt"), "changed\n").expect("a file");
+        jolt_settings::recent_projects::project_opened(root);
+        cx.update(|cx| trusted_projects::set_trusted(root, name != "c", cx));
+    }
+    for message in ["two", "three"] {
+        git(&["-C", "b", "commit", "-q", "--allow-empty", "-m", message]);
+    }
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx);
+        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let click = |x: f32, y: f32, cx: &mut TestAppContext| {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+        cx.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    let go_home = |cx: &mut TestAppContext| click(24., 40. + 17., cx);
+    let changes = |cx: &mut TestAppContext| -> Vec<String> {
+        let rows = cx.read(jolt_workbench::describe_empty);
+        let text = |row: &String| row.split('\t').take(3).collect::<Vec<_>>().join("|").replace("  ", "");
+        rows[1..].iter().map(text).collect()
+    };
+    go_home(cx);
+    assert_eq!(changes(cx), ["a|main|1 changed file", "c (closed)|main|", "b (closed)|main|1 changed file, 2 to push"]);
+    // What others do in the meantime is there the next time.
+    std::fs::write(roots[1].join("two.txt"), "changed\n").expect("a file");
+    git(&["-C", "b", "branch", "-q", "-f", "upstream", "main~1"]);
+    cx.update(|cx| jolt_workbench::open_or_activate(roots[0].clone(), cx));
+    cx.run_until_parked_with_frame();
+    go_home(cx);
+    assert_eq!(changes(cx)[2], "b (closed)|main|2 changed files, 1 to push");
+    // The link opens the project with its changes. It is where the column begins, in the third row under the toolbar, the logo and the head.
+    let left = 50. + (1280. - 50. - 860.) / 2.;
+    click(left + 860. - 8. - 66. - 8. - 110. - 8. - 184. + 10., 40. + 28. + 40. + 22. + 24. + 28. * 2.5, cx);
+    assert_eq!(open(cx), ["a", "B"]);
+    let shown = window.update(cx, |_, window, cx| jolt_workbench::debug_tool_window(window, "", false, cx)).expect("it is open");
+    assert!(shown.as_ref().is_ok_and(|shown| shown.contains("Commit")), "{shown:?}");
+}
+
+#[test]
 fn keep_their_place_when_pinned() {
     run_alone("several_projects::pinned");
 }

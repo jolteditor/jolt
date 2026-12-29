@@ -25,6 +25,15 @@ pub(crate) enum Item {
     More,
 }
 
+/// What a project that is loaded and trusted knows of its repository.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Changed {
+    /// How many files have changed.
+    pub files: usize,
+    /// How often something has changed the repository. The commits are others then.
+    pub times: usize,
+}
+
 /// An open project.
 #[derive(Clone, PartialEq)]
 pub(super) struct Row {
@@ -34,19 +43,22 @@ pub(super) struct Row {
     pub name: SharedString,
     pub branch: Option<SharedString>,
     pub color: usize,
+    pub changed: Option<Changed>,
     pub in_front: bool,
 }
 
 impl Row {
     pub fn new(project: &OpenProject, cx: &App) -> Option<Self> {
-        let (branch, color) = if project.is_waiting {
-            (project.branch.clone(), crate::project_widget::color_of(&project.root))
+        let (branch, color, changed) = if project.is_waiting {
+            (project.branch.clone(), crate::project_widget::color_of(&project.root), None)
         } else {
             let workbench = project.workbench.upgrade()?;
             let workbench = workbench.read(cx);
             let toolbar = workbench.toolbar();
             let branch = toolbar.branch.as_ref().filter(|_| workbench.is_trusted());
-            (branch.map(|branch| branch.text.clone()), toolbar.color_index())
+            let changed =
+                workbench.is_trusted().then(|| Changed { files: workbench.changed_files(cx), times: workbench.repository_changes() });
+            (branch.map(|branch| branch.text.clone()), toolbar.color_index(), changed)
         };
         Some(Self {
             root: project.root.clone(),
@@ -54,6 +66,7 @@ impl Row {
             name: project.name.clone(),
             branch,
             color,
+            changed,
             in_front: project.in_front,
         })
     }

@@ -41,6 +41,7 @@ mod cloning;
 mod console;
 mod file_history;
 mod hashes;
+mod pending;
 mod progress;
 #[cfg(test)]
 mod random_changes;
@@ -63,6 +64,7 @@ pub use checkout::{Checkout, Overwritten, ResetMode};
 pub use cloning::{clone, clone_fraction, clone_name, clone_url, is_clone_url};
 pub use console::{ConsoleKind, ConsoleLine, listen_to_console, print_to_console};
 pub use file_history::FileRevision;
+pub use pending::Pending;
 pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
@@ -898,7 +900,10 @@ impl Repository {
     /// The working tree's changes and unversioned files (`GitChangesCollector`, from
     /// `git status --porcelain -z --untracked-files=all`), and the ignored ones if asked for.
     pub fn status(&self, with_ignored: bool) -> Result<Status> {
-        let records = self.status_records(with_ignored)?;
+        self.collect_changes(self.status_records(with_ignored)?)
+    }
+
+    fn collect_changes(&self, records: Vec<StatusRecord>) -> Result<Status> {
         let mut status = Status::default();
         let mut both_modified = Vec::new();
         for record in records {

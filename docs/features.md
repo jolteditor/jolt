@@ -1929,8 +1929,12 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - Jolt's logo, Open Folder… and Clone Repository….
   - A table (`no_project/table.rs`) of the projects in the list, with branch and when each was used last: the minutes within the last
     hour, then the day. A worktree that Jolt hasn't opened has git's time, and its branch only if that isn't its name. The eight
-    closed projects used last show, and the others after Show N more. Projects of the same name have their folders beside it. A narrow
-    window leaves out the branch, then the time.
+    closed projects used last show, and the others after Show N more. Projects of the same name have their folders beside it. In a narrow
+    window the columns that have no room are left out.
+  - Its Changes column has links (`no_project/changes.rs`): "3 changed files", counted as in the project's card, opens the project with
+    the Commit tool window, and "2 to push", the commits that the branch's upstream lacks, with the Push dialog. A loaded project
+    updates its counts by itself. Git reads the others, two at a time, when the home comes up and when Jolt is activated, and what it
+    said last shows until then. It doesn't run in a project that isn't trusted.
   - Before the first project the table has the repositories on this computer, the last changed first. They are
     looked for down to four levels below the home folder, for five seconds at most, up to 50. Hidden folders, the system's
     (Documents, Desktop, Downloads, Library, … on macOS and Windows) and those that tools fill (`node_modules`, `target`, …) are
@@ -1942,7 +1946,7 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - Next Project and Previous Project go to the first and the last open one. What needs a project in front is disabled in the main menu.
   - A folder can be dropped on the window. The list of projects, the toolbar's update button and Settings work as with a project.
 - **Missing:**
-  - Changed files, memory and disk of the design, and its sections for scratch files and what runs.
+  - Memory and disk of the design, and its sections for scratch files and what runs.
   - Speed search and dragging in the table; the list has both.
   - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
