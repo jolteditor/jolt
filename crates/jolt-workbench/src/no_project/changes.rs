@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, AppContext as _, Context, Global, SharedString, Window};
 use jolt_git::{Pending, Repository};
 use jolt_settings::trusted_projects::is_trusted;
+use jolt_ui::link_label::LinkLabel;
 
 use super::NoProject;
 use crate::project_sidebar::{Changed, TableLine};
@@ -40,7 +41,7 @@ pub(super) struct Changes {
 impl NoProject {
     /// Has git read the projects in the table, all of them `again` or those that aren't known as they are now.
     pub(super) fn read_changes(&mut self, again: bool, cx: &mut Context<Self>) {
-        if self.clone.is_some() {
+        if !self.shows_home() {
             return;
         }
         let is_known = |root: &Path, state: &State| known(root, cx).is_some_and(|(known, _)| known == state);
@@ -97,8 +98,17 @@ pub(super) fn texts(pending: Pending) -> [Option<SharedString>; 2] {
     [files, (pending.to_push > 0).then(|| format!("{} to push", pending.to_push).into())]
 }
 
+/// The links to what is pending in the project at `root`, in the row `index`.
+pub(super) fn links(root: &Path, pending: Pending, index: usize) -> impl Iterator<Item = LinkLabel> {
+    let root = root.to_owned();
+    texts(pending).into_iter().zip([false, true]).filter_map(move |(text, commits)| {
+        let (root, id) = (root.clone(), if commits { "home-commits" } else { "home-files" });
+        Some(LinkLabel::new((id, index), text?).on_click(move |_, _, cx| show(root.clone(), commits, cx)))
+    })
+}
+
 /// Shows the project, and what a link stands for: its changed files, or the commits to push.
-pub(super) fn show(root: PathBuf, commits: bool, cx: &mut App) {
+fn show(root: PathBuf, commits: bool, cx: &mut App) {
     let show = move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| match commits {
         true => workbench.push(window, cx),
         false => workbench.show_commit_tool_window(window, cx),

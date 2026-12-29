@@ -28,7 +28,7 @@ pub(super) struct Repository {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Worktree {
+pub(crate) struct Worktree {
     pub root: PathBuf,
     /// What its line says: its branch, or what was committed last if that has a generated name.
     pub name: SharedString,
@@ -93,6 +93,11 @@ fn is_generated(name: &str) -> bool {
     let end = name.rsplit(['-', '_', '/']).next().unwrap_or_default();
     let has = |is: fn(&u8) -> bool| end.as_bytes().iter().any(is);
     end.len() >= 6 && end.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) && has(u8::is_ascii_digit) && has(u8::is_ascii_lowercase)
+}
+
+/// The text of a line that opens the page with all `count` worktrees.
+pub(crate) fn all_text(count: usize) -> SharedString {
+    format!("Show All {count}").into()
 }
 
 /// What a project shows below it.
@@ -182,8 +187,7 @@ impl ProjectSidebar {
         let all = self.all_worktrees(main);
         let count = all.len();
         let most = SHOWN.max(self.open_worktrees(main).count());
-        let shown = if self.wide.contains(main) { count } else { most.min(count) };
-        let mut items: Vec<_> = all.into_iter().take(shown).map(Item::Worktree).collect();
+        let mut items: Vec<_> = all.into_iter().take(most).map(Item::Worktree).collect();
         items.extend((count > most).then(|| Item::MoreWorktrees(main.clone())));
         Below { items, count }
     }
@@ -193,21 +197,10 @@ impl ProjectSidebar {
         if below.is_empty() { TreeNode::leaf(item) } else { TreeNode::branch(item, below.into_iter().map(TreeNode::leaf).collect()) }
     }
 
-    /// The text of the line that shows the other worktrees of `main`.
-    pub(super) fn more_worktrees_text(&self, main: &Path) -> SharedString {
-        if self.wide.contains(main) {
-            return super::FEWER_TEXT.into();
-        }
-        let open = self.open_worktrees(main).count();
-        super::more_text(self.all_worktrees(main).len() - SHOWN.max(open))
-    }
-
-    /// Shows all worktrees of `main`, or only the first ones again.
-    pub(super) fn toggle_worktrees(&mut self, main: &Path, cx: &mut Context<Self>) {
-        if !self.wide.remove(main) {
-            self.wide.insert(main.to_owned());
-        }
-        self.relist(cx);
+    /// The line of the page with all worktrees of `main`: one below the project, or else the project's own.
+    pub(super) fn line_of_worktrees(&self, main: &Path) -> Item {
+        let more = Item::MoreWorktrees(main.to_owned());
+        if self.is_open && self.worktree_lines(&main.to_owned()).items.contains(&more) { more } else { Item::Project(main.to_owned()) }
     }
 
     /// Shows the worktrees below a project that isn't in the tree yet, too.

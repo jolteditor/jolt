@@ -4,7 +4,7 @@
 //! between them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -42,8 +42,9 @@ pub(crate) mod worktrees;
 
 pub(crate) use found::folder;
 use found::{Found, Texts};
+pub(crate) use lines::found_text;
 use listing::{CLOSED, CloneRow, Row};
-pub(crate) use listing::{Changed, Item, name_of};
+pub(crate) use listing::{Changed, Item, Shown, name_of};
 pub(crate) use table::TableLine;
 
 /// How the list shows.
@@ -317,8 +318,8 @@ pub struct ProjectSidebar {
     rows: Vec<Row>,
     /// Those that aren't here yet.
     clones: Vec<CloneRow>,
-    /// Whether the window shows this computer's home.
-    shows_home: bool,
+    /// What the window shows, if not a project.
+    shown: Shown,
     watched_clones: Vec<Subscription>,
     /// Those that are always in the list, open or not.
     pinned: Vec<PathBuf>,
@@ -333,9 +334,8 @@ pub struct ProjectSidebar {
     reading: Task<()>,
     /// The repository's own folder for each project that is another worktree of it, and none for the others.
     mains: HashMap<PathBuf, Option<PathBuf>>,
-    /// The projects whose worktrees show, and those of which all do.
+    /// The projects whose worktrees show.
     expanded: BTreeSet<PathBuf>,
-    wide: HashSet<PathBuf>,
     /// The colors of closed projects that have shown.
     colors: RefCell<HashMap<PathBuf, usize>>,
     /// What the rows show of the projects.
@@ -409,7 +409,7 @@ impl ProjectSidebar {
         let mut this = Self {
             rows: Vec::new(),
             clones: Vec::new(),
-            shows_home: false,
+            shown: Shown::Project,
             watched_clones: Vec::new(),
             pinned: Vec::new(),
             closed: Vec::new(),
@@ -419,7 +419,6 @@ impl ProjectSidebar {
             reading: Task::ready(()),
             mains: HashMap::new(),
             expanded,
-            wide: HashSet::new(),
             colors: RefCell::default(),
             watched: HashMap::new(),
             focus: tree.read(cx).focus_handle(cx),
@@ -450,16 +449,17 @@ impl ProjectSidebar {
         self.frame = Some(frame);
     }
 
-    /// The projects that are being cloned, and which of them the window shows, if it doesn't show this computer's home.
-    pub(crate) fn set_clones(&mut self, clones: Vec<Entity<Cloning>>, shown: Option<EntityId>, home: bool, cx: &mut Context<Self>) {
+    /// The projects that are being cloned, and what the window shows without a project.
+    pub(crate) fn set_clones(&mut self, clones: Vec<Entity<Cloning>>, shown: Shown, cx: &mut Context<Self>) {
         let same = clones.iter().eq(self.clones.iter().map(|row| &row.cloning));
         if !same {
             self.watched_clones = clones.iter().map(|clone| cx.observe(clone, |this, _, cx| this.update_clones(cx))).collect();
         }
-        self.clones = clones.into_iter().map(|cloning| CloneRow::new(cloning, shown, cx)).collect();
-        let was_home = std::mem::replace(&mut self.shows_home, home);
+        self.clones = clones.into_iter().map(|cloning| CloneRow::new(cloning, &shown, cx)).collect();
+        let is_other = self.shown != shown;
+        self.shown = shown;
         self.relist(cx);
-        if home && !was_home && self.found.is_none() {
+        if is_other && matches!(self.shown, Shown::Home | Shown::Worktrees(_)) && self.found.is_none() {
             self.go_to_front(cx);
         }
     }
@@ -664,15 +664,21 @@ impl ProjectSidebar {
     /// The line of what the window shows, which may be in a collapsed one.
     fn front_line(&self, cx: &App) -> Option<Item> {
         let front = self.front()?;
-        let Item::Worktree(root) = &front else { return Some(front) };
-        let main = self.main_of_worktree(root).map(|main| Item::Project(main.to_owned()));
+        let main = match &front {
+            Item::Worktree(root) => self.main_of_worktree(root),
+            Item::MoreWorktrees(main) => Some(main.as_path()),
+            _ => return Some(front),
+        };
+        let main = main.map(|main| Item::Project(main.to_owned()));
         Some(main.filter(|main| self.found.is_none() && !self.tree.read(cx).is_expanded(main)).unwrap_or(front))
     }
 
     /// What the window shows.
     fn front(&self) -> Option<Item> {
-        if self.shows_home {
-            return Some(Item::Place);
+        match &self.shown {
+            Shown::Home => return Some(Item::Place),
+            Shown::Worktrees(main) => return Some(self.line_of_worktrees(main)),
+            Shown::Project | Shown::Clone(_) => {}
         }
         let row = self.rows.iter().find(|row| row.in_front).map(Row::item);
         row.or_else(|| self.clones.iter().find(|row| row.in_front).map(CloneRow::item))
@@ -717,7 +723,7 @@ impl ProjectSidebar {
             Item::Place => this_computer().into(),
             Item::Project(root) => name_of(root),
             Item::Worktree(root) => self.name_of_worktree(root),
-            Item::MoreWorktrees(main) => self.more_worktrees_text(main),
+            Item::MoreWorktrees(main) => worktrees::all_text(self.all_worktrees(main).len()),
             Item::Clone(id) => self.clone_row(*id).map(|row| row.name.clone()).unwrap_or_default(),
             Item::More if self.shows_all => FEWER_TEXT.into(),
             Item::More => more_text(self.closed.len() - CLOSED),
@@ -756,7 +762,7 @@ impl ProjectSidebar {
         let head = match &self.found {
             Some(found) => format!("{}, {} found", this_computer(), found.items.len()),
             None => {
-                let mark = if self.shows_home { "* " } else { "" };
+                let mark = if self.shown == Shown::Home { "* " } else { "" };
                 format!("{mark}{}{}", this_computer(), if self.is_shut(cx) { " (shut)" } else { "" })
             }
         };
@@ -824,13 +830,9 @@ impl ProjectSidebar {
 
     /// Does what a click on a line does. All projects show again once one was opened.
     pub(crate) fn open_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        match item {
-            Item::More => {
-                self.shows_all = !self.shows_all;
-                return self.relist(cx);
-            }
-            Item::MoreWorktrees(main) => return self.toggle_worktrees(&main.clone(), cx),
-            Item::Place | Item::Project(_) | Item::Worktree(_) | Item::Clone(_) => {}
+        if *item == Item::More {
+            self.shows_all = !self.shows_all;
+            return self.relist(cx);
         }
         self.end_search(cx);
         if self.has_focus(window, cx) {
@@ -840,7 +842,8 @@ impl ProjectSidebar {
             Item::Project(root) | Item::Worktree(root) => show(root, cx),
             Item::Clone(id) => projects_window::show_clone(*id, cx),
             Item::Place => projects_window::show_home(cx),
-            Item::More | Item::MoreWorktrees(_) => {}
+            Item::MoreWorktrees(main) => projects_window::show_worktrees(main.clone(), cx),
+            Item::More => {}
         }
     }
 
@@ -1012,7 +1015,7 @@ impl ProjectSidebar {
             MenuEntry::Item(others),
             self.pin_entry(&root),
         ];
-        entries.extend(self.new_worktree_entry(&root).into_iter().flatten());
+        entries.extend(self.worktree_entries(&root));
         entries.extend([
             MenuEntry::Separator,
             MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path")),
@@ -1026,6 +1029,7 @@ impl ProjectSidebar {
             }
             PIN => this.toggle_pinned(&root, cx),
             NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
+            SHOW_WORKTREES => projects_window::show_worktrees(root.clone(), cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
             _ => {}
@@ -1033,11 +1037,15 @@ impl ProjectSidebar {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
 
-    /// What makes a worktree of the project's repository, if it has one that git may run in.
-    fn new_worktree_entry(&self, root: &Path) -> Option<[MenuEntry; 2]> {
-        let mut item = MenuItem::new(NEW_WORKTREE, NEW_WORKTREE_TEXT);
-        item.set_enabled(self.can_have_worktrees(root));
-        self.has_repository(root).then_some([MenuEntry::Separator, MenuEntry::Item(item)])
+    /// What makes a worktree of the project's repository, if it has one that git may run in, and what shows those that there are.
+    fn worktree_entries(&self, root: &Path) -> Vec<MenuEntry> {
+        if !self.has_repository(root) {
+            return Vec::new();
+        }
+        let mut new = MenuItem::new(NEW_WORKTREE, NEW_WORKTREE_TEXT);
+        new.set_enabled(self.can_have_worktrees(root));
+        let show = (!self.all_worktrees(root).is_empty()).then(|| MenuItem::new(SHOW_WORKTREES, "Show Worktrees"));
+        std::iter::once(MenuEntry::Separator).chain([new].into_iter().chain(show).map(MenuEntry::Item)).collect()
     }
 
     fn pin_text(&self, root: &Path) -> &'static str {
@@ -1078,7 +1086,7 @@ impl ProjectSidebar {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
         let mut entries = vec![item("open", "Open"), self.pin_entry(&root)];
         entries.extend(self.can_close(&Item::Project(root.clone())).then(|| item("remove", REMOVE_TEXT)));
-        entries.extend(self.new_worktree_entry(&root).into_iter().flatten());
+        entries.extend(self.worktree_entries(&root));
         entries.extend([
             MenuEntry::Separator,
             item("CopyAbsolutePath", "Copy Path"),
@@ -1089,6 +1097,7 @@ impl ProjectSidebar {
             PIN => this.toggle_pinned(&root, cx),
             "remove" => this.forget(&root, cx),
             NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
+            SHOW_WORKTREES => projects_window::show_worktrees(root.clone(), cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
             _ => {}
@@ -1199,7 +1208,7 @@ impl Render for ProjectSidebar {
 }
 
 const REMOVE_TEXT: &str = "Remove from List";
-const NEW_WORKTREE_TEXT: &str = "New Worktree\u{2026}";
+pub(crate) const NEW_WORKTREE_TEXT: &str = "New Worktree\u{2026}";
 pub(crate) const FEWER_TEXT: &str = "Show fewer";
 
 /// The text of a line that shows `count` others.
@@ -1211,6 +1220,9 @@ const PIN: &str = "pin";
 const NEW_WORKTREE: &str = "Git.CreateNewWorkingTree";
 
 pub(crate) const LAPTOP: &str = "own/laptop.svg";
+const SHOW_WORKTREES: &str = "worktrees";
+/// Of the line that opens the page with all of them.
+const ALL_WORKTREES: &str = general::MORE_HORIZONTAL;
 /// `AllIcons.Vcs.Branch`.
 pub(crate) const BRANCH: &str = "expui/general/vcs.svg";
 

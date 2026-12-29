@@ -1,12 +1,12 @@
 //! What the table on this computer's home has: the projects of the list, with more about each.
 
-use std::path::PathBuf;
-use std::time::{Duration, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AnyElement, App, Entity, IntoElement as _, SharedString};
 
 use super::listing::{Changed, Item, name_of};
-use super::{BRANCH, ProjectSidebar};
+use super::{ALL_WORKTREES, BRANCH, ProjectSidebar};
 use crate::cloning::CloneState;
 use crate::main_toolbar::{closed_avatar, project_avatar};
 use jolt_ui::icons::general;
@@ -69,13 +69,10 @@ impl ProjectSidebar {
         match &item {
             Item::Project(root) | Item::Worktree(root) => {
                 let count = if let Item::Project(main) = &item { self.worktree_lines(main).count } else { 0 };
-                // Jolt may never have opened a worktree.
-                let checked_out = || self.worktree(root)?.used?.duration_since(UNIX_EPOCH).ok();
-                let used = self.used.get(root).map(|time| Duration::from_millis(*time)).or_else(checked_out);
                 TableLine {
                     branch: self.branch_of(root),
                     changed: self.row(root).and_then(|row| row.changed),
-                    used: used.map(|time| time.as_secs() as i64),
+                    used: self.last_used(root, self.worktree(root).and_then(|worktree| worktree.used)),
                     is_open: self.row(root).is_some(),
                     below: (count > 0).then(|| (count, self.is_expanded(root))),
                     ..line
@@ -87,6 +84,14 @@ impl ProjectSidebar {
             }
             _ => line,
         }
+    }
+
+    /// When the project at `root` was used last, in seconds since the epoch. Others than Jolt may have done so with a worktree, whose
+    /// files were `checked_out` then.
+    pub(crate) fn last_used(&self, root: &Path, checked_out: Option<SystemTime>) -> Option<i64> {
+        let opened = self.used.get(root).map(|time| Duration::from_millis(*time));
+        let checked_out = checked_out.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        opened.max(checked_out).map(|time| time.as_secs() as i64)
     }
 
     /// The icon of a line, `size` large for a project.
@@ -102,7 +107,7 @@ impl ProjectSidebar {
                 project_avatar(&line.name, color, size, theme).into_any_element()
             }
             Item::Worktree(_) => icon(BRANCH).size(gpui::px(16.)).into_any_element(),
-            Item::MoreWorktrees(main) if self.wide.contains(main) => icon(general::CHEVRON_UP).size(gpui::px(16.)).into_any_element(),
+            Item::MoreWorktrees(_) => icon(ALL_WORKTREES).size(gpui::px(16.)).into_any_element(),
             _ => icon(general::CHEVRON_DOWN).size(gpui::px(16.)).into_any_element(),
         }
     }

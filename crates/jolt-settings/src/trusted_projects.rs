@@ -179,6 +179,11 @@ pub fn set_worktrees_trusted(shared: &Path, trusted: bool, cx: &mut App) {
     });
 }
 
+/// Whether every worktree of the repository whose worktrees share the folder `shared` is trusted.
+pub fn trusts_worktrees(shared: &Path) -> bool {
+    PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|paths| paths.worktrees.contains(shared))
+}
+
 /// Whether a new worktree in `folder` is trusted without an answer of its own. The repository's worktrees share the folder `shared`.
 pub fn trusts_new_worktree(folder: &Path, shared: &Path) -> bool {
     let paths = PATHS.read().unwrap_or_else(|e| e.into_inner());

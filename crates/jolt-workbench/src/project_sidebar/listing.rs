@@ -17,12 +17,24 @@ pub(crate) enum Item {
     Project(PathBuf),
     /// A worktree beside a repository's own folder, below that.
     Worktree(PathBuf),
-    /// Shows the other worktrees of the repository in this folder, or takes them back.
+    /// Opens the page with all worktrees of the repository in this folder.
     MoreWorktrees(PathBuf),
     /// One that is being cloned.
     Clone(EntityId),
     /// Shows the other closed projects, or takes them back.
     More,
+}
+
+/// What the window shows instead of a project.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Shown {
+    #[default]
+    Project,
+    /// This computer's home.
+    Home,
+    Clone(EntityId),
+    /// The page with all worktrees of the repository in this folder.
+    Worktrees(PathBuf),
 }
 
 /// What a project that is loaded and trusted knows of its repository.
@@ -94,7 +106,7 @@ pub(super) struct CloneRow {
 }
 
 impl CloneRow {
-    pub fn new(cloning: Entity<Cloning>, shown: Option<EntityId>, cx: &App) -> Self {
+    pub fn new(cloning: Entity<Cloning>, shown: &Shown, cx: &App) -> Self {
         let clone = cloning.read(cx);
         Self {
             name: clone.name().clone(),
@@ -102,7 +114,7 @@ impl CloneRow {
             color: crate::project_widget::color_of(clone.folder()),
             status: clone.status(),
             state: clone.state().clone(),
-            in_front: shown == Some(cloning.entity_id()),
+            in_front: *shown == Shown::Clone(cloning.entity_id()),
             cloning,
         }
     }

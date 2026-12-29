@@ -944,17 +944,22 @@ fn worktrees(cx: &mut TestAppContext) {
     perform("FocusProjectList", window, cx);
     press("up right", cx);
     // Those used last, one with a generated name by what was committed in it.
-    let used = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    Show 1 more", "* lib main"];
+    let used = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    Show All 4", "* lib main"];
     assert_eq!(list(cx), used.join("\n"));
+    // The others are on a page, whose line is marked, or the project's if that is collapsed.
     press("down down down down enter", cx);
-    let all = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    fix/one-", "    Show fewer", "* lib main"];
-    assert_eq!(list(cx), all.join("\n"));
-    press("enter left left", cx);
-    assert_eq!(list(cx), "  app main +4\n* lib main");
+    let page = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "*   Show All 4", "  lib main"];
+    assert_eq!(list(cx), page.join("\n"));
+    assert_eq!(home(cx)[1..], ["  Skip empty lines", "  One", "  One", "  One"]);
+    perform("FocusProjectList", window, cx);
+    press("left left", cx);
+    assert_eq!(list(cx), "* app main +4\n  lib main");
+    show(&folder.join("lib"), cx);
+    assert_eq!((list(cx), home(cx).len()), ("  app main +4\n* lib main".into(), 0));
 
     // One that opens is in view, and goes first. The projects are in the order of the list.
     show(&folder.join("one"), cx);
-    let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show 1 more", "  lib main"];
+    let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show All 4", "  lib main"];
     assert_eq!((list(cx), open(cx)), (opened.join("\n"), vec!["app".into(), "ONE".into(), "lib".into()]));
     // While the project is collapsed, it is marked instead.
     perform("FocusProjectList", window, cx);
@@ -1008,6 +1013,134 @@ fn find(text: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.simulate_click(gpui::point(gpui::px(100.), gpui::px(62.)), Default::default());
     cx.simulate_input(text);
     cx.run_until_parked_with_frame();
+}
+
+#[test]
+fn have_a_page_with_all_worktrees() {
+    run_alone("several_projects::all_worktrees");
+}
+
+#[gpui::test]
+#[ignore = "have_a_page_with_all_worktrees runs it in a process of its own"]
+fn all_worktrees(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = dunce::canonicalize(folder.path()).expect("its path");
+    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    let app = folder.join("app");
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    for name in ["one", "two", "three", "four", "five"] {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let path = folder.join(name);
+        git(&app, &["worktree", "add", "-q", &path.display().to_string(), "-b", &format!("fix/{name}")]);
+    }
+    let made = |name: &str| folder.join(name).exists();
+    git(&folder.join("one"), &["commit", "-q", "--allow-empty", "-m", "Round the amounts"]);
+    std::fs::write(folder.join("two/new.txt"), "text\n").expect("a file");
+    git(&app, &["worktree", "lock", "../three"]);
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..8 {
+            cx.run_until_parked_with_frame();
+        }
+    };
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(app.clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    settle(cx);
+    let window = cx.windows()[0];
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        let front = *cx.windows().last().expect("a window");
+        VisualTestContext::from_window(front, cx).simulate_keystrokes(keys);
+        settle(cx);
+    };
+    // The page, with the column of the changes behind the messages.
+    let page = |cx: &TestAppContext| -> Vec<String> {
+        let rows = cx.read(jolt_workbench::describe_empty);
+        let row = |row: &String| {
+            let cells: Vec<_> = row.split('\t').collect();
+            if cells.len() < 3 { row.clone() } else { format!("{} | {} | {}", cells[0], cells[1], cells[2]).trim_end().to_owned() }
+        };
+        rows.iter().map(row).collect()
+    };
+    let show = |cx: &mut TestAppContext| {
+        perform("FocusProjectList", window, cx);
+        press("right down down down down enter", cx);
+    };
+
+    // In safe mode git doesn't run, so it isn't told which are merged.
+    show(cx);
+    let rows = page(cx);
+    assert_eq!((rows[0].as_str(), rows.len()), ("worktrees of app", 6));
+    assert!(rows[1..].iter().all(|row| row.ends_with(" |")), "{rows:?}");
+    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
+    settle(cx);
+    let rows = page(cx);
+    assert_eq!(rows[0], "worktrees of app, *All 5, Not Merged 1, Merged 4");
+    let has = |row: &str, cx: &TestAppContext| page(cx).iter().any(|shown| shown.trim_start_matches(['*', ' ']) == row);
+    for row in ["Round the amounts | fix/one |", "One | fix/two | 1 changed file, Merged", "One | fix/three | Merged"] {
+        assert!(has(row, cx), "{row}: {:?}", page(cx));
+    }
+
+    // Typing looks for a message, a branch or a folder, and Enter opens the first one found.
+    VisualTestContext::from_window(window, cx).simulate_input("amounts");
+    settle(cx);
+    let found = page(cx);
+    assert_eq!(found, ["worktrees of app, *All 5, Not Merged 1, Merged 4, \"amounts\"", "* Round the amounts | fix/one |"]);
+    press("escape", cx);
+    assert_eq!(page(cx).len(), 6);
+    VisualTestContext::from_window(window, cx).simulate_input("fix/f");
+    settle(cx);
+    assert_eq!(page(cx).len(), 3);
+    press("down enter", cx);
+    let opened = open(cx);
+    assert_eq!((opened.len(), page(cx).len()), (2, 0));
+    let opened = opened[1].to_lowercase();
+    assert!(["four", "five"].contains(&opened.as_str()));
+
+    // Those that are open, locked or have changes stay, and one that isn't merged isn't asked about.
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    settle(cx);
+    show(cx);
+    let first = page(cx)[1].clone();
+    assert!(first.contains(&format!("fix/{opened}")), "{first}");
+    let delete = |cx: &mut TestAppContext| {
+        // The last button over the table, at the right of the page.
+        let width =
+            window.update(cx, |_, window, _| window.viewport_size().width).expect("it is open") - cx.read(jolt_workbench::sidebar_width);
+        let place =
+            gpui::point(cx.read(jolt_workbench::sidebar_width) + (width + width.min(gpui::px(1008.))) / 2. - gpui::px(80.), gpui::px(82.));
+        VisualTestContext::from_window(window, cx).simulate_click(place, Default::default());
+        settle(cx);
+        let question = cx.windows().last().and_then(|front| front.downcast::<jolt_ui::alert_dialog::AlertDialog>());
+        question.expect("the question").read_with(cx, |dialog, _| dialog.message()).expect("it is open")
+    };
+    let said = delete(cx);
+    assert_eq!(said, "Delete 1 worktree?\nIts commits are in main. Kept: 1 open, 1 with changed files, 1 locked.");
+    press("escape", cx);
+    let other = if opened == "four" { "five" } else { "four" };
+    assert!(made(other));
+    delete(cx);
+    press("enter", cx);
+    assert_eq!(["one", "two", "three", &opened, other].map(made), [true, true, true, true, false]);
+    let has_branch = |name: &str| app.join(".git/refs/heads/fix").join(name).exists();
+    assert_eq!([has_branch(other), has_branch(&opened)], [false, true]);
+    assert_eq!(page(cx)[0], "worktrees of app, *All 4, Not Merged 1, Merged 3");
+    assert_eq!(delete(cx), "No worktrees to delete.\nKept: 1 open, 1 with changed files, 1 locked.");
+    press("enter", cx);
+
+    // Trusting all of them can be undone: one that was asked about before has its own answer.
+    let shared = app.join(".git");
+    let state = |name: &str| trusted_projects::state(&folder.join(name));
+    cx.update(|cx| trusted_projects::set_trusted(&folder.join("one"), true, cx));
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, true, cx));
+    settle(cx);
+    assert!(page(cx)[0].ends_with(", all trusted"));
+    assert_eq!([state("one"), state("two")], [TrustedState::Yes; 2]);
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, false, cx));
+    settle(cx);
+    assert!(!page(cx)[0].ends_with(", all trusted"));
+    assert_eq!([state("one"), state("two")], [TrustedState::Yes, TrustedState::Unsure]);
 }
 
 #[test]

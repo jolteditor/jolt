@@ -343,8 +343,6 @@ struct Model {
     /// The folder of the project that the popup is for.
     here: PathBuf,
     folders: Vec<Folder>,
-    /// Whether all of them show.
-    shows_all_folders: bool,
     /// "Show Actions in Search Results", "Group by Directory", "Show Recent Branches", "Show
     /// Tags" (`GitVcsSettings`).
     filter_actions: bool,
@@ -470,15 +468,14 @@ impl Model {
         (matched, top.map(|(name, _)| name))
     }
 
-    /// The repository's folders that show, and how many don't. All that match do.
-    fn matched_folders(&self, matcher: Option<&Matcher>) -> (Vec<&Folder>, usize) {
+    /// The repository's folders that show, and whether there are more. All that match do.
+    fn matched_folders(&self, matcher: Option<&Matcher>) -> (Vec<&Folder>, bool) {
         if let Some(matcher) = matcher {
-            return (self.folders.iter().filter(|folder| matcher.degree(&folder.name).is_some()).collect(), 0);
+            return (self.folders.iter().filter(|folder| matcher.degree(&folder.name).is_some()).collect(), false);
         }
         let (own, linked): (Vec<_>, Vec<_>) = self.folders.iter().partition(|folder| folder.is_main);
-        let shown = if self.shows_all_folders { linked.len() } else { SHOWN_WORKTREES };
-        let rest = linked.len().saturating_sub(shown);
-        (own.into_iter().chain(linked.into_iter().take(shown)).collect(), rest)
+        let has_more = linked.len() > SHOWN_WORKTREES;
+        (own.into_iter().chain(linked.into_iter().take(SHOWN_WORKTREES)).collect(), has_more)
     }
 
     /// The nodes of a group or folder (`buildBranchTreeNodes`); a folder's sorted by
@@ -546,7 +543,7 @@ impl Model {
         }
         if !folders.is_empty() {
             let mut nodes: Vec<_> = folders.iter().map(|folder| TreeNode::leaf(Node::Worktree(folder.root.clone()))).collect();
-            nodes.extend((more > 0).then(|| TreeNode::leaf(Node::MoreWorktrees)));
+            nodes.extend(more.then(|| TreeNode::leaf(Node::MoreWorktrees)));
             roots.push(TreeNode::branch(Node::Worktrees, nodes));
         }
         let has_recent = groups.iter().any(|(ty, _)| *ty == RefType::Recent);
@@ -773,7 +770,6 @@ impl BranchesPopup {
             refs,
             here: repository.root().to_owned(),
             folders: open_first(folders, cx),
-            shows_all_folders: false,
             filter_actions: true,
             grouping: true,
             show_recent: true,
@@ -1048,13 +1044,9 @@ impl BranchesPopup {
                 cx.defer(move |cx| crate::open_or_activate(folder, cx));
             }
             Node::MoreWorktrees if final_choice => {
-                let next = {
-                    let model = &mut self.shared.borrow_mut().model;
-                    model.shows_all_folders = true;
-                    model.folders.iter().filter(|folder| !folder.is_main).nth(SHOWN_WORKTREES).map(|folder| folder.root.clone())
-                };
-                self.rebuild_keeping_state(cx);
-                self.tree.update(cx, |tree, cx| tree.select(next.map(Node::Worktree), cx));
+                let main = self.shared.borrow().model.folders.first().map(|folder| folder.root.clone());
+                self.close(cx);
+                main.into_iter().for_each(|main| crate::projects_window::show_worktrees(main, cx));
             }
             _ => {}
         }
@@ -1867,8 +1859,8 @@ impl RowContent {
                 Self { secondary, ..plain(Some(icon), folder.name.to_string()) }
             }
             Node::MoreWorktrees => {
-                let (_, more) = model.matched_folders(None);
-                plain(Some("expui/general/chevronDown.svg"), crate::project_sidebar::more_text(more).to_string())
+                let count = model.folders.iter().filter(|folder| !folder.is_main).count();
+                plain(Some(jolt_ui::icons::general::MORE_HORIZONTAL), worktrees::all_text(count).to_string())
             }
             Node::Separator(_) => return None,
         })
@@ -2167,7 +2159,6 @@ mod tests {
             refs: RefsState { current: Some("fix/app".into()), locals: vec!["fix/app".into(), "fix/d".into()], ..Default::default() },
             here: "app".into(),
             folders: ["app", "a", "b", "c", "d", "e", "f", "g"].map(folder).into(),
-            shows_all_folders: false,
             filter_actions: true,
             grouping: true,
             show_recent: true,
@@ -2187,8 +2178,6 @@ mod tests {
         assert!(found.expand.contains(&Node::Folder(RefType::Local, vec!["fix".into()])));
         // Not the folder that this is.
         assert_eq!(built(&model, "app").preferred, Some(Node::Ref(RefType::Local, "fix/app".into())));
-        model.shows_all_folders = true;
-        assert_eq!(shown(&built(&model, "")), all);
         model.folders.clear();
         assert_eq!(built(&model, "").roots.len(), 1);
     }

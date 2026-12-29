@@ -49,6 +49,8 @@ icons! {
         PIN_SELECTED = "expui/general/pinSelected.svg",
         DROPDOWN = "expui/general/dropdown.svg",
         MORE_VERTICAL = "expui/general/moreVertical.svg",
+        MORE_HORIZONTAL = "expui/general/moreHorizontal.svg",
+        DELETE = "expui/general/delete.svg",
         HIDE = "expui/general/hide.svg",
         OPEN_IN_TOOL_WINDOW = "expui/general/openInToolWindow.svg",
         LOCATE = "expui/general/locate.svg",

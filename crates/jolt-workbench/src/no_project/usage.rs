@@ -76,8 +76,19 @@ fn digits(size: f64) -> String {
 }
 
 fn amount(bytes: u64) -> String {
-    let size = bytes as f64 / GIB;
-    if size < 0.95 { format!("{:.0} MB", size * 1024.) } else { format!("{} GB", digits(size)) }
+    amount_of(bytes, GIB, 1024.)
+}
+
+/// The size of files, in the units that the system tells it in.
+pub(super) fn disk_amount(bytes: u64) -> String {
+    let text = amount_of(bytes, DISK_UNIT, if cfg!(windows) { 1024. } else { 1000. });
+    if text == "0 MB" && bytes > 0 { "< 1 MB".into() } else { text }
+}
+
+/// Of a gigabyte of `unit` bytes, which has as many megabytes.
+fn amount_of(bytes: u64, unit: f64, megabytes: f64) -> String {
+    let size = bytes as f64 / unit;
+    if size < 0.95 { format!("{:.0} MB", size * megabytes) } else { format!("{} GB", digits(size)) }
 }
 
 fn of_total(space: Space, unit: f64) -> String {
@@ -113,10 +124,10 @@ fn servers(cx: &App) -> Vec<(PathBuf, Vec<u32>)> {
 }
 
 impl NoProject {
-    /// Reads how much is used from now on, once if Jolt isn't active.
+    /// Reads how much is used while the home shows, once if Jolt isn't active.
     pub(super) fn read_usage(&mut self, cx: &mut Context<Self>) {
         self.usage.reading = Some(cx.spawn(async move |this, cx| {
-            while let Ok(projects) = this.read_with(cx, |_, cx| servers(cx)) {
+            while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_home().then(|| servers(cx))) {
                 let shown = cx.background_spawn(async move { Shown::read(projects) }).await;
                 let goes_on = this.update(cx, |this, cx| {
                     for (bar, value) in this.usage.bars.iter().zip(shown.values) {
@@ -165,6 +176,10 @@ mod tests {
         let gib = |size: f64| (size * GIB) as u64;
         for (size, text) in [(0.31, "317 MB"), (0.96, "1 GB"), (1., "1 GB"), (4.78, "4.8 GB"), (9.97, "10 GB"), (36.2, "36 GB")] {
             assert_eq!(amount(gib(size)), text);
+        }
+        let files = [(0, "0 MB"), (300_000, "< 1 MB"), (41 << 20, if cfg!(windows) { "41 MB" } else { "43 MB" }), (3 << 30, "3 GB")];
+        for (size, text) in files {
+            assert_eq!(disk_amount(size).replace("3.2", "3"), text);
         }
         assert_eq!(of_total(Space { used: gib(21.3), total: gib(36.) }, GIB), "21 of 36 GB");
         assert_eq!(of_total(Space { used: 610_400_000_000, total: 994_000_000_000 }, 1e9), "610 of 994 GB");

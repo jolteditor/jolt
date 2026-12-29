@@ -51,6 +51,7 @@ mod remote_commits;
 mod rewriting;
 mod signatures;
 mod tags;
+mod worktree_commits;
 mod worktrees;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -69,6 +70,7 @@ pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
+pub use worktree_commits::{WorktreeCommit, WorktreeCommits};
 pub use worktrees::{LinkedWorktree, NewWorktree, OnlyThere, Worktree, WorktreeFailure};
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`

@@ -99,6 +99,7 @@ mod log_view;
 pub mod main_menu;
 mod main_toolbar;
 mod merge_dialog;
+mod merged_worktrees;
 mod message_history;
 mod multiline_popup;
 mod nav_bar;

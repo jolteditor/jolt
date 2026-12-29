@@ -1,18 +1,21 @@
 //! What a window shows while it has no project in front: this computer's home, with ways to open a project and a table of those that
-//! there are. For a project that is being cloned it says how far that is. Jolt's own: IntelliJ has a window of another kind for it, the
-//! welcome screen.
+//! there are. For a project that is being cloned it says how far that is, and it has the page with all worktrees of a project. Jolt's
+//! own: IntelliJ has a window of another kind for it, the welcome screen.
 
 mod changes;
+mod rows;
 mod table;
 mod usage;
+mod worktrees;
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, img, px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px, size,
 };
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::button::{self, Button};
@@ -29,7 +32,7 @@ use crate::bar_focus::{BarFocus, PassesTo};
 use crate::cloning::{CloneState, Cloning};
 use crate::island::IslandCorners;
 use crate::main_toolbar::{self, MainToolbarModel, MenuPlace, ToolbarWidget, WidgetClick};
-use crate::project_sidebar::{self, ProjectSidebar, SidebarFrame, ToolbarPart};
+use crate::project_sidebar::{self, ProjectSidebar, Shown, SidebarFrame, ToolbarPart};
 use crate::workbench::{TopRow, menu, top_rows};
 use crate::{main_menu, project_widget, projects_window};
 
@@ -51,6 +54,17 @@ const BAR_WIDTH: f32 = 360.;
 const BAR_GAP: f32 = 12.;
 const LINE_GAP: f32 = 6.;
 
+/// What it is about.
+enum Content {
+    Home,
+    /// A project on its way here.
+    Clone {
+        cloning: Entity<Cloning>,
+        _changes: Subscription,
+    },
+    Worktrees(Entity<worktrees::WorktreesPage>),
+}
+
 pub(crate) struct NoProject {
     focus: FocusHandle,
     sidebar: Entity<ProjectSidebar>,
@@ -63,8 +77,7 @@ pub(crate) struct NoProject {
     popup_of: Option<ToolbarWidget>,
     /// Where the window's buttons are for: they are placed again as the header's height changes.
     header_height: Pixels,
-    /// The project on its way here that this is about.
-    clone: Option<(Entity<Cloning>, Subscription)>,
+    content: Content,
     table: table::Table,
     changes: changes::Changes,
     usage: usage::Usage,
@@ -96,7 +109,7 @@ impl NoProject {
             popup: None,
             popup_of: None,
             header_height: px(0.),
-            clone: None,
+            content: Content::Home,
             table: table::Table::default(),
             changes: changes::Changes::default(),
             usage: usage::Usage::new(cx),
@@ -120,11 +133,42 @@ impl NoProject {
 
     /// The clone that this is about.
     pub fn clone_shown(&self) -> Option<&Entity<Cloning>> {
-        self.clone.as_ref().map(|(clone, _)| clone)
+        if let Content::Clone { cloning, .. } = &self.content { Some(cloning) } else { None }
+    }
+
+    fn shows_home(&self) -> bool {
+        matches!(self.content, Content::Home)
+    }
+
+    /// The same for the list of projects.
+    pub fn shown(&self, cx: &App) -> Shown {
+        match &self.content {
+            Content::Home => Shown::Home,
+            Content::Clone { cloning, .. } => Shown::Clone(cloning.entity_id()),
+            Content::Worktrees(page) => Shown::Worktrees(page.read(cx).root().to_owned()),
+        }
     }
 
     pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        let focus = if let Content::Worktrees(page) = &self.content { page.focus_handle(cx) } else { self.focus.clone() };
+        window.focus(&focus, cx);
+    }
+
+    fn set_content(&mut self, content: Content, cx: &mut Context<Self>) {
+        if let Content::Worktrees(page) = std::mem::replace(&mut self.content, content) {
+            page.update(cx, |page, cx| page.left(cx));
+        }
+    }
+
+    /// Shows the page with all worktrees of the repository whose own folder is `main`.
+    pub fn show_worktrees(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown(cx) != Shown::Worktrees(main.clone()) {
+            window.set_window_title(&format!("{} \u{2013} Worktrees", project_sidebar::name_of(&main)));
+            let sidebar = self.sidebar.clone();
+            self.set_content(Content::Worktrees(cx.new(|cx| worktrees::WorktreesPage::new(main, sidebar, cx))), cx);
+        }
+        self.take_focus(window, cx);
+        cx.notify();
     }
 
     /// Says how far `clone` is, or with none shows the home. Something else has to be `ended` before that looks for repositories.
@@ -132,16 +176,16 @@ impl NoProject {
         let title = clone.as_ref().map_or_else(|| jolt_settings::product_name().to_owned(), |clone| clone.read(cx).name().to_string());
         window.set_window_title(&title);
         window.focus(&self.focus, cx);
-        self.clone = clone.map(|clone| {
-            let changes = cx.observe(&clone, |_, _, cx| cx.notify());
-            (clone, changes)
-        });
+        let content = clone.map(|cloning| Content::Clone { _changes: cx.observe(&cloning, |_, _, cx| cx.notify()), cloning });
+        self.set_content(content.unwrap_or(Content::Home), cx);
         self.scroll.set_offset(Default::default());
         self.update_table(ended, cx);
+        self.read_usage(cx);
     }
 
     /// The window shows a project from now on.
     pub fn left(&mut self, cx: &mut Context<Self>) {
+        self.set_content(Content::Home, cx);
         self.context_menu.close(cx);
         if let Some(popup) = self.popup.take() {
             popup.close(cx);
@@ -156,7 +200,7 @@ impl NoProject {
             ToolbarWidget::Settings => {
                 // The rest acts on a project.
                 let entries = crate::workbench::settings_entries(|id| (id == "ShowSettings").then_some(true), cx);
-                let chosen = |_: SharedString, cx: &mut gpui::App| jolt_settings::open(None, cx);
+                let chosen = |_: SharedString, cx: &mut App| jolt_settings::open(None, cx);
                 let origin = project_sidebar::popup_origin(bounds, window, cx);
                 PopupWindow::open(
                     None,
@@ -180,7 +224,7 @@ impl NoProject {
 
     fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
-            jolt_ui::SHOW_CONTEXT_MENU if self.focus.is_focused(window) && self.clone.is_none() => {
+            jolt_ui::SHOW_CONTEXT_MENU if self.focus.is_focused(window) && self.shows_home() => {
                 if !self.show_selected_menu(window, cx) {
                     cx.propagate();
                 }
@@ -221,9 +265,11 @@ impl NoProject {
         if !self.focus.is_focused(window) {
             return;
         }
-        let is_taken = match self.clone_shown().cloned() {
-            None => self.table_key(key, window, cx),
-            Some(clone) => {
+        let is_taken = match &self.content {
+            Content::Home => self.table_key(key, window, cx),
+            Content::Worktrees(_) => false,
+            Content::Clone { cloning, .. } => {
+                let clone = cloning.clone();
                 let starts = key.key == "enter" && !key.modifiers.modified() && matches!(clone.read(cx).state(), CloneState::Failed(_));
                 if starts {
                     clone.update(cx, |clone, cx| clone.start(cx));
@@ -237,8 +283,12 @@ impl NoProject {
     }
 
     /// What it shows, for the debug port.
-    pub fn describe(&self, cx: &gpui::App) -> Vec<String> {
-        let Some(clone) = self.clone_shown().map(|clone| clone.read(cx)) else { return self.describe_table(cx) };
+    pub fn describe(&self, cx: &App) -> Vec<String> {
+        let clone = match &self.content {
+            Content::Home => return self.describe_table(cx),
+            Content::Worktrees(page) => return page.read(cx).describe(cx),
+            Content::Clone { cloning, .. } => cloning.read(cx),
+        };
         let said = match clone.state() {
             CloneState::Failed(error) => error,
             _ => clone.line(),
@@ -316,7 +366,10 @@ impl NoProject {
         div().px(px(PADDING)).flex().flex_wrap().items_center().justify_between().gap(px(GAP)).child(logo).child(buttons)
     }
 
-    fn render_middle(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_middle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Content::Worktrees(page) = &self.content {
+            return div().flex_1().min_w_0().h_full().child(page.clone()).into_any_element();
+        }
         let content = div().w_full().flex().flex_col().gap(px(GAP)).pb(px(PAGE_BOTTOM));
         let content = match self.clone_shown().cloned() {
             Some(clone) => content.max_w(px(CLONE_WIDTH)).pt(px(CLONE_TOP)).child(Self::render_clone(&clone, cx)),
@@ -337,7 +390,7 @@ impl NoProject {
             .flex_col()
             .items_center()
             .child(content);
-        scrollbar::vertical_pane(page, &self.scroll, &self.scrollbar, cx).flex_1().min_w_0()
+        scrollbar::vertical_pane(page, &self.scroll, &self.scrollbar, cx).flex_1().min_w_0().into_any_element()
     }
 }
 
@@ -360,18 +413,20 @@ impl Render for NoProject {
         let on_widget: WidgetClick = Rc::new(move |widget, bounds, window, cx| {
             this.update(cx, |this, cx| this.widget_clicked(widget, bounds, window, cx)).ok();
         });
-        // A clone is in the toolbar like any project.
-        let project = self.clone_shown().map(|clone| {
-            let clone = clone.read(cx);
-            MainToolbarModel {
-                project_name: clone.name().clone(),
-                branch: None,
-                branch_place: Default::default(),
-                stored_color: Some(project_widget::color_of(clone.folder()) - 1),
-                file: None,
-                gradient: false,
-                popup: self.popup_of,
-            }
+        // A clone, or a project whose worktrees show, is in the toolbar like any project.
+        let project = match &self.content {
+            Content::Home => None,
+            Content::Clone { cloning, .. } => Some((cloning.read(cx).name().clone(), cloning.read(cx).folder().to_owned())),
+            Content::Worktrees(page) => Some(page.read(cx).root().to_owned()).map(|root| (project_sidebar::name_of(&root), root)),
+        };
+        let project = project.map(|(project_name, root)| MainToolbarModel {
+            project_name,
+            branch: None,
+            branch_place: Default::default(),
+            stored_color: Some(project_widget::color_of(&root) - 1),
+            file: None,
+            gradient: false,
+            popup: self.popup_of,
         });
         let title = project.as_ref().map_or_else(|| jolt_settings::product_name().into(), |project| project.project_name.clone());
         let title = title.as_ref();

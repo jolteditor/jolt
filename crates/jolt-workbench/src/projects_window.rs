@@ -11,7 +11,7 @@ use jolt_ui::application_activation::ApplicationActivation;
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::no_project::NoProject;
-use crate::project_sidebar::ProjectSidebar;
+use crate::project_sidebar::{ProjectSidebar, Shown};
 use crate::{OpenProjects, Workbench};
 
 /// How a project opens.
@@ -212,7 +212,7 @@ impl ProjectsWindow {
 
     /// Shows this computer's home instead of a project. The projects stay open.
     pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_shown = self.empty.is_some() && self.shown_clone(cx).is_none();
+        let is_shown = self.shown(cx) == Shown::Home;
         self.leave_front(window, cx);
         if !is_shown {
             self.show_none(Task::ready(()), window, cx);
@@ -228,6 +228,21 @@ impl ProjectsWindow {
         self.list_clones(cx);
         self.remember();
         cx.notify();
+    }
+
+    /// Shows the page with all worktrees of the repository whose own folder is `main`. The projects stay open.
+    pub(crate) fn show_worktrees(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_front(window, cx);
+        let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
+        empty.update(cx, |empty, cx| empty.show_worktrees(main, window, cx));
+        self.list_clones(cx);
+        self.remember();
+        cx.notify();
+    }
+
+    /// What the window shows, if not a project.
+    fn shown(&self, cx: &App) -> Shown {
+        self.empty.as_ref().map_or(Shown::Project, |empty| empty.read(cx).shown(cx))
     }
 
     /// The clone that the window shows.
@@ -309,9 +324,8 @@ impl ProjectsWindow {
     /// Tells the list of projects which are being cloned, and what the window shows without a project.
     fn list_clones(&self, cx: &mut Context<Self>) {
         let clones: Vec<_> = self.clones.iter().map(|clone| clone.cloning.clone()).collect();
-        let shown = self.shown_clone(cx).map(|clone| clone.entity_id());
-        let shows_home = self.empty.is_some() && shown.is_none();
-        self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, shows_home, cx));
+        let shown = self.shown(cx);
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, cx));
     }
 
     /// Puts the project at `root` above or `below` another one in the list, along with the worktrees that are below it.
@@ -523,6 +537,11 @@ pub fn clone_repository(cx: &mut App) {
 /// Shows this computer's home.
 pub(crate) fn show_home(cx: &mut App) {
     with_window(cx, |this, window, cx| this.show_home(window, cx));
+}
+
+/// Shows the page with all worktrees of the repository whose own folder is `main`.
+pub(crate) fn show_worktrees(main: PathBuf, cx: &mut App) {
+    with_window(cx, |this, window, cx| this.show_worktrees(main, window, cx));
 }
 
 /// Shows how far the clone is, or opens it once it is there.

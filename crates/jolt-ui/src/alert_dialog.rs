@@ -422,7 +422,17 @@ impl AlertDialog {
         on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
         cx: &mut App,
     ) {
-        Self::open(options, Some(focused).filter(|_| cfg!(target_os = "macos")), Some(parent.bounds()), on_close, cx);
+        Self::open(options, Some(focused).filter(|_| cfg!(target_os = "macos")), false, Some(parent.bounds()), on_close, cx);
+    }
+
+    /// The same with the check box checked at first (a `DoNotAskOption` that is not `isToBeShown`).
+    pub fn show_already_checked(
+        options: AlertOptions,
+        parent: &Window,
+        on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        Self::open(options, None, true, Some(parent.bounds()), on_close, cx);
     }
 
     /// The same over a window with the bounds `parent`, or in the middle of the screen.
@@ -432,12 +442,13 @@ impl AlertDialog {
         on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
         cx: &mut App,
     ) {
-        Self::open(options, None, parent, on_close, cx);
+        Self::open(options, None, false, parent, on_close, cx);
     }
 
     fn open(
         options: AlertOptions,
         focused: Option<usize>,
+        checked: bool,
         parent: Option<Bounds<gpui::Pixels>>,
         on_close: impl FnOnce(Option<usize>, bool, &mut App) + 'static,
         cx: &mut App,
@@ -477,7 +488,7 @@ impl AlertDialog {
                 default,
                 icon,
                 do_not_ask,
-                checked: false,
+                checked,
                 help,
                 on_close: Some(on_close),
                 focus_handle: cx.focus_handle(),
@@ -489,6 +500,11 @@ impl AlertDialog {
             dialog
         };
         open_window(window_size, parent, true, build, cx).detach();
+    }
+
+    /// What it says.
+    pub fn message(&self) -> String {
+        self.message.runs.iter().map(|run| run.text.as_ref()).collect()
     }
 
     fn close(&mut self, choice: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {

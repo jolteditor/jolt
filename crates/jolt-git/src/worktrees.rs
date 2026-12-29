@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{Error, Progress, Repository, git_in};
+use crate::{Error, Progress, Repository, StatusRecord, git_in};
 
 /// A folder that has a branch of the repository checked out (`GitWorkingTree`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,15 +205,23 @@ impl Repository {
         self.run(git().args(["merge", "FETCH_HEAD", "--ff-only"])).map(drop)
     }
 
-    /// What is gone with one of the repository's worktrees and its branch. In one that is not trusted git runs nothing of its own.
-    pub fn only_in_worktree(&self, worktree: &Worktree, is_trusted: bool) -> OnlyThere {
+    /// The files that have changed in one of the repository's worktrees, new ones that git doesn't ignore too, after what git says of its
+    /// branch (`git status --branch`). In one that is not trusted git runs nothing of its own.
+    pub(crate) fn worktree_status(&self, worktree: &Worktree, is_trusted: bool) -> Result<(String, Vec<StatusRecord>), Error> {
         let mut status = git_in(&worktree.path);
         if !is_trusted {
             status.args(self.without_programs());
         }
-        status.args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
-        let records = self.run(&mut status).and_then(|output| crate::parse_status(&String::from_utf8_lossy(&output.stdout)));
-        let files = self.without_worktrees(records.unwrap_or_default(), &worktree.path, |record| &record.path).len();
+        status.args(["status", "--porcelain", "-z", "--branch", "--ahead-behind", "--untracked-files=all", "--ignore-submodules=dirty"]);
+        let output = self.run(&mut status)?;
+        let output = String::from_utf8_lossy(&output.stdout);
+        let (head, records) = output.split_once('\0').unwrap_or((&output, ""));
+        Ok((head.to_owned(), self.without_worktrees(crate::parse_status(records)?, &worktree.path, |record| &record.path)))
+    }
+
+    /// What is gone with one of the repository's worktrees and its branch. In one that is not trusted git runs nothing of its own.
+    pub fn only_in_worktree(&self, worktree: &Worktree, is_trusted: bool) -> OnlyThere {
+        let files = self.worktree_status(worktree, is_trusted).map_or(0, |(_, records)| records.len());
         let tip = match (&worktree.branch, &worktree.detached_at) {
             (Some(branch), _) => format!("refs/heads/{branch}"),
             (None, Some(hash)) => hash.clone(),

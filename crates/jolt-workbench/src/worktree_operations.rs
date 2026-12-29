@@ -229,7 +229,7 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
     .detach();
 }
 
-fn counted(count: usize, what: &str) -> String {
+pub(crate) fn counted(count: usize, what: &str) -> String {
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
@@ -320,7 +320,7 @@ fn delete(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option
                 Err(error) if cfg!(windows) && !by_hand && error.0.to_lowercase().contains("permission denied") => {
                     ask_to_try_again(main, repository, folder, branch, cx);
                 }
-                Err(error) => tell_error(&main, DELETE_FAILED, "Worktree deletion failed", &error, cx),
+                Err(error) => deletion_failed(&main, &error, cx),
             }
             cx.default_global::<crate::WorktreesChanged>();
         });
@@ -328,8 +328,8 @@ fn delete(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option
     .detach();
 }
 
-/// `onWorkingTreeDeleted` and `notifyWorkingTreesDeletedSuccess`, and the branch deleted, which can be restored.
-fn tell_deleted(main: &Path, repository: Repository, folder: &Path, branch: Option<String>, cx: &mut App) {
+/// Nothing is known any more of the worktree that was in `folder`.
+pub(crate) fn forget_deleted(folder: &Path, cx: &mut App) {
     // Another worktree in that place is another one.
     trusted_projects::worktree_made(folder, false, cx);
     let recent = jolt_settings::recent_projects::recent_projects();
@@ -337,6 +337,11 @@ fn tell_deleted(main: &Path, repository: Repository, folder: &Path, branch: Opti
         jolt_settings::recent_projects::remove(&project.path);
     }
     crate::forget_project(folder, cx);
+}
+
+/// `onWorkingTreeDeleted` and `notifyWorkingTreesDeletedSuccess`, and the branch deleted, which can be restored.
+fn tell_deleted(main: &Path, repository: Repository, folder: &Path, branch: Option<String>, cx: &mut App) {
+    forget_deleted(folder, cx);
     let Some(workbench) = shown_in(main, cx) else { return };
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let text = format!("Deleted worktree `{}`", jolt_ui::notification_balloon::escape_html(&name));
@@ -372,6 +377,16 @@ fn ask_to_try_again(main: PathBuf, repository: Repository, folder: PathBuf, bran
 /// `notifyWorktreeAddFailed`.
 fn failed(root: &Path, error: &Error, cx: &mut App) {
     tell_error(root, ADD_FAILED, "Worktree creation failed", error, cx);
+}
+
+/// `notifyWorkingTreesDeletedError`.
+pub(crate) fn deletion_failed(root: &Path, error: &Error, cx: &mut App) {
+    tell_error(root, DELETE_FAILED, "Worktree deletion failed", error, cx);
+}
+
+/// Whether the worktree in `folder` is being deleted.
+pub(crate) fn is_deleting(folder: &Path, cx: &App) -> bool {
+    cx.try_global::<Deleting>().is_some_and(|deleting| deleting.0.contains(folder))
 }
 
 /// An error of git's, in a dialog when no project is open that could show a notification.

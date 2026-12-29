@@ -14,7 +14,7 @@ use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
 
-use super::listing::{Item, name_of};
+use super::listing::{Item, Shown, name_of};
 use super::{
     ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer,
     toggle_text,
@@ -64,7 +64,7 @@ impl ProjectSidebar {
         let cells = self.icons().into_iter().enumerate();
         let cells: Vec<_> = cells.filter_map(|(at, item)| self.render_cell(at, &item, lead.as_ref() == Some(&item), window, cx)).collect();
         let is_lead = lead == Some(Item::Place);
-        let place = cell(("place", 0), self.shows_home, self.menu_item == Some(Item::Place), cx.theme())
+        let place = cell(("place", 0), self.shown == Shown::Home, self.menu_item == Some(Item::Place), cx.theme())
             .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
             .child(icon(LAPTOP).size(px(16.)))
             .children(is_lead.then(|| lead_ring(cx.theme())));
@@ -142,11 +142,11 @@ impl ProjectSidebar {
         let open = |name: &str, color| project_avatar(name, color, CELL_ICON, theme).into_any_element();
         let (avatar, in_front, card) = match item {
             Item::Project(root) => match self.row(root) {
-                Some(row) => (open(&row.name, row.color), row.in_front, card::card(self, row)),
+                Some(row) => (open(&row.name, row.color), self.front().as_ref() == Some(item), card::card(self, row)),
                 None => {
                     let name = name_of(root);
                     let avatar = closed_avatar(&name, self.color_of(root), CELL_ICON, theme).into_any_element();
-                    (avatar, false, card::closed_card(self, name, root))
+                    (avatar, self.front().as_ref() == Some(item), card::closed_card(self, name, root))
                 }
             },
             Item::Worktree(root) => {

@@ -10,6 +10,7 @@ use gpui::{
 use jolt_ui::colored_text::{Fragment, IPAD_LEFT, fragments_width, search_match};
 use jolt_ui::current_theme::{islands, tool_window, window as window_theme};
 use jolt_ui::icons::general;
+use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::RowDrops;
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
@@ -20,8 +21,8 @@ use jolt_ui::{ActionButton, ActiveTheme as _, icon};
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
 use super::{
-    ADD_TEXT, BRANCH, EDGE, LAPTOP, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header,
-    this_computer,
+    ADD_TEXT, ALL_WORKTREES, BRANCH, EDGE, LAPTOP, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card,
+    render_header, this_computer,
 };
 use crate::cloning::CloneState;
 use crate::island::island;
@@ -148,9 +149,14 @@ impl ProjectSidebar {
             Item::Clone(id) => Self::render_clone(&list, *id, state, window, cx),
             Item::More | Item::MoreWorktrees(_) => {
                 let this = list.read(cx);
-                let shows_all = if let Item::MoreWorktrees(main) = item { this.wide.contains(main) } else { this.shows_all };
-                let arrow = line_icon(if shows_all { general::CHEVRON_UP } else { general::CHEVRON_DOWN });
-                let text = div().text_color(window_theme::info_foreground(cx.theme())).child(this.name_of(item));
+                let arrow = line_icon(match item {
+                    Item::MoreWorktrees(_) => ALL_WORKTREES,
+                    _ if this.shows_all => general::CHEVRON_UP,
+                    _ => general::CHEVRON_DOWN,
+                });
+                let is_front = this.front().as_ref() == Some(item);
+                let text = div().child(this.name_of(item));
+                let text = text.when(!is_front, |text| text.text_color(window_theme::info_foreground(cx.theme())));
                 Some(line(state, [arrow, text.into_any_element()]).into_any_element())
             }
         }
@@ -282,22 +288,32 @@ impl ProjectSidebar {
         if is_there { Some(folder(texts.root).into()) } else { usually }
     }
 
-    /// A line's text, the `note` after its name muted, with the matches of what is typed over the boxes behind those (`ColoredCell`).
+    /// A line's text, with the matches of what is typed in the field.
     fn name_text(&self, name: &str, note: Option<SharedString>, height: f32, window: &Window, cx: &App) -> Div {
-        let text = note.map_or(name.to_owned(), |note| format!("{name} {note}"));
-        let muted = HighlightStyle { color: Some(window_theme::info_foreground(cx.theme())), ..Default::default() };
-        let matcher = self.found.as_ref().map(|found| &found.matcher);
-        // In the name, if that has them.
-        let found = matcher.and_then(|matcher| matcher.matching_fragments(name).or_else(|| matcher.matching_fragments(&text)));
-        let found = found.map(|fragments| jolt_ui::name_matcher::byte_ranges(&text, &fragments)).unwrap_or_default();
-        let color = Some(if cx.theme().is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() });
-        let marked = found.iter().map(|range| (range.clone(), HighlightStyle { color, ..Default::default() }));
-        let width = |end: usize| fragments_width(&[Fragment::new(text[..end].to_owned(), gpui::black())], window, cx);
-        let boxes =
-            found.iter().flat_map(|range| search_match(width(range.start), width(range.end), height as i32, window.scale_factor(), cx));
-        let boxes: Vec<_> = boxes.collect();
-        let styles: Vec<_> = gpui::combine_highlights([(name.len()..text.len(), muted)], marked).collect();
-        let place = div().relative().flex_1().min_w_0().truncate().children(boxes);
-        place.child(StyledText::new(text).with_highlights(styles))
+        found_text(name, note, self.found.as_ref().map(|found| &found.matcher), height, window, cx)
     }
+}
+
+/// A line's text, the `note` after its name muted, with what `matcher` finds over the boxes behind those (`ColoredCell`).
+pub(crate) fn found_text(
+    name: &str,
+    note: Option<SharedString>,
+    matcher: Option<&MinusculeMatcher>,
+    height: f32,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let text = note.map_or(name.to_owned(), |note| format!("{name} {note}"));
+    let muted = HighlightStyle { color: Some(window_theme::info_foreground(cx.theme())), ..Default::default() };
+    // In the name, if that has them.
+    let found = matcher.and_then(|matcher| matcher.matching_fragments(name).or_else(|| matcher.matching_fragments(&text)));
+    let found = found.map(|fragments| jolt_ui::name_matcher::byte_ranges(&text, &fragments)).unwrap_or_default();
+    let color = Some(if cx.theme().is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() });
+    let marked = found.iter().map(|range| (range.clone(), HighlightStyle { color, ..Default::default() }));
+    let width = |end: usize| fragments_width(&[Fragment::new(text[..end].to_owned(), gpui::black())], window, cx);
+    let boxes = found.iter().flat_map(|range| search_match(width(range.start), width(range.end), height as i32, window.scale_factor(), cx));
+    let boxes: Vec<_> = boxes.collect();
+    let styles: Vec<_> = gpui::combine_highlights([(name.len()..text.len(), muted)], marked).collect();
+    let place = div().relative().flex_1().min_w_0().truncate().children(boxes);
+    place.child(StyledText::new(text).with_highlights(styles))
 }

@@ -24,7 +24,7 @@ impl Repository {
 }
 
 /// The commits that the upstream lacks, from "## main...origin/main [ahead 2, behind 1]". The name of a branch has no bracket.
-fn ahead(head: &str) -> usize {
+pub(crate) fn ahead(head: &str) -> usize {
     let counts = head.rsplit_once(" [").and_then(|(_, counts)| counts.strip_suffix(']')).unwrap_or_default();
     counts.split(", ").find_map(|count| count.strip_prefix("ahead ")?.parse().ok()).unwrap_or_default()
 }

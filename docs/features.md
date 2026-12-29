@@ -1779,7 +1779,7 @@ is off (`trusted_projects.rs` and `workbench/safe_mode.rs` in `jolt-workbench`).
   - A [worktree](https://git-scm.com/docs/git-worktree) that isn't the repository's own folder has a question of its own, as it can have
     anyone's branch: trusting the project doesn't include it, also when it is in the project's folder. IntelliJ goes by the folder there,
     and trusts every worktree that it creates. The popup has the branch, and its check box trusts all worktrees of the repository, new
-    ones too. In a trusted folder nothing is asked.
+    ones too, which a check box on the [page with all of them](#all-worktrees-of-a-project) undoes. In a trusted folder nothing is asked.
   - The popup opens by itself once, when the project is first looked at. Escape or a click elsewhere closes it and leaves the
     question open. The focus is on Stay in Safe Mode then, so that what is being typed can't trust the project, and on Trust Project
     after a click on "Safe Mode".
@@ -1791,8 +1791,7 @@ is off (`trusted_projects.rs` and `workbench/safe_mode.rs` in `jolt-workbench`).
   - Run and Debug don't open the popup, as they do nothing yet.
   - The Trusted Locations settings page, and forgetting an answer.
   - Trust of single files.
-  - No longer trusting all worktrees of a repository, but by editing `trusted-paths.json`. How many commits of a worktree aren't in the
-    main branch, in its question.
+  - How many commits of a worktree aren't in the main branch, in its question.
   - On Windows, the check box that adds the project and the program to Microsoft Defender's exclusions. Left out for now, maybe
     added later: Jolt isn't signed, and Defender could take an unsigned program that asks for this for malware.
   - Selecting the popup's texts.
@@ -1852,7 +1851,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     is added, removed or switched to another branch.
     - A project with worktrees has the arrow, and collapsed, their number. They are collapsed at first; one
       that opens expands its project. While it is collapsed, the project is highlighted for the worktree in front.
-    - The open ones are first, then those used last, three in all, and the others after Show N more.
+    - The open ones are first, then those used last, three in all. Show All N below them and Show Worktrees in the project's menu open
+      the [page with all of them](#all-worktrees-of-a-project), for which that line is highlighted.
     - A line has the branch. If a program made up its name (`agent-a074cbb1`), it has the message of the last commit there instead, and
       without a branch the name of the folder.
     - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path, Reveal and
@@ -1888,8 +1888,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. A page
-  with all worktrees of a project.
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
@@ -1899,6 +1898,32 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   a tree with worktrees, its menus and the search field also in Windows 11 and Ubuntu (its menus on Wayland and X11), with a real mouse
   and keyboard.
 - **Not checked:** popups with real focus on the Mac's screen. The search field with an input method.
+
+#### All worktrees of a project
+
+`no_project/worktrees.rs`, for repositories with hundreds of them, as agents leave them behind. Jolt's own.
+
+- **Works:**
+  - A table with the last commit's message, the branch, the changed files and commits to push, the size and the last use of each
+    worktree, the open ones first, then those used last. Without changes it says Merged if the main branch has all commits. The links
+    are those of [the home](#this-computers-home). Narrow, columns are left out.
+  - The main branch is the one of `origin/HEAD`, else `main` or `master`, else the one in the repository's own folder. A branch that was
+    squashed or rebased when it was merged counts as not merged (`jolt-git`'s `worktree_commits.rs`).
+  - Changes and sizes are read for the rows in view only, two and one at a time, and what was read last shows until then.
+  - The field finds worktrees by message, branch and folder, and the buttons beside it show all, those not merged or those merged.
+  - Click, middle click, Shift+click and right click do the same as in the list. Under the mouse there are Close and Delete Worktree….
+    Up, Down, Page Up, Page Down, Home and End, Enter, Space, Delete and Show Context Menu; typing goes to the field, whose Up, Down and
+    Enter are the table's.
+  - Delete Merged… deletes all worktrees whose commits are in the main branch, but those that are open, locked or have changed or new
+    files, after a question with how many go and stay. Its check box, ticked at first, deletes the branches too, but protected ones.
+    The page says how far it is, with Stop, and it goes on while something else shows (`merged_worktrees.rs`).
+  - Trust all worktrees, including new ones: unticked, those that were only trusted by it are asked about again, and the open ones go
+    back to safe mode. Those with an answer keep it.
+  - In a project in safe mode git doesn't run: no changes, nothing is told to be merged, and nothing can be made or deleted.
+- **Missing:** sorting by a click on a column, selecting several rows, locking and unlocking.
+- **Checked:** on macOS with 214 worktrees, dark and light, 340 to 1400 wide; the clicks, keys, menu, field and buttons above.
+  `several_projects`, `jolt-git` and `jolt-workbench` have tests.
+- **Not checked:** Windows and Linux.
 
 #### New Worktree and Delete Worktree
 
@@ -5832,7 +5857,7 @@ Apache 2.0.
     filter while the tree has the focus; while it is filtered, Up, Down, Home and End go from branch to branch and open what one is in.
   - The popup remembers for each project which groups were open, and the folders right in them.
   - A repository with worktrees has a group for them in the popup, before the branches: its own folder, then the open ones and those used
-    last, five, and the others after Show N more. A click goes there, and so does Enter after typing a part of the name. Jolt's own;
+    last, five, and Show All N, which opens the [page with all of them](#all-worktrees-of-a-project). A click goes there, and so does Enter after typing a part of the name. Jolt's own;
     the names are those of the [list of projects](#the-list-of-projects).
   - A branch that another worktree has: Open Worktree…, a question at its checkout (Checkout Anyway, Open Existing Worktree), and
     Update fast-forwards it there.

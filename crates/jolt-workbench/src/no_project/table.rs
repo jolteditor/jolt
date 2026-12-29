@@ -9,38 +9,27 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
 };
-use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::general;
-use jolt_ui::link_label::LinkLabel;
 use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
 
+use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH, text};
 use super::{NoProject, PADDING, PAGE_BOTTOM, changes};
 use crate::project_sidebar::{self, FEWER_TEXT, Item, ProjectSidebar, TableLine, folder, more_text};
 use crate::repositories::{self, Found};
 
-const HEADER_HEIGHT: f32 = 24.;
-const ROW_HEIGHT: f32 = 28.;
 const ICON: i32 = 18;
 /// The room of the arrow before a project with worktrees, and how much farther in those are.
 const ARROW: f32 = 18.;
 const WORKTREE_INDENT: f32 = 26.;
-/// Between the columns.
-const COLUMN_GAP: f32 = 8.;
 const BRANCH_WIDTH: f32 = 150.;
-/// Of two links.
-const CHANGES_WIDTH: f32 = 184.;
 const MEMORY_WIDTH: f32 = 90.;
-const USED_WIDTH: f32 = 110.;
 /// Of up to three buttons.
 const BUTTONS_WIDTH: f32 = 66.;
 /// The name keeps this much, and the other columns go before it has less.
 const LEAST_NAME: f32 = 180.;
 /// How many closed projects show at first, the last used first.
 const CLOSED: usize = 8;
-
-/// A row's buttons show while the mouse is over it.
-const ROW_GROUP: &str = "home-row";
 
 #[derive(Default)]
 pub(super) struct Table {
@@ -70,11 +59,7 @@ struct Columns {
 impl Columns {
     fn new(room: f32, is_repositories: bool) -> Self {
         let mut room = room - 2. * PADDING - LEAST_NAME - COLUMN_GAP - BUTTONS_WIDTH;
-        let mut has = |width: f32| {
-            let has = room >= COLUMN_GAP + width;
-            room -= if has { COLUMN_GAP + width } else { 0. };
-            has
-        };
+        let mut has = |width: f32| rows::takes_column(&mut room, width);
         let branch = has(BRANCH_WIDTH);
         // Nothing is known of a repository that isn't a project.
         let changes = !is_repositories && has(CHANGES_WIDTH);
@@ -87,7 +72,7 @@ impl NoProject {
     /// Has the repositories looked for if there is no project to list, once something else has `ended`.
     pub(super) fn update_table(&mut self, ended: Task<()>, cx: &mut Context<Self>) {
         // While something is being cloned, there will be a project.
-        if self.clone.is_some() || self.sidebar.read(cx).has_projects() {
+        if !self.shows_home() || self.sidebar.read(cx).has_projects() {
             self.table.repositories = None;
         } else if self.table.repositories.is_none() {
             let search = cx.background_spawn(async {
@@ -242,23 +227,14 @@ impl NoProject {
                 self.render_line(index, line, is_unclear, indent, columns, window, cx)
             })
             .collect();
-        let muted = window_theme::info_foreground(cx.theme());
-        let title = |text: &'static str| div().truncate().child(text);
-        let head = div()
-            .h(px(HEADER_HEIGHT))
-            .px(px(PADDING))
-            .flex()
-            .items_center()
-            .gap(px(COLUMN_GAP))
-            .text_color(muted)
-            .child(title(if is_repositories { "Repository" } else { "Project" }).flex_1().min_w_0())
-            .when(columns.branch, |head| head.child(title("Branch").flex_none().w(px(BRANCH_WIDTH))))
-            .when(columns.changes, |head| head.child(title("Changes").flex_none().w(px(CHANGES_WIDTH))))
-            .when(columns.memory, |head| head.child(title("Memory").flex_none().w(px(MEMORY_WIDTH))))
-            .when(columns.used, |head| {
-                head.child(title(if is_repositories { "Last changed" } else { "Last used" }).flex_none().w(px(USED_WIDTH)))
-            })
-            .child(div().flex_none().w(px(BUTTONS_WIDTH)));
+        let (first, used) = if is_repositories { ("Repository", "Last changed") } else { ("Project", "Last used") };
+        let others = [
+            (columns.branch, "Branch", BRANCH_WIDTH),
+            (columns.changes, "Changes", CHANGES_WIDTH),
+            (columns.memory, "Memory", MEMORY_WIDTH),
+            (columns.used, used, USED_WIDTH),
+        ];
+        let head = rows::head(first, &others, BUTTONS_WIDTH, cx.theme());
         Some(div().flex().flex_col().child(head).children(rows).into_any_element())
     }
 
@@ -278,15 +254,8 @@ impl NoProject {
         let buttons = ProjectSidebar::table_buttons(&list, line, index, cx);
         let theme = cx.theme();
         let is_selected = self.table.selected.as_ref() == Some(&line.item);
-        let has_focus = self.focus.is_focused(window);
-        let selection = is_selected.then(|| tree::selection_background(theme, has_focus));
-        let muted = match is_selected && has_focus {
-            true => tree::selection_foreground(theme, true),
-            false => window_theme::info_foreground(theme),
-        };
-        let hover = selection.unwrap_or(tree::hover_background(theme));
-        let cell = |width: f32| div().flex_none().w(px(width)).flex().items_center().gap(px(6.)).text_color(muted);
-        let text = |text: SharedString| div().min_w_0().truncate().child(text);
+        let look = RowLook::new(is_selected, self.focus.is_focused(window), theme);
+        let (muted, cell) = (look.muted, |width: f32| look.cell(width));
 
         let arrow = line.below.map(|(_, is_expanded)| {
             let line = line.clone();
@@ -331,42 +300,16 @@ impl NoProject {
             }
             None => cell(USED_WIDTH).children(line.used.map(|time| text(used_text(time)))),
         };
-        // A press on a link or button isn't one on the row.
-        let apart = || div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let links = changes::texts(changes::pending(line, cx)).into_iter().zip([false, true]);
-        let links = links.filter_map(|(text, commits)| {
-            let (root, id) = (line.root()?.clone(), if commits { "home-commits" } else { "home-files" });
-            let link = LinkLabel::new((id, index), text?).action().focusable(false);
-            Some(apart().flex_none().child(link.on_click(move |_, _, cx| changes::show(root.clone(), commits, cx))))
-        });
-        let changes = cell(CHANGES_WIDTH).gap(px(12.)).overflow_hidden().children(links);
+        let changes = rows::links(look, line.root().into_iter().flat_map(|root| changes::links(root, changes::pending(line, cx), index)));
         let memory = cell(MEMORY_WIDTH).children(line.root().and_then(|root| self.usage.of_project(root)).map(text));
         let place = is_selected.then(|| {
             let place = self.table.selected_place.clone();
             canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
         });
-        let buttons = apart()
-            .flex_none()
-            .w(px(BUTTONS_WIDTH))
-            .flex()
-            .justify_end()
-            .invisible()
-            .group_hover(ROW_GROUP, |style| style.visible())
-            .children(buttons);
+        let buttons = rows::buttons(BUTTONS_WIDTH, buttons);
         let (opened, shown) = (line.item.clone(), line.item.clone());
         let closes = line.item.clone();
-        div()
-            .id(("home-row", index))
-            .group(ROW_GROUP)
-            .relative()
-            .h(px(ROW_HEIGHT))
-            .px(px(PADDING))
-            .flex()
-            .items_center()
-            .gap(px(COLUMN_GAP))
-            .rounded(tree::selection_radius(theme))
-            .when_some(selection, |row, color| row.bg(color))
-            .hover(move |style| style.bg(hover))
+        look.row(("home-row", index), theme)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if !event.modifiers().shift {
                     this.open_line(&opened, window, cx);
@@ -412,7 +355,7 @@ impl NoProject {
 }
 
 /// The minutes within the last hour, or else the day.
-fn used_text(time: i64) -> SharedString {
+pub(super) fn used_text(time: i64) -> SharedString {
     let now = chrono::Local::now();
     let is_recent = (0..=60 * 60).contains(&(now.timestamp() - time));
     let text = if is_recent { jolt_ui::date_format::pretty_date } else { jolt_ui::date_format::pretty_day };
