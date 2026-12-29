@@ -76,6 +76,8 @@ pub(crate) fn restored(cx: &App) -> Vec<PathBuf> {
 
 struct Project {
     root: PathBuf,
+    /// The repository's own folder, if this is another worktree of it.
+    main: Option<PathBuf>,
     /// None while it is waiting ([`crate::OpenProject::is_waiting`]).
     workbench: Option<Entity<Workbench>>,
     /// What has the focus when the project comes to the front again.
@@ -83,6 +85,16 @@ struct Project {
 }
 
 impl Project {
+    fn new(root: PathBuf, workbench: Option<Entity<Workbench>>) -> Self {
+        let main = jolt_git::LinkedWorktree::at(&root).and_then(|worktree| worktree.main_folder());
+        Self { root, main, workbench, focused: None }
+    }
+
+    /// The project that it is in the list with.
+    fn owner(&self) -> &Path {
+        self.main.as_deref().unwrap_or(&self.root)
+    }
+
     fn id(&self) -> Option<EntityId> {
         Some(self.workbench.as_ref()?.entity_id())
     }
@@ -114,7 +126,7 @@ impl ProjectsWindow {
         let restored = std::mem::take(cx.default_global::<LastOpen>()).folders;
         OpenProjects::wait(window.window_handle().window_id(), &restored, cx);
         let mut this = Self {
-            projects: restored.into_iter().map(|root| Project { root, workbench: None, focused: None }).collect(),
+            projects: restored.into_iter().map(|root| Project::new(root, None)).collect(),
             front: None,
             sidebar,
             clones: Vec::new(),
@@ -178,7 +190,7 @@ impl ProjectsWindow {
             let workbench = cx.new(|cx| Workbench::new(root.clone(), self.sidebar.clone(), window, cx));
             match listed {
                 Some(index) => self.projects[index].workbench = Some(workbench.clone()),
-                None => self.projects.push(Project { root: root.clone(), workbench: Some(workbench.clone()), focused: None }),
+                None => self.projects.push(Project::new(root.clone(), Some(workbench.clone()))),
             }
             self.keep_focus(workbench.entity_id(), before, window, cx);
             workbench
@@ -290,23 +302,29 @@ impl ProjectsWindow {
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, cx));
     }
 
-    /// Puts the project at `root` above or `below` another one in the list.
+    /// Puts the project at `root` above or `below` another one in the list, along with the worktrees that are below it.
     fn move_project(&mut self, root: &Path, other: &Path, below: bool, cx: &mut Context<Self>) {
         if crate::pinned::move_pinned(root, other, below) {
             return self.arrange(cx);
         }
-        let place = |projects: &[Project], root: &Path| projects.iter().position(|project| project.root == root);
-        let Some(from) = place(&self.projects, root) else { return };
-        let moved = self.projects.remove(from);
-        let to = place(&self.projects, other).map_or(from, |other| other + usize::from(below));
-        self.projects.insert(to, moved);
+        let (moved, mut others): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.projects).into_iter().partition(|project| project.owner() == root);
+        let is_other = |project: &Project| project.owner() == other;
+        let place = if below { others.iter().rposition(is_other).map(|last| last + 1) } else { others.iter().position(is_other) };
+        let place = place.unwrap_or(others.len());
+        drop(others.splice(place..place, moved));
+        self.projects = others;
         self.arrange(cx);
     }
 
-    /// Puts the pinned projects before the others, as the list has them.
+    /// Puts the projects in the order of the list: the pinned ones first, and worktrees after the repository's own folder.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let pinned = crate::pinned::pinned();
-        self.projects.sort_by_key(|project| pinned.iter().position(|root| *root == project.root).unwrap_or(usize::MAX));
+        let owners: Vec<PathBuf> = self.projects.iter().map(|project| project.owner().to_owned()).collect();
+        self.projects.sort_by_key(|project| {
+            let place = |roots: &[PathBuf]| roots.iter().position(|root| root == project.owner()).unwrap_or(usize::MAX);
+            (place(&pinned), place(&owners), project.main.is_some())
+        });
         OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
         self.remember();
     }

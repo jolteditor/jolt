@@ -15,7 +15,8 @@ use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
 
 use super::listing::{Item, name_of};
 use super::{
-    ADD_TEXT, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer, toggle_text,
+    ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer,
+    toggle_text,
 };
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
 use crate::projects_window;
@@ -32,10 +33,19 @@ fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::State
     if in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
 }
 
+/// The icon of a project with the sign of a branch at its corner, for a worktree of it.
+fn with_branch_sign(avatar: AnyElement, theme: &Theme) -> AnyElement {
+    const SIGN: f32 = 15.;
+    const ICON: f32 = 12.;
+    let sign = div().absolute().right(px(-5.)).bottom(px(-4.)).size(px(SIGN)).flex().items_center().justify_center();
+    let sign = sign.rounded(px(5.)).bg(jolt_ui::current_theme::window::background(theme)).child(icon(BRANCH).size(px(ICON)));
+    div().relative().child(avatar).child(sign).into_any_element()
+}
+
 impl ProjectSidebar {
     /// What it shows, under this computer's icon.
     pub(super) fn cells(&self, cx: &App) -> Vec<Item> {
-        if self.is_shut(cx) { Vec::new() } else { self.members() }
+        if self.is_shut(cx) { Vec::new() } else { self.icons() }
     }
 
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -132,15 +142,21 @@ impl ProjectSidebar {
         let open = |name: &str, color| project_avatar(name, color, CELL_ICON, theme).into_any_element();
         let (avatar, in_front, card) = match item {
             Item::Project(root) => match self.row(root) {
-                Some(row) => (open(&row.name, row.color), row.in_front, card::card(row)),
+                Some(row) => (open(&row.name, row.color), row.in_front, card::card(self, row)),
                 None => {
                     let name = name_of(root);
                     let avatar = closed_avatar(&name, self.color_of(root), CELL_ICON, theme).into_any_element();
-                    (avatar, false, card::closed_card(name, root.clone()))
+                    (avatar, false, card::closed_card(self, name, root))
                 }
             },
+            Item::Worktree(root) => {
+                let row = self.row(root)?;
+                let main = row.owner();
+                let avatar = with_branch_sign(open(&name_of(main), self.color_of(main)), theme);
+                (avatar, row.in_front, card::worktree_card(self, root))
+            }
             Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), row.in_front, card::clone_card(row)))?,
-            Item::Place | Item::More => return None,
+            Item::Place | Item::More | Item::MoreWorktrees(_) => return None,
         };
         let radius = toolbar_theme::button_radius(theme);
         let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full();
@@ -189,7 +205,7 @@ impl RowOwner for ProjectSidebar {
     /// The nearest one, as in a `JList`.
     fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
         let y = f32::from(position.y - self.scroll.bounds().top());
-        let last = self.members().len().checked_sub(1)?;
+        let last = self.icons().len().checked_sub(1)?;
         let is_above_end = |&row: &usize| {
             let (top, height) = self.row_extent(row, cx);
             y < top + height
@@ -204,8 +220,8 @@ impl RowOwner for ProjectSidebar {
     }
 
     fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
-        let members = self.members();
-        if let (Some(Item::Project(moved)), Some(Item::Project(other))) = (members.get(row), members.get(other)) {
+        let icons = self.icons();
+        if let (Some(Item::Project(moved)), Some(Item::Project(other))) = (icons.get(row), icons.get(other)) {
             projects_window::move_project(moved.clone(), other.clone(), place == DropPlace::Below, cx);
         }
     }

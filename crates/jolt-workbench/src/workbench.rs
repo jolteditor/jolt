@@ -2105,6 +2105,9 @@ impl Workbench {
         if changes.is_empty() {
             return;
         }
+        if changes.worktrees || changes.repository {
+            cx.default_global::<crate::WorktreesChanged>();
+        }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
         self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.add_external_files(&changes, cx);

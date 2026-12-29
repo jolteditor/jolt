@@ -734,3 +734,119 @@ fn pinned(cx: &mut TestAppContext) {
     click(CLOSE, 0., cx);
     assert_eq!(list(cx), "* b,c,a,d-,e-");
 }
+
+#[test]
+fn have_their_worktrees_below_them() {
+    run_alone("several_projects::worktrees");
+}
+
+#[gpui::test]
+#[ignore = "have_their_worktrees_below_them runs it in a process of its own"]
+fn worktrees(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = dunce::canonicalize(folder.path()).expect("its path");
+    for name in ["app", "lib"] {
+        git(&folder, &["init", "-q", "-b", "main", name]);
+        git(&folder.join(name), &["commit", "-q", "--allow-empty", "-m", "One"]);
+        cx.update(|cx| trusted_projects::set_trusted(&folder.join(name), true, cx));
+    }
+    let app = folder.join("app");
+    let agent = app.join(".claude/worktrees/agent-a074cbb1");
+    // Every one is used later than the one before it.
+    let add = |path: &Path, branch: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        git(&app, &["worktree", "add", "-q", &path.display().to_string(), "-b", branch]);
+        cx.update(|cx| trusted_projects::set_trusted(path, true, cx));
+    };
+    for name in ["one", "two", "three"] {
+        add(&folder.join(name), &format!("fix/{name}"));
+    }
+    add(&agent, "worktree-agent-a074cbb1");
+    git(&agent, &["commit", "-q", "--allow-empty", "-m", "Skip empty lines"]);
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        for root in [&app, &folder.join("lib")] {
+            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        }
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let list = |cx: &mut TestAppContext| {
+        cx.run_until_parked_with_frame();
+        cx.read(jolt_workbench::describe_sidebar)[1..].join("\n").replace(" (closed)", "-")
+    };
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let show = |root: &Path, cx: &mut TestAppContext| {
+        cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
+        cx.run_until_parked_with_frame();
+    };
+    // Those that Jolt hasn't opened don't make the list longer. With worktrees a project has its branch, whichever it is.
+    assert_eq!(list(cx), "  app main +4\n* lib");
+    perform("FocusProjectList", window, cx);
+    press("up right", cx);
+    // Those used last, one with a generated name by what was committed in it.
+    let used = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    Show 1 more", "* lib"];
+    assert_eq!(list(cx), used.join("\n"));
+    press("down down down down enter", cx);
+    let all = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    fix/one-", "    Show fewer", "* lib"];
+    assert_eq!(list(cx), all.join("\n"));
+    press("enter left left", cx);
+    assert_eq!(list(cx), "  app main +4\n* lib");
+
+    // One that opens is in view, and goes first. The projects are in the order of the list.
+    show(&folder.join("one"), cx);
+    let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show 1 more", "  lib"];
+    assert_eq!((list(cx), open(cx)), (opened.join("\n"), vec!["app".into(), "ONE".into(), "lib".into()]));
+    // While the project is collapsed, it is marked instead.
+    perform("FocusProjectList", window, cx);
+    press("left left", cx);
+    assert_eq!(list(cx), "* app main +4\n  lib");
+    show(&folder.join("lib"), cx);
+    show(&folder.join("one"), cx);
+    assert_eq!(list(cx), "* app main +4\n  lib");
+    // The folded list has the open ones beside their project.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
+    perform("FocusProjectList", window, cx);
+    press("up enter", cx);
+    assert_eq!(open(cx), ["APP", "one", "lib"]);
+    press("escape", cx);
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
+
+    // A project whose worktree is open stays, and goes with it.
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    perform("CloseProject", window, cx);
+    assert_eq!((list(cx), open(cx)), ("* app main- +4\n  lib".into(), vec!["ONE".into(), "lib".into()]));
+    perform("FocusProjectList", window, cx);
+    press("down alt-up", cx);
+    assert_eq!((list(cx), open(cx)), ("  lib\n* app main- +4".into(), vec!["lib".into(), "ONE".into()]));
+    perform("CloseProject", window, cx);
+    assert_eq!(list(cx), "* lib\n  app main- +4");
+
+    // The field finds worktrees too, by their branch and folder, but not all of a project by its name.
+    find("a074", window, cx);
+    assert_eq!(list(cx), "  Skip empty lines- <");
+    press("escape", cx);
+    find("app", window, cx);
+    assert_eq!(list(cx), "  app main- <");
+    press("escape", cx);
+
+    // Others make and delete them.
+    show(&app, cx);
+    git(&app, &["worktree", "remove", "../two"]);
+    git(&app, &["worktree", "remove", "../three"]);
+    std::fs::remove_dir_all(folder.join("one")).expect("it goes");
+    show(&folder.join("lib"), cx);
+    assert_eq!(list(cx), "* lib\n  app main +1");
+}
+
+/// Types in the empty field over the list.
+fn find(text: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_click(gpui::point(gpui::px(100.), gpui::px(62.)), Default::default());
+    cx.simulate_input(text);
+    cx.run_until_parked_with_frame();
+}

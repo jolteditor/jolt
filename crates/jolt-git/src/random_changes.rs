@@ -59,6 +59,8 @@ impl Project {
         let settings = [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")];
         settings.iter().for_each(|(key, value)| drop(project.git(&["config", key, value])));
         project.git(&["config", "core.hooksPath", "/dev/null"]);
+        // It would go on after a command, and its files come and go while others copy the folder.
+        project.git(&["config", "maintenance.auto", "false"]);
         project
     }
 

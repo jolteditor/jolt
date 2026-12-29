@@ -1,6 +1,6 @@
 //! What shows beside a project under the mouse.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 use jolt_ui::current_theme::{popup, window as window_theme};
@@ -9,13 +9,13 @@ use jolt_ui::help_tooltip::{Alignment, HelpTooltip, PopupPanel};
 use jolt_ui::{ActiveTheme as _, icon};
 
 use super::listing::{CloneRow, Row};
-use super::{BRANCH, this_computer};
+use super::{BRANCH, ProjectSidebar, this_computer};
 use crate::OpenProjects;
 use crate::cloning::CloneState;
 
 /// What shows beside a project under the mouse: its name, its folder, its branch and how much is changed in it.
-pub(super) fn card(row: &Row) -> HelpTooltip {
-    let root = row.root.clone();
+pub(super) fn card(list: &ProjectSidebar, row: &Row) -> HelpTooltip {
+    let (root, read) = (row.root.clone(), list.read_branch(&row.root));
     card_with(row.name.clone(), row.root.clone(), move |cx| {
         let line = |branch: Option<SharedString>, more: SharedString| Some(branch.map(|text| CardLine { icon: Some(BRANCH), text, more }));
         if let Some(waiting) = cx.global::<OpenProjects>().0.iter().find(|project| project.is_waiting && project.root == root) {
@@ -24,8 +24,11 @@ pub(super) fn card(row: &Row) -> HelpTooltip {
         let workbench = OpenProjects::at(&root, cx)?.workbench.upgrade()?;
         let workbench = workbench.read(cx);
         if !workbench.is_trusted() {
-            let branch = workbench.toolbar().branch.as_ref()?;
-            return Some(Some(CardLine { icon: Some(branch.icon), text: branch.text.clone(), more: "".into() }));
+            let safe_mode = workbench.toolbar().branch.as_ref()?;
+            if read.is_some() {
+                return line(read.clone(), safe_mode.text.clone());
+            }
+            return Some(Some(CardLine { icon: Some(safe_mode.icon), text: safe_mode.text.clone(), more: "".into() }));
         }
         let changes = match workbench.changed_files(cx) {
             0 => "No changes".to_owned(),
@@ -59,9 +62,19 @@ struct CardLine {
     more: SharedString,
 }
 
-/// The same for one that isn't open.
-pub(super) fn closed_card(name: SharedString, root: PathBuf) -> HelpTooltip {
-    card_with(name, root, |_| Some(None))
+/// The same for one that isn't open, with its branch.
+pub(super) fn closed_card(list: &ProjectSidebar, name: SharedString, root: &Path) -> HelpTooltip {
+    let branch = list.read_branch(root).map(|text| CardLine { icon: Some(BRANCH), text, more: SharedString::default() });
+    card_with(name, root.to_owned(), move |_| Some(branch.clone()))
+}
+
+/// The same for a worktree, open or not.
+pub(super) fn worktree_card(list: &ProjectSidebar, root: &Path) -> HelpTooltip {
+    let name = list.name_of_worktree(root);
+    if let Some(row) = list.row(root) {
+        return card(list, &Row { name, ..row.clone() });
+    }
+    closed_card(list, name, root)
 }
 
 /// A project's card. `last` gives its last line, if it has one; there is no card once it gives nothing.

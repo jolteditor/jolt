@@ -15,6 +15,10 @@ pub(super) enum Item {
     Place,
     /// A project by its folder, open or closed.
     Project(PathBuf),
+    /// A worktree beside a repository's own folder, below that.
+    Worktree(PathBuf),
+    /// Shows the other worktrees of the repository in this folder, or takes them back.
+    MoreWorktrees(PathBuf),
     /// One that is being cloned.
     Clone(EntityId),
     /// Shows the other closed projects, or takes them back.
@@ -25,8 +29,9 @@ pub(super) enum Item {
 #[derive(Clone, PartialEq)]
 pub(super) struct Row {
     pub root: PathBuf,
+    /// The repository's own folder, if this is another worktree of it.
+    pub main: Option<PathBuf>,
     pub name: SharedString,
-    /// Its branch, unless that goes without saying.
     pub branch: Option<SharedString>,
     pub color: usize,
     pub in_front: bool,
@@ -45,19 +50,21 @@ impl Row {
         };
         Some(Self {
             root: project.root.clone(),
+            main: project.main.clone(),
             name: project.name.clone(),
-            branch: branch.filter(|branch| tells_apart(branch, &project.name)),
+            branch,
             color,
             in_front: project.in_front,
         })
     }
 
     pub fn item(&self) -> Item {
-        Item::Project(self.root.clone())
+        if self.main.is_some() { Item::Worktree(self.root.clone()) } else { Item::Project(self.root.clone()) }
     }
 
-    pub fn texts(&self) -> Texts<'_> {
-        Texts { name: &self.name, branch: self.branch.as_deref(), root: &self.root }
+    /// The project that it is in the list with.
+    pub fn owner(&self) -> &PathBuf {
+        self.main.as_ref().unwrap_or(&self.root)
     }
 }
 
@@ -97,7 +104,7 @@ impl CloneRow {
 }
 
 /// Whether a project's branch says more than its name does: most are on the main one.
-fn tells_apart(branch: &str, name: &str) -> bool {
+pub(super) fn tells_apart(branch: &str, name: &str) -> bool {
     !matches!(branch, "" | "main" | "master") && branch != name
 }
 

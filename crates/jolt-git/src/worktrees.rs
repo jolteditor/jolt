@@ -87,6 +87,28 @@ impl Repository {
         let modified = |name| std::fs::metadata(self.git_dir.join(name)).and_then(|file| file.modified()).ok();
         ["index", "HEAD", "logs/HEAD"].into_iter().filter_map(modified).max()
     }
+
+    /// The first line of the message of what was committed here last, by git's record of what was checked out.
+    pub fn last_committed(&self) -> Option<String> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        // Long enough for what else was done since.
+        const END: u64 = 1 << 14;
+        let mut log = std::fs::File::open(self.git_dir.join("logs/HEAD")).ok()?;
+        let length = log.metadata().ok()?.len();
+        log.seek(SeekFrom::Start(length.saturating_sub(END))).ok()?;
+        let mut text = Vec::new();
+        log.take(END).read_to_end(&mut text).ok()?;
+        committed_in(&String::from_utf8_lossy(&text))
+    }
+}
+
+/// The message of the last commit in a reflog: `commit: Message`, or with how it came about, as in `commit (amend): Message`.
+fn committed_in(log: &str) -> Option<String> {
+    let message = |line: &str| {
+        let (kind, message) = line.split_once('\t')?.1.split_once(": ")?;
+        (kind == "commit" || kind.starts_with("commit (")).then(|| message.trim().to_owned())
+    };
+    log.lines().rev().find_map(message).filter(|message| !message.is_empty())
 }
 
 fn worktree(path: PathBuf, git_dir: PathBuf, is_main: bool) -> Worktree {
@@ -281,6 +303,22 @@ mod tests {
         git(&app, &["stash", "push", "-q", "--include-untracked"]);
         assert!(side.has_remotes() && side.has_stashes());
         assert_eq!(side.written_remote().as_deref(), Some("https://example.com/app.git"));
+    }
+
+    #[test]
+    fn the_last_commit_is_read_from_the_log() {
+        let folder = repository();
+        let app = folder.path.join("app");
+        git(&app, &["worktree", "add", "-q", "../side", "-b", "side"]);
+        let side = Repository::locate(&folder.path.join("side")).expect("a repository");
+        assert_eq!(side.last_committed(), None);
+        for args in [&["-m", "Two: more"][..], &["--amend", "-m", "Two: \u{e4}ndern\n\nWhy"]] {
+            git(side.root(), &[&["commit", "-q", "--allow-empty"], args].concat());
+        }
+        git(side.root(), &["reset", "-q", "--soft", "HEAD"]);
+        assert_eq!(side.last_committed().as_deref(), Some("Two: \u{e4}ndern"));
+        // The start of what was read may be in the middle of a line.
+        assert_eq!(committed_in("mit: cut\na b C <c@d> 1 +0000\tcheckout: moving from a to b\n"), None);
     }
 
     #[test]

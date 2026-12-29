@@ -193,7 +193,7 @@ pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
 pub use main_toolbar::contents::update as update_main_toolbar;
 pub use open_projects::{OpenProject, OpenProjects, open_project_folders, projects_to_reopen};
-pub(crate) use open_projects::{front_workbench, project_window, project_windows};
+pub(crate) use open_projects::{WorktreesChanged, front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state, state as sidebar_state, width as sidebar_width};
 pub(crate) use projects_window::close_projects;
 pub use projects_window::focus_project_list;

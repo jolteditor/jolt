@@ -35,6 +35,13 @@ impl Found {
         self.is_told_by_name(texts) || self.matcher.matches(&format!("{name}{HARD_SEPARATORS}{name} {}", path_to_display(root)))
     }
 
+    /// Whether a worktree has the text in its line, its branch or the name of its folder. Its path has that of the project, which would
+    /// find all of them.
+    pub fn has_worktree(&self, name: &str, branch: Option<&str>, root: &Path) -> bool {
+        let folder = super::listing::name_of(root);
+        [Some(name), branch, Some(folder.as_ref())].into_iter().flatten().any(|text| self.matcher.matches(text))
+    }
+
     /// Whether what the line shows usually has the text: otherwise its folder shows.
     pub fn is_told_by_name(&self, texts: &Texts) -> bool {
         self.matcher.matches(texts.name) || texts.branch.is_some_and(|branch| self.matcher.matches(&format!("{} {branch}", texts.name)))

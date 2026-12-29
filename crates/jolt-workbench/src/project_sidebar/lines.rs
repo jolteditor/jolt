@@ -19,7 +19,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, icon};
 
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
-use super::{ADD_TEXT, EDGE, LAPTOP, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header, this_computer};
+use super::{ADD_TEXT, BRANCH, EDGE, LAPTOP, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header, this_computer};
 use crate::cloning::CloneState;
 use crate::island::island;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
@@ -140,10 +140,12 @@ impl ProjectSidebar {
         match item {
             Item::Place => Some(Self::render_place(&list, state, cx)),
             Item::Project(root) => Some(Self::render_project(&list, root, state, window, cx)),
+            Item::Worktree(root) => Some(Self::render_worktree(&list, root, state, window, cx)),
             Item::Clone(id) => Self::render_clone(&list, *id, state, window, cx),
-            Item::More => {
+            Item::More | Item::MoreWorktrees(_) => {
                 let this = list.read(cx);
-                let arrow = line_icon(if this.shows_all { general::CHEVRON_UP } else { general::CHEVRON_DOWN });
+                let shows_all = if let Item::MoreWorktrees(main) = item { this.wide.contains(main) } else { this.shows_all };
+                let arrow = line_icon(if shows_all { general::CHEVRON_UP } else { general::CHEVRON_DOWN });
                 let text = div().text_color(window_theme::info_foreground(cx.theme())).child(this.name_of(item));
                 Some(line(state, [arrow, text.into_any_element()]).into_any_element())
             }
@@ -171,10 +173,12 @@ impl ProjectSidebar {
             Some(row) => project_avatar(&name, row.color, ICON, theme).into_any_element(),
             None => closed_avatar(&name, this.color_of(root), ICON, theme).into_any_element(),
         };
+        let branch = this.branch_of(root);
         let note = match &open {
-            Some(row) => this.note(&row.texts(), row.branch.clone()),
+            Some(_) => this.note(&Texts { name: &name, branch: branch.as_deref(), root }, branch.clone()),
             // There may be several of a name.
-            None => this.found.is_some().then(|| folder(root).into()),
+            None if this.found.is_some() => Some(folder(root).into()),
+            None => branch,
         };
         let muted = window_theme::info_foreground(theme);
         let text = this.name_text(&name, note, state.row_height, window, cx).when(open.is_none(), |text| text.text_color(muted));
@@ -198,13 +202,43 @@ impl ProjectSidebar {
             });
             buttons([Some(pin), close].into_iter().flatten())
         });
+        // How many lines it would have below it.
+        let count = this.below(&Item::Project(root.to_owned())).count;
+        let count = (count > 0 && !state.expanded && !state.hovered)
+            .then(|| div().flex_none().pr(px(END)).text_color(muted).child(count.to_string()).into_any_element());
         let clicks = closing_clicks(state, close(list, root));
-        let line = line(state, [avatar, text.into_any_element()].into_iter().chain(end).chain([clicks]));
+        let line = line(state, [avatar, text.into_any_element()].into_iter().chain(count).chain(end).chain([clicks]));
         let card = match &open {
-            Some(row) => card::card(row),
-            None => card::closed_card(name, root.to_owned()),
+            Some(row) => card::card(this, row),
+            None => card::closed_card(this, name, root),
         };
         card.install_on(line, ("project-card", state.index), window, cx).into_any_element()
+    }
+
+    /// A worktree, muted unless it is open.
+    fn render_worktree(list: &Entity<Self>, root: &Path, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
+        let this = list.read(cx);
+        let is_open = this.row(root).is_some();
+        let muted = window_theme::info_foreground(cx.theme());
+        // What is found has no project over it.
+        let project = this.found.as_ref().and_then(|_| this.main_of_worktree(root)).map(name_of);
+        let name = this.name_of_worktree(root);
+        let text = this.name_text(&name, project, state.row_height, window, cx).when(!is_open, |text| text.text_color(muted));
+        let close = |list: &Entity<Self>| {
+            let (list, item) = (list.downgrade(), Item::Worktree(root.to_owned()));
+            move |cx: &mut App| {
+                list.update(cx, |list, cx| list.close(&item, cx)).ok();
+            }
+        };
+        let end = (state.hovered && is_open).then(|| {
+            let close = close(list);
+            buttons([ActionButton::new(("worktree-close", state.index), general::CLOSE)
+                .tooltip("Close")
+                .on_click(move |_, _, cx| close(cx))])
+        });
+        let clicks = closing_clicks(state, close(list));
+        let line = line(state, [line_icon(BRANCH), text.into_any_element()].into_iter().chain(end).chain([clicks]));
+        card::worktree_card(this, root).install_on(line, ("worktree-card", state.index), window, cx).into_any_element()
     }
 
     /// A project that is being cloned, with how far it is.

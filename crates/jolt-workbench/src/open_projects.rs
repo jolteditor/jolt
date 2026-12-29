@@ -16,11 +16,19 @@ pub struct OpenProjects(pub Vec<OpenProject>);
 
 impl gpui::Global for OpenProjects {}
 
+/// Told when a repository may have other worktrees, or other branches checked out in them, through `observe_global`.
+#[derive(Default)]
+pub(crate) struct WorktreesChanged;
+
+impl gpui::Global for WorktreesChanged {}
+
 #[derive(Clone)]
 pub struct OpenProject {
     pub window: WindowId,
     pub name: SharedString,
     pub root: PathBuf,
+    /// The repository's own folder, if this is another worktree of it.
+    pub(crate) main: Option<PathBuf>,
     /// Whether its window shows it.
     pub in_front: bool,
     pub(crate) workbench: WeakEntity<Workbench>,
@@ -39,6 +47,7 @@ impl OpenProject {
         Self {
             window,
             name: root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into(),
+            main: jolt_git::LinkedWorktree::at(&root).and_then(|worktree| worktree.main_folder()),
             root,
             in_front: false,
             is_waiting: workbench.is_none(),

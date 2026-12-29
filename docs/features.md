@@ -1832,16 +1832,27 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     (`Tree::show_opened`): one click opens, the project in front is highlighted, and the line that the keys are at has a ring.
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
     right click has Close, Close Others, Pin, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it
-    isn't loaded.
+    isn't loaded or is in safe mode.
   - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
     Remove from List in its menu take it out of the recent projects.
+  - The [worktrees](https://git-scm.com/docs/git-worktree) of a repository are below its own folder, whoever made them and wherever they
+    are (`project_sidebar/worktrees.rs`). They are read from Git's files, without running it, and again when Jolt is activated or one
+    is added, removed or switched to another branch.
+    - A project with worktrees has the arrow, its branch whichever it is, and collapsed, their number. They are collapsed at first; one
+      that opens expands its project. While it is collapsed, the project is highlighted for the worktree in front.
+    - The open ones are first, then those used last, three in all, and the others after Show N more.
+    - A line has the branch. If a program made up its name (`agent-a074cbb1`), it has the message of the last commit there instead, and
+      without a branch the name of the folder.
+    - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path and Reveal. The project stays in the list while
+      one is open, and Remove from List takes its worktrees out of the recent projects too.
+    - Pinning and moving a project takes its worktrees along. The field finds them by name, branch and folder.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
   - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
     ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
     empty field Up and Down go to the list, and Escape to where the focus was.
-  - Folded to icons, it has the pinned and the open projects, and a button opens a popup with all of them under such a field. A click on the computer's
+  - Folded to icons, it has the pinned and the open projects, open worktrees with the sign of a branch at the project's icon, and a button opens a popup with all of them under such a field. A click on the computer's
     name collapses its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
@@ -1855,8 +1866,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. The branch of a
-  closed project.
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. Making and deleting
+  worktrees, and a page with all of a project. Their settings aren't shared with the repository's own folder.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
@@ -1864,7 +1875,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden. The search field
   and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too).
 - **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method. The
-  list as a tree, with closed projects in it, on Windows and Linux.
+  list as a tree, with closed projects and worktrees in it, on Windows and Linux.
 
 #### No project
 
@@ -3173,8 +3184,8 @@ What the language servers tell about a declaration, in a row of its own above it
   without a dialog open.
 - **Not checked:** Redo after a save, against the reference.
 - **Missing:**
-  - Only the project's folder is watched: other open files, Scratches and a worktree's or submodule's
-    Git folder elsewhere are read again when Jolt is activated.
+  - Only the project's folder and its Git folder are watched, wherever that is: other open files, Scratches and a submodule's Git
+    folder elsewhere are read again when Jolt is activated.
   - The Log tool window isn't told of what is staged, only of branches and commits.
   - Show Difference's dialog is narrower than IntelliJ's (not sized to its viewers); its viewer is
     unchecked.
