@@ -18,10 +18,11 @@ use gpui::{
 };
 use jolt_ui::current_theme::status_bar;
 use jolt_ui::help_tooltip::HelpTooltip;
+use jolt_ui::inplace_button::InplaceButton;
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::spinning_icon::SpinningIcon;
 use jolt_ui::text_metrics::{clip_string, java_string_width};
-use jolt_ui::{ActiveTheme, FontMetrics, Insets, icon};
+use jolt_ui::{ActiveTheme, FontMetrics, Insets};
 
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
 use crate::bar_focus::Stop;
@@ -50,8 +51,9 @@ const GROUP: &str = "progress-panel";
 /// How far past the button the ring of its focus goes around (`StatusBarProgressButton.getWidgetEffectBounds`).
 const CANCEL_RING: i32 = 3;
 /// `AllIcons.Process.Stop`.
-const STOP: &str = "expui/progress/stop.svg";
-const CANCEL_GROUP: &str = "progress-cancel";
+/// `AllIcons.Process.Stop` and `StopHovered`.
+pub(crate) const STOP: &str = "expui/progress/stop.svg";
+pub(crate) const STOP_HOVERED: &str = "expui/progress/stopHovered.svg";
 
 pub(crate) struct ProgressPanel {
     processes: Entity<BackgroundProcesses>,
@@ -338,17 +340,10 @@ impl ProgressPanel {
             .mt(px(((height - ICON) / 2.).floor()));
         // While the task stops, the button keeps its place (`setPainting`).
         row.child(if process.cancellable() {
-            button
-                .group(CANCEL_GROUP)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                // The status bar has the keys.
-                .on_click(cx.listener(move |this, event, _, cx| {
-                    if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                        this.cancel(id, cx)
-                    }
-                }))
-                // `StatusBarProgressButton.shouldPaintHover`: the focused one doesn't light up.
-                .child(if is_focused { icon(STOP).into_any_element() } else { cancel_icon(CANCEL_GROUP).into_any_element() })
+            // `StatusBarProgressButton.shouldPaintHover`: the focused one doesn't light up.
+            let stop = InplaceButton::new("progress-stop", STOP).hovered(if is_focused { STOP } else { STOP_HOVERED });
+            // The status bar has the keys.
+            button.child(stop.on_click(cx.listener(move |this, _, _, cx| this.cancel(id, cx))))
         } else {
             button
         })
@@ -367,13 +362,6 @@ impl ProgressPanel {
         });
         processes.collect::<Vec<_>>().join("\n")
     }
-}
-
-/// `AllIcons.Process.Stop`, or `StopHovered` while the pointer is over the button.
-pub(crate) fn cancel_icon(group: &'static str) -> impl IntoElement {
-    div().relative().size(px(ICON)).child(div().absolute().inset_0().group_hover(group, |style| style.invisible()).child(icon(STOP))).child(
-        div().absolute().inset_0().invisible().group_hover(group, |style| style.visible()).child(icon("expui/progress/stopHovered.svg")),
-    )
 }
 
 /// `updateProgressNow`: the text, or the title without one.

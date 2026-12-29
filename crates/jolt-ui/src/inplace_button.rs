@@ -22,18 +22,42 @@ pub struct InplaceButton {
     icon: SharedString,
     hovered: Option<SharedString>,
     disabled: bool,
+    /// How high it is, and what of that is over its icon.
+    height: (f32, f32),
+    hand: bool,
     help: Option<HelpTooltip>,
     on_click: Option<ClickHandler>,
 }
 
 impl InplaceButton {
     pub fn new(id: impl Into<ElementId>, icon: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon: icon.into(), hovered: None, disabled: false, help: None, on_click: None }
+        Self {
+            id: id.into(),
+            icon: icon.into(),
+            hovered: None,
+            disabled: false,
+            height: (SIZE, 0.),
+            hand: false,
+            help: None,
+            on_click: None,
+        }
     }
 
     /// Another icon while the mouse is over it.
     pub fn hovered(mut self, icon: impl Into<SharedString>) -> Self {
         self.hovered = Some(icon.into());
+        self
+    }
+
+    /// As high as what it is in, `above` its icon and the rest under it (`CenteredIcon`).
+    pub fn in_height(mut self, height: f32, above: f32) -> Self {
+        self.height = (height, above);
+        self
+    }
+
+    /// `setCursor` with a hand.
+    pub fn hand_cursor(mut self) -> Self {
+        self.hand = true;
         self
     }
 
@@ -56,8 +80,12 @@ impl InplaceButton {
 impl RenderOnce for InplaceButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let group = SharedString::from(format!("inplace-button-{}", self.id));
-        let place = || div().absolute().top_0().left_0();
-        let mut button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().size(px(SIZE));
+        let (height, above) = self.height;
+        let place = || div().absolute().top(px(above)).left_0();
+        let mut button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(SIZE)).h(px(height));
+        if self.hand {
+            button = button.cursor_pointer();
+        }
         button = match self.hovered.filter(|_| !self.disabled) {
             Some(hovered) => button
                 .child(place().group_hover(group.clone(), |style| style.invisible()).child(crate::icon(self.icon)))

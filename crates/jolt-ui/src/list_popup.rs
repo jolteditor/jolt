@@ -1649,14 +1649,13 @@ impl ListPopup {
     }
 
     /// `AbstractPopup.init`'s `InplaceButton` with the pin callback.
-    fn render_pin(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_pin(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "show.in.find.window.button.name", &[], cx);
         let this = cx.weak_entity();
-        let press = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+        let button = TitlePanel::icon_button("list-popup-pin", "expui/general/openInToolWindow.svg", name.unwrap_or_default(), cx);
+        button.on_click(move |_, _, cx| {
             this.update(cx, |_, cx| cx.emit(ListPopupEvent::Chosen(PIN.into()))).ok();
-        });
-        let button = TitlePanel::icon_button("list-popup-pin", "expui/general/openInToolWindow.svg", press, cx);
-        crate::help_tooltip::HelpTooltip::new(name.unwrap_or_default()).install_on(button, "list-popup-pin-tooltip", window, cx)
+        })
     }
 
     /// A selected row's buttons (`createExtraButton`), each with its own look under the mouse, after
@@ -2730,7 +2729,7 @@ impl Render for ListPopup {
         let header = self.title.clone().map(|title| {
             let mut panel = TitlePanel::new(title, self.style.chooser).html(self.style.html_title);
             if self.style.could_pin {
-                panel = panel.button(self.render_pin(window, cx));
+                panel = panel.button(self.render_pin(cx));
             }
             let panel = panel.render(width, window, cx);
             // A `WizardPopup` always moves (`init`'s `forceMovable`), another one when it is told to.

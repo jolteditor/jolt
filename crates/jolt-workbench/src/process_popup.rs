@@ -20,6 +20,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window,
     div, px,
 };
+use jolt_ui::inplace_button::InplaceButton;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::progress_bar::{self, ProgressBar};
 use jolt_ui::scrollbar::Scrollbar;
@@ -29,7 +30,7 @@ use jolt_ui::window_mouse::WindowMouse;
 use jolt_ui::{ActiveTheme, FontMetrics, icon, popup_window};
 
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
-use crate::progress_panel::{cancel_icon, stopping};
+use crate::progress_panel::{STOP, STOP_HOVERED, stopping};
 
 /// `DIMENSION_SERVICE_KEY`.
 const KEY: &str = "ProcessPopupWindow";
@@ -410,7 +411,6 @@ impl ProcessPopup {
         let bar_top = BAR_INSET + ((bar_row - 2. * BAR_INSET - progress_bar::HEIGHT) / 2.).floor();
         let button = div()
             .id(("process-cancel", process.id.number()))
-            .group("process-cancel")
             .track_focus(&row.focus)
             .absolute()
             .top(px(BUTTON_TOP))
@@ -425,11 +425,9 @@ impl ProcessPopup {
                 cx.notify();
             }));
         let button = if process.cancellable() {
-            button.on_click(cx.listener(move |this, _, _, cx| this.cancel(id, cx))).child(if row.focus.is_focused(window) {
-                icon("expui/progress/stopHovered.svg").into_any_element()
-            } else {
-                cancel_icon("process-cancel").into_any_element()
-            })
+            let icon = if row.focus.is_focused(window) { STOP_HOVERED } else { STOP };
+            let stop = InplaceButton::new(("process-stop", process.id.number()), icon).hovered(STOP_HOVERED);
+            button.child(stop.on_click(cx.listener(move |this, _, _, cx| this.cancel(id, cx))))
         } else {
             button
         };
@@ -481,7 +479,7 @@ impl ProcessPopup {
         let this = cx.weak_entity();
         let hide = Rc::new(move |_: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.hide(cx)));
         let title = TitlePanel::new(message("progress.window.title", cx), true).active(window.is_window_active());
-        let title = title.hide_button("process-popup-hide", hide.clone(), window, cx).render(width, window, cx);
+        let title = title.hide_button("process-popup-hide", hide.clone(), cx).render(width, window, cx);
         popup_window::moved_by_title(title.flex_none(), move |window, cx| hide(window, cx)).into_any_element()
     }
 }

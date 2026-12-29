@@ -11,11 +11,10 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Div, Edges, FontWeight, InteractiveElement as _, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
-};
+use gpui::{AnyElement, App, Div, Edges, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
+use crate::help_tooltip::HelpTooltip;
+use crate::inplace_button::InplaceButton;
 use crate::text_metrics::{java_string_width, java_text_width};
 use crate::{ActiveTheme, FontMetrics};
 
@@ -66,29 +65,17 @@ impl TitlePanel {
     }
 
     /// The button that closes the popup by `hide` (`setCancelButton` with a `MinimizeButton`).
-    pub fn hide_button(self, id: &'static str, hide: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) -> Self {
+    pub fn hide_button(self, id: &'static str, hide: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> Self {
         let tooltip = crate::popup_menu::ActionTexts::message("messages.IdeBundle", "tooltip.hide", &[], cx).unwrap_or_default();
-        let button = Self::icon_button(id, "expui/general/hide.svg", hide, cx);
-        self.button(crate::help_tooltip::HelpTooltip::new(tooltip).install_on(button, id, window, cx))
+        let button = Self::icon_button(id, "expui/general/hide.svg", tooltip, cx);
+        self.button(button.on_click(move |_, window, cx| hide(window, cx)))
     }
 
     /// An `InplaceButton` for [`button`](Self::button).
-    pub(crate) fn icon_button(id: &'static str, icon: &'static str, press: Rc<dyn Fn(&mut Window, &mut App)>, cx: &App) -> Stateful<Div> {
+    pub(crate) fn icon_button(id: &'static str, icon: &'static str, tooltip: SharedString, cx: &App) -> InplaceButton {
+        let height = Self::height(cx) as i32 - 2 * BUTTON_BORDER;
         // `CenteredIcon.paintIcon`.
-        let above = (Self::height(cx) as i32 - 2 * BUTTON_BORDER - BUTTON_ICON) / 2;
-        div()
-            .id(id)
-            .w(px(BUTTON_ICON as f32))
-            .h_full()
-            .pt(px(above as f32))
-            // It takes the press, so that it doesn't move the popup.
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |event, window, cx| {
-                if !crate::press::is_close_click(event) {
-                    press(window, cx);
-                }
-            })
-            .child(crate::icon(icon))
+        InplaceButton::new(id, icon).in_height(height as f32, ((height - BUTTON_ICON) / 2) as f32).help(HelpTooltip::new(tooltip))
     }
 
     /// The width a button takes at the title's right.

@@ -349,7 +349,7 @@ impl Render for RegexHelp {
             let this = cx.weak_entity();
             Rc::new(move |_: &mut Window, cx: &mut App| _ = this.update(cx, |this, cx| this.close(cx)))
         };
-        let title = Self::title(cx).active(window.is_window_active()).hide_button("regex-help-hide", close.clone(), window, cx);
+        let title = Self::title(cx).active(window.is_window_active()).hide_button("regex-help-hide", close.clone(), cx);
         let title = popup_window::moved_by_title(title.render(size.width, window, cx), move |window, cx| close(window, cx));
         let height = size.height - TitlePanel::height(cx);
         // `HintUtil.getInformationColor`.

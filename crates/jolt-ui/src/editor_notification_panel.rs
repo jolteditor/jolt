@@ -20,6 +20,7 @@ use gpui::{
 use crate::current_theme::editor_tabs;
 use crate::help_tooltip::HelpTooltip;
 use crate::hyperlink_label::HyperlinkLabel;
+use crate::inplace_button::InplaceButton;
 use crate::list_popup::{ListEntry, PopupChain};
 use crate::selectable_text::{Selectable, SelectableKind};
 use crate::text_metrics::{java_advances_width, java_string_width};
@@ -341,23 +342,8 @@ impl RenderOnce for EditorNotificationPanel {
         }
         let close = self.on_close.map(|handler| {
             let id = SharedString::from(format!("{id}-close"));
-            let button = div()
-                .id(id.clone())
-                .absolute()
-                .right(px(right))
-                .top(px(row_y))
-                .w(px(ICON))
-                .h(px(row))
-                .flex()
-                .items_start()
-                .cursor_pointer()
-                .child(icon("expui/general/close.svg"))
-                .on_click(move |event, window, cx| {
-                    if !crate::press::is_close_click(event) {
-                        handler(event, window, cx)
-                    }
-                });
-            HelpTooltip::new("Close").install_on(button, id, window, cx)
+            let button = InplaceButton::new(id, "expui/general/close.svg").in_height(row, 0.).hand_cursor().help(HelpTooltip::new("Close"));
+            div().absolute().right(px(right)).top(px(row_y)).child(button.on_click(handler))
         });
         let gear = self.gear.map(|gear| {
             let gear_right = right + close_width - LINKS_GAP - ICON;

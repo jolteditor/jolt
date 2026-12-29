@@ -23,7 +23,8 @@ use jolt_ui::{FontMetrics, Insets, Size};
 
 use super::*;
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
-use crate::progress_panel::{ProgressPanel, cancel_icon};
+use crate::progress_panel::{ProgressPanel, STOP, STOP_HOVERED};
+use jolt_ui::inplace_button::InplaceButton;
 
 /// How many show at once (`InfoAndProgressPanel`'s `ProcessBalloon(3)`).
 const MAX_VISIBLE: usize = 3;
@@ -180,13 +181,13 @@ impl ProcessBalloons {
         };
         // The button is centered in its panel (`GridBagLayout`); it doesn't show while the task stops.
         let cancel = process.cancellable().then(|| {
-            let (id, group) = (process.id, "process-balloon-cancel");
+            let id = process.id;
             let click = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                 this.processes.update(cx, |processes, cx| processes.cancel(id, cx));
             });
-            let button = div().id(("process-balloon-cancel", id.number())).group(group).size(px(ICON as f32)).on_click(click);
+            let button = InplaceButton::new(("process-balloon-cancel", id.number()), STOP).hovered(STOP_HOVERED).on_click(click);
             let gap = px(BUTTON_GAP as f32);
-            place(CANCEL).flex().items_center().justify_center().pr(gap).child(button.flex_none().child(cancel_icon(group)))
+            place(CANCEL).flex().items_center().justify_center().pr(gap).child(button)
         });
         div()
             .w(px(SIZE.width as f32))
