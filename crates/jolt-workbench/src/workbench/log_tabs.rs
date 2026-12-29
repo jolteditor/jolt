@@ -21,6 +21,7 @@ use crate::commit_view::{PreviewChange, ShowDiff};
 use crate::contents::ContentManager;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistories, FileHistoryView};
+use crate::log_filters::Filters;
 use crate::log_view::{LogFilters, LogRequest};
 
 /// `OpenAnotherLogTabAction.InToolWindow`.
@@ -140,6 +141,15 @@ impl Workbench {
 
     pub(super) fn log_by_id(&self, id: EntityId) -> Option<Entity<GitLogView>> {
         self.logs().find(|log| log.entity_id() == id).cloned()
+    }
+
+    /// The first further tab that is filtered by just that (`IdeVcsLogManager.findLogUi`).
+    pub(super) fn further_log_with(&self, filters: &Filters, cx: &App) -> Option<Entity<GitLogView>> {
+        let is_filtered = |view: &GitLogView| {
+            let of_view = view.filters();
+            of_view.text.is_empty() && of_view.filters.are_same_as(filters)
+        };
+        self.vcs_tabs.logs.iter().find(|log| is_filtered(log.view.read(cx))).map(|log| log.view.clone())
     }
 
     /// The tab of the log in front, if it is one of those.

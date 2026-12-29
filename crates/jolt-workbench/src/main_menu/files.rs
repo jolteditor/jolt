@@ -378,6 +378,10 @@ impl MainMenuContext {
         let visible = match id {
             // `SelectedBlockHistoryAction`: for an editor's lines.
             "Vcs.ShowHistoryForBlock" => self.window.files.in_editor,
+            "Vcs.ShowTabbedFileHistory" => {
+                item.set_enabled(file.can_show_history(&self.window.files.paths));
+                file.vcs.is_some()
+            }
             _ => crate::context_menus::present_main_menu_file(&mut item, file),
         };
         Some(MenuPresentation {

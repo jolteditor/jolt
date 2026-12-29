@@ -2430,6 +2430,9 @@ impl Workbench {
         let annotated = self.editors.read(cx).is_annotated(&path, cx);
         let staging = crate::VcsSettings::get(cx).staging_area;
         let mut context = FileContext::read(&path, annotated, staging);
+        if let Some(vcs) = &mut context.vcs {
+            vcs.has_log = self.log_view.read(cx).data().read(cx).repository().is_some_and(|log| log.root() == vcs.repository.root());
+        }
         context.is_project_root = path == self.root;
         let exclusions = crate::project_view::exclusions(&self.root);
         context.exclusion = context_menus::Exclusion {
@@ -2865,7 +2868,7 @@ impl Workbench {
                 }
             }
             "Annotate" => self.annotate(context.path.clone(), window, cx),
-            "Vcs.ShowTabbedFileHistory" => self.show_file_history(&context.path, None, None, window, cx),
+            "Vcs.ShowTabbedFileHistory" => self.show_history(context.paths(), window, cx),
             "Git.Add" => self.add_to_vcs(std::slice::from_ref(&context.path), window, cx),
             _ => log::info!("action {id} is not ported yet"),
         }
@@ -3437,6 +3440,9 @@ impl Workbench {
             Some(self.bookmarks_view.focus_handle(cx))
         } else if let Some(history) = self.shown_history(cx).filter(|_| id == VCS_TOOL_WINDOW) {
             Some(history.focus_handle(cx))
+        } else if id == VCS_TOOL_WINDOW && self.log_view.read(cx).data().read(cx).repository().is_some() {
+            // `MainFrame.MyFocusPolicy`: the table comes first.
+            Some(self.shown_log().read(cx).table().focus_handle(cx))
         } else {
             self.focus_handles.get(id).cloned()
         }

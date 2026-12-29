@@ -237,8 +237,11 @@ impl Workbench {
             // `TabbedShowHistoryAction.getSelectedPaths`.
             "Vcs.ShowTabbedFileHistory" => {
                 let editor = || self.editors.read(cx).active_path().map(|path| self.root.join(path));
-                let Some(path) = paths.into_iter().next().or_else(editor).filter(|path| !path.is_dir()) else { return false };
-                self.show_file_history(&path, None, None, window, cx);
+                let paths = if paths.is_empty() { editor().into_iter().collect() } else { paths };
+                if paths.is_empty() {
+                    return false;
+                }
+                self.show_history(&paths, window, cx);
             }
             id if FILE_ACTIONS.contains(&id) => {
                 let path = paths.into_iter().next().unwrap_or_else(|| self.root.clone());

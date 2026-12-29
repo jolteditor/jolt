@@ -9,8 +9,10 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogBranchFilterImpl.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogDateFilterImpl.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogFilters.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogRootFilterImpl.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogUserFilterImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogUserResolver.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUtil.kt (createLogPathsFilter)
 // - platform/vcs-impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
 // - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForBranchFilter, isFavorite)
 
@@ -18,8 +20,11 @@
 //! in their components and the log's tab name, and the actions of their popups.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use jolt_git::{Ref, RefKind};
+
+use crate::changes_comparator::system_independent;
 
 /// `VcsLogFilterObject.ME`: the current user, in a user filter's values.
 pub(crate) const ME: &str = "*";
@@ -94,13 +99,45 @@ pub(crate) struct Filters {
     /// The Paths filter's paths (`VcsLogStructureFilter`), relative to the root, a folder's
     /// ending with a slash (`path2Text`).
     pub paths: Option<Vec<String>>,
+    /// The repository's folder (`VcsLogRootFilter`), which nothing is outside of.
+    pub root: Option<PathBuf>,
     /// Without merges (`VcsLogFilterObject.noMerges`).
     pub no_merges: bool,
 }
 
 impl Filters {
     pub(crate) fn is_empty(&self) -> bool {
-        self.branch.is_none() && self.user.is_none() && self.date.is_none() && self.paths.is_none() && !self.no_merges
+        self.branch.is_none()
+            && self.user.is_none()
+            && self.date.is_none()
+            && self.paths.is_none()
+            && self.root.is_none()
+            && !self.no_merges
+    }
+
+    /// What the current branch changed in folders of the repository at `root`, or in all of it (`VcsLogDirectoryHistoryProvider`);
+    /// none for files, or for both at once.
+    pub(crate) fn of_folders(root: &Path, folders: &[PathBuf]) -> Option<Self> {
+        let relative = folders.iter().map(|folder| folder.strip_prefix(root).ok().filter(|_| folder.is_dir()).map(system_independent));
+        let relative: Vec<String> = relative.collect::<Option<_>>()?;
+        let branch = Some(vec!["HEAD".to_owned()]);
+        if !relative.is_empty() && relative.iter().all(String::is_empty) {
+            return Some(Self { branch, root: Some(root.to_owned()), ..Self::default() });
+        }
+        if relative.iter().any(String::is_empty) || relative.is_empty() {
+            return None;
+        }
+        Some(Self { branch, paths: Some(relative.into_iter().map(|folder| folder + "/").collect()), ..Self::default() })
+    }
+
+    /// Whether both let the same commits through, however their paths are ordered (`VcsLogStructureFilterImpl.equals`).
+    pub(crate) fn are_same_as(&self, other: &Self) -> bool {
+        let sorted = |filters: &Self| {
+            let mut filters = filters.clone();
+            filters.paths.iter_mut().for_each(|paths| paths.sort());
+            filters
+        };
+        sorted(self) == sorted(other)
     }
 }
 
@@ -448,6 +485,10 @@ pub(crate) fn presentation(filters: &Filters, text: Option<String>, with_prefix:
             parts.push((text.clone(), text));
         }
     }
+    if let Some(root) = &filters.root {
+        let text = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
+        parts.push((format!("in {text}"), text));
+    }
     if let Some(paths) = &filters.paths {
         let text = paths_display_text(paths);
         parts.push((format!("for {text}"), text));
@@ -656,6 +697,30 @@ mod tests {
         let filter = DateFilter { after: Some(1000_000), before: None };
         assert!(!filter.matches(1000));
         assert!(filter.matches(1001));
+    }
+
+    #[test]
+    fn folders_are_filtered_by() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("project");
+        for name in ["a", "b/c"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("file"), "").unwrap();
+        let of = |names: &[&str]| {
+            let paths: Vec<_> = names.iter().map(|name| if name.is_empty() { root.clone() } else { root.join(name) }).collect();
+            Filters::of_folders(&root, &paths)
+        };
+        let nested = Path::new("b").join("c");
+        let both = of(&["a", nested.to_str().unwrap()]).unwrap();
+        assert_eq!(both.paths, Some(vec!["a/".to_owned(), "b/c/".to_owned()]));
+        assert_eq!(presentation(&both, None, false), "on HEAD for a, c");
+        assert!(both.are_same_as(&of(&["b/c", "a"]).unwrap()) && !both.are_same_as(&of(&["a"]).unwrap()));
+        assert_eq!(presentation(&of(&[""]).unwrap(), None, false), "on HEAD in project");
+        for others in [&[] as &[&str], &["file"], &["a", "file"], &["a", ""], &["gone"]] {
+            assert_eq!(of(others), None);
+        }
+        assert_eq!(Filters::of_folders(&root.join("a"), std::slice::from_ref(&root)), None);
     }
 
     #[test]

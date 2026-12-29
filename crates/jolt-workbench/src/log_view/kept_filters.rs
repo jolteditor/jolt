@@ -7,9 +7,12 @@
 
 //! What a tab of the log is filtered by, which is kept for the next time that the project is opened.
 
+use std::path::PathBuf;
+
 use jolt_settings::LogProperties;
 use jolt_settings::log_properties::LogProperty;
 
+use crate::changes_comparator::system_independent;
 use crate::log_filterer::AppliedText;
 use crate::log_filters::{DateFilter, Filters};
 
@@ -48,6 +51,7 @@ impl LogFilters {
             user: values("user"),
             date,
             paths: values("structure"),
+            root: values("roots").and_then(|values| values.into_iter().next()).map(PathBuf::from).filter(|root| root.is_dir()),
             no_merges: values("parent").is_some(),
         };
         let text = values("text").and_then(|values| values.into_iter().next()).filter(|text| !text.trim().is_empty());
@@ -70,6 +74,7 @@ impl LogFilters {
         keep("user", filters.user.clone());
         keep("date", filters.date.map(|date| vec![time(date.after), time(date.before)]));
         keep("structure", filters.paths.clone());
+        keep("roots", filters.root.as_deref().map(|root| vec![system_independent(root)]));
         // `VcsLogFilterObject.noMerges`: any number of parents up to one.
         keep("parent", filters.no_merges.then(|| vec!["null".to_owned(), "1".to_owned()]));
         keep("text", (!text.is_empty()).then(|| vec![text.text.clone()]));
@@ -93,6 +98,7 @@ mod tests {
         jolt_settings::ProjectProperties::keep_in_memory(root);
         let [log, tab] = [LogProperties::of_log(root), LogProperties::of_tab(root, 1)];
         let none = LogFilters::default();
+        let folder = tempfile::tempdir().unwrap();
         assert_eq!(LogFilters::kept(&tab), none);
         let some = LogFilters {
             filters: Filters {
@@ -100,6 +106,7 @@ mod tests {
                 user: Some(vec!["*".into()]),
                 date: Some(DateFilter { after: Some(1_700_000_000_000), before: None }),
                 paths: Some(vec!["src/".into(), "a.txt".into()]),
+                root: Some(folder.path().to_owned()),
                 no_merges: true,
             },
             text: AppliedText { text: "a|b".into(), is_regex: true, match_case: true },

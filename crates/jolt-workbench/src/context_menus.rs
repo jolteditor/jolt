@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
+use crate::log_filters::Filters;
 use crate::scratches::CHANGE_LANGUAGE;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
@@ -83,6 +84,8 @@ pub(crate) struct VcsContext {
     pub repository: Repository,
     /// The file's path from the repository root.
     pub relative: PathBuf,
+    /// Whether it is the project's repository, whose log there is.
+    pub has_log: bool,
     pub tracked: bool,
     pub untracked: bool,
     /// The changes git reports for the file, or for any file under a folder.
@@ -152,12 +155,14 @@ impl FileContext {
             }
             let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
             let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
+            let known_root = known.map(|known| known.root.as_path());
             let known = known.filter(|known| known.root == repository.root());
             let has_changes = known.map(|known| known.has_changes).unwrap_or_else(|| {
                 let records = repository.status_of(root);
                 records.is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()))
             });
             VcsContext {
+                has_log: known_root.is_none_or(|root| root == repository.root()),
                 tracked: is_directory || repository.is_tracked(&relative),
                 untracked,
                 statuses,
@@ -195,6 +200,15 @@ impl FileContext {
     /// The files and folders it is about.
     pub fn paths(&self) -> &[PathBuf] {
         if self.selection.is_empty() { std::slice::from_ref(&self.path) } else { &self.selection }
+    }
+
+    /// Whether the history of `paths`, which start with this one, can be shown (`TabbedShowHistoryAction.isEnabled`): that of a
+    /// file that git has, or of folders.
+    pub fn can_show_history(&self, paths: &[PathBuf]) -> bool {
+        self.vcs.as_ref().is_some_and(|vcs| match paths {
+            [_] if self.is_file() => vcs.has_history(),
+            _ => vcs.has_log && !vcs.ignored && Filters::of_folders(vcs.repository.root(), paths).is_some(),
+        })
     }
 
     fn is_file(&self) -> bool {
@@ -847,12 +861,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Compare.Selected" | "Show.Current.Revision" => {}
         // `GitCompareWithRefAction`: shown with Git, for files it tracks.
         "Git.CompareWithBranch" => {}
-        // `TabbedShowHistoryAction`: shown with Git, for what it tracks. A folder's would be a tab of the log.
-        "Vcs.ShowTabbedFileHistory" => {
-            if file {
-                item.set_enabled(vcs.tracked && !vcs.statuses.contains(&FileStatus::Added));
-            }
-        }
+        "Vcs.ShowTabbedFileHistory" => item.set_enabled(context.can_show_history(context.paths())),
         // `RollbackAction.update`: shown with a version control, enabled while the project has
         // changes anywhere (`hasReversibleFiles`); for a selection without changes it offers them
         // all.
@@ -1144,6 +1153,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
             item.text = "Git".into();
             item.submenu = Some(git_group.to_vec());
         }
+        "Vcs.ShowTabbedFileHistory" if context.file.selection.is_empty() => item.set_enabled(false),
         _ => return present_git(item, &context.file),
     }
     if item.submenu.is_some() {

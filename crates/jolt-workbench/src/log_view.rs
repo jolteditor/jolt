@@ -202,6 +202,8 @@ pub struct GitLogView {
     log: WholeLog,
     /// The commit to go to once the log is read.
     target: Option<CommitTarget>,
+    /// Whether the first commit is to be selected once there are some.
+    awaits_first: bool,
     go_to_ref: Option<crate::go_to_ref::Shown>,
     path_to_select: Option<PathBuf>,
     /// The commits table.
@@ -544,6 +546,7 @@ impl GitLogView {
             regex,
             match_case,
             target: None,
+            awaits_first: false,
             go_to_ref: None,
             path_to_select: None,
             collapsed: Collapsed::default(),
@@ -750,6 +753,29 @@ impl GitLogView {
         let permanent_changed = !Arc::ptr_eq(&filtered.log.graph, &self.filtered.log.graph);
         self.filtered = filtered;
         self.show_commits(permanent_changed, true, cx);
+        self.settle_first(cx);
+    }
+
+    /// Selects the first commit if that is awaited and there is one, or gives it up when none will come.
+    fn settle_first(&mut self, cx: &mut Context<Self>) {
+        let is_empty = self.table.read(cx).rows().len() == 0;
+        if self.awaits_first && !is_empty {
+            self.table.update(cx, |table, cx| {
+                table.take_focus(cx);
+                table.jump_to_row(0, cx);
+            });
+        }
+        self.awaits_first &= is_empty && self.data.read(cx).loading();
+    }
+
+    /// Shows a tab that was opened for the history of folders: only their changes, with the first commit selected
+    /// (`VcsLogDirectoryHistoryProvider.showFileHistoryUi`).
+    pub(crate) fn begin_as_history(&mut self, cx: &mut Context<Self>) {
+        self.set_only_affected(true, cx);
+        self.awaits_first = true;
+        if self.filtering.is_none() && !self.is_behind {
+            self.settle_first(cx);
+        }
     }
 
     /// The commits that the filters left without those that the graph has collapsed; the scroll position
@@ -2099,8 +2125,17 @@ mod tests {
         show(&tab, cx);
         assert_eq!(subjects(&tab, cx), ["third", "second"]);
 
-        let again = cx.new(|cx| GitLogView::in_tab(root.clone(), data, 1, None, cx));
+        let again = cx.new(|cx| GitLogView::in_tab(root.clone(), data.clone(), 1, None, cx));
         assert!(again.read_with(cx, |view, _| view.filters()) == filters);
+
+        // One for the history of folders selects its first commit.
+        let history = cx.new(|cx| GitLogView::in_tab(root.clone(), data, 2, Some(filters), cx));
+        history.update(cx, |view, cx| view.begin_as_history(cx));
+        show(&history, cx);
+        history.read_with(cx, |view, cx| {
+            assert!(view.only_affected && !view.awaits_first);
+            assert_eq!(view.table.read(cx).selection().single_row(), Some(0));
+        });
         assert!(main.read_with(cx, |view, _| view.filters().is_empty()));
     }
 

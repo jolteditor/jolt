@@ -4572,6 +4572,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Works:**
   - Show History, from a file's menus, the main menu, the Commit window's and the staging area's trees; from a commit's file in the
     log and from an annotation, up to that commit. It opens a tab in the Git window; several files share one.
+  - One or several folders, or the project's: a tab of the log with what the current branch changed there, showing only their
+    changes, with the first commit selected. A tab that shows just that already comes to the front.
   - The commits that changed the file, under its earlier names too, with the graph. A stripe tells the names apart; its tooltip and
     a click on it as in the log.
   - The Branch filter, which starts with the current branch. The first commits show before all are read.
@@ -4584,13 +4586,15 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Checked** against the reference: the table, with rows selected, hovered and without the focus; the header; one path and two; the
   details; the preview at both places; the options' popup and the branch filter's; the menu for one and for several commits, by
   entries and size; the lists of tabs. Light and dark, windows from 520 to 1200 points wide. A file deleted on another branch.
-- **Not checked:** the background of a revision's commits while another branch is chosen, which IntelliJ failed to show; more tabs
+- **Checked** against the reference, light: the history of one folder, two, the project's and one without commits; for which selected
+  files and folders the menu offers it.
+- **Not checked:** folders in links to other folders; a repository inside the project's, whose folders have no history. The background
+  of a revision's commits while another branch is chosen, which IntelliJ failed to show; more tabs
   than there is room for; closing a tab by Close Active Tab.
 - **Differs:**
   - The comparison is side by side. IntelliJ's is unified at first.
   - With another branch chosen for a revision's history, IntelliJ shows an exception instead of the commits.
 - **Missing:**
-  - Folders and several files, which IntelliJ shows in a log tab of their own: Show History is disabled for them.
   - Show History for Selection.
   - Marked: New Tag.
   - The Console tab.
@@ -5180,6 +5184,7 @@ Apache 2.0.
   - "View in new tab" for a commit that the filters hide, and "Show divergence in Git log" in the Push dialog.
   - An annotation's commit is shown in a tab that has it, the one in front first.
   - A tab behind takes in new commits when it comes to the front.
+  - The commits' table gets the focus with the Git window or a tab.
   - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files.
 - **Checked** against the reference: one to three tabs, opened, closed, pinned and stepped through; the tab's menu, the list of tabs and
   the arrow's popup with their places; the balloon with its links; light. In Jolt only: a restart, "View in new tab", a comparison

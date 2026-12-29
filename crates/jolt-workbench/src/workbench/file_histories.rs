@@ -1,9 +1,10 @@
 // Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/VcsLogFileHistoryProviderImpl.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/history/VcsLogFileHistoryUiProvider.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/TabbedShowHistoryAction.kt
 
-//! The histories of files, which share a tab of the Git tool window.
+//! The histories of files, which share a tab of the Git tool window, and those of folders, each in a tab of the log.
 
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
 use jolt_ui::tool_window_balloon::BalloonLink;
@@ -13,11 +14,36 @@ use super::commit_editing::Editing;
 use super::*;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
-use crate::log_view::CommitTarget;
+use crate::log_filters::Filters;
+use crate::log_view::{CommitTarget, LogFilters};
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
 
 impl Workbench {
+    /// `TabbedShowHistoryAction`: the history of a file or of folders.
+    pub(super) fn show_history(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        match paths {
+            [path] if !path.is_dir() => self.show_file_history(path, None, None, window, cx),
+            folders => self.show_folder_history(folders, window, cx),
+        }
+    }
+
+    /// `VcsLogDirectoryHistoryProvider.showFileHistoryUi`: a tab of the log with the folders' commits, which may be open already.
+    fn show_folder_history(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let filters = {
+            let repository = self.log_view.read(cx).data().read(cx).repository();
+            repository.and_then(|repository| Filters::of_folders(repository.root(), folders))
+        };
+        let Some(filters) = filters else { return };
+        if let Some(log) = self.further_log_with(&filters, cx) {
+            self.select_log(&log, cx);
+            self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
+            return self.activate(VCS_TOOL_WINDOW, window, cx);
+        }
+        let log = self.open_log_tab(LogFilters { filters, ..LogFilters::default() }, window, cx);
+        log.update(cx, |log, cx| log.begin_as_history(cx));
+    }
+
     /// `VcsLogFileHistoryProvider.showFileHistory`: the history of a file, from the current branch or from a commit, at the commit
     /// `target` if there is one.
     pub(crate) fn show_file_history(

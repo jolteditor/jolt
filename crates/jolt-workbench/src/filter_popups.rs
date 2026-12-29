@@ -86,7 +86,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (f32, impl Fn(&mut Window, &mut App) -> gpui::AnyElement + 'static + use<Self>) {
-        let value = self.filter_value(kind);
+        let value = self.filter_value(kind, cx);
         let tooltip = self.filter_tooltip(kind, cx);
         let width = FilterComponent::preferred_width(kind.name(), value.as_deref(), window, cx);
         let view = cx.entity().downgrade();
@@ -107,7 +107,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
     }
 
     /// A filter component's text (`FilterPopupComponent.getCurrentText`), when it is set.
-    fn filter_value(&self, kind: FilterKind) -> Option<String> {
+    fn filter_value(&self, kind: FilterKind, cx: &App) -> Option<String> {
         match kind {
             FilterKind::Branch => {
                 self.filter().set.branch.as_ref().map(|values| log_filters::values_text(&log_filters::branch_values(values)))
@@ -116,7 +116,11 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 self.filter().set.user.as_ref().map(|values| log_filters::values_text(&log_filters::localized_users(values)))
             }
             FilterKind::Date => self.filter().set.date.map(|date| date.text()),
-            FilterKind::Paths => self.filter().set.paths.as_ref().map(|paths| log_filters::paths_text(paths)),
+            FilterKind::Paths => match &self.filter().set.paths {
+                Some(paths) => Some(log_filters::paths_text(paths)),
+                // `getTextFromRoots`: all of the repositories, as there is one.
+                None => self.filter().set.root.as_ref().map(|_| crate::main_menu::log_message("vcs.log.filter.all", &[], cx).into()),
+            },
         }
     }
 
@@ -140,7 +144,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
             FilterKind::Branch => self.filter_mut().set.branch = None,
             FilterKind::User => self.filter_mut().set.user = None,
             FilterKind::Date => self.filter_mut().set.date = None,
-            FilterKind::Paths => self.filter_mut().set.paths = None,
+            FilterKind::Paths => (self.filter_mut().set.paths, self.filter_mut().set.root) = (None, None),
         }
         self.apply_filters(cx);
     }
@@ -151,7 +155,8 @@ pub(crate) trait FilterOwner: Sized + 'static {
         match kind {
             FilterKind::Branch => self.filter_mut().set.branch = Some(values.clone()),
             FilterKind::User => self.filter_mut().set.user = Some(values.clone()),
-            FilterKind::Paths => self.filter_mut().set.paths = Some(values.clone()),
+            // One takes the other's place (`FileFilterModel.structureFilter`).
+            FilterKind::Paths => (self.filter_mut().set.paths, self.filter_mut().set.root) = (Some(values.clone()), None),
             FilterKind::Date => return,
         }
         if add_to_recent {
