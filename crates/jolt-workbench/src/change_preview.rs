@@ -54,6 +54,8 @@ pub(crate) struct ChangePreview {
     /// Counts what was asked for, of which the last is shown.
     load: usize,
     diff: Option<Entity<ClipboardDiff>>,
+    /// The change couldn't be loaded.
+    has_failed: bool,
     places: DiffPlaces,
     /// Its focus while it shows nothing.
     focus: FocusHandle,
@@ -79,6 +81,7 @@ impl ChangePreview {
             index: 0,
             load: 0,
             diff: None,
+            has_failed: false,
             places: DiffPlaces::default(),
             focus: cx.focus_handle(),
             _subscriptions: Vec::new(),
@@ -125,6 +128,7 @@ impl ChangePreview {
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.chain.clear();
         self.load += 1;
+        self.has_failed = false;
         if let Some(diff) = self.diff.take() {
             self.places.leave(&diff, cx);
         }
@@ -227,12 +231,20 @@ impl ChangePreview {
                     if takes_focus {
                         diff.update(cx, |diff, cx| diff.focus(window, cx));
                     }
-                    this.diff = Some(diff);
+                    (this.diff, this.has_failed) = (Some(diff), false);
                     cx.emit(ChangePreviewEvent::Shown(title.into()));
                     cx.notify();
                 }
-                // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
-                Err(error) => log::error!("Can't load revision content: {error}"),
+                // `ErrorDiffRequest`.
+                Err(error) => {
+                    log::error!("Can't load revision content: {error}");
+                    this.has_failed = true;
+                    if let Some(left) = this.diff.take() {
+                        this.places.leave(&left, cx);
+                    }
+                    cx.emit(ChangePreviewEvent::Shown(request.title().into()));
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -274,8 +286,9 @@ impl Render for ChangePreview {
         match &self.diff {
             Some(diff) => panel.child(diff.clone()),
             // `NoDiffRequest`.
-            None if self.kind != Kind::Chain => {
-                let message = message_panel(jolt_ui::status_text::NOTHING_TO_SHOW, cx);
+            None if self.kind != Kind::Chain || self.has_failed => {
+                let text = if self.has_failed { crate::clipboard_diff::CANT_LOAD } else { jolt_ui::status_text::NOTHING_TO_SHOW };
+                let message = message_panel(text, cx);
                 panel.flex().flex_col().child(empty_header(self.kind == Kind::Tree, window, cx)).child(message)
             }
             None => panel,

@@ -1174,11 +1174,13 @@ impl Repository {
     /// `GitOutgoingCommitsProvider.getOutgoingCommits`: the commits pushing `source` sends,
     /// those not in `target` yet, or for a new branch those on none of the remote's branches.
     pub fn outgoing_commits(&self, source: &str, target: &str, remote: &str, new_branch: bool) -> Result<Vec<Commit>> {
-        if new_branch {
-            self.log_with(&[source, "--not", &format!("--remotes={remote}"), "--max-count=1000"])
-        } else {
-            self.commits_between(target, source)
-        }
+        let mut log = self.log_command();
+        match new_branch {
+            true => log.args([source, "--not", &format!("--remotes={remote}"), "--max-count=1000"]),
+            false => log.arg(format!("{target}..{source}")),
+        };
+        // A branch that is gone is an error here, not a log without commits.
+        Ok(Commit::parse_all(&String::from_utf8_lossy(&self.run(&mut log)?.stdout)))
     }
 
     /// The commit that `HEAD` is at.

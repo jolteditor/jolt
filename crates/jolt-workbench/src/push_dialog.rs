@@ -318,6 +318,8 @@ enum PushNode {
     More,
     /// Why the fetch failed (`FetchErrorNode`).
     FetchError,
+    /// Why the commits can't be shown (`TextWithLinkNode`).
+    LoadError,
 }
 
 pub(crate) struct PushDialog {
@@ -353,6 +355,8 @@ pub(crate) struct PushDialog {
     remote_check: Option<Running>,
     /// Why the target's commits couldn't be fetched.
     fetch_error: Option<String>,
+    /// Why the commits couldn't be read. Until they are there is nothing to push (`RepositoryNode.setChecked(false)`).
+    load_error: Option<String>,
     fetching: Option<(ProgressWindow, Running)>,
     outcome: Option<PushOutcome>,
     visible: usize,
@@ -441,7 +445,9 @@ impl PushDialog {
             tree.set_search_text(move |node: &PushNode| match node {
                 PushNode::Repository => name.clone(),
                 PushNode::Commit(index) => texts.borrow().get(*index).cloned().unwrap_or_default(),
-                PushNode::More | PushNode::FetchError => "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned(),
+                PushNode::More | PushNode::FetchError | PushNode::LoadError => {
+                    "com.intellij.dvcs.push.ui.VcsLinkedTextComponent".to_owned()
+                }
             });
             // `PushLog`'s tree: what `CommitNode.getTooltip` tells about a commit, over its text.
             let commit_of = |view: &gpui::WeakEntity<Self>, node: &PushNode, cx: &App| {
@@ -506,6 +512,7 @@ impl PushDialog {
             asks_remote: options.auto_fetch || options.check_remote,
             remote_check: None,
             fetch_error: None,
+            load_error: None,
             fetching: None,
             outcome: None,
             visible: VISIBLE_COMMITS,
@@ -594,7 +601,7 @@ impl PushDialog {
 
     /// `PushController.isPushAllowed`: a target to push to, in a repository with commits, and not while it is edited.
     pub fn can_push(&self, cx: &App) -> bool {
-        self.target.is_some() && self.source.is_some() && self.tree.read(cx).editing().is_none()
+        self.target.is_some() && self.source.is_some() && self.load_error.is_none() && self.tree.read(cx).editing().is_none()
     }
 
     pub fn is_protected(&self) -> bool {
@@ -844,7 +851,7 @@ impl PushDialog {
     /// `PushController.loadCommitsFromMap`: the outgoing commits, read in the background.
     fn load_commits(&mut self, cx: &mut Context<Self>) {
         // `MyRepoModel.startLoading`.
-        (self.divergence, self.fetch_error, self.remote_check) = (None, None, None);
+        (self.divergence, self.fetch_error, self.remote_check, self.load_error) = (None, None, None, None);
         cx.notify();
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
         // `PushLog.setBusyLoading`.
@@ -854,11 +861,15 @@ impl PushDialog {
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
             let known = format!("refs/remotes/{}", target.remote_branch());
-            let commits = repository.outgoing_commits(&source.revision(), &known, &target.remote, target.new_branch).ok()?;
-            Some((commits, push_divergence::detect(&repository, &source, &target, None)))
+            let commits = repository.outgoing_commits(&source.revision(), &known, &target.remote, target.new_branch)?;
+            Ok::<_, jolt_git::Error>((commits, push_divergence::detect(&repository, &source, &target, None)))
         });
         cx.spawn(async move |this, cx| {
-            let (commits, divergence) = task.await.unwrap_or_default();
+            let ((commits, divergence), load_error) = match task.await {
+                Ok(loaded) => (loaded, None),
+                // `GitOutgoingCommitsProvider.getOutgoingCommits`.
+                Err(error) => (Default::default(), Some(error.presentable())),
+            };
             this.update(cx, |this, cx| {
                 if this.loading != loading {
                     return;
@@ -875,14 +886,16 @@ impl PushDialog {
                     this.tree.update(cx, |tree, cx| tree.select_many(selected, cx));
                 }
                 this.commits = Some(commits);
-                this.divergence = divergence;
+                (this.divergence, this.load_error) = (divergence, load_error);
                 this.tree.update(cx, |tree, cx| tree.set_busy(false, cx));
                 this.rebuild(cx);
                 // The selected repository's row now stands for its commits.
                 if this.is_repository_selected(cx) {
                     this.selection_changed(cx);
                 }
-                this.check_remote(cx);
+                if this.load_error.is_none() {
+                    this.check_remote(cx);
+                }
             })
             .ok();
         })
@@ -920,6 +933,7 @@ impl PushDialog {
                 children.push(TreeNode::leaf(PushNode::More));
             }
             children.extend(self.fetch_error.as_ref().map(|_| TreeNode::leaf(PushNode::FetchError)));
+            children.extend(self.load_error.as_ref().map(|_| TreeNode::leaf(PushNode::LoadError)));
         }
         let root =
             if children.is_empty() { TreeNode::leaf(PushNode::Repository) } else { TreeNode::branch(PushNode::Repository, children) };
@@ -1348,6 +1362,11 @@ impl PushDialog {
             // `PushController.addMoreCommitsNode`: a link to show more.
             PushNode::More => {
                 cell.append(Fragment::new(COMMIT_INDENT, foreground)).append(self.link(RowLink::More, "...", selected, theme))
+            }
+            // `VcsLinkedTextComponent.render` without a link.
+            PushNode::LoadError => {
+                let error = self.load_error.as_deref().unwrap_or_default().replace('\n', "");
+                cell.append(Fragment::new(COMMIT_INDENT, foreground)).append(Fragment::new(error, foreground))
             }
             // `createFetchErrorNode`: the text before the link (`VcsLinkedTextComponent.render`), on one line.
             PushNode::FetchError => {
@@ -1902,6 +1921,21 @@ mod tests {
         dialog.update(cx, |this, cx| this.set_target(new, cx));
         cx.run_until_parked_with_frame();
         assert_eq!((banner(cx), dialog.read_with(cx, |this, _| this.fetch_error.clone())), (None, None));
+        // Commits that can't be read aren't none: the reason shows, and nothing can be pushed until they are.
+        let read = |source: &str, cx: &mut gpui::VisualTestContext| {
+            dialog.update(cx, |this, cx| {
+                this.source = Some(PushSource::Branch(source.into()));
+                this.load_commits(cx);
+            });
+            cx.run_until_parked_with_frame();
+            dialog.read_with(cx, |this, cx| {
+                let error = this.load_error.is_some().then(|| this.row_cell(&PushNode::LoadError, 0., false, cx).main_text(usize::MAX));
+                (this.can_push(cx), error)
+            })
+        };
+        let (can_push, error) = read("gone", cx);
+        assert!(!can_push && error.as_ref().is_some_and(|error| error.contains("gone") && !error.contains("fatal:")), "{error:?}");
+        assert_eq!(read("main", cx), (true, None));
     }
 
     #[gpui::test]

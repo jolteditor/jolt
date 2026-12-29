@@ -239,7 +239,8 @@ impl EditorTab {
 
     /// Whether it shows a file, on the disk or a revision, rather than a comparison or the log.
     fn has_file(&self) -> bool {
-        !matches!(self.content, TabContent::Diff(_) | TabContent::Log(_))
+        // A comparison that can't be loaded has a notice.
+        !matches!(self.content, TabContent::Diff(_) | TabContent::Log(_)) && !is_diff_key(&self.path)
     }
 
     fn diff(&self) -> Option<&Entity<crate::clipboard_diff::ClipboardDiff>> {
@@ -730,8 +731,12 @@ impl EditorArea {
                     this.put_diff(key, diff, focus, window, cx);
                     this.release_compared(None, window, cx);
                 }
-                // DiffBundle `error.cant.show.diff.cant.load.revision.content`.
-                Err(error) => log::error!("Can't load revision content: {error}"),
+                // `ErrorDiffRequest`.
+                Err(error) => {
+                    log::error!("Can't load revision content: {error}");
+                    let notice = TabContent::Notice(crate::clipboard_diff::CANT_LOAD.into());
+                    this.put_comparison(key, source.title(&request).into(), notice, focus, window, cx);
+                }
             })
             .ok();
         })
@@ -746,15 +751,27 @@ impl EditorArea {
         let sides = diff.view.read(cx).viewer().read(cx).editors().clone();
         diff._subscriptions.extend(sides.map(|editor| cx.observe(&editor, |_, _, cx| cx.notify())));
         let name = diff.view.read(cx).title.clone();
+        self.put_comparison(key, name, TabContent::Diff(diff), focus, window, cx);
+    }
+
+    /// Puts a comparison, or why there is none, in the tab with path `key`.
+    fn put_comparison(
+        &mut self,
+        key: PathBuf,
+        name: SharedString,
+        content: TabContent,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let index = match self.tabs.iter().position(|tab| tab.path == key) {
             Some(index) => {
-                self.tabs[index].content = TabContent::Diff(diff);
+                self.tabs[index].content = content;
                 self.tabs[index].name = name;
                 index
             }
             None => {
                 let side = self.side();
-                let content = TabContent::Diff(diff);
                 let active = self.active.filter(|_| !TabOptions::get(cx).open_at_end);
                 let index = EditorTab::open(&mut self.tabs, side, active, key, false, move |_| content);
                 self.tabs[index].name = name;

@@ -149,6 +149,15 @@ impl CommitView {
         (message_text(&self.message, cx).lines().next() == Some(line)).then_some(commit)
     }
 
+    /// A button that commits was pressed. While that runs the buttons are disabled, so the focus goes on to the first component of the
+    /// tool window, which is a focus cycle of its own (`InternalDecoratorImpl`): the tree.
+    pub(super) fn commit_pressed(&mut self, after: Option<AfterCommit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit(after, window, cx);
+        if self.is_committing {
+            window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
+        }
+    }
+
     /// `executorCalled`: commits, or says what is missing. `after` follows once that succeeded.
     pub(super) fn commit(&mut self, after: Option<AfterCommit>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone().filter(|_| self.can_commit()) else { return };

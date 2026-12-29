@@ -911,6 +911,9 @@ impl EditorArea {
                 .child(editor.clone())
                 .into_any_element()
             }
+            Some(TabContent::Notice(_)) if selected.is_some_and(|i| is_diff_key(&self.tabs[i].path)) => {
+                crate::clipboard_diff::message_panel(crate::clipboard_diff::CANT_LOAD, cx).into_any_element()
+            }
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             Some(TabContent::Diff(diff)) => diff.view.clone().into_any_element(),
             Some(TabContent::Log(log)) => log.view.clone().into_any_element(),

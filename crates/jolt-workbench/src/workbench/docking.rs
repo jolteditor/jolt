@@ -42,6 +42,25 @@ impl Detached {
         Self { tool, owner, title_bar_height: title_bar_height(cx.theme()) }
     }
 }
+
+/// The actions on the tool window that is active, or on the window that has the focus.
+fn is_on_own_window(id: &str) -> bool {
+    const ON_OWN_WINDOW: [&str; 11] = [
+        "HideActiveWindow",
+        "MaximizeToolWindow",
+        "CloseActiveTab",
+        "TW.CloseAllTabs",
+        "TW.CloseOtherTabs",
+        "PinToolwindowTab",
+        "ShowContent",
+        "DockToolWindow",
+        "MinimizeCurrentWindow",
+        "ZoomCurrentWindow",
+        "EmojiAndSymbols",
+    ];
+    ON_OWN_WINDOW.contains(&id) || id.starts_with(window_actions::TOOL_OPTION)
+}
+
 /// `IslandsUICustomization.decorateAndReturnHolder`: the holder keeps its insets (`Island.ToolWindow.insets`) in every
 /// mode, and paints the island border only for a docked tool window (`type.isInternal`).
 fn floating_insets(theme: &Theme) -> gpui::Edges<Pixels> {
@@ -80,6 +99,14 @@ impl Render for Detached {
             .text_size(theme.ui_font_size)
             .text_color(window_theme::foreground(theme))
             // As in the frame (`Workbench::key_left_over`), whose editors take the focus.
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
+                // Those need an editor.
+                if crate::main_menu::NEEDS_EDITOR.contains(&action.id.as_ref()) {
+                    return cx.propagate();
+                }
+                let tool = this.tool;
+                this.owner.update(cx, |workbench, cx| workbench.perform_from_floating(tool, action, window, cx)).ok();
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if !jolt_ui::popup_menu::ActionKeystrokes::matches("FocusEditor", &event.keystroke, cx) {
                     return;
@@ -106,6 +133,151 @@ impl Render for Detached {
     }
 }
 impl Workbench {
+    /// A shortcut in a floating tool window. What isn't on that window or on what is selected in it is performed in the frame, as
+    /// from a tool window there. The frame comes to the front if that gives something in it the focus.
+    fn perform_from_floating(&mut self, tool: &'static str, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let id = action.id.as_ref();
+        if self.modal_progress.is_some() {
+            return;
+        }
+        // `ActivateToolWindowAction`: the active one hides.
+        if id == window_actions::activate_action(tool) {
+            return self.hide_tool_window(tool, window, cx);
+        }
+        if is_on_own_window(id) && self.perform_window_action(id, window, cx) || self.perform_on_selected_file(id, window, cx) {
+            return;
+        }
+        if let Some(step) = TabStep::of(id) {
+            return self.step_tool_window_tab(tool, step, window, cx);
+        }
+        let (action, this) = (action.clone(), cx.entity());
+        let perform = move |_: gpui::AnyView, window: &mut Window, cx: &mut App| {
+            let focused = window.focused(cx);
+            // Not in what has the focus there, like an editor.
+            window.blur(cx);
+            this.update(cx, |this, cx| this.announce(&action.id, cx));
+            if !this.update(cx, |this, cx| this.perform_action(&action, window, cx)) {
+                // The app's own.
+                window.dispatch_action(Box::new(action), cx);
+            }
+            let settle = move |window: &mut Window, cx: &mut App| match (window.focused(cx), focused) {
+                (Some(_), _) => window.activate_window(),
+                (None, Some(focused)) => window.focus(&focused, cx),
+                (None, None) => {}
+            };
+            // After what the action left for later.
+            window.defer(cx, |window, cx| window.defer(cx, settle));
+        };
+        let main = self.main_window;
+        cx.defer(move |cx| _ = main.update(cx, perform));
+    }
+
+    /// Performs an action of the keymap or the main menu, or says that it isn't one of the frame's.
+    pub(super) fn perform_action(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.modal_progress.is_some() {
+            return true;
+        }
+        // `BalloonImpl`'s `hideOnAction`.
+        self.tool_window_balloon.update(cx, |balloon, cx| balloon.hide(cx));
+        if self.perform_on_selected_file(&action.id, window, cx) {
+            return true;
+        }
+        if let Some(tool) = self.active_tool_window(window, cx) {
+            if let Some(step) = TabStep::of(&action.id) {
+                self.step_tool_window_tab(tool, step, window, cx);
+                return true;
+            }
+            if crate::main_menu::NEEDS_EDITOR.contains(&action.id.as_ref()) {
+                return false;
+            }
+            // The tool window keeps the focus.
+            let focused = window.focused(cx);
+            if self.editors.update(cx, |editors, cx| editors.close_in_all_groups(&action.id, window, cx)) {
+                if let Some(focused) = focused {
+                    window.focus(&focused, cx);
+                }
+                return true;
+            }
+        }
+        // `OccurenceNavigatorActionBase.getNavigator`: from outside a tool window, the one
+        // shown last that steps through occurrences.
+        if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+            && self.tool_windows.iter().any(|tw| tw.id == layout::FIND && tw.visible)
+            && let Some(view) = self.usage_views.read(cx).contents().selected().map(|tab| tab.view.clone())
+            && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
+        {
+            return true;
+        }
+        if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+            && self.tool_windows.iter().any(|tw| tw.id == layout::HIERARCHY && tw.visible)
+            && let Some(view) = self.hierarchy_views.read(cx).contents().selected().map(|tab| tab.view.clone())
+            && view.update(cx, |view, cx| view.perform(&action.id, window, cx))
+        {
+            return true;
+        }
+        if matches!(action.id.as_ref(), "NextOccurence" | "PreviousOccurence")
+            && self.tool_windows.iter().any(|tw| tw.id == layout::BOOKMARKS && tw.visible)
+        {
+            self.bookmarks_view.update(cx, |view, cx| view.perform(&action.id, window, cx));
+            return true;
+        }
+        match action.id.as_ref() {
+            crate::main_menu::SHOW_MENU => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
+            "FindInPath" | "ReplaceInPath" => {
+                let focused = self.project_view.focus_handle(cx).contains_focused(window, cx);
+                let context = focused.then(|| self.project_view.read(cx).selected(cx).map(std::path::Path::to_path_buf)).flatten();
+                self.editors.update(cx, |ed, cx| ed.find_in(context, action.id == "ReplaceInPath", window, cx));
+            }
+            // `SynchronizeAction`: saves every document, then refreshes the files.
+            "Synchronize" => {
+                self.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx));
+                self.project_view.update(cx, |view, cx| view.refresh(cx));
+                self.editors.update(cx, |ed, cx| ed.synchronize(window, cx));
+                self.refresh_vcs(cx);
+            }
+            "ChangeFileEncodingAction" => self.editors.update(cx, |ed, cx| ed.show_encodings_of_window(None, window, cx)),
+            id if self.project_view.read(cx).toggles(cx).iter().any(|(option, _)| *option == id) => {
+                self.project_view.update(cx, |view, cx| view.option(id, window, cx))
+            }
+            "Git.Fetch" => {
+                if self.log_view.read(cx).has_remotes() {
+                    self.fetch(window, cx);
+                }
+            }
+            id => {
+                if !self.editors.update(cx, |area, cx| area.navigation_action(id, window, cx) || area.active_tab_action(id, window, cx))
+                    && !self.perform_vcs_action(id, window, cx)
+                    && !self.perform_file_action(id, window, cx)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Performs an action on the file selected in the Project tool window or the navigation bar, if that has the focus.
+    pub(super) fn perform_on_selected_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let in_project_view = self.project_view.focus_handle(cx).contains_focused(window, cx);
+        let selected = match in_project_view {
+            true => self.project_view.read(cx).selected(cx).map(Path::to_owned),
+            false => self.nav_bar_selection(window, cx),
+        };
+        let Some(path) = selected else { return false };
+        let selection = if in_project_view { self.project_view.read(cx).selection(cx) } else { vec![path.clone()] };
+        if self.file_operation(id, &selection, window, cx) {
+            return true;
+        }
+        // `DeleteAction` and `RenameElementAction` from the keyboard, as from the popup menu: the safe delete dialog, or the
+        // rename popup.
+        match id {
+            "$Delete" => self.confirm_delete(if selection.is_empty() { vec![path] } else { selection }, window, cx),
+            "RenameElement" => self.show_rename(path, window, cx),
+            _ => return false,
+        }
+        true
+    }
+
     /// `DockToolWindowAction` and the Dock Pinned view mode: the tool window goes back to its place
     /// in the frame, shown if it was.
     pub(super) fn redock(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {

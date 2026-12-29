@@ -1183,7 +1183,7 @@ impl CommitView {
             None => Button::new("commit", commit_text)
                 .default_button(is_default)
                 .enabled(can_commit)
-                .on_click(cx.listener(|this, _, window, cx| this.commit(None, window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.commit_pressed(None, window, cx)))
                 .into_any_element(),
             Some(_) => {
                 let this = cx.weak_entity();
@@ -1195,7 +1195,7 @@ impl CommitView {
                     .enabled(can_commit)
                     .tooltip(OptionButton::default_tooltip(cx))
                     .arrow_place(self.options_arrow.clone())
-                    .on_click(cx.listener(|this, _, window, cx| this.commit(None, window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.commit_pressed(None, window, cx)))
                     .on_arrow(show)
                     .into_any_element()
             }
@@ -1301,7 +1301,7 @@ impl CommitView {
                         div().flex_shrink(1.).min_w_0().overflow_hidden().child(
                             Button::new("commit-and-push", push_text)
                                 .enabled(can_commit)
-                                .on_click(cx.listener(|this, _, window, cx| this.commit(Some(AfterCommit::Push), window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.commit_pressed(Some(AfterCommit::Push), window, cx))),
                         ),
                     )
                     .child(div().flex_1())

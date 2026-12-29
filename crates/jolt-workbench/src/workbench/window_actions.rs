@@ -44,7 +44,7 @@ fn hides_side(part: HeaderPart, button: MouseButton, modifiers: gpui::Modifiers)
 }
 
 /// Before the ids of the active tool window's options (`tool_options_entries`) in the main menu.
-const TOOL_OPTION: &str = "ToolWindowOption:";
+pub(super) const TOOL_OPTION: &str = "ToolWindowOption:";
 
 impl Workbench {
     /// `ToolWindowManagerImpl.activateEditorComponent`: the focus goes to the open editor.

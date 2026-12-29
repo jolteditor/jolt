@@ -642,6 +642,9 @@ impl ClipboardDiff {
 
 /// What a comparison shows instead of texts (`DiffUtil.createMessagePanel`): a label that can be copied, in the middle, colored as
 /// the scheme's comments.
+/// DiffBundle `error.cant.show.diff.cant.load.revision.content`.
+pub(crate) const CANT_LOAD: &str = "Cannot get content from this revision";
+
 pub(crate) fn message_panel(message: &'static str, cx: &gpui::App) -> impl IntoElement + use<> {
     const BORDER: f32 = 5.;
     let theme = cx.theme();

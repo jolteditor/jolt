@@ -165,6 +165,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::change_diff::{ChangeRequest, Revision};
     use crate::log_filters::Filters;
 
     /// The tabs with their titles, the selected one in brackets.
@@ -238,6 +239,34 @@ mod tests {
             assert_eq!(recent(area, cx), ["a.txt"; 2]);
         };
         area.update(cx, close).expect("the window");
+    }
+
+    /// A comparison whose revisions can't be read says so in its tab, which is no file's, until another shows there.
+    #[gpui::test]
+    fn a_comparison_that_cannot_be_loaded(cx: &mut TestAppContext) {
+        let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
+        let root = repository.root().to_owned();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::test_support::load_texts(cx);
+        });
+        let area = cx.add_window(|_, cx| EditorArea::new(root.clone(), cx));
+        let mut show = |revision: Revision| {
+            let request =
+                ChangeRequest { after: Some((revision, root.join("a.txt"))), ..ChangeRequest::unversioned(&root, Path::new("a.txt")) };
+            let show = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {
+                area.show_change_diff(vec![request], 0, DiffSource::Changes, window, cx);
+            };
+            area.update(cx, show).expect("the window");
+            cx.run_until_parked();
+            let state = |area: &mut EditorArea, _: &mut Window, _: &mut Context<EditorArea>| {
+                area.tabs.iter().map(|tab| (tab.is_diff(), tab.has_file())).collect::<Vec<_>>()
+            };
+            area.update(cx, state).expect("the window")
+        };
+        assert_eq!(show(Revision::Commit("0123456789012345678901234567890123456789".into())), [(false, false)]);
+        assert_eq!(show(Revision::Local), [(true, false)]);
     }
 
     #[gpui::test]

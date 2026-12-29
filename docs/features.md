@@ -1509,6 +1509,9 @@ the editor's bar has them for lines. The Project view uses them for files with e
   - Dragging stripe buttons and headers (`ToolWindowDragHelper`): image follows the pointer, slots
     open, docking area highlight with "Move to …", drop moves it (kept across restarts), away from
     stripes it floats.
+  - The IDE's shortcuts in a floating window too: those on tool windows and their tabs act on it, the others on the frame, which comes to
+    the front if something in it gets the focus.
+- **Checked** in Jolt only: ⌘E, ⇧⌘F, ⌘9, ⌘1 and ⌘0 in the floating Commit window.
 - **Checked:** dragging mid-drag and after the drop, pixel for pixel. The panels' edges after hiding, restoring, stretching and
   maximizing, at the dividers' limits, and without the bars or the status bar; in every arrangement of up to five tool windows,
   from 640×480 to 1200×800, after switching between arrangements and layouts. Every drop area in four arrangements. The Layouts
@@ -1520,7 +1523,7 @@ the editor's bar has them for lines. The Project view uses them for files with e
 - **Not checked:** the held ⌘ against the reference; maximizing a floating window; the window buttons at other zoom levels and in
   real full screen; Windows and Linux.
 - **Missing:**
-  - While a floating window has the focus, the shortcuts of the main menu do nothing, only those of the window's own.
+  - Tab doesn't go through what a tool window holds.
   - Marked: Dock Unpinned, Undock, Window, Help, Group Tabs; Speed Search in those without a tree, as Notifications and Terminal.
   - Windows: IntelliJ's own undecorated frame.
   - Dragged away from stripes the image stays the button's (IntelliJ shows a thumbnail).
@@ -4542,6 +4545,8 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   they were until something redraws them. Two pixels of text show in the panel's lower right corner. A renamed file opens with its first change 11 points higher in IntelliJ, as
   if its view were 32 points lower at that moment; the cause isn't known.
 - **Missing:**
+  - What can't be loaded says "Cannot get content from this revision" (`ErrorDiffRequest`), but without the link that tries again. On
+    screen it isn't checked, only by a test.
   - Undoing an arrow doesn't put the caret of the side in use back.
   - With two sides that can be edited, Undo takes back what was typed last in the focused side; IntelliJ what was typed last in both.
   - In those menus (marked): Move to Another Changelist. Show Gutter Icons is kept, but comparisons have no icons yet.
@@ -5135,7 +5140,8 @@ Apache 2.0.
 
 - **Works:**
   - Commit (also ⌘⏎ and ⌃⏎ anywhere in the window), Commit and Push, Stage, Unstage, Rollback, Show Diff, Jump to Source.
-  - Commit is the blue button while the focus is in the window, and the message has a focus ring.
+  - Commit is the blue button while the focus is in the window, and the message has a focus ring. After a click on it the changes have the
+    focus.
   - What a commit lacks (files, a message, conflicts to resolve) shows in red over the buttons until it changes.
   - Open files are saved first. Git runs in the background with the buttons disabled; a balloon says what was committed, or
     shows git's or a hook's error, after which the message and the chosen files are still there.
@@ -5672,6 +5678,7 @@ Apache 2.0.
   - A banner warns when the target has commits that the branch lacks, and how many. The dialog asks the remote each time, without
     asking for a password. Commits that aren't fetched yet can be fetched there first: "Fetch" is the main button then, and a small
     window shows git's progress over the dialog. If that fails a row tells why, with "Retry", and pushing is allowed again.
+  - If the commits can't be read, as when the target is gone, a row tells why and nothing can be pushed.
   - The banner's links show both branches in the log, or go on to Update Project.
   - Force Push asks first, and tells how many commits it replaces. "Don't warn about this target" is kept for each target.
   - A push of the current branch that the remote rejects asks what to do, and tells how many commits are in the way: merge, rebase,
