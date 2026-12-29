@@ -9,6 +9,7 @@ The theme files in crates/jolt-theme/themes, the editor color schemes in crates/
 descriptors, message bundles and keymaps in crates/jolt-actions/upstream, the message bundles in
 crates/jolt-settings/upstream, and the pictures in crates/jolt-workbench/images are copied unmodified from intellij-community (https://github.com/JetBrains/intellij-community), which is licensed under the
 Apache License, Version 2.0.
+The logos of companies and products among the icons are trademarks of their owners.
 
 The live templates Java.xml, Python.xml, ShellScript.xml, ShellScriptArray.xml, html_xml.xml and zen_html.xml in
 crates/jolt-editor/live-templates come from intellij-community too, modified by scripts/live-templates.py: their descriptions are

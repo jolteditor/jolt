@@ -12,6 +12,8 @@
 # The platform's: all of the New UI's, and the older ones that it still uses.
 platform/icons/src/expui/
 AllIcons
+# The logos of companies and databases
+platform/icons/src/providers/
 platform/collaboration-tools/shared/resources/icons/ => plugins/collaboration-tools/
 platform/dvcs-impl/shared/resources/icons/
 platform/external-system-impl/resources/icons/
@@ -70,6 +72,10 @@ plugins/devkit/intellij.devkit.threading/resources/icons/ => plugins/devkit/thre
 plugins/devkit/updateFromSources/resources/icons/ => plugins/devkit/update/
 plugins/emojipicker/resources/org/jetbrains/plugins/emojipicker/icons/ => plugins/emojipicker/
 plugins/ide-startup/importSettings/resources/icons/ => plugins/import-settings/
+plugins/ide-startup/importSettings/resources/cursor/ => plugins/import-settings/editors/
+plugins/ide-startup/importSettings/resources/visualStudio/ => plugins/import-settings/editors/
+plugins/ide-startup/importSettings/resources/vscode/ => plugins/import-settings/editors/
+plugins/ide-startup/importSettings/resources/windsurf/ => plugins/import-settings/editors/
 plugins/mcp-server/resources/icons/ => plugins/mcp-server/
 plugins/tasks/tasks-core/resources/icons/ => plugins/tasks/
 plugins/terminal/resources/icons/
@@ -77,8 +83,7 @@ plugins/ui-designer/resources/com/intellij/uiDesigner/icons/ => plugins/ui-desig
 plugins/ui-designer-core/resources/com/intellij/designer/ => plugins/ui-designer/core/
 spellchecker/resources/icons/ => plugins/spellchecker/
 
-# Left out: other companies' logos, but for those of the plugins above
-- platform/icons/src/providers/*
+# Left out: the logos of coding agents and of Python's tools, until something shows them
 - platform/settings-sync-core/resources/icons/expui/google*
 - plugins/terminal/resources/icons/agents/*
 - python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/model/preview/*
