@@ -156,7 +156,6 @@ impl UsageView {
             };
             let mut tree = Tree::new(layout, renderer, cx).smart_expander(true);
             tree.set_multiple_selection(true);
-            tree.set_enter_rows(|node| matches!(node, NodeId::Group(_)));
             // Search Everywhere shows a search without results too.
             tree.set_empty_text(Some(jolt_ui::status_text::NOTHING_TO_SHOW.into()), cx);
             tree.set_cell_width(move |row, window, cx| {
@@ -169,14 +168,13 @@ impl UsageView {
         });
         cx.subscribe(&tree, |this, _, event: &TreeEvent<NodeId>, cx| match event {
             TreeEvent::Activated(id) => this.open(*id, true, cx),
-            // `EditSourceOnEnterKeyHandler`: Enter opens a group's file, where a double click expands the group.
-            TreeEvent::Entered(id) if this.place(*id).is_some() => this.open(*id, true, cx),
-            TreeEvent::Entered(id) => this.tree.clone().update(cx, |tree, cx| tree.toggle(id, cx)),
             TreeEvent::SelectionChanged(id) => this.selection_changed(*id, cx),
             TreeEvent::ContextMenu { position, .. } => cx.emit(UsageViewEvent::ContextMenu(*position)),
             _ => {}
         })
         .detach();
+        // Enter opens a group's file, where a double click expands the group.
+        crate::edit_source::on_enter(&tree, Self::has_source, |this, id, focus, cx| this.open(*id, focus, cx), cx);
         jolt_ui::tree::auto_scroll_to_source(
             &tree,
             |this: &Self, _| this.settings.auto_scroll_to_source,
@@ -491,6 +489,11 @@ impl UsageView {
         } else if let Some((path, offset)) = self.place(node) {
             cx.emit(UsageViewEvent::Open(path, offset, focus));
         }
+    }
+
+    /// `Navigatable.canNavigateToSource`.
+    fn has_source(&self, node: &NodeId, _: &App) -> bool {
+        self.place(*node).is_some() && !self.target(*node).is_some_and(|target| target.folder)
     }
 
     fn target(&self, node: NodeId) -> Option<&Target> {

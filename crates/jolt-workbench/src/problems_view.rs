@@ -83,8 +83,8 @@ impl Tab {
 }
 
 pub(crate) enum ProblemsViewEvent {
-    /// Go to a place, or to a file.
-    Open(PathBuf, Option<usize>),
+    /// Go to a place, or to a file, with the focus or without.
+    Open(PathBuf, Option<usize>, bool),
     /// Show a place without the focus, in the preview tab or not.
     Show(PathBuf, Option<usize>, bool),
     ContextMenu(Point<Pixels>),
@@ -218,12 +218,15 @@ impl ProblemsView {
             tree
         });
         cx.subscribe(&tree, move |this, _, event: &TreeEvent<NodeId>, cx| match event {
-            TreeEvent::Activated(id) => this.open(tab, id, cx),
+            TreeEvent::Activated(id) => this.open(tab, id, true, cx),
             TreeEvent::SelectionChanged(_) => this.selection_changed(tab, cx),
             TreeEvent::ContextMenu { position, .. } => cx.emit(ProblemsViewEvent::ContextMenu(*position)),
             _ => {}
         })
         .detach();
+        // `getSelectedNode`: one of several.
+        let has_source = move |this: &Self, id: &NodeId, cx: &App| this.lead(tab, cx).as_ref() == Some(id);
+        crate::edit_source::on_enter(&tree, has_source, move |this, id, focus, cx| this.open(tab, id, focus, cx), cx);
         let preview = cx.new(|_| UsagePreview::new(area.downgrade()));
         Panel { files: Vec::new(), tree, preview, previews: false }
     }
@@ -382,8 +385,8 @@ impl ProblemsView {
         }
     }
 
-    fn open(&mut self, tab: Tab, id: &NodeId, cx: &mut Context<Self>) {
-        cx.emit(ProblemsViewEvent::Open((**id.path()).clone(), self.offset(tab, id, cx)));
+    fn open(&mut self, tab: Tab, id: &NodeId, focus: bool, cx: &mut Context<Self>) {
+        cx.emit(ProblemsViewEvent::Open((**id.path()).clone(), self.offset(tab, id, cx), focus));
     }
 
     fn opens_in_preview_tab(cx: &App) -> bool {
@@ -534,7 +537,7 @@ impl ProblemsView {
                 jolt_ui::clipboard::write(text, cx);
             }
             "EditSource" => match self.lead(tab, cx) {
-                Some(id) => self.open(tab, &id, cx),
+                Some(id) => self.open(tab, &id, true, cx),
                 None => return false,
             },
             SHOW_PREVIEW => {

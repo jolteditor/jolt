@@ -62,7 +62,7 @@ impl EditorArea {
             return;
         }
         let place = self.place(cx);
-        let was_selected = self.selected(side).map(|index| self.tabs[index].path.clone());
+        let before = self.before_opening(side, &old.path, window, cx);
         let index = match self.tabs.iter().position(|tab| tab.path == old.path) {
             Some(index) if self.tabs[index].in_side(side) => index,
             Some(index) => {
@@ -85,7 +85,7 @@ impl EditorArea {
         self.choose_side(index, side);
         self.activate(index, window, cx);
         self.left_tab(place);
-        self.trim_group(side, was_selected.as_deref(), cx);
+        self.trim_group(side, before, cx);
     }
 
     /// The closed tabs of groups that are gone go with them. The last group of all stays, empty, as the first one.

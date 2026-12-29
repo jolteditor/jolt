@@ -46,6 +46,7 @@ use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use jolt_ui::ActiveTheme;
+use jolt_ui::advanced_settings::{self, SHOW_SCRATCHES};
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree as tree_theme, window};
 use jolt_ui::error_stripe::ErrorStripe;
@@ -78,6 +79,8 @@ pub struct ProjectView {
     single_files: bool,
     single_dirs: bool,
     last_active: Option<PathBuf>,
+    /// Whether the option for the scratches is on; the setting that allows them may be off.
+    shows_scratches: bool,
     tree: Entity<Tree<PathBuf>>,
     navigation: Option<gpui::Task<()>>,
     expansion: Option<gpui::Task<()>>,
@@ -166,10 +169,7 @@ impl ProjectView {
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             // A folder without children is a leaf like a file, but doesn't open.
             TreeEvent::Activated(path) if this.rows.borrow().empty_folders.contains(path) => {}
-            TreeEvent::Activated(path) => {
-                this.navigation = None;
-                cx.emit(OpenFile(path.clone()))
-            }
+            TreeEvent::Activated(path) => this.open(path, true, cx),
             // Below the rows it is for what is selected.
             TreeEvent::ContextMenu { id, position } => {
                 let id = id.as_ref().or(tree.read(cx).selected()).cloned();
@@ -181,6 +181,7 @@ impl ProjectView {
             TreeEvent::Opened(_) | TreeEvent::Entered(_) | TreeEvent::Edited { .. } => {}
         })
         .detach();
+        crate::edit_source::on_enter(&tree, |_: &Self, path, _| path.is_file(), Self::open, cx);
         // Files take their status's color as version control refreshes (`FileStatusListener`).
         cx.observe_global::<FileStatuses>(|this, cx| {
             if this.pane() == Pane::Changed {
@@ -198,6 +199,14 @@ impl ProjectView {
             cx.notify();
         })
         .detach();
+        // `ScratchTreeStructureProvider`'s listener.
+        cx.observe_global::<advanced_settings::Changed>(|this, cx| {
+            if this.model.hide_scratches == (this.shows_scratches && SHOW_SCRATCHES.is_on()) {
+                this.update_presentation(cx);
+                this.rebuild(cx);
+            }
+        })
+        .detach();
         let view = Self {
             rows,
             problem_files: HashSet::new(),
@@ -211,6 +220,7 @@ impl ProjectView {
             single_files: false,
             single_dirs: false,
             last_active: None,
+            shows_scratches: true,
         };
         view.tree.update(cx, |tree, cx| {
             tree.expand_all_of([root.clone()], cx);
@@ -220,6 +230,22 @@ impl ProjectView {
         view.update_presentation(cx);
         view.rebuild(cx);
         view
+    }
+
+    fn open(&mut self, path: &PathBuf, focus: bool, cx: &mut Context<Self>) {
+        self.navigation = None;
+        if focus {
+            cx.emit(OpenFile(path.clone()));
+        } else {
+            cx.emit(SelectFile { path: path.clone(), preview: false });
+        }
+    }
+
+    /// `EditSourceAction`: opens the selected files.
+    pub(crate) fn edit_source(&mut self, cx: &mut Context<Self>) {
+        for path in crate::edit_source::selected_sources(self.tree.read(cx), |path| path.is_file()) {
+            self.open(&path, true, cx);
+        }
     }
 
     /// How the view orders files, by its options.
@@ -236,7 +262,8 @@ impl ProjectView {
         let options = jolt_settings::ProjectProperties::get(&self.root, "projectView").unwrap_or_default();
         self.model.compact = options["compactDirectories"].as_bool().unwrap_or(false);
         self.model.disable_nesting = !options["useFileNestingRules"].as_bool().unwrap_or(true);
-        self.model.hide_scratches = !options["showScratchesAndConsoles"].as_bool().unwrap_or(true);
+        self.shows_scratches = options["showScratchesAndConsoles"].as_bool().unwrap_or(true);
+        self.model.hide_scratches = !(self.shows_scratches && SHOW_SCRATCHES.is_on());
         if let Some(settings) = cx.try_global::<jolt_settings::TreePresentation>() {
             self.model.details = settings.file_details;
             self.model.rules = presentation::closure(&settings.rules);
@@ -248,7 +275,7 @@ impl ProjectView {
             &self.root,
             "projectView",
             serde_json::json!({
-                "compactDirectories":self.model.compact,"useFileNestingRules":!self.model.disable_nesting,"showScratchesAndConsoles":!self.model.hide_scratches
+                "compactDirectories":self.model.compact,"useFileNestingRules":!self.model.disable_nesting,"showScratchesAndConsoles":self.shows_scratches
             }),
         );
     }

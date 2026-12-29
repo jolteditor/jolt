@@ -257,6 +257,8 @@ impl HierarchyView {
             _ => {}
         })
         .detach();
+        let has_source = |this: &Self, id: &usize, _: &App| this.target(*id).is_some();
+        crate::edit_source::on_enter(&tree, has_source, |this, id, focus, cx| this.open(*id, focus, cx), cx);
         jolt_ui::tree::auto_scroll_to_source(&tree, |this: &Self, _| this.is_on(AUTOSCROLL_TO_SOURCE), Self::scroll_to_source, window, cx);
         Sheet { relation, tree, nodes, root: None, asked: HashMap::new(), restored: Default::default(), expanding: 0 }
     }

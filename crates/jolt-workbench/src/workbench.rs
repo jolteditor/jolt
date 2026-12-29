@@ -5134,7 +5134,10 @@ impl Workbench {
         jolt_settings::ProjectProperties::set(&self.root, "layout", layout);
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editors.update(cx, |ed, cx| ed.restore(window, cx));
+        self.editors.update(cx, |ed, cx| {
+            ed.restore(window, cx);
+            ed.open_readme_once(window, cx);
+        });
         let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else {
             // A project opened for the first time gets the active one of the named layouts.
             let layouts = jolt_settings::window_layouts::get(cx);

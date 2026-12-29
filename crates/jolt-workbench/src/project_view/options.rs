@@ -35,7 +35,7 @@ impl ProjectView {
             "ProjectView.OpenDirectoriesWithSingleClick" => self.single_dirs,
             "ProjectView.AutoscrollFromSource" => self.follow,
             "ProjectView.FoldersAlwaysOnTop" => self.folders_first(),
-            "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project => !self.model.hide_scratches,
+            "ProjectView.ShowScratchesAndConsoles" if self.pane() == Pane::Project && SHOW_SCRATCHES.is_on() => self.shows_scratches,
             "ProjectView.CompactDirectories" => self.model.compact,
             "ViewInplaceComments" => self.model.details,
             "ProjectView.ShowExcludedFiles" => self.show_excluded(),
@@ -107,7 +107,8 @@ impl ProjectView {
             }
             "ProjectView.FoldersAlwaysOnTop" => self.model.mix_folders = !self.model.mix_folders,
             "ProjectView.ShowScratchesAndConsoles" => {
-                self.model.hide_scratches = !self.model.hide_scratches;
+                self.shows_scratches = !self.shows_scratches;
+                self.model.hide_scratches = !(self.shows_scratches && SHOW_SCRATCHES.is_on());
                 self.save_presentation();
             }
             "ProjectView.CompactDirectories" => {

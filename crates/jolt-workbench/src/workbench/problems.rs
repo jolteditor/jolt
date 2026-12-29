@@ -21,10 +21,13 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ProblemsViewEvent::Open(path, Some(offset)) => {
-                self.editors.update(cx, |editors, cx| editors.navigate_to(path.clone(), *offset, true, window, cx))
+            ProblemsViewEvent::Open(path, Some(offset), focus) => {
+                self.editors.update(cx, |editors, cx| editors.navigate_to(path.clone(), *offset, *focus, window, cx))
             }
-            ProblemsViewEvent::Open(path, None) => self.editors.update(cx, |editors, cx| editors.open(path.clone(), window, cx)),
+            ProblemsViewEvent::Open(path, None, true) => self.editors.update(cx, |editors, cx| editors.open(path.clone(), window, cx)),
+            ProblemsViewEvent::Open(path, None, false) => {
+                self.editors.update(cx, |editors, cx| editors.select_from_tree(path.clone(), false, window, cx))
+            }
             ProblemsViewEvent::Show(path, offset, preview) => {
                 // `isActiveTab`.
                 if self.is_active(layout::PROBLEMS, window, cx) {

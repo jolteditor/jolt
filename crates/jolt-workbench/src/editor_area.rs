@@ -47,6 +47,7 @@ mod groups;
 pub(crate) mod indents;
 mod line_status;
 mod logs;
+mod opening;
 mod partial_commits;
 mod patching;
 mod places;
@@ -475,7 +476,7 @@ impl EditorArea {
         // `ProjectEditorTree.MyUISettingsListener`: a lower tab limit applies at once.
         cx.observe_global::<TabOptions>(|this: &mut Self, cx| {
             for side in this.sides() {
-                this.trim_group(side, None, cx);
+                this.trim_group(side, opening::BeforeOpening::Selected(None), cx);
             }
             cx.notify();
         })
@@ -916,76 +917,6 @@ impl EditorArea {
     /// EditorTabActivation.SELECT leaves focus in the Project tree.
     pub(crate) fn select_from_tree(&mut self, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_at_path(path, if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx)
-    }
-
-    fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
-        let side = self.side();
-        if let Some(t) = self.tabs.iter().find(|t| t.path == path && !t.in_side(side))
-            && let Some(handle) = self.groups.floating.get(&t.side)
-        {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-            return;
-        }
-        let existing = self.tabs.iter().any(|t| t.path == path);
-        let was_selected = self.selected(side).map(|index| self.tabs[index].path.clone());
-        let index = self.open_tab(side, self.active, path, matches!(mode, OpenMode::Preview), window, cx);
-        if self.tabs[index].in_side(side) {
-            self.choose_side(index, side);
-        }
-        self.normalize_groups();
-        if matches!(mode, OpenMode::Focus) {
-            self.activate(index, window, cx);
-        } else {
-            self.select_group(index);
-            cx.notify();
-        }
-        if !existing {
-            self.trim_group(side, was_selected.as_deref(), cx)
-        }
-    }
-
-    /// `EditorWindow.doTrimSize`: closes tabs of a group until there are no more than the limit. The active one was just opened, and
-    /// `was_selected` before that. Never evicts a changed text silently. Several views of a file share one save and recovery state.
-    fn trim_group(&mut self, side: usize, was_selected: Option<&Path>, cx: &mut Context<Self>) {
-        let limit = jolt_settings::view_modes::tab_limit(cx);
-        let count = |area: &Self| area.tabs.iter().filter(|tab| tab.in_side(side)).count();
-        let mut doomed = Vec::new();
-        let ignored = self.selected(side).map(|index| self.tabs[index].path.clone());
-        if count(self) > limit {
-            let unchanged_first = TabOptions::get(cx).unchanged_first;
-            let mut members = self.members(side, cx);
-            members.sort_by_cached_key(|&member| {
-                let path = &self.tabs[member].path;
-                let visited = self.history.recent.iter().position(|recent| recent == path);
-                let goes_early = unchanged_first && !is_changed(path, cx);
-                (was_selected == Some(path.as_path()), closing_rank(visited, goes_early))
-            });
-            doomed = members.into_iter().map(|member| self.tabs[member].path.clone()).collect();
-        }
-        for path in doomed {
-            if count(self) <= limit {
-                break;
-            }
-            let closable = |(index, tab): &(usize, &EditorTab)| {
-                tab.in_side(side)
-                    && tab.path == path
-                    && Some(&tab.path) != ignored.as_ref()
-                    && Some(*index) != self.active
-                    && !tab.pinned
-                    && !tab.dirty()
-            };
-            let Some((i, _)) = self.tabs.iter().enumerate().find(closable) else { continue };
-            if self.tabs[i].mirrors.is_empty() {
-                self.close(i, cx);
-            } else {
-                self.note_closed(i, side, cx);
-                self.remove_view(i, side);
-                self.normalize_groups();
-            }
-        }
-        if let Some(i) = self.active {
-            self.select_group(i)
-        }
     }
 
     /// A file's content for a tab: an editor, or why the file cannot have one.

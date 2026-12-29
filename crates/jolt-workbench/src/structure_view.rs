@@ -163,6 +163,7 @@ impl StructureView {
             _ => {}
         })
         .detach();
+        crate::edit_source::on_enter(&tree, |_: &Self, _, _| true, Self::open, cx);
         jolt_ui::tree::auto_scroll_to_source(&tree, |this: &Self, _| this.scrolls_to_source(), Self::scroll_to_source, window, cx);
         // A server that starts or ends knows the file's structure, or no longer.
         cx.observe(&servers, |this, _, cx| {

@@ -606,7 +606,7 @@ impl EditorArea {
 
     pub(super) fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected(dest);
-        let was_selected = selected.map(|index| self.tabs[index].path.clone());
+        let before = self.before_opening(dest, &path, window, cx);
         let index = self.open_tab(dest, selected.or(self.active), path, false, window, cx);
         self.tabs[index].mirror(dest, window, cx);
         self.choose_side(index, dest);
@@ -617,7 +617,7 @@ impl EditorArea {
         {
             editor.update(cx, |editor, cx| editor.move_caret_and_center(offset, cx));
         }
-        self.trim_group(dest, was_selected.as_deref(), cx);
+        self.trim_group(dest, before, cx);
     }
 
     pub(crate) fn tab_action(&mut self, id: &str, i: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -733,7 +733,7 @@ impl EditorArea {
                 let i = self.active.unwrap_or(0);
                 self.normalize_groups();
                 self.activate(i, window, cx);
-                self.trim_group(side, None, cx);
+                self.trim_group(side, super::opening::BeforeOpening::Selected(None), cx);
             }
             "NextSplitter" | "PrevSplitter" => {
                 let Some(next) = self.groups.layout.beside(side, id == "NextSplitter") else { return false };

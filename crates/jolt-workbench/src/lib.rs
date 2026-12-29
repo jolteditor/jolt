@@ -51,6 +51,7 @@ mod diff_viewer;
 mod diff_window;
 mod document_links;
 mod documentation_popup;
+mod edit_source;
 mod editor_actions;
 mod editor_area;
 mod editor_config;

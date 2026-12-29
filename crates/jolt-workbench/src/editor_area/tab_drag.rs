@@ -497,7 +497,7 @@ impl EditorArea {
         let path_of = |area: &Self, index: usize| area.tabs[index].path.clone();
         let active = self.active.map(|active| path_of(self, active));
         let selected = self.selected(dest).map(|index| path_of(self, index));
-        let selected_before = selected.clone();
+        let before = super::opening::BeforeOpening::Selected(selected.clone());
         let place_of = |area: &Self, path: Option<PathBuf>| area.tabs.iter().position(|tab| Some(&tab.path) == path.as_ref());
         self.choose_side(index, from);
         let index = if !stays && self.tabs[index].in_side(dest) {
@@ -530,7 +530,7 @@ impl EditorArea {
         }
         self.activate(index, window, cx);
         if !stays {
-            self.trim_group(dest, selected_before.as_deref(), cx);
+            self.trim_group(dest, before, cx);
         }
     }
 

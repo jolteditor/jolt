@@ -85,10 +85,11 @@ impl Setting {
         if let Value::Choice(index) = self.value() { self.choices.get(index).map_or("", |choice| choice.name) } else { "" }
     }
 
-    /// `AdvancedSettingsImpl.setSetting`. The windows show what follows from it.
+    /// `AdvancedSettingsImpl.setSetting`. The windows show what follows from it, and [`Changed`] is set.
     pub fn set(&'static self, value: Value, cx: &mut App) {
         if value != self.value() {
             self.put(value);
+            cx.set_global(Changed);
             cx.refresh_windows();
         }
     }
@@ -184,6 +185,16 @@ pub static EXTEND_SELECTION_TO_BLANKS: Setting = Setting::flag("editor.selection
 pub static CARET_DOWN_AFTER_COMMENT: Setting = Setting::flag("editor.comment.line.caret.down", true);
 pub static HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK: Setting = Setting::flag("editor.maximize.on.double.click", true);
 pub static MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK: Setting = Setting::flag("editor.maximize.in.splits.on.double.click", false);
+/// Whether opening a file shows its tab in another split pane, if it has one there.
+pub static OPEN_IN_OTHER_SPLIT: Setting = Setting::flag("editor.open.inactive.splitter", true);
+/// Whether an unchanged file's tab, focused as another file opens, makes room for it.
+pub static REUSE_UNCHANGED_TABS: Setting = Setting::flag("editor.reuse.not.modified.tabs", false);
+/// Whether Enter in a tree that opens a file moves the focus to it.
+pub static ENTER_FOCUSES_EDITOR: Setting = Setting::flag("edit.source.on.enter.key.request.focus.in.editor", true);
+/// Whether the Project view can have the Scratches and Consoles node.
+pub static SHOW_SCRATCHES: Setting = Setting::flag("project.view.show.scratches.and.consoles", true);
+/// Whether a project that opens the first time, with no file, shows its README.
+pub static OPEN_README: Setting = Setting::flag("ide.open.readme.md.on.startup", true);
 pub static EQUAL_SPLITS: Setting = Setting::flag("editor.normalize.splits", false);
 pub static KEEP_PINNED_TABS_ON_LEFT: Setting = Setting::flag("editor.keep.pinned.tabs.on.left", true);
 pub static USAGES_PAGE_SIZE: Setting = Setting::number("ide.usages.page.size", 100);
@@ -226,11 +237,22 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
     ),
     (
         "group.advanced.settings.editor.tabs",
-        &[&HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK, &MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK, &EQUAL_SPLITS, &KEEP_PINNED_TABS_ON_LEFT],
+        &[
+            &OPEN_IN_OTHER_SPLIT,
+            &REUSE_UNCHANGED_TABS,
+            &HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK,
+            &MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK,
+            &EQUAL_SPLITS,
+            &KEEP_PINNED_TABS_ON_LEFT,
+        ],
     ),
     ("group.advanced.settings.find", &[&USAGES_PAGE_SIZE, &MANY_RESULTS]),
     ("group.advanced.settings.ide", &[&MAX_RECENT_PROJECTS, &MAX_RECENT_FILES, &MAX_RECENT_LOCATIONS]),
-    ("group.advanced.settings.project.view", &[&BIGGER_FONT_IN_PROJECT_VIEW, &COLLAPSE_RECURSIVELY]),
+    (
+        "group.advanced.settings.project.view",
+        &[&BIGGER_FONT_IN_PROJECT_VIEW, &ENTER_FOCUSES_EDITOR, &COLLAPSE_RECURSIVELY, &SHOW_SCRATCHES],
+    ),
+    ("group.advanced.settings.startup", &[&OPEN_README]),
     ("group.advanced.settings.tool.windows", &[&ALWAYS_SHOW_HEADER_ICONS, &DRAG_BY_HEADER]),
     (
         "group.advanced.settings.ui",
@@ -245,6 +267,11 @@ pub static GROUPS: &[(&str, &[&Setting])] = &[
         ],
     ),
 ];
+
+/// Set as a setting changes, for what doesn't look at it as it is drawn (`AdvancedSettingsChangeListener`).
+pub struct Changed;
+
+impl gpui::Global for Changed {}
 
 /// `getState`: the settings that differ from their defaults, by their ids.
 pub fn saved() -> BTreeMap<String, String> {

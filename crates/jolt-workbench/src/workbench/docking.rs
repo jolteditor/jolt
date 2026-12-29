@@ -273,6 +273,7 @@ impl Workbench {
         match id {
             "$Delete" => self.confirm_delete(if selection.is_empty() { vec![path] } else { selection }, window, cx),
             "RenameElement" => self.show_rename(path, window, cx),
+            "EditSource" if in_project_view => self.project_view.update(cx, |view, cx| view.edit_source(cx)),
             _ => return false,
         }
         true

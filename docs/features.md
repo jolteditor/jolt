@@ -5004,10 +5004,12 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
 
 - **Works:**
-  - 34 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
+  - 39 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
     characters, tabs drawn as a line or one of two arrows, the zoom indicator, how long lines are wrapped by force, blanks in Extend
     Selection, the margin of the Distraction Free Mode, the size of line numbers, the caret after a line comment, the toolbar over selected
-    text, a double click on tabs (2), equal splits, pinned tabs on the left, a larger font in the Project view, the numbers of usages,
+    text, a double click on tabs (2), whether a file opens in the split that has it, whether an unchanged tab makes room for
+    the next file, equal splits, pinned tabs on the left, a larger font and the scratches in the Project view, whether Enter in a tree
+    moves the focus to the editor, a project's README on the first start, the numbers of usages,
     results and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows and dragging by those,
     shortcuts in words on macOS ("Cmd+Shift+A"), menu items on the right button's release (not on Windows), the arrows from a list's end to
     its start, double presses of ⇧ and other modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in
@@ -5016,9 +5018,7 @@ differs from the defaults is saved under `advanced` in the settings, by IntelliJ
     text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
   - The dialog's search shows what it found on the page.
 - **Missing:**
-  - Settings of what Jolt has: which tab or window a file opens in (`editor.open.inactive.splitter`, `editor.reuse.not.modified.tabs`,
-    `editor.open.tabs.in.main.window`), whether Enter in a tree moves the focus to the editor
-    (`edit.source.on.enter.key.request.focus.in.editor`), and those of Git.
+  - Those of Git, and `editor.open.tabs.in.main.window`: files always open in the main window, as Jolt's other windows hold a single tab.
   - Those of what Jolt doesn't have, which it leaves out.
 - **Differs:** without names of special characters, NUL, ESC and DEL have no width; IntelliJ shows what the font has for them, a box or
   a gap.
@@ -5027,7 +5027,8 @@ differs from the defaults is saved under `advanced` in the settings, by IntelliJ
   editor, against the reference. Special characters without names and both arrows for tabs: the long one is the same, the short one's
   slanted lines have other edges. The texts of 625 shortcuts in words: the same. Documentation without boxes, without colors and with
   colors in inline code (JSON), over several lines, in links and lists, and the larger font in the Project view: only letter edges differ.
-  The parts that equal splits get and the group that is current after one closes, in 28 cases: the same. The rest by tests and in the app.
+  The parts that equal splits get and the group that is current after one closes, in 28 cases: the same. The split a file opens in,
+  the tab that makes room and what Enter on several files opens: the same. The rest by tests and in the app.
 - **Not checked:** Linux and Windows.
 
 #### Keymap page

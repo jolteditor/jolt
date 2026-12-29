@@ -1550,6 +1550,13 @@ impl<T: TreeId> Tree<T> {
         self.set_expanded(id.clone(), !expanded, cx);
     }
 
+    /// Expands or collapses the last selected row, unless it is a leaf (`BasicTreeUI`'s action "toggle").
+    pub fn toggle_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected_index().map(|index| &self.rows[index]).filter(|row| !row.leaf) {
+            self.toggle(&row.id.clone(), cx);
+        }
+    }
+
     /// Expands nodes without reporting each (the owner's initial state, `TreeUtil.expandAll`).
     pub fn expand_all_of(&mut self, ids: impl IntoIterator<Item = T>, cx: &mut Context<Self>) {
         self.interrupt_editing(cx);

@@ -7,7 +7,7 @@
 use super::*;
 use jolt_editor::ViewState;
 use jolt_settings::ProjectProperties;
-use jolt_ui::advanced_settings::MAX_RECENT_FILES;
+use jolt_ui::advanced_settings::{MAX_RECENT_FILES, OPEN_README};
 use serde_json::{Value, json};
 type Location = (PathBuf, usize);
 const KEY: &str = "editor.workspace";
@@ -181,6 +181,24 @@ impl EditorArea {
         }
     }
 
+    /// `findAndOpenReadmeIfNeeded`: a project that opens for the first time shows its README, if it has no open file.
+    pub(crate) fn open_readme_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // `runOnceForProject`'s key for "ShowReadmeOnStart".
+        const LOOKED: &str = "RunOnceActivity.ShowReadmeOnStart";
+        let is_empty = self.tabs.is_empty() && self.groups.floating.is_empty();
+        if !is_empty || !OPEN_README.is_on() || ProjectProperties::get(&self.root, LOOKED).is_some() {
+            return;
+        }
+        ProjectProperties::set(&self.root, LOOKED, json!(true));
+        let mut names = [".github/README.md", "README.md", "docs/README.md"].map(String::from).to_vec();
+        if cfg!(target_os = "linux") {
+            names.extend(names.clone().iter().map(|name| name.to_lowercase()));
+        }
+        if let Some(readme) = names.iter().map(|name| self.root.join(name)).find(|path| path.exists()).filter(|path| path.is_file()) {
+            self.open_at_path(readme, OpenMode::Focus, window, cx);
+        }
+    }
+
     /// `OpenFileDescriptor.navigate`: opens the file, the caret at a line's start.
     pub(super) fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_file(&path) {
@@ -276,7 +294,12 @@ impl EditorArea {
         }
         for path in paths.into_iter() {
             if self.has_file(&path) {
-                self.open_at_path(path, OpenMode::Focus, window, cx);
+                // `openEditorForFile` turns `reuseNotModifiedTabs` off meanwhile.
+                let before = match self.before_opening(self.side(), &path, window, cx) {
+                    opening::BeforeOpening::Reused(selected) => opening::BeforeOpening::Selected(Some(selected)),
+                    before => before,
+                };
+                self.open_at(path, OpenMode::Focus, before, window, cx);
             } else if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 self.show_tab(index, window, cx);
             } else {
