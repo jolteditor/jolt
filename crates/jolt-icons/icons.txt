@@ -43,6 +43,7 @@ plugins/markdown/core/resources/icons/
 plugins/maven/src/main/resources/images/ => plugins/maven/
 plugins/mermaid/resources/icons/ => plugins/mermaid/
 plugins/properties/properties-psi-api/resources/icons/ => plugins/properties/
+plugins/testng/resources/resources/ => plugins/testng/
 plugins/xpath/xpath-lang/resources/icons/ => plugins/xpath/
 python/openapi/resources/icons/
 python/pluginResources/icons/
@@ -53,10 +54,29 @@ python/python-pyproject/resources/icons/
 python/python-pytools/frontend/resources/images/intellij/python/pytools/frontend/ => plugins/python/pytools/
 python/python-requirements/common/resources/icons/
 python/python-sdk/frontend/resources/icons/ => plugins/python/sdk/
+python/conda/common/resources/images/intellij/python/community/impl/conda/common/expui/ => plugins/python/tools/
+python/dbt/common/resources/icons/dbt/common/ => plugins/python/tools/
+python/django/common/resources/icons/django/common/ => plugins/python/tools/
+python/fastapi/common/resources/icons/fastapi/common/ => plugins/python/tools/
+python/flask/common/resources/icons/flask/common/ => plugins/python/tools/
+python/pipenv/common/resources/images/intellij/python/community/impl/pipenv/common/expui/ => plugins/python/tools/
+python/python-black/common/resources/images/intellij/python/black/common/expui/ => plugins/python/tools/
+python/python-pixi/common/resources/images/intellij/python/pixi/common/expui/ => plugins/python/tools/
+python/python-poetry/common/resources/icons/intellij/python/community/impl/poetry/common/expui/ => plugins/python/tools/
+python/python-pyrefly/common/resources/images/intellij/python/pyrefly/common/expui/ => plugins/python/tools/
+python/python-pyright/common/resources/images/intellij/python/pyright/common/expui/ => plugins/python/tools/
+python/python-ruff/common/resources/images/intellij/python/ruff/common/expui/ => plugins/python/tools/
+python/python-ty/common/resources/images/intellij/python/ty/common/expui/ => plugins/python/tools/
+python/python-uv/common/resources/images/intellij/python/uv/common/expui/ => plugins/python/tools/
+python/python-venv/common/resources/images/intellij/python/venv/common/expui/ => plugins/python/tools/
+python/python-zuban/common/resources/images/intellij/python/zuban/common/expui/ => plugins/python/tools/
+python/services/system-python/resources/icons/com/intellij/python/community/system/providers/expui/ => plugins/python/tools/
+python/python-hatch/common/resources/images/intellij/python/hatch/common/expui/ => plugins/python/tools/hatch/
 xml/xml-psi-impl/resources/icons/ => plugins/xml/
 
 # Other plugins
 grid/core-impl/resources/icons/ => plugins/grid/
+platform/container-engine/resources/icons/ => plugins/containers/
 images/resources/org/intellij/images/icons/ => plugins/images/
 jupyter/resources/icons/org.jetbrains.plugins.notebooks.jupyter/ => plugins/jupyter/
 notebooks/visualization/resources/icons/ => plugins/notebooks/
@@ -83,12 +103,8 @@ plugins/ui-designer/resources/com/intellij/uiDesigner/icons/ => plugins/ui-desig
 plugins/ui-designer-core/resources/com/intellij/designer/ => plugins/ui-designer/core/
 spellchecker/resources/icons/ => plugins/spellchecker/
 
-# Left out: the logos of coding agents and of Python's tools, until something shows them
-- platform/settings-sync-core/resources/icons/expui/google*
-- plugins/terminal/resources/icons/agents/*
-- python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/model/preview/*
-
-# Left out: JetBrains' own logos, which nothing in Jolt may show
+# Left out: JetBrains' own logos. The one with the settings sync's icons is there to name where imported settings come from, and nothing
+# else may show it.
 - platform/icons/src/codeWithMe/cwmLogoToolbar*
 - platform/icons/src/expui/fileTypes/ideaModule*
 - platform/icons/src/expui/nodes/ideaProject*
@@ -100,13 +116,17 @@ spellchecker/resources/icons/ => plugins/spellchecker/
 - platform/icons/src/ultimate/ideaUltimatePromo*
 - platform/icons/src/ultimate/pycharmPromo*
 - platform/icons/src/welcome/learnTab/jetBrainsAcademy*
-- platform/settings-sync-core/resources/icons/expui/jetBrains*
+- plugins/terminal/resources/icons/agents/junie*
 - python/openapi/resources/icons/com/jetbrains/pythonCore/debugger/youtrack*
 - python/openapi/resources/icons/com/jetbrains/pythonCore/python/pycharm*
 - python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/logo*
 
-# The one icon of the old UI that has no newer version
+# Left out: the logo for syncing settings through a Google account
+- platform/settings-sync-core/resources/icons/expui/google*
+
+# Icons of the old UI: one without a newer version, and the lock, which is pink in the New UI
 platform/icons/src/actions/suspend_stroke.svg
+platform/icons/src/ultimate/lock.svg
 
 # Each of those below is for the part of Jolt that uses it, also where a folder above has it by now.
 
