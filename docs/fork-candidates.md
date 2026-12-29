@@ -3723,6 +3723,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same (`place_links` and `outline` in `documentation_pane.rs`).
 - **Fork:** a focus ring around each part of the link.
 
+### Highlighted inline code can stick out of its line
+
+- **IntelliJ:** with "Basic syntax highlighting of inline code" set to "With keywords highlighted", each color is a view of its own. One in
+  the middle has no padding while the line is filled, but gets it once the line ends with it, so that the box can go up to 5 px past the
+  text's right edge (`InlineViewEx.updatePaddingsAndMargins`). Code in two elements with nothing between them shares a box.
+- **Jolt:** the same (`counted` and `shares` in `crates/jolt-ui/src/wrapped_text.rs`).
+- **Fork:** measure lines with the padding that they get.
+
 ### Extending the selection where one row can be selected
 
 - **IntelliJ:** in a tree where one row can be selected, ⇧Down leaves the selection where it is and moves only the lead, which can't be

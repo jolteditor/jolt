@@ -251,7 +251,7 @@ impl SelectableText {
                 chars.extend(piece.text.chars());
                 let is_text = run.icon.is_none() && piece.text != "\t";
                 let left = at.x + piece.x;
-                let mut x = left + run.padding.0;
+                let mut x = left + piece.padding.0;
                 let mut carets = vec![x];
                 if is_text {
                     for ch in piece.text.chars() {
@@ -260,7 +260,7 @@ impl SelectableText {
                     }
                     carets.pop();
                 }
-                carets.push(left + piece.width - run.padding.0);
+                carets.push(left + piece.width - piece.padding.1);
                 Piece {
                     start,
                     carets,

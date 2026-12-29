@@ -1,6 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ui/components/impl/JBHtmlPaneInputTranspiler.kt
+// - platform/util/ui/src/com/intellij/util/ui/html/InlineViewEx.kt
 // - platform/util/ui/src/com/intellij/util/ui/html/WbrView.kt
 // - platform/util/ui/src/com/intellij/util/ui/html/WordWrapParagraphView.kt
 
@@ -44,7 +45,8 @@ pub struct Run {
     pub color: Hsla,
     /// Its font size where it isn't the text's.
     pub size: Option<Pixels>,
-    /// The space beside, and above and below, each of its pieces (`InlineViewEx`'s padding and margin).
+    /// The space beside, and above and below, each of its pieces (`InlineViewEx`'s padding and margin). Runs side by side with the
+    /// same one share a box, the space being at its ends.
     pub padding: (f32, f32),
     /// The size of the icon it stands for, its text being [`ICON`]. It is laid out in whole pixels, for the text's owner to draw
     /// ([`icon_places`]).
@@ -96,6 +98,8 @@ pub struct Piece {
     pub x: f32,
     /// Its width, padding included.
     pub width: f32,
+    /// The padding before and after it.
+    pub padding: (f32, f32),
     /// The index of its run.
     pub run: usize,
     /// Whether a soft break follows it, so that it ends its view.
@@ -143,6 +147,8 @@ impl Line {
 struct UnitPart {
     run: usize,
     text: String,
+    /// Whether its run starts with it.
+    starts: bool,
 }
 
 /// What wrapping keeps together: the text from one break opportunity to the next, a word and
@@ -224,11 +230,12 @@ pub fn layout_spaced(
     let (mut before, mut previous): (Option<char>, Option<char>) = (None, None);
     for (index, run) in runs.iter().enumerate() {
         let mut part = String::new();
-        let flush_part = |part: &mut String, unit: &mut Unit| {
+        let mut starts = true;
+        let mut flush_part = |part: &mut String, unit: &mut Unit| {
             if !part.is_empty() {
                 let width = measure(part, run);
                 unit.width += width;
-                unit.parts.push(UnitPart { run: index, text: std::mem::take(part) });
+                unit.parts.push(UnitPart { run: index, text: std::mem::take(part), starts: std::mem::take(&mut starts) });
             }
         };
         for ch in run.text.chars() {
@@ -250,7 +257,7 @@ pub fn layout_spaced(
             if ch == '\t' {
                 flush_part(&mut part, &mut unit);
                 units.push(std::mem::replace(&mut unit, Unit::new()));
-                units.push(Unit { parts: vec![UnitPart { run: index, text: TAB.into() }], ..Unit::new() });
+                units.push(Unit { parts: vec![UnitPart { run: index, text: TAB.into(), starts: false }], ..Unit::new() });
                 (before, previous) = (None, None);
                 continue;
             }
@@ -297,33 +304,60 @@ pub fn layout_spaced(
         lines.push(Line { pieces: std::mem::take(pieces), top, ascent: ascent as f32, height: (ascent + descent) as f32, breaks: false });
         *x = 0.;
     };
-    let place = |part: &UnitPart, text: String, x: &mut f32, pieces: &mut Vec<Piece>| {
+    // `InlineViewEx.updatePaddingsAndMargins`: views side by side with the same padding are taken as parts of one element, with the
+    // padding at its ends.
+    let shares = |run: usize, other: usize| {
+        runs[run].padding.0 > 0. && runs.get(other).is_some_and(|other| other.padding == runs[run].padding && other.icon.is_none())
+    };
+    // The padding that counts as a line is filled: that of a view among all of the paragraph's, or of what is left of one after a
+    // line's end, which isn't among them (`FlowStrategy.createView`).
+    let counted = |run: usize, starts: bool| {
+        let has_before = starts && run.checked_sub(1).is_some_and(|before| shares(run, before));
+        let sides = [has_before, starts && shares(run, run + 1)].into_iter().filter(|shared| !shared).count();
+        sides as f32 * runs[run].padding.0
+    };
+    let place = |part: &UnitPart, text: String, starts: bool, x: &mut f32, pieces: &mut Vec<Piece>| {
         let run = &runs[part.run];
+        if let Some(last) = pieces.last_mut().filter(|last| last.run != part.run && last.text != TAB && shares(part.run, last.run)) {
+            last.width -= std::mem::take(&mut last.padding.1);
+        }
+        let is_shared = pieces.last().is_some_and(|last| last.run != part.run && last.text != TAB && shares(part.run, last.run));
+        let padding = (if is_shared { 0. } else { run.padding.0 }, run.padding.0);
         // `FlowView.FlowStrategy.layoutRow` breaks lines by the exact widths, and `BoxView` then lays out whole ones.
         let at = pieces.last().map_or(0., |last| last.x + last.width);
         if text == TAB {
             let width = ((*x / TAB_STOP).floor() + 1.) * TAB_STOP - *x;
-            pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: at, width, run: part.run, ends: false });
+            let (font, color) = (run.font.clone(), run.color);
+            pieces.push(Piece { text: text.into(), font, color, x: at, width, padding: (0., 0.), run: part.run, ends: false });
             *x += width;
             return;
         }
         // A run's text on a line is one view (`GlyphView`), measured as a whole.
         if let Some(last) = pieces.last_mut().filter(|last| last.run == part.run && last.text != TAB && !last.ends) {
             last.text = format!("{}{text}", last.text).into();
-            let before = std::mem::replace(&mut last.width, measure(&last.text, run) + 2. * run.padding.0);
+            let before = std::mem::replace(&mut last.width, measure(&last.text, run) + last.padding.0 + last.padding.1);
             *x += last.width - before;
             return;
         }
-        let exact = measure(&text, run) + 2. * run.padding.0;
-        let width = if run.icon.is_some() { exact.floor() } else { exact };
-        pieces.push(Piece { text: text.into(), font: run.font.clone(), color: run.color, x: at, width, run: part.run, ends: false });
-        *x += exact;
+        let exact = measure(&text, run);
+        let width = if run.icon.is_some() { exact.floor() } else { exact } + padding.0 + padding.1;
+        pieces.push(Piece {
+            text: text.into(),
+            font: run.font.clone(),
+            color: run.color,
+            x: at,
+            width,
+            padding,
+            run: part.run,
+            ends: false,
+        });
+        *x += exact + counted(part.run, starts);
     };
     // The padding that parts bring to a line where their runs have no piece yet.
     let padding = |parts: &[UnitPart], pieces: &[Piece]| {
         let mut last = pieces.last().map(|piece| piece.run);
         let new = parts.iter().filter(|part| last.replace(part.run) != Some(part.run));
-        new.map(|part| 2. * runs[part.run].padding.0).sum::<f32>()
+        new.map(|part| counted(part.run, part.starts)).sum::<f32>()
     };
     let exact = |text: &str, run: &Run| match run.icon {
         Some(width) => width,
@@ -360,22 +394,23 @@ pub fn layout_spaced(
             for part in &unit.parts {
                 let run = &runs[part.run];
                 let mut text = String::new();
+                let mut starts = part.starts;
                 for ch in part.text.chars() {
                     let candidate = format!("{text}{ch}");
                     let candidate_width = f32::from(java_advances_width(&candidate, &run.font, run.size.unwrap_or(size), window));
-                    if x + candidate_width + 2. * run.padding.0 > width.floor() && (x > 0. || !text.is_empty()) {
+                    if x + candidate_width + counted(part.run, starts) > width.floor() && (x > 0. || !text.is_empty()) {
                         if !text.is_empty() {
-                            place(part, std::mem::take(&mut text), &mut x, &mut pieces);
+                            place(part, std::mem::take(&mut text), std::mem::take(&mut starts), &mut x, &mut pieces);
                         }
                         finish(&mut pieces, &mut x, &mut lines);
                     }
                     text.push(ch);
                 }
-                place(part, text, &mut x, &mut pieces);
+                place(part, text, starts, &mut x, &mut pieces);
             }
         } else {
             for part in &unit.parts {
-                place(part, part.text.clone(), &mut x, &mut pieces);
+                place(part, part.text.clone(), part.starts, &mut x, &mut pieces);
             }
         }
         if unit.ends
@@ -746,6 +781,34 @@ mod tests {
         assert_eq!(breaks("17/12/2026 1.5"), vec![11]);
         assert_eq!(breaks("aaa(bbb) don't"), vec![3, 9]);
         assert_eq!(breaks("well-known"), vec![5]);
+    }
+
+    #[gpui::test]
+    fn runs_with_the_same_padding_share_a_box(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let mut cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let (font, size) = (crate::fonts::ui_font(&"Inter".into()), gpui::px(13.));
+            let measure = |text: &str| f32::from(crate::text_metrics::java_string_width(text, &font, size, window));
+            let runs = ["[", "one two", "]", "end"].map(|text| {
+                let padding = if text == "end" { (0., 0.) } else { (4., 1.) };
+                Run { padding, ..Run::new(text, font.clone(), gpui::black()) }
+            });
+            let paddings = |width: f32| {
+                let lines = layout(&runs, width, size, true, window, cx);
+                lines
+                    .iter()
+                    .map(|line| (line.width(), line.pieces.iter().map(|piece| piece.padding).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
+            };
+            let whole = measure("[") + measure("one two") + measure("]") + 8. + measure("end");
+            assert_eq!(paddings(1000.), [(whole, vec![(4., 0.), (0., 0.), (0., 4.), (0., 0.)])]);
+            // A run in the middle breaks without room for the padding, which it gets all the same.
+            let first = measure("[") + 4. + measure("one ");
+            let lines = paddings(first);
+            assert_eq!(lines[0], (first + 4., vec![(4., 0.), (0., 4.)]));
+            assert_eq!(lines[1].1[..2], [(4., 0.), (0., 4.)]);
+        });
     }
 
     #[gpui::test]

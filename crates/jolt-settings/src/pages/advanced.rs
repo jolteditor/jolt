@@ -468,6 +468,20 @@ mod tests {
         });
     }
 
+    #[test]
+    fn every_setting_has_its_texts() {
+        let bundles = crate::registry::bundles();
+        for (group, settings) in GROUPS {
+            assert!(bundles.get("messages.ApplicationBundle", group).is_some(), "{group}");
+            for setting in *settings {
+                assert!(bundles.get(setting.bundle, &format!("advanced.setting.{}", setting.id)).is_some(), "{}", setting.id);
+                for choice in setting.choices {
+                    assert!(bundles.get(choice.bundle, choice.key).is_some(), "{}", choice.key);
+                }
+            }
+        }
+    }
+
     #[gpui::test]
     fn shows_only_what_differs_from_the_defaults(cx: &mut gpui::TestAppContext) {
         page(cx).update(cx, |page, cx| {

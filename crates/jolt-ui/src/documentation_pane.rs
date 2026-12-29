@@ -33,6 +33,7 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::advanced_settings::{CODE_BACKGROUND, HIGHLIGHT_CODE_BLOCKS, INLINE_CODE, NO_HIGHLIGHTING, SEMANTIC_HIGHLIGHTING};
 use crate::documentation_font_size::DocumentationFontSize;
 use crate::help_tooltip::HelpTooltip;
 use crate::html::{self, HtmlStyle};
@@ -310,12 +311,12 @@ impl MarkdownReader<'_> {
             CodeBlockKind::Fenced(info) => info.split([' ', ',']).next().filter(|name| !name.is_empty()),
             CodeBlockKind::Indented => None,
         };
-        let spans = code_spans(code.trim_end().trim_start_matches('\n'), info.or(self.language), self.highlighter);
-        let faded = |span: Span| Span {
-            color: span.color.map(|color| color_util::tune_saturation_especially_grey(color, CODE_SATURATION)),
-            ..span
-        };
-        Block::Code(spans.into_iter().map(faded).collect())
+        let code = code.trim_end().trim_start_matches('\n');
+        if !HIGHLIGHT_CODE_BLOCKS.is_on() {
+            return Block::Code(vec![Span { text: code.into(), ..Span::default() }]);
+        }
+        let spans = code_spans(code, info.or(self.language), self.highlighter);
+        Block::Code(spans.into_iter().map(|span| Span { color: span.color.map(faded), ..span }).collect())
     }
 
     fn table(&mut self) -> Block {
@@ -337,7 +338,26 @@ impl MarkdownReader<'_> {
     }
 
     fn spans(&mut self) -> Vec<Span> {
-        read_spans(&mut self.events)
+        let spans = read_spans(&mut self.events);
+        if INLINE_CODE.choice() != SEMANTIC_HIGHLIGHTING {
+            return spans;
+        }
+        let highlighted = |span: Span| {
+            if !span.code {
+                return vec![span];
+            }
+            let parts = code_spans(&span.text, self.language, self.highlighter).into_iter();
+            parts
+                .map(|part| Span {
+                    text: part.text,
+                    color: part.color.map(faded),
+                    bold: span.bold || part.bold,
+                    italic: span.italic || part.italic,
+                    ..span.clone()
+                })
+                .collect()
+        };
+        spans.into_iter().flat_map(highlighted).collect()
     }
 }
 
@@ -415,14 +435,26 @@ fn read_spans<'a>(events: &mut std::iter::Peekable<impl Iterator<Item = Event<'a
             }
             _ => continue,
         };
-        let span =
-            Span { text, bold: bold > 0, italic: italic > 0, strikethrough: strikethrough > 0, code, color: None, link: link.clone() };
+        let span = Span {
+            text,
+            bold: bold > 0,
+            italic: italic > 0,
+            strikethrough: strikethrough > 0,
+            code,
+            link: link.clone(),
+            ..Span::default()
+        };
         match spans.last_mut().filter(|last| !last.code && last.text != ICON) {
             Some(last) if (Span { text: span.text.clone(), ..last.clone() }) == span => last.text.push_str(&span.text),
             _ => spans.push(span),
         }
     }
     spans
+}
+
+/// A color of code in documentation (`getHighlightingSaturation`).
+fn faded(color: Hsla) -> Hsla {
+    color_util::tune_saturation_especially_grey(color, CODE_SATURATION)
 }
 
 fn code_spans(code: &str, language: Option<&str>, highlighter: Highlighter) -> Vec<Span> {
@@ -493,6 +525,8 @@ struct Style {
     headings: [f32; 6],
     /// Whether it looks as in a label (`BasicHTML`), which is as in a plain pane but for the margins: they are whole pixels.
     label: bool,
+    /// Whether inline code and blocks of code have a box (`enableInlineCodeBackground`, `enableCodeBlocksBackground`).
+    code_boxes: (bool, bool),
     font: Font,
     bold: Font,
     code_font: Font,
@@ -522,7 +556,9 @@ impl Style {
         let size = DocumentationFontSize::get(cx);
         let style = Self::sized(size.scaled(cx), background, cx);
         let scale = size.pixels() / DocumentationFontSize::default().pixels();
-        Self { scale, radius: 1.3 * (style.radius / 1.3 * 2. * scale).round() / 2., ..style }
+        let has_boxes = CODE_BACKGROUND.is_on();
+        let code_boxes = (has_boxes && INLINE_CODE.choice() != NO_HIGHLIGHTING, has_boxes && HIGHLIGHT_CODE_BLOCKS.is_on());
+        Self { scale, code_boxes, radius: 1.3 * (style.radius / 1.3 * 2. * scale).round() / 2., ..style }
     }
 
     fn sized(size: Pixels, background: Hsla, cx: &App) -> Self {
@@ -536,6 +572,7 @@ impl Style {
             plain: false,
             headings: PLAIN_HEADINGS,
             label: false,
+            code_boxes: (true, true),
             bold: font.clone().bold(),
             font,
             code_font: crate::theme::editor_font(&theme.editor_font_family, false),
@@ -561,6 +598,10 @@ impl Style {
 }
 
 impl Style {
+    fn has_inline_boxes(&self) -> bool {
+        !self.plain && self.code_boxes.0
+    }
+
     /// A margin of the style sheet's.
     fn margin(&self, points: i32) -> f32 {
         if self.label { css(points).trunc() } else { self.css(points) }
@@ -784,6 +825,7 @@ impl<'a> Layout<'a> {
             Block::Text(TextKind::Loose, _) => (style.size, None, false),
             Block::Text(..) => (style.size, Some(PARAGRAPH_LINE_HEIGHT), false),
             Block::Code(_) if style.plain => (style.code_size, None, false),
+            Block::Code(_) if !style.code_boxes.1 => (style.size, None, false),
             Block::Code(_) => (style.size, Some(CODE_LINE_HEIGHT), false),
             Block::Path(_) => (crate::fonts::small_font_size(style.size), None, false),
             _ => (style.size, None, false),
@@ -801,15 +843,19 @@ impl<'a> Layout<'a> {
             }
             let default = match (&span.link, block) {
                 (Some(_), _) => style.link,
-                (None, Block::Code(_)) => style.code_text,
+                (None, Block::Code(_)) if style.code_boxes.1 => style.code_text,
                 (None, Block::Path(_)) => style.grayed,
-                (None, _) if span.code => style.code_text,
+                (None, _) if span.code && style.code_boxes.0 => style.code_text,
                 _ => style.text,
             };
             Run {
                 size: span.code.then_some(style.code_size),
                 // `padding: 1px 4px; margin: 1px 0`.
-                padding: if span.code && !style.plain { (self.style.css(4), self.style.css(1) + self.style.css(1)) } else { (0., 0.) },
+                padding: if span.code && style.has_inline_boxes() {
+                    (self.style.css(4), self.style.css(1) + self.style.css(1))
+                } else {
+                    (0., 0.)
+                },
                 icon: (span.text == ICON).then_some(style.icon_size()),
                 wide: self.wide,
                 ..Run::new(wrapped_text::soft_breaks(&span.text), font, span.color.unwrap_or(default))
@@ -847,9 +893,10 @@ impl<'a> Layout<'a> {
                     self.paints.push((area, Paint::Icon { link: span.link.clone() }));
                     continue;
                 }
-                if span.code && !self.style.plain {
-                    let padded =
-                        bounds(point(left, top - self.style.css(1)), gpui::size(piece.width, area.size.height + 2. * self.style.css(1)));
+                if span.code && piece.padding.0 > 0. {
+                    let end = line.pieces[place..].iter().find(|piece| piece.padding.1 > 0.).unwrap_or(piece);
+                    let width = end.x + end.width - piece.x;
+                    let padded = bounds(point(left, top - self.style.css(1)), gpui::size(width, area.size.height + 2. * self.style.css(1)));
                     let (background, radius) = (Some(self.style.code_background), self.style.radius);
                     self.paints.push((padded, Paint::Box { background, border: None, border_width: 0., radius }));
                 }
@@ -864,7 +911,7 @@ impl<'a> Layout<'a> {
                     underlined: line.underlined(place, size, self.window),
                     piece: Some(index),
                 };
-                self.paints.push((bounds(point(left + run.padding.0, top), area.size), shown));
+                self.paints.push((bounds(point(left + piece.padding.0, top), area.size), shown));
             }
         }
         let bottom = y + wrapped_text::height(&lines);
@@ -896,7 +943,7 @@ impl<'a> Layout<'a> {
                 let area = |(place, piece): (usize, &wrapped_text::Piece)| {
                     let run = &text.runs[piece.run];
                     let metrics = crate::FontMetrics::new(&piece.font.family, run.size.unwrap_or(text.size), piece.font.weight, self.cx);
-                    let (beside, above) = run.padding;
+                    let (beside, above) = (piece.padding.0, run.padding.1);
                     let area =
                         bounds(point(x + piece.x, top + line.ascent - metrics.ascent as f32), size(piece.width, metrics.height as f32));
                     // At its ends the range has the place of a caret, which is moved by what is around inline code
@@ -943,6 +990,8 @@ impl<'a> Layout<'a> {
                 Block::Code(_) if self.style.plain => {
                     self.place_text(block, x, y + self.style.css(PLAIN_CODE), width) + self.style.css(PLAIN_CODE)
                 }
+                // Without the style of `div.code-block` nothing is around it.
+                Block::Code(_) if !self.style.code_boxes.1 => self.place_text(block, x, y, width),
                 Block::Code(_) => {
                     let index = self.paints.len();
                     let style = self.style;
@@ -2376,6 +2425,31 @@ mod tests {
             Block::Quote(vec![Block::Text(TextKind::Paragraph, vec![span("g")])]),
         ];
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn code_is_highlighted_as_set() {
+        let color = gpui::red();
+        let keywords = |_: Option<&str>, code: &str| {
+            let found = ["fn", "let"].into_iter().filter_map(|word| code.find(word).map(|start| start..start + word.len()));
+            found.map(|range| CodeSpan { range, color: Some(color), bold: true, italic: false }).collect::<Vec<_>>()
+        };
+        let read = |settings: &[(&'static str, &str)]| {
+            crate::advanced_settings::load(settings.iter().copied());
+            let documentation =
+                Documentation { description: "`fn f`\n\n```\nlet a\n```".into(), markdown: true, ..Documentation::default() };
+            let blocks = read(&documentation, Hsla::default(), &keywords);
+            crate::advanced_settings::load([]);
+            let [Block::Text(_, inline), Block::Code(code)] = &blocks[..] else { panic!("{blocks:?}") };
+            let texts = |spans: &[Span]| spans.iter().map(|span| span.text.clone()).collect::<Vec<_>>();
+            assert!(inline.iter().all(|span| span.code));
+            assert_eq!(inline[0].color.is_some(), inline.len() > 1);
+            (texts(inline), texts(code))
+        };
+        let texts = |parts: &[&str]| parts.iter().map(|part| part.to_string()).collect::<Vec<_>>();
+        assert_eq!(read(&[]), (texts(&["fn f"]), texts(&["let", " a"])));
+        assert_eq!(read(&[(INLINE_CODE.id, "SEMANTIC_HIGHLIGHTING")]), (texts(&["fn", " f"]), texts(&["let", " a"])));
+        assert_eq!(read(&[(HIGHLIGHT_CODE_BLOCKS.id, "false")]), (texts(&["fn f"]), texts(&["let a"])));
     }
 
     #[test]

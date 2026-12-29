@@ -46,6 +46,7 @@ pub struct Setting {
 
 const APPLICATION: &str = "messages.ApplicationBundle";
 const EDITOR: &str = "messages.EditorBundle";
+const ANALYSIS: &str = "messages.AnalysisBundle";
 
 impl Setting {
     const fn new(id: &'static str, default: Value) -> Self {
@@ -147,6 +148,22 @@ pub const TRIM_IF_MIDDLE_LINE: &str = "TRIM_IF_MIDDLE_LINE";
 pub static UNDO_LEAVES_CARET: Setting = Setting::flag("editor.undo.transparent.caret.movement", false);
 pub static SHOW_SPECIAL_CHARACTERS: Setting = Setting::flag("editor.show.special.chars", true);
 /// `TabCharacterPaintMode`: how a tab looks where white space shows.
+pub static INLINE_CODE: Setting = Setting {
+    choices: &[
+        Choice { name: NO_HIGHLIGHTING, bundle: ANALYSIS, key: "documentation.settings.inline.code.highlighting.mode.no.highlighting" },
+        Choice { name: "AS_DEFAULT_CODE", bundle: ANALYSIS, key: "documentation.settings.inline.code.highlighting.mode.as.default.code" },
+        Choice {
+            name: SEMANTIC_HIGHLIGHTING,
+            bundle: ANALYSIS,
+            key: "documentation.settings.inline.code.highlighting.mode.semantic.highlighting",
+        },
+    ],
+    ..Setting::new("documentation.components.enable.inline.code.highlighting", Value::Choice(1))
+};
+pub const NO_HIGHLIGHTING: &str = "NO_HIGHLIGHTING";
+pub const SEMANTIC_HIGHLIGHTING: &str = "SEMANTIC_HIGHLIGHTING";
+pub static HIGHLIGHT_CODE_BLOCKS: Setting = Setting::flag("documentation.components.enable.code.blocks.highlighting", true);
+pub static CODE_BACKGROUND: Setting = Setting::flag("documentation.components.enable.code.background", true);
 pub static TAB_PAINTING: Setting = Setting {
     choices: &[
         Choice { name: LONG_ARROW, bundle: EDITOR, key: "radio.editor.tab.long.arrow" },
@@ -182,6 +199,7 @@ pub static NO_DOUBLE_MODIFIERS: Setting = Setting::flag("ide.suppress.double.cli
 
 /// The settings Jolt has, by the keys of their groups' names in `ApplicationBundle`. The page sorts the groups by their names.
 pub static GROUPS: &[(&str, &[&Setting])] = &[
+    ("group.advanced.settings.documentation.components", &[&INLINE_CODE, &HIGHLIGHT_CODE_BLOCKS, &CODE_BACKGROUND]),
     (
         "group.advanced.settings.editor",
         &[

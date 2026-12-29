@@ -4988,26 +4988,28 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
 
 - **Works:**
-  - 27 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
+  - 30 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
     characters, tabs drawn as a line or one of two arrows, the zoom indicator, the margin of the Distraction Free Mode, the size of line
     numbers, the caret after a line comment, the toolbar over selected text, a double click on tabs (2), pinned tabs on the left, the
     numbers of usages, results and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows
     and dragging by those, shortcuts in words on macOS ("Cmd+Shift+A"), menu items on the right button's release (not on Windows), the
-    arrows from a list's end to its start, double presses of ⇧ and other modifiers, and a [modal](#settings-dialog) Settings dialog.
+    arrows from a list's end to its start, double presses of ⇧ and other modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in
+    documentation (3).
   - Its search, which starts when the typing stops: by text, by the title of a group and by parts of an id, which then shows below the
     text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
   - The dialog's search shows what it found on the page.
 - **Missing:**
   - Settings of what Jolt has: which tab or window a file opens in (`editor.open.inactive.splitter`, `editor.reuse.not.modified.tabs`,
     `editor.open.tabs.in.main.window`), equal splits (`editor.normalize.splits`), where a forced wrap comes
-    (`editor.soft.wrap.force.limit`), colors in the documentation (`documentation.components.*`), and those of Git.
+    (`editor.soft.wrap.force.limit`), and those of Git.
   - Those of what Jolt doesn't have, which it leaves out.
 - **Differs:** without names of special characters, NUL, ESC and DEL have no width; IntelliJ shows what the font has for them, a box or
   a gap.
 - **Checked** against the reference with only Jolt's settings on its page, in Islands Dark and Light: all, scrolled, changed, modified only,
   five searches and none found: only letter edges differ. The marks on a line copied without selecting it and the size of line numbers in the
   editor, against the reference. Special characters without names and both arrows for tabs: the long one is the same, the short one's
-  slanted lines have other edges. The texts of 625 shortcuts in words: the same. The rest by tests and in the app.
+  slanted lines have other edges. The texts of 625 shortcuts in words: the same. Documentation without boxes, without colors and with
+  colors in inline code (JSON), over several lines, in links and lists: only letter edges differ. The rest by tests and in the app.
 - **Not checked:** Linux and Windows.
 
 #### Keymap page
