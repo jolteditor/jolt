@@ -1046,6 +1046,16 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Checked** against the reference in Islands Light and Dark: 55 pictures each, with the focus, hovered and pressed, and the list.
   Not checked: the list's place on screen, only by a test.
 
+#### Rating something
+
+`rating_field.rs`: five large stars to give (`RatingComponent`), for now only in the gallery.
+
+- **Works:** a click gives as many stars as it is on, and takes them back where they are given already; the stars light up under the
+  mouse; the arrows, Tab, Shift Tab and the digits 1 to 5 go from star to star, Enter gives them, and Tab leaves it from the last star.
+- **Missing:** the row of a feedback dialog around it (its label, its hint, and the error where an answer is required).
+- **Checked** against the reference in Islands Light and Dark: none, three and five stars, each plain, hovered and with the focus, at most
+  5 levels off. The keys by a test.
+
 #### Presses
 
 `press.rs`: which presses count on buttons and links.

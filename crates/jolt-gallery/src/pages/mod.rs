@@ -78,6 +78,7 @@ pub const PAGES: &[Page] = &[
     page!("combo-boxes", "Combo boxes", INPUTS, ["combo_box", "combo_box_button", "combo_box_label"], choices::combo_boxes),
     page!("multi-select", "Multi-select combo boxes", INPUTS, ["multi_select_combo_box"], choices::multi_select),
     page!("slider", "Slider", INPUTS, ["slider"], choices::slider),
+    page!("rating", "Rating", INPUTS, ["rating_field"], choices::rating),
     page!(
         "text-fields",
         "Text fields",

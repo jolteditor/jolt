@@ -367,3 +367,8 @@ platform/icons/src/icons/ide/nextStep.svg
 platform/icons/src/icons/ide/nextStepInverted.svg
 # What went wrong in a status panel
 platform/icons/src/expui/actions/lightning.svg
+# The stars to rate something with (RatingComponent)
+platform/icons/src/expui/ide/feedbackRating.svg
+platform/icons/src/expui/ide/feedbackRatingFocused.svg
+platform/icons/src/expui/ide/feedbackRatingFocusedOn.svg
+platform/icons/src/expui/ide/feedbackRatingOn.svg

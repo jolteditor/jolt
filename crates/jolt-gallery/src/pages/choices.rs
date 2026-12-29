@@ -7,6 +7,7 @@ use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::combo_box_label::ComboBoxLabel;
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
+use jolt_ui::rating_field::RatingField;
 use jolt_ui::slider::Slider;
 use jolt_ui::{ActiveTheme as _, current_theme, icon};
 
@@ -292,6 +293,25 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                     control("Text only", ComboBoxButton::new("plain", None, "Warning", open)),
                     control("Disabled", ComboBoxButton::new("severity-disabled", warning(), "Warning", open).enabled(false)),
                 ],
+            ),
+        ]
+    })
+}
+
+pub fn rating(window: &mut Window, cx: &mut App) -> Content {
+    let fields = [("None yet", 0), ("Three stars", 3), ("All", 5)].map(|(name, stars)| {
+        let field = cx.new(|cx| {
+            let mut field = RatingField::new(window, cx);
+            field.set_rating(stars, cx);
+            field
+        });
+        (name, field)
+    });
+    Content::new(move |_, _| {
+        let fields = fields.iter().map(|(name, field)| focusable(*name, field.clone())).collect();
+        vec![
+            section("Rating", fields).note(
+                "A click gives as many stars as it is on. The arrows, Tab and the digits go from star to star, and Enter gives them.",
             ),
         ]
     })

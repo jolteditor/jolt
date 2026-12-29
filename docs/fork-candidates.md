@@ -3888,3 +3888,11 @@ Where Jolt is meant to differ from IntelliJ today.
   looked at, so over many marks there is no hand and a click does nothing, or leads to another row.
 - **Jolt:** the same (`crates/jolt-ui/src/error_stripe.rs`, `marked_at`).
 - **Fork:** take the mark that is drawn under the mouse, or the closest one within a few pixels, as the editor's bar does.
+
+### Rating stars with the keyboard
+
+- **IntelliJ** (`RatingComponent`): Tab goes from star to star, so it takes five presses to get past them, and what shows as chosen stays
+  as it was until Enter. The gap before a star belongs to the star after it, but for the 5 points at the left. The hand doesn't show over
+  the stars.
+- **Jolt:** the same (`crates/jolt-ui/src/rating_field.rs`).
+- **Fork:** one stop for Tab, and arrows and digits that give the stars at once, as radio buttons do.
