@@ -547,7 +547,11 @@ impl GitLogView {
             branch_cells: HashMap::new(),
             branch_search: {
                 let field = cx.new(jolt_ui::text_field::TextField::new);
-                field.update(cx, |field, _| field.clear_on_escape());
+                field.update(cx, |field, _| {
+                    field.clear_on_escape();
+                    // They go to the tree.
+                    field.claim_keys(&["up", "down"]);
+                });
                 cx.subscribe(&field, |this: &mut Self, field, _: &jolt_ui::text_field::TextFieldEvent, cx| {
                     let pattern = field.read(cx).text().to_owned();
                     // `filterPattern.debounce(GitBranchesTreeUtil.FILTER_DEBOUNCE_MS)`.
