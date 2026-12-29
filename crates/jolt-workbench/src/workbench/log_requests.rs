@@ -1,0 +1,196 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/IdeVcsLogManager.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/IdeVcsProjectLog.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogNavigationUtil.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/VcsLogUiImpl.java
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/actions/CollapseOrExpandGraphAction.java
+// - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesDashboardActions.kt
+
+//! What a tab of the log asks of the workbench, and going to a commit in the log.
+
+use jolt_ui::popup_menu::ContextMenu;
+use jolt_ui::tool_window_balloon::BalloonLink;
+
+use super::*;
+use crate::annotate::ShowRevisionInLog;
+use crate::branches_popup::{RefsState, parse_ref_action, ref_menu, run_ref_action, toggle_favorite};
+use crate::log_view::{CommitTarget, LogFilters, LogRequest};
+use crate::main_menu::log_message;
+
+impl Workbench {
+    pub(super) fn log_request(&mut self, view: &Entity<GitLogView>, request: &LogRequest, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            LogRequest::ContextMenu(position) => self.show_log_menu(view, *position, window, cx),
+            // `ContentMainUiHolder`: the tab takes the log's new name.
+            LogRequest::DisplayNameChanged => cx.notify(),
+            LogRequest::ChooseBranchToCompare => self.choose_branch_to_compare(view, window, cx),
+            LogRequest::CompareBranches { branch, target, number } => {
+                self.compare_branches(view.clone(), branch.clone(), target.clone(), *number, window, cx)
+            }
+            LogRequest::ComparisonEnded(branch) => view.update(cx, |view, cx| view.tell_comparison_ended(branch, window, cx)),
+            LogRequest::CommitNotShown { target, filtered_out } => {
+                let log = filtered_out.then(|| view.downgrade());
+                self.tell_commit_not_shown(target.clone(), log, window, cx)
+            }
+            LogRequest::NotAHash(text) => self.tell_no_hash(text, cx),
+            LogRequest::CollapseBranches(collapses) => self.collapse_branches(view.clone(), *collapses, window, cx),
+            LogRequest::BranchMenu { kind, name, position } => {
+                let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+                let refs = RefsState::read(&repository);
+                let entries = ref_menu(*kind, name, &refs, cx);
+                ContextMenu::show(
+                    self,
+                    |this| &mut this.context_menu,
+                    entries,
+                    *position,
+                    move |_, id, window, cx| {
+                        let Some((action, kind, name)) = parse_ref_action(&id) else { return };
+                        let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
+                        run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
+                    },
+                    window,
+                    cx,
+                );
+            }
+            LogRequest::ChangesMenu(position) => {
+                let (entries, view) = (view.read(cx).changes_menu(cx), view.clone());
+                ContextMenu::show(
+                    self,
+                    |this| &mut this.context_menu,
+                    entries,
+                    *position,
+                    move |_, id, _, cx| view.update(cx, |log, cx| log.perform_on_changes(&id, cx)),
+                    window,
+                    cx,
+                );
+            }
+            LogRequest::Files(request) => self.perform_on_files(request.clone(), window, cx),
+            LogRequest::Perform(id) => {
+                let commits = view.read(cx).table().read(cx).action_commits();
+                self.perform_on_commits(id, commits, window, cx);
+            }
+            LogRequest::CherryPick => {
+                let commits = view.read(cx).table().read(cx).action_commits();
+                self.apply_commits(commits, true, cx)
+            }
+            LogRequest::BranchToolbar { action, refs, head } => self.perform_on_branches(action, refs, *head, window, cx),
+        }
+    }
+
+    /// `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the selected branch, Delete of each selected
+    /// ref, Toggle Favorite of each.
+    fn perform_on_branches(
+        &mut self,
+        action: &str,
+        refs: &[(jolt_git::RefKind, String)],
+        head: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let (state, workbench, owner) = (RefsState::read(&repository), cx.weak_entity(), window.window_handle());
+        let run = |action: &'static str, (kind, name): &(jolt_git::RefKind, String), cx: &mut App| {
+            run_ref_action(repository.clone(), &state, workbench.clone(), owner, action, *kind, name, cx);
+        };
+        match action {
+            "Git.New.Branch.In.Log" if head => self.create_new_branch(window, cx),
+            "Git.New.Branch.In.Log" => refs.first().into_iter().for_each(|of| run("GitCheckoutAsNewBranch", of, cx)),
+            "Git.Delete.Branch" => refs.iter().for_each(|of| run("GitDeleteRefAction", of, cx)),
+            "Git.Toggle.Favorite" => {
+                refs.iter().for_each(|(kind, name)| toggle_favorite(*kind, name, cx));
+                self.log_view.update(cx, |log, cx| log.refresh(cx));
+            }
+            _ => {}
+        }
+    }
+
+    /// Goes to a commit in the log: with a file in any of its tabs (`IdeVcsProjectLog.showCommit`), without taking the focus from
+    /// the table's place until the file has it, else in the project's, whose row takes it (`showRevisionInMainLog`).
+    pub(super) fn show_in_log(&mut self, revision: &ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
+        let target = CommitTarget { hash: revision.hash.clone(), path: revision.path.clone(), is_text: false };
+        let to_changes = target.path.is_some();
+        let log = if to_changes { self.log_for_commit(&target.hash, window, cx) } else { self.log_view.clone() };
+        self.show_in_tab(&log, target, window, cx);
+        if to_changes {
+            log.update(cx, |log, cx| log.focus_changes(window, cx));
+        }
+    }
+
+    fn show_in_tab(&mut self, log: &Entity<GitLogView>, target: CommitTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_log(log, cx);
+        self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
+        log.update(cx, |log, cx| log.show_commit(target, cx));
+    }
+
+    /// `showCommitInLogTab`: a tab that has the commit, the selected one first, then the project's; else one without filters, or a
+    /// new one. None that shows only the files that its filter affects.
+    fn log_for_commit(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<GitLogView> {
+        let logs: Vec<_> = std::iter::once(self.shown_log()).chain(self.logs()).cloned().collect();
+        let suits = |log: &&Entity<GitLogView>, cx: &App| log.read(cx).compared_paths().is_none();
+        let has_commit = |log: &&Entity<GitLogView>, cx: &mut Context<Self>| {
+            log.update(cx, |log, cx| {
+                log.catch_up(cx);
+                log.shows_commit(hash, cx)
+            })
+        };
+        if let Some(log) = logs.iter().find(|log| suits(log, cx) && has_commit(log, cx)) {
+            return log.clone();
+        }
+        let unfiltered = |log: &&Entity<GitLogView>| log.read(cx).filters().is_empty();
+        match logs.iter().find(unfiltered) {
+            Some(log) => log.clone(),
+            None => self.open_log_tab(LogFilters::default(), window, cx),
+        }
+    }
+
+    /// `CollapseOrExpandGraphAction.performLongAction`.
+    fn collapse_branches(&mut self, view: Entity<GitLogView>, collapses: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let key = if collapses { "action.process.collapsing.linear.branches" } else { "action.process.expanding.linear.branches" };
+        let collapsing = view.read(cx).collapsing(collapses);
+        let work = async move |cx: &mut gpui::AsyncWindowContext| cx.background_spawn(async move { collapsing() }).await;
+        let done = move |_: &mut Self, collapsed, _: &mut Window, cx: &mut Context<Self>| {
+            view.update(cx, |view, cx| view.show_collapsed(collapsed, cx));
+        };
+        self.run_modally_to_the_end(log_message(key, &[], cx), work, done, window, cx);
+    }
+
+    /// `VcsLogUiImpl.handleCommitNotFound`: a commit isn't there, or the filters of this `log` leave it out.
+    pub(super) fn tell_commit_not_shown(
+        &mut self,
+        target: CommitTarget,
+        log: Option<gpui::WeakEntity<GitLogView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = |key: &str, args: &[&str]| log_message(key, args, cx);
+        let commit = target.presentation(cx);
+        let message = text(if log.is_some() { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
+        let links = log.map(|log| {
+            let (again, main, this) = (target.clone(), window.window_handle(), cx.weak_entity());
+            let reset = BalloonLink::action(text("vcs.log.commit.does.not.match.view.and.reset.link", &[]), move |_, cx| {
+                log.update(cx, |log, cx| log.show_commit_without_filters(again.clone(), cx)).ok();
+            });
+            let in_tab = BalloonLink::action(text("vcs.log.commit.does.not.match.view.in.tab.link", &[]), move |_, cx| {
+                let (target, this) = (target.clone(), this.clone());
+                let show = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    let log = this.open_log_tab(LogFilters::default(), window, cx);
+                    this.show_in_tab(&log, target, window, cx);
+                };
+                // The link's click is an update of the window itself.
+                cx.defer(move |cx| _ = main.update(cx, |_, window, cx| this.update(cx, |this, cx| show(this, window, cx))));
+            });
+            [reset, in_tab]
+        });
+        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
+        let links = links.into_iter().flatten().collect();
+        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.commit.not.found", "", &message, links, cx);
+    }
+
+    /// `VcsLogNavigationUtil.jumpToHash`: a text to go to in the log or a history isn't a hash.
+    pub(super) fn tell_no_hash(&mut self, text: &str, cx: &mut Context<Self>) {
+        let message = log_message("vcs.log.string.is.not.a.hash", &[text], cx);
+        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
+        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.navigation.error", "", &message, Vec::new(), cx);
+    }
+}

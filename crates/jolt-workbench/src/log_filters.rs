@@ -11,7 +11,6 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogFilters.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogUserFilterImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogUserResolver.kt
-// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogUiPropertiesImpl.kt (recent groups)
 // - platform/vcs-impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
 // - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForBranchFilter, isFavorite)
 
@@ -28,8 +27,6 @@ pub(crate) const ME: &str = "*";
 pub(crate) const ME_TEXT: &str = "me";
 /// `MultipleValueFilterPopupComponent.MAX_FILTER_VALUE_LENGTH`.
 const MAX_FILTER_VALUE_LENGTH: usize = 20;
-/// `VcsLogUiPropertiesImpl.RECENTLY_FILTERED_VALUES_LIMIT`.
-const RECENTLY_FILTERED_VALUES_LIMIT: usize = 10;
 
 /// A date filter (`VcsLogDateFilterImpl`): commits made after and before these times, in
 /// milliseconds since the epoch.
@@ -136,25 +133,6 @@ pub(crate) fn paths_tooltip(title: &str, paths: &[String]) -> String {
 /// `VcsLogStructureFilter.getDisplayText`: the files' names.
 fn paths_display_text(paths: &[String]) -> String {
     paths.iter().map(|path| plain_path(path).rsplit('/').next().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(", ")
-}
-
-/// The values last filtered by, newest first, by filter (`addRecentlyFilteredGroup`), kept for
-/// the session: IntelliJ saves them with the project.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Recent(HashMap<&'static str, Vec<Vec<String>>>);
-
-impl Recent {
-    /// `addRecentGroup`: the values first, once, at most `RECENTLY_FILTERED_VALUES_LIMIT` kept.
-    pub(crate) fn add(&mut self, filter: &'static str, values: Vec<String>) {
-        let groups = self.0.entry(filter).or_default();
-        groups.retain(|group| *group != values);
-        groups.insert(0, values);
-        groups.truncate(RECENTLY_FILTERED_VALUES_LIMIT);
-    }
-
-    pub(crate) fn get(&self, filter: &str) -> &[Vec<String>] {
-        self.0.get(filter).map_or(&[], Vec::as_slice)
-    }
 }
 
 /// A full hash (`VcsLogProvider.isFullHash`, Git's 40 hex digits).

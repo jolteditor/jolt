@@ -1,8 +1,8 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ide/wizard/AbstractWizard.java
-// - platform/platform-api/src/com/intellij/ide/wizard/Step.java
-// - platform/platform-api/src/com/intellij/ide/wizard/StepAdapter.java
+// - platform/ide-core/src/com/intellij/ide/wizard/Step.java
+// - platform/ide-core/src/com/intellij/ide/wizard/StepAdapter.java
 
 //! A dialog that asks for something in steps, with buttons that go to the next and the previous one.
 

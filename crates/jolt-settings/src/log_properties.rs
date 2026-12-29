@@ -4,6 +4,7 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/column/VcsLogDefaultColumn.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUiProperties.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogApplicationSettings.kt
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/impl/VcsLogProjectTabsProperties.kt
 
 //! What is kept of the look of Git's log and of the histories of files: the columns of their tables, with their order and
 //! widths, and which of their parts show.
@@ -96,13 +97,17 @@ fn width(column: LogColumn) -> String {
     format!("Table.{}.ColumnIdWidth", column.id())
 }
 
-/// The properties of the log or of the histories (`VcsLogUiProperties`).
-#[derive(Clone)]
+const LOG: &str = "Vcs.Log";
+/// The numbers of the log's further tabs, in their order (`OPEN_GENERIC_TABS`).
+const OPEN_TABS: &str = "Vcs.Log.Open.Tabs";
+
+/// The properties of a tab of the log or of the histories (`VcsLogUiProperties`).
+#[derive(Clone, Debug)]
 pub struct LogProperties {
     project_root: PathBuf,
-    prefix: &'static str,
+    prefix: String,
     default_order: &'static [LogColumn],
-    /// Whether all projects have the same columns.
+    /// Whether all projects and tabs have the same columns, kept under [`LOG`].
     shares_columns: bool,
 }
 
@@ -111,13 +116,35 @@ impl LogProperties {
     /// their widths.
     pub fn of_log(project_root: &Path) -> Self {
         const ORDER: &[LogColumn] = &[LogColumn::Commit, LogColumn::Author, LogColumn::Date];
-        Self { project_root: project_root.to_owned(), prefix: "Vcs.Log", default_order: ORDER, shares_columns: true }
+        Self { project_root: project_root.to_owned(), prefix: LOG.to_owned(), default_order: ORDER, shares_columns: true }
+    }
+
+    /// Those of a further tab of the log, by its number.
+    pub fn of_tab(project_root: &Path, number: u64) -> Self {
+        Self { prefix: format!("{LOG}.Tab.{number}"), ..Self::of_log(project_root) }
+    }
+
+    /// The numbers of the log's further tabs.
+    pub fn open_tabs(project_root: &Path) -> Vec<u64> {
+        let kept = ProjectProperties::get(project_root, OPEN_TABS);
+        kept.as_ref().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect()
+    }
+
+    /// Keeps which further tabs the log has.
+    pub fn set_open_tabs(project_root: &Path, numbers: &[u64]) {
+        ProjectProperties::set(project_root, OPEN_TABS, numbers.into());
+    }
+
+    /// Forgets everything, as the tab was closed (`resetState`).
+    pub fn forget(&self) {
+        ProjectProperties::remove_all(&self.project_root, &format!("{}.", self.prefix));
     }
 
     /// Those of the histories of files (`FileHistoryUiProperties`).
     pub fn of_histories(project_root: &Path) -> Self {
         const ORDER: &[LogColumn] = &[LogColumn::Author, LogColumn::Date, LogColumn::Commit];
-        Self { project_root: project_root.to_owned(), prefix: "Vcs.Log.History.Properties", default_order: ORDER, shares_columns: false }
+        let prefix = "Vcs.Log.History.Properties".to_owned();
+        Self { project_root: project_root.to_owned(), prefix, default_order: ORDER, shares_columns: false }
     }
 
     fn get(&self, name: &str) -> Option<Value> {
@@ -128,14 +155,30 @@ impl LogProperties {
         ProjectProperties::set(&self.project_root, &format!("{}.{name}", self.prefix), value.into());
     }
 
-    /// A property that is a list of texts.
+    /// A property that is a list of texts, if it is set.
     pub fn texts(&self, name: &str) -> Option<Vec<String>> {
-        let texts = self.get(name)?;
-        texts.as_array()?.iter().map(|text| text.as_str().map(str::to_owned)).collect()
+        serde_json::from_value(self.get(name)?).ok()
     }
 
-    pub fn set_texts(&self, name: &str, texts: &[&str]) {
-        self.set(name, texts.to_vec());
+    pub fn set_texts<Text: AsRef<str>>(&self, name: &str, texts: Option<&[Text]>) {
+        self.set(name, texts.map(|texts| texts.iter().map(|text| text.as_ref().to_owned()).collect::<Vec<_>>()));
+    }
+
+    /// The groups of values that a filter had lately, newest first (`getRecentlyFilteredGroups`).
+    pub fn recent_groups(&self, filter: &str) -> Vec<Vec<String>> {
+        let kept = self.get(&format!("RECENT_FILTERS.{filter}"));
+        kept.and_then(|groups| serde_json::from_value(groups).ok()).unwrap_or_default()
+    }
+
+    /// `addRecentlyFilteredGroup`: the values first, once.
+    pub fn add_recent_group(&self, filter: &str, values: Vec<String>) {
+        /// `RECENTLY_FILTERED_VALUES_LIMIT`.
+        const LIMIT: usize = 10;
+        let mut groups = self.recent_groups(filter);
+        groups.retain(|group| *group != values);
+        groups.insert(0, values);
+        groups.truncate(LIMIT);
+        self.set(&format!("RECENT_FILTERS.{filter}"), groups);
     }
 
     pub fn is_on(&self, (name, default): LogProperty) -> bool {
@@ -152,12 +195,12 @@ impl LogProperties {
     }
 
     fn of_columns(&self, name: &str) -> Option<Value> {
-        if self.shares_columns { AppProperties::get(&format!("{}.{name}", self.prefix)) } else { self.get(name) }
+        if self.shares_columns { AppProperties::get(&format!("{LOG}.{name}")) } else { self.get(name) }
     }
 
     fn set_of_columns(&self, name: &str, value: impl Into<Value>) {
         if self.shares_columns {
-            AppProperties::set(&format!("{}.{name}", self.prefix), value.into());
+            AppProperties::set(&format!("{LOG}.{name}"), value.into());
         } else {
             self.set(name, value);
         }
@@ -249,5 +292,36 @@ mod tests {
         assert_eq!(log.columns(), [Commit, Author, Date]);
         log.show_column(Signature, true);
         assert_eq!(log.columns(), [Commit, Author, Date, Signature]);
+    }
+
+    #[test]
+    fn a_tab_has_its_own() {
+        let root = Path::new("/log-properties-of-tabs");
+        ProjectProperties::keep_in_memory(root);
+        assert_eq!(LogProperties::open_tabs(root), [0; 0]);
+        LogProperties::set_open_tabs(root, &[1, 12]);
+        assert_eq!(LogProperties::open_tabs(root), [1, 12]);
+        let [log, first, twelfth] = [LogProperties::of_log(root), LogProperties::of_tab(root, 1), LogProperties::of_tab(root, 12)];
+        for (number, properties) in [&log, &first, &twelfth].into_iter().enumerate() {
+            properties.set_texts("FILTER", Some(&[number.to_string()]));
+        }
+        first.forget();
+        assert_eq!(first.texts("FILTER"), None);
+        assert_eq!((log.texts("FILTER"), twelfth.texts("FILTER")), (Some(vec!["0".into()]), Some(vec!["2".into()])));
+        log.set_texts::<&str>("FILTER", None);
+        assert_eq!(log.texts("FILTER"), None);
+    }
+
+    #[test]
+    fn recent_groups_come_newest_first() {
+        let root = Path::new("/log-properties-of-recent-groups");
+        ProjectProperties::keep_in_memory(root);
+        let log = LogProperties::of_log(root);
+        for name in 0..12 {
+            log.add_recent_group("user", vec![name.to_string()]);
+        }
+        log.add_recent_group("user", vec!["5".into()]);
+        assert_eq!(log.recent_groups("user").concat(), ["5", "11", "10", "9", "8", "7", "6", "4", "3", "2"]);
+        assert!(log.recent_groups("branch").is_empty());
     }
 }

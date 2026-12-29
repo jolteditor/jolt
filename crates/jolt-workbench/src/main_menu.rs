@@ -342,6 +342,11 @@ pub fn own_text(id: &str, cx: &App) -> Option<MarkedText> {
             return marked("messages.UIBundle", "switch.ide.scale.action.format", &[&scale]);
         }
         "Vcs.Show.Log" => return marked("messages.VcsLogBundle", "action.Vcs.Show.Log.text.template", &["Git"]),
+        // `OpenAnotherLogTabAction.update`.
+        "Vcs.Log.OpenAnotherTab" => return marked("messages.VcsLogBundle", "vcs.log.action.open.new.tab.with.log", &["Git"]),
+        "Vcs.Log.OpenAnotherTabInEditor" => {
+            return marked("messages.VcsLogBundle", "vcs.log.action.open.new.tab.with.log.in.editor", &["Git"]);
+        }
         // `MaximizeEditorInSplitAction`'s constructor.
         "MaximizeEditorInSplit" => {
             let text = |key: &str| message("messages.IdeBundle", key, &[], cx);

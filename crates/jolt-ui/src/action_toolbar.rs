@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionToolbarImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (removeUnnecessarySeparators)
-// - platform/platform-impl/src/com/intellij/openapi/actionSystem/ex/CheckboxAction.java (check_box_size)
+// - platform/platform-api/src/com/intellij/openapi/actionSystem/ex/CheckboxAction.java (check_box_size)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/AutoLayoutStrategy.kt
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/NoWrapLayoutStrategy.kt

@@ -1,27 +1,21 @@
-// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Copyright 2000-2024 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/VcsLogFileHistoryProviderImpl.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/actions/TabbedShowHistoryAction.kt
-// - platform/platform-impl/src/com/intellij/openapi/wm/impl/content/TabbedContentTabLabel.java
 
-//! The tabs of the Git tool window: the log, and the histories of files, which share one.
+//! The histories of files, which share a tab of the Git tool window.
 
-use jolt_ui::list_popup::PopupWindow;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
 use jolt_ui::tool_window_balloon::BalloonLink;
 
 use super::commit_actions::present_commit_action;
 use super::commit_editing::Editing;
-use super::content_tabs::HeaderTab;
 use super::*;
-use crate::contents::ContentManager;
 use crate::editor_area::DiffSource;
-use crate::file_history_view::{FileHistories, FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
+use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
 use crate::log_view::CommitTarget;
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
-/// The number of the histories' tab, after the log's.
-pub(super) const VCS_HISTORIES: usize = 1;
 
 impl Workbench {
     /// `VcsLogFileHistoryProvider.showFileHistory`: the history of a file, from the current branch or from a commit, at the commit
@@ -48,22 +42,10 @@ impl Workbench {
         if let Some(target) = target {
             view.update(cx, |view, cx| view.go_to(target, cx));
         }
-        self.history_shown = true;
+        self.select_histories_tab(cx);
         self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
         view.focus_handle(cx).focus(window, cx);
         cx.notify();
-    }
-
-    /// Shows the log's tab rather than the histories'.
-    pub(super) fn select_log_tab(&mut self, cx: &mut Context<Self>) {
-        self.history_shown = false;
-        cx.notify();
-    }
-
-    /// The history in the Git tool window's place, if it is selected there.
-    pub(super) fn shown_history(&self, cx: &App) -> Option<Entity<FileHistoryView>> {
-        let selected = || self.file_histories.read(cx).contents().selected().map(|tab| tab.view.clone());
-        self.history_shown.then(selected).flatten()
     }
 
     /// What the Git tool window has selected for actions on files: a history's file; in the log's table the repository's folder,
@@ -73,126 +55,15 @@ impl Workbench {
             let of = history.read(cx).of();
             return Some(of.repository_root.join(&of.path)).filter(|path| path.exists()).into_iter().collect();
         }
-        self.log_view.read(cx).selected_files(window, cx)
+        self.shown_log().read(cx).selected_files(window, cx)
     }
 
     /// The commits of the history or the log, whichever is in front.
     pub(crate) fn shown_commit_table(&self, cx: &App) -> Entity<crate::commit_table::CommitTable> {
         match self.shown_history(cx) {
             Some(history) => history.read(cx).table().clone(),
-            None => self.log_view.read(cx).table().clone(),
+            None => self.shown_log().read(cx).table().clone(),
         }
-    }
-
-    /// The log's tab, and the histories' if there are any.
-    pub(super) fn vcs_header_tabs(&self, cx: &App) -> (Vec<HeaderTab>, usize) {
-        let histories = self.file_histories.read(cx);
-        let group = |title| HeaderTab {
-            is_closeable: true,
-            pinned: Some(histories.is_pinned()),
-            group: (histories.contents().tabs.len() > 1).then(|| FileHistories::group_name(cx)),
-            ..HeaderTab::new(title)
-        };
-        let log = HeaderTab::new(self.log_view.read(cx).display_name().into());
-        let tabs = std::iter::once(log).chain(histories.title(cx).map(group)).collect();
-        (tabs, if self.shown_history(cx).is_some() { VCS_HISTORIES } else { 0 })
-    }
-
-    /// The header's tabs of the Git tool window (`ContentTabLabel`s): the log's, and the histories'.
-    pub(super) fn vcs_tabs(&self, active: bool, cx: &Context<Self>) -> gpui::Div {
-        let (tabs, selected) = self.vcs_header_tabs(cx);
-        let several = tabs.len() > 1;
-        let tab = |index: usize, tab: ContentTab| {
-            // A content tab's `PopupHandler`: its own menu.
-            div()
-                .flex_none()
-                .h_full()
-                .flex()
-                .items_center()
-                .child(tab)
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.tool_options(VCS_TOOL_WINDOW, ToolMenu::Tab(index), event.position, window, cx)
-                    }),
-                )
-                .into_any_element()
-        };
-        let history = self.shown_history(cx).is_some();
-        let log = ContentTab::new("vcs-tab-log", self.log_view.read(cx).display_name())
-            .selected(!history)
-            .active(active)
-            .multiple(several)
-            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                this.select_header_tab(VCS_TOOL_WINDOW, 0, window, cx);
-                // `ContentTabLabel`: Alt closes the others.
-                if event.modifiers().alt {
-                    this.perform_on_header_tab(VCS_TOOL_WINDOW, 0, "close-others", window, cx);
-                }
-            }))
-            // It can't be closed: the tool window goes, unless there is another tab.
-            .on_close_click(cx.listener(move |this, event, window, cx| {
-                if this.vcs_header_tabs(cx).0.len() == 1 {
-                    this.header_close_click(VCS_TOOL_WINDOW, window_actions::HeaderPart::Tabs, event, window, cx)
-                }
-            }));
-        let histories = self.file_histories.read(cx);
-        let histories = histories.title(cx).map(|title| {
-            let close = |this: &mut Self, cx: &mut Context<Self>| this.file_histories.update(cx, |histories, cx| histories.close_all(cx));
-            let shown = ContentTab::new("vcs-tab-history", title)
-                .selected(history)
-                .active(active)
-                .multiple(several)
-                .closeable(
-                    histories.is_pinned(),
-                    cx.listener(move |this, _, _, cx| match this.file_histories.read(cx).is_pinned() {
-                        true => this.file_histories.update(cx, |histories, cx| histories.toggle_pinned_tab(cx)),
-                        false => close(this, cx),
-                    }),
-                )
-                .on_close_click(cx.listener(move |this, _, _, cx| close(this, cx)))
-                .on_click_bounds(
-                    cx.processor(|this, bounds: gpui::Bounds<Pixels>, window, cx| this.select_history_tab(bounds, window, cx)),
-                );
-            let has_several = histories.contents().tabs.len() > 1;
-            tab(VCS_HISTORIES, shown.choices(has_several))
-        });
-        let tabs = std::iter::once(tab(0, log)).chain(histories).collect();
-        self.vcs_tab_strip.render(tabs, Some(selected), cx)
-    }
-
-    /// Runs an action of the menu of the log's tab or the histories'.
-    pub(super) fn perform_on_vcs_tab(&mut self, index: usize, action: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_histories
-            .update(cx, |histories, cx| if action == "pin" { histories.toggle_pinned_tab(cx) } else { histories.close_all(cx) });
-        if action == "close-others" {
-            self.select_header_tab(VCS_TOOL_WINDOW, index, window, cx);
-        }
-    }
-
-    /// `TabbedContentTabLabel.selectContent`: the histories' tab, and with several of them their list under it.
-    fn select_history_tab(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_header_tab(VCS_TOOL_WINDOW, VCS_HISTORIES, window, cx);
-        // `PopupState.isRecentlyHidden`: the press of this click closed it.
-        let just_closed = self.history_list_closed.get().is_some_and(|at| at.elapsed() < jolt_ui::popup_menu::RECENTLY);
-        if self.file_histories.read(cx).contents().tabs.len() < 2 || just_closed {
-            return;
-        }
-        let popup = self.file_histories.update(cx, |histories, cx| histories.list(cx));
-        let origin = window.bounds().origin + content_tabs::under_tab(bounds, cx);
-        let (this, main, closed_at) = (cx.weak_entity(), window.window_handle(), self.history_list_closed.clone());
-        let chosen = move |id: Option<SharedString>, cx: &mut App| {
-            closed_at.set(Some(std::time::Instant::now()));
-            let Some(index) = id.and_then(|id| id.parse().ok()) else { return };
-            let _ = main.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| {
-                    this.file_histories.update(cx, |histories, cx| histories.select(index, cx));
-                    this.select_header_tab(VCS_TOOL_WINDOW, VCS_HISTORIES, window, cx);
-                })
-            });
-        };
-        self.toolbar_popup = Some(PopupWindow::open_popup(popup, origin, window, chosen, cx));
     }
 
     pub(super) fn history_request(
@@ -219,7 +90,7 @@ impl Workbench {
                 self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: hash.clone(), path: None }, window, cx);
             }
             HistoryRequest::CommitNotShown(target, Some(hash)) => self.tell_not_in_history(view, target, hash, window, cx),
-            HistoryRequest::CommitNotShown(target, None) => self.tell_commit_not_shown(target.clone(), false, cx),
+            HistoryRequest::CommitNotShown(target, None) => self.tell_commit_not_shown(target.clone(), None, window, cx),
             HistoryRequest::NotAHash(text) => self.tell_no_hash(text, cx),
         }
     }

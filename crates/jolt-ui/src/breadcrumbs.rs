@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/ui/components/breadcrumbs/Breadcrumbs.java
 // - platform/platform-api/src/com/intellij/ui/components/breadcrumbs/Crumb.java
-// - platform/platform-api/src/com/intellij/ui/paint/RectanglePainter.java
+// - platform/util/ui/src/com/intellij/ui/paint/RectanglePainter.java
 // - platform/platform-impl/src/com/intellij/xml/breadcrumbs/PsiBreadcrumbs.java (isAfterSelected and the keys it chooses by)
 
 //! The places something is in, one in the other (`Breadcrumbs`): a page of the settings in its group, a method in its class. A

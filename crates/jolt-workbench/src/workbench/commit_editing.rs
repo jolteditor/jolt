@@ -489,7 +489,7 @@ impl Workbench {
         let go_to = move |this: &mut Self, rewritten: &Rewritten, cx: &mut Context<Self>| {
             if let Some(hash) = rewritten.commits.get(&root).cloned() {
                 let target = crate::log_view::CommitTarget { hash, path: None, is_text: false };
-                this.log_view.update(cx, |log, cx| log.show_commit(target, cx));
+                this.shown_log().clone().update(cx, |log, cx| log.show_commit(target, cx));
             }
         };
         self.rewrite(repository, base, plan, progress, report, go_to, window, cx);

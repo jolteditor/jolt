@@ -36,10 +36,20 @@ impl Workbench {
         let shown = self.changes_window.read(cx).shown(cx);
         let trees = [
             self.commit_view.read(cx).changes_tree().cloned(),
-            Some(self.log_view.read(cx).changes_tree().clone()),
+            Some(self.shown_log().read(cx).changes_tree().clone()),
             shown.map(|shown| shown.tree(cx).clone()),
         ];
         trees.into_iter().flatten().find(|tree| tree.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// The tree of changed files that a tool window shows.
+    pub(super) fn changes_tree_of(&self, tool: &str, cx: &App) -> Option<Entity<ChangesTree>> {
+        match tool {
+            "Commit" => self.commit_view.read(cx).changes_tree().cloned(),
+            VCS_TOOL_WINDOW if self.shown_history(cx).is_none() => Some(self.shown_log().read(cx).changes_tree().clone()),
+            layout::CHANGES => Some(self.changes_window.read(cx).shown(cx)?.tree(cx).clone()),
+            _ => None,
+        }
     }
 
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the

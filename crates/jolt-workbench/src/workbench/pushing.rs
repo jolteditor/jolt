@@ -157,11 +157,10 @@ impl Workbench {
         DialogWrapper::open(options, window, closed, cx);
     }
 
-    /// Shows the commits of these branches in the log. IntelliJ opens another log tab for them.
+    /// Shows the commits of these branches in a tab of the log.
     fn show_branches_in_log(&mut self, branches: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_log_tab(cx);
-        self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
-        self.log_view.update(cx, |log, cx| log.show_branches_only(branches, cx));
+        let filters = crate::log_filters::Filters { branch: Some(branches), ..Default::default() };
+        self.open_log_tab(crate::log_view::LogFilters { filters, ..Default::default() }, window, cx);
     }
 }
 

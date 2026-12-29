@@ -714,6 +714,13 @@ impl ProjectProperties {
             set_property(&path, key, value);
         }
     }
+
+    /// Forgets all whose key starts with `prefix`.
+    pub(crate) fn remove_all(root: &Path, prefix: &str) {
+        if let Some(path) = Self::path(root) {
+            change_properties(&path, |map| map.retain(|key, _| !key.starts_with(prefix)));
+        }
+    }
 }
 
 /// The application's properties (`PropertiesComponent.getInstance()`), shared by all projects.
@@ -896,16 +903,19 @@ fn read_properties(path: &Path) -> Map<String, Value> {
     }
 }
 
-/// Changes the file as it is now, which another Jolt may have written to.
 fn set_property(path: &Path, key: &str, value: Value) {
+    change_properties(path, |map| _ = map.insert(key.to_owned(), value));
+}
+
+/// Changes the file as it is now, which another Jolt may have written to.
+fn change_properties(path: &Path, change: impl FnOnce(&mut Map<String, Value>)) {
     let is_in_memory = IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).contains(path);
     let mut files = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
     if is_in_memory {
-        files.entry(path.to_owned()).or_default().insert(key.to_owned(), value);
-        return;
+        return change(files.entry(path.to_owned()).or_default());
     }
     let mut map = read_properties(path);
-    map.insert(key.to_owned(), value);
+    change(&mut map);
     let text = serde_json::to_string_pretty(&map).unwrap_or_default();
     files.insert(path.to_owned(), map);
     let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));

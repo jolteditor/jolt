@@ -1288,7 +1288,7 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             true
         }
         // `VcsShowLogAction` and `RefreshAction`: a project with a repository.
-        "Vcs.Show.Log" | "ChangesView.Refresh" => {
+        "Vcs.Show.Log" | "Vcs.Log.OpenAnotherTab" | "ChangesView.Refresh" => {
             item.set_enabled(true);
             true
         }

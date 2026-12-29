@@ -16,6 +16,7 @@ use std::path::Path;
 use chrono::Local;
 use gpui::{App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString, Window};
 use jolt_git::RefKind;
+use jolt_settings::LogProperties;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::filter_component::FilterComponent;
 
@@ -55,11 +56,17 @@ const USER_POPUP_MIN_WIDTH: f32 = 200.;
 const BRANCH_POPUP_MIN_WIDTH: f32 = 250.;
 
 /// The filters set, the values filtered by lately, and the filter popup showing.
-#[derive(Default)]
 pub(crate) struct FilterState {
     pub(crate) set: log_filters::Filters,
-    pub(crate) recent: log_filters::Recent,
+    /// Where the values filtered by lately are kept, for all tabs alike.
+    recent: LogProperties,
     pub(crate) popup: Option<jolt_ui::list_popup::PopupChain>,
+}
+
+impl FilterState {
+    pub(crate) fn new(set: log_filters::Filters, recent: LogProperties) -> Self {
+        Self { set, recent, popup: None }
+    }
 }
 
 /// A view of commits with filters in its toolbar.
@@ -148,7 +155,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
             FilterKind::Date => return,
         }
         if add_to_recent {
-            self.filter_mut().recent.add(kind.name(), values);
+            self.filter().recent.add_recent_group(kind.name(), values);
         }
         self.apply_filters(cx);
     }
@@ -254,10 +261,11 @@ pub(crate) trait FilterOwner: Sized + 'static {
         steps.push(("select".into(), FilterChoice::Select));
         let min_width = match kind {
             FilterKind::Branch => {
-                let actions =
-                    log_filters::branch_actions(&self.whole_log().refs.refs, self.filter().recent.get(kind.name()), |kind, name| {
-                        crate::branches_popup::is_favorite(kind, name, cx)
-                    });
+                let actions = log_filters::branch_actions(
+                    &self.whole_log().refs.refs,
+                    &self.filter().recent.recent_groups(kind.name()),
+                    |kind, name| crate::branches_popup::is_favorite(kind, name, cx),
+                );
                 entries.extend(branch_entries(&actions, "b", &mut steps));
                 // `BranchLogSpeedSearchPopup.createSpeedSearchActionGroup`: while searching, each
                 // submenu's branches under its name instead of the submenu.
@@ -283,7 +291,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                     entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::NotWhileSearching)));
                     steps.push(("me".into(), FilterChoice::Values(vec![log_filters::ME.to_owned()], true)));
                 }
-                entries.extend(recent_entries(self.filter().recent.get(kind.name()), &mut steps, |values| {
+                entries.extend(recent_entries(&self.filter().recent.recent_groups(kind.name()), &mut steps, |values| {
                     log_filters::action_name(&log_filters::localized_users(values))
                 }));
                 // `createSpeedSearchActionGroup`: me, then every user, shown only while searching.
@@ -309,7 +317,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 // the recent paths (`SelectFromHistoryAction`), the current one checked.
                 entries.push(ListEntry::Item(ListItem::new("tree", "Select in Tree\u{2026}")));
                 steps.push(("tree".into(), FilterChoice::SelectInTree));
-                let recent = self.filter().recent.get(kind.name());
+                let recent = self.filter().recent.recent_groups(kind.name());
                 if !recent.is_empty() {
                     entries.push(ListEntry::Header("Recent".into()));
                 }

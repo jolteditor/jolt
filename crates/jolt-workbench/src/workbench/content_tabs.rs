@@ -13,7 +13,6 @@ use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupChain};
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
 
-use super::file_histories::VCS_HISTORIES;
 use super::*;
 use crate::contents::{Content, ContentManager};
 use crate::tab_navigation::TabStep;
@@ -34,12 +33,14 @@ pub(super) struct HeaderTab {
     pub pinned: Option<bool>,
     /// The name of the group it stands for, with several tabs in it (`TabbedContent.hasMultipleTabs`).
     pub group: Option<SharedString>,
+    /// The name of the group that it can be merged into (`Content.TAB_GROUP_ID_KEY`).
+    pub merges_into: Option<SharedString>,
 }
 
 impl HeaderTab {
     /// A tab that always stays.
     pub fn new(title: SharedString) -> Self {
-        Self { title, count: None, is_closeable: false, pinned: None, group: None }
+        Self { title, count: None, is_closeable: false, pinned: None, group: None, merges_into: None }
     }
 }
 
@@ -145,7 +146,7 @@ impl Workbench {
             layout::CHANGES => Some(&self.changes_window.read(cx).contents().strip),
             layout::REPOSITORIES => Some(&self.repository_browsers.read(cx).contents().strip),
             layout::PROBLEMS => Some(&self.problems_tab_strip),
-            VCS_TOOL_WINDOW => Some(&self.vcs_tab_strip),
+            VCS_TOOL_WINDOW => Some(&self.vcs_tabs.strip),
             _ => None,
         }
     }
@@ -158,7 +159,7 @@ impl Workbench {
             layout::CHANGES => self.changes_window.update(cx, |views, cx| views.select(index, cx)),
             layout::REPOSITORIES => self.repository_browsers.update(cx, |views, cx| views.select(index, cx)),
             layout::PROBLEMS => self.select_problems_tab(index, cx),
-            VCS_TOOL_WINDOW => self.history_shown = index > 0,
+            VCS_TOOL_WINDOW => self.select_vcs_tab_at(index, cx),
             _ => return,
         }
         if let Some(handle) = self.focus_handle_of(tool, cx) {
@@ -210,6 +211,10 @@ impl Workbench {
             let text = message("action.text.split.group", &[group]);
             let split = MenuItem::new(format!("{PREFIX}{index}:split"), text);
             entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..split }));
+        }
+        if let Some(group) = tab.merges_into.as_ref() {
+            let merge = MenuItem::new(format!("{PREFIX}{index}:merge"), message("action.text.merge.tabs.to.group", &[group]));
+            entries.push(MenuEntry::Item(MenuItem { enabled: false, unported: true, ..merge }));
         }
         entries.push(MenuEntry::Separator);
         entries
@@ -358,11 +363,9 @@ impl Workbench {
             }
             popups.close(cx);
             let _ = main.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| {
-                    if level > 0 {
-                        this.file_histories.update(cx, |histories, cx| histories.select(index, cx));
-                    }
-                    this.select_header_tab(tool, if level > 0 { VCS_HISTORIES } else { index }, window, cx)
+                this.update(cx, |this, cx| match level {
+                    0 => this.select_header_tab(tool, index, window, cx),
+                    _ => this.select_history(index, window, cx),
                 })
             });
         };

@@ -102,7 +102,7 @@ impl GitLogView {
 
     pub(super) fn set_graph_options(&mut self, options: GraphOptions, cx: &mut Context<Self>) {
         self.options = options;
-        self.properties.set_texts(GRAPH_OPTIONS, options.kept());
+        self.properties.set_texts(GRAPH_OPTIONS, Some(options.kept()));
         self.refilter(false, cx);
         cx.emit(LogRequest::DisplayNameChanged);
         cx.notify();
@@ -196,13 +196,13 @@ mod tests {
         // No branches to collapse there.
         assert_eq!((shown(&view, cx), entries(&view, cx)), (main.map(str::to_owned).to_vec(), (vec![FIRST_PARENT.to_owned()], 3)));
 
-        // They are kept, but for the filter.
+        // They are kept, and so is the filter.
         assert_eq!(choose(&view, NO_MERGES, cx), "Log: --first-parent --no-merges");
         assert_eq!(shown(&view, cx), main[..3]);
         let view = open(cx);
-        assert_eq!((shown(&view, cx), entries(&view, cx).0), (main.map(str::to_owned).to_vec(), vec![FIRST_PARENT.to_owned()]));
-        assert_eq!(choose(&view, FIRST_PARENT, cx), "Log");
-        assert_eq!(choose(&view, NO_MERGES, cx), "Log: --no-merges");
+        let kept = vec![FIRST_PARENT.to_owned(), NO_MERGES.to_owned()];
+        assert_eq!((shown(&view, cx), entries(&view, cx).0), (main[..3].iter().map(|name| (*name).to_owned()).collect(), kept));
+        assert_eq!(choose(&view, FIRST_PARENT, cx), "Log: --no-merges");
         assert_eq!((shown(&view, cx).len(), entries(&view, cx)), (6, (vec![DATE.to_owned(), NO_MERGES.to_owned()], 2)));
         view.update(cx, |view, cx| view.clear_filters(cx));
         cx.run_until_parked();

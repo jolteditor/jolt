@@ -4514,7 +4514,6 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
 - **Missing:**
   - Links to issues in the tooltip.
   - Show Diff in the comparison dialog; the details of a commit that isn't in the log.
-  - Opening another log tab for a commit that the filters hide.
 
 #### File history
 
@@ -5120,6 +5119,27 @@ Apache 2.0.
 
 #### Log
 
+**Tabs**
+
+- **Works** (`log_tabs.rs`, `log_requests.rs`):
+  - The plus button and "Open New Git Log Tab" in Find Action open another tab of the log. It takes the filters of the tab in front, and
+    then has filters, graph options, a selection and a comparison of its own.
+  - Further tabs close by their cross, a middle click or their menu, which also pins them; Alt with a click closes the others.
+  - They come back with the project, each with its filters. Of those without filters only one does.
+  - The arrow beside the plus: Show History for the editor's file, and the log's settings.
+  - "View in new tab" for a commit that the filters hide, and "Show divergence in Git log" in the Push dialog.
+  - An annotation's commit is shown in a tab that has it, the one in front first.
+  - A tab behind takes in new commits when it comes to the front.
+  - Speed Search in the menu of the Git, Commit and Changes windows searches the changed files.
+- **Checked** against the reference: one to three tabs, opened, closed, pinned and stepped through; the tab's menu, the list of tabs and
+  the arrow's popup with their places; the balloon with its links; light. In Jolt only: a restart, "View in new tab", a comparison
+  opened from one tab and closed from another.
+- **Not checked:** dark; tabs that don't fit.
+- **Missing:**
+  - The log in an editor tab, Worktrees and Open External Git Repository Log (marked in the arrow's popup).
+  - "Merge Tabs to 'Log' Group" (marked), which puts the tabs behind one with a list.
+  - The Console tab.
+
 **Table and selection**
 
 - **Works:**
@@ -5265,8 +5285,7 @@ Apache 2.0.
   - With the text filter's matches marked, links behind a match work, and other text there isn't clickable. IntelliJ mixes these up
     (`SimpleColoredComponent.ColoredIteratorImpl.split` hands on the wrong tag).
   - Hashes that several commits share, or of commits that no branch or tag leads to, aren't links.
-- **Missing:** links to issues, with their preview (the Issue Navigation page); opening another log tab for a commit that the filters
-  hide.
+- **Missing:** links to issues, with their preview (the Issue Navigation page).
 
 **Graph**
 
@@ -5281,8 +5300,8 @@ Apache 2.0.
     click would collapse, with the hand cursor; a click collapses or expands it, keeping
     selection and scroll; collapses last until the log reloads.
   - The Graph Options button: commits sorted by date or topologically (a branch's commits together), First Parent, which follows only
-    the first parent of each merge, and No Merges. The first three are kept per project. The button has a dot while they differ from
-    the usual, and the tab's name says "--first-parent" and "--no-merges".
+    the first parent of each merge, and No Merges. They are kept with the project. The button has a dot while they differ from the
+    usual, and the tab's name says "--first-parent" and "--no-merges".
   - Collapse and Expand Linear Branches there, with a progress window if it takes long.
 - **Checked:** filtered and unfiltered edges, hovered nodes and edges, a branch head, a fork, a
   collapse and its expansion, arrows, one of them hovered, its tooltip and its click, pixel for pixel. Each graph option alone and
@@ -5293,8 +5312,7 @@ Apache 2.0.
   - Opening a toolbar's popup doesn't scroll the list to its selected row (in IntelliJ a side effect of
     `Utils.expandActionGroup`, which looks for a place to show that it is loading).
   - Collapse and Expand turn gray in the open popup as soon as the graph can't be collapsed any more, in IntelliJ not right away.
-- **Missing:** Linear Bek merge collapsing, which IntelliJ has switched off; Collapse and Expand Linear Branches in Find Action; No
-  Merges after a restart, as with the other filters.
+- **Missing:** Linear Bek merge collapsing, which IntelliJ has switched off; Collapse and Expand Linear Branches in Find Action.
 
 **Labels**
 
@@ -5362,12 +5380,12 @@ Apache 2.0.
   - The tab is named after the filters; Reset Filters clears them; a wider filter row moves filters
     behind the expand icon, the text field shrinking to 150.
   - Empty states: "No commits matching filters" with Reset Filters.
+  - The filters, the text's too, and the recent values are kept with the project.
 - **Checked:** each popup and step, positions, a star toggled, filtered tables, the filter row with
   values and hovered, the cross's tooltip, clearing, tab names, popup typing. The text popup with one, four and a long
   value, and its lists key by key, dark; one list, light.
 - **Not checked:** a press outside the text popup while its list shows, with a real mouse; more values than the screen has room for.
 - **Missing:**
-  - Recent values and filters aren't saved with the project.
   - Tabbing to a filter (focus ring, Enter and Down to open, Delete to clear).
   - Reset Filters' link is checked against the code only.
 
@@ -5539,7 +5557,6 @@ Apache 2.0.
 - **Differs:**
   - Pull's list of remotes is 96 wide after another remote was chosen, 98 in IntelliJ.
   - Escape in the target's field also takes a new tick of "Set upstream" back. IntelliJ then says "Upstream", but sets none.
-  - "Show divergence in Git log" filters the log's own tab, as there are no further ones yet.
   - After "Fetch and review…" the dialog looks again whether the target exists. IntelliJ goes on calling a branch "New" that someone
     else has made in the meantime, and doesn't warn of its commits.
   - The window that shows the fetch takes the focus, so that Escape cancels. IntelliJ's waits for a click.
@@ -5549,7 +5566,7 @@ Apache 2.0.
   - IntelliJ's advanced settings for the check of the remote, for the question before a force push and for `--force-with-lease`; Jolt
     does all three.
   - Pull and update can't be cancelled, nor the update between two pushes.
-  - A push's notification has no "View received commits" (there are no further log tabs yet) and no "Show details" (no Console tab).
+  - A push's notification has no "View received commits" and no "Show details" (no Console tab).
   - With updating made the rule, a rebase of merge commits isn't asked about.
   - Automatic fetch is saved but never runs.
   - Update always stashes and shows no updated files.

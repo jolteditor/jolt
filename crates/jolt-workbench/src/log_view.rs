@@ -17,6 +17,7 @@
 //! graph in the middle, and the selected commit's changes and details at the right.
 
 mod graph_options;
+mod kept_filters;
 mod view_options;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -45,6 +46,8 @@ use jolt_ui::list_popup::PopupChain;
 use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::MenuEntry;
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
+
+pub(crate) use kept_filters::LogFilters;
 
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::{ChangePreview, ChangePreviewEvent};
@@ -93,6 +96,8 @@ const CHANGES_CACHE_SIZE: usize = 1000;
 const BRANCHES_PROPORTION: f32 = 0.3;
 /// `SHOW_GIT_BRANCHES_LOG_PROPERTY`.
 const SHOW_BRANCHES: LogProperty = ("Show.Git.Branches", true);
+/// The same for a further tab, which starts without them.
+const SHOW_BRANCHES_IN_TAB: LogProperty = (SHOW_BRANCHES.0, false);
 const CHANGES_PROPORTION: f32 = 0.7;
 /// How long after a change of what is selected the comparison follows it (`TreeHandlerChangesTreeTracker.updatePreviewQueue`).
 const PREVIEW_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -248,6 +253,11 @@ pub struct GitLogView {
     match_case: bool,
     project_root: PathBuf,
     properties: LogProperties,
+    /// Whether the branches show ([`SHOW_BRANCHES`]).
+    branches_property: LogProperty,
+    is_in_front: bool,
+    /// Something was read that it doesn't show yet.
+    is_behind: bool,
     /// The branches tree (`BranchesTreeComponent`), each node's icon and text.
     branches_tree: Entity<Tree<String>>,
     branch_cells: HashMap<String, (Option<&'static str>, String)>,
@@ -301,8 +311,34 @@ impl gpui::EventEmitter<crate::commit_view::ShowDiff> for GitLogView {}
 impl gpui::EventEmitter<PreviewChange> for GitLogView {}
 
 impl GitLogView {
+    /// The project's log, filtered as when it was last open.
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let data = cx.new(|_| LogData::new(root.clone()));
+        let (data, properties) = (cx.new(|_| LogData::new(root.clone())), LogProperties::of_log(&root));
+        let mut view = Self::with(root, data, properties, SHOW_BRANCHES, cx);
+        view.is_in_front = true;
+        view.refresh(cx);
+        view
+    }
+
+    /// A further tab of a log, by its number: filtered by `filters`, or as when it was last open.
+    pub(crate) fn in_tab(root: PathBuf, data: Entity<LogData>, number: u64, filters: Option<LogFilters>, cx: &mut Context<Self>) -> Self {
+        let properties = LogProperties::of_tab(&root, number);
+        if let Some(filters) = filters {
+            filters.keep(&properties);
+        }
+        let mut view = Self::with(root, data.clone(), properties, SHOW_BRANCHES_IN_TAB, cx);
+        view.is_behind = !data.read(cx).log().graph.is_empty();
+        view.update_progress(cx);
+        view
+    }
+
+    fn with(
+        root: PathBuf,
+        data: Entity<LogData>,
+        properties: LogProperties,
+        branches_property: LogProperty,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&data, |this: &mut Self, data, event: &LogDataEvent, cx| match event {
             LogDataEvent::Reading => {
                 this.update_progress(cx);
@@ -321,7 +357,6 @@ impl GitLogView {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
             CommitTable::new(Vec::new(), empty_text, cx)
         });
-        let properties = LogProperties::of_log(&root);
         table_properties::apply(&properties, &table, cx);
         cx.observe_global::<LogPropertiesChanged>(|this: &mut Self, cx| {
             table_properties::apply(&this.properties, &this.table, cx);
@@ -444,7 +479,9 @@ impl GitLogView {
             }
         })
         .detach();
+        let LogFilters { filters, text: AppliedText { text: applied_filter, is_regex: regex, match_case } } = LogFilters::kept(&properties);
         let text_filter = cx.new(jolt_ui::text_field::TextField::new);
+        text_filter.update(cx, |field, cx| field.set_text(&applied_filter, cx));
         let text_history = jolt_settings::search_history(&text_filter, TEXT_HISTORY_KEY, cx);
         // `TextFilterField.onFocusLost` only applies the filter.
         text_history.update(cx, |history, _| history.remember_on_blur(false));
@@ -453,9 +490,13 @@ impl GitLogView {
             this.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: false }, cx);
         })
         .detach();
-        let mut view = Self {
+        Self {
+            filter: FilterState::new(filters, LogProperties::of_log(&root)),
             project_root: root,
             properties,
+            branches_property,
+            is_in_front: false,
+            is_behind: false,
             data,
             log: WholeLog::default(),
             table,
@@ -483,7 +524,6 @@ impl GitLogView {
             preview_is_due: true,
             preview_update: None,
             measured_filters: None,
-            filter: Default::default(),
             options,
             filtered: Filtered::default(),
             filtering: None,
@@ -499,10 +539,10 @@ impl GitLogView {
             changes_cache: HashMap::new(),
             text_filter,
             text_history,
-            applied_filter: String::new(),
+            applied_filter,
             filter_focused: Default::default(),
-            regex: false,
-            match_case: false,
+            regex,
+            match_case,
             target: None,
             go_to_ref: None,
             path_to_select: None,
@@ -514,9 +554,13 @@ impl GitLogView {
             compared: None,
             comparisons: 0,
             balloons: LabelBalloons::new(|this: &mut Self| &mut this.balloons),
-        };
-        view.refresh(cx);
-        view
+        }
+    }
+
+    /// All that the log is filtered by.
+    pub(crate) fn filters(&self) -> LogFilters {
+        let text = AppliedText { text: self.applied_filter.clone(), is_regex: self.regex, match_case: self.match_case };
+        LogFilters { filters: self.filter.set.clone(), text }
     }
 
     /// Whether the repository has remotes to fetch from.
@@ -553,7 +597,36 @@ impl GitLogView {
         Ok(())
     }
 
+    /// Whether the tab is the one in front. Another one waits with what is read (`PostponableLogRefresher`).
+    pub(crate) fn set_in_front(&mut self, is_in_front: bool, cx: &mut Context<Self>) {
+        self.is_in_front = is_in_front;
+        if is_in_front {
+            self.catch_up(cx);
+        }
+    }
+
+    /// Shows what was read while another tab was in front (`setValid`).
+    pub(crate) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.is_behind) {
+            self.show_read(self.data.clone(), cx);
+        }
+    }
+
     fn log_read(&mut self, data: Entity<LogData>, cx: &mut Context<Self>) {
+        if self.is_in_front {
+            self.show_read(data, cx);
+        } else {
+            self.is_behind = true;
+        }
+    }
+
+    /// Whether it shows the commit, collapsed or not.
+    pub(crate) fn shows_commit(&self, hash: &str, cx: &App) -> bool {
+        let shown = |hash: CommitHash| self.collapsed.hidden.contains(&hash) || self.table.read(cx).rows().find(&hash).is_some();
+        CommitHash::parse(hash).is_some_and(shown)
+    }
+
+    fn show_read(&mut self, data: Entity<LogData>, cx: &mut Context<Self>) {
         let target = self.target.take();
         if data.read(cx).error().is_none() {
             self.log = data.read(cx).log().clone();
@@ -611,6 +684,7 @@ impl GitLogView {
 
     /// Other filters look for few commits first (`CommitCountUpdate.RESET`).
     fn filters_changed(&mut self, cx: &mut Context<Self>) {
+        self.filters().keep(&self.properties);
         self.count = CommitCount::default();
         self.refilter(false, cx);
     }
@@ -620,13 +694,13 @@ impl GitLogView {
     fn refilter(&mut self, is_increase: bool, cx: &mut Context<Self>) {
         self.filtering = None;
         let me = self.data.read(cx).me().map(|(name, email)| log_filters::User::new(name, email));
-        let text = AppliedText { text: self.applied_filter.clone(), is_regex: self.regex, match_case: self.match_case };
+        let LogFilters { filters, text } = self.filters();
         let filterer = LogFilterer {
             log: self.log.clone(),
             repository: self.repository(cx).cloned(),
             me,
             text,
-            filters: self.filter.set.clone(),
+            filters,
             options: self.options,
             count: self.count,
         };
@@ -735,16 +809,6 @@ impl GitLogView {
         self.text_filter.update(cx, |field, cx| field.set_text("", cx));
         self.applied_filter.clear();
         self.filter.set = Default::default();
-        self.apply_filters(cx);
-    }
-
-    /// No filter but one by these branches.
-    pub(crate) fn show_branches_only(&mut self, branches: Vec<String>, cx: &mut Context<Self>) {
-        self.filter.set.branch = Some(branches);
-        (self.filter.set.user, self.filter.set.date, self.filter.set.paths) = (None, None, None);
-        self.filter.set.no_merges = false;
-        self.text_filter.update(cx, |field, cx| field.set_text("", cx));
-        self.applied_filter.clear();
         self.apply_filters(cx);
     }
 
@@ -1072,12 +1136,12 @@ impl GitLogView {
 
     /// Whether the branches show beside the log (`SHOW_GIT_BRANCHES_LOG_PROPERTY`).
     fn shows_branches(&self) -> bool {
-        self.properties.is_on(SHOW_BRANCHES)
+        self.properties.is_on(self.branches_property)
     }
 
     /// `HideBranchesAction`, and the button that brings them back. The focus goes on to what can have it.
     fn show_branches(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.properties.turn(SHOW_BRANCHES, shown);
+        self.properties.turn(self.branches_property, shown);
         if shown {
             window.focus(&self.branches_tree.focus_handle(cx), cx);
         } else if self.branches_tree.focus_handle(cx).contains_focused(window, cx) {
@@ -1988,6 +2052,55 @@ mod tests {
             let of = |parent: Option<usize>| parent.map_or(".", |at| &view.shown_changes.to_parents[at].subject[..1]);
             view.shown_changes.all().map(|(parent, change)| format!("{} {}", of(parent), change.as_change().path.display())).collect()
         })
+    }
+
+    /// A further tab has filters of its own, which come back, and shows what was read only once it is in front.
+    #[gpui::test]
+    fn a_further_tab_waits_until_it_is_in_front(cx: &mut TestAppContext) {
+        let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
+        let root = repository.root().to_owned();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::test_support::load_texts(cx);
+        });
+        crate::test_support::commit(&root, &[("b.txt", "b\n")], "second");
+        let main = cx.new(|cx| GitLogView::new(root.clone(), cx));
+        main.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        let data = main.read_with(cx, |view, _| view.data().clone());
+        let filters = LogFilters {
+            filters: crate::log_filters::Filters { paths: Some(vec!["b.txt".into()]), ..Default::default() },
+            ..Default::default()
+        };
+        let subjects = |view: &Entity<GitLogView>, cx: &TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let rows = view.table.read(cx).rows();
+                (0..rows.len()).map(|row| rows.commit(row).subject.to_string()).collect::<Vec<_>>()
+            })
+        };
+        let show = |view: &Entity<GitLogView>, cx: &mut TestAppContext| {
+            view.update(cx, |view, cx| view.set_in_front(true, cx));
+            cx.run_until_parked();
+        };
+
+        let tab = cx.new(|cx| GitLogView::in_tab(root.clone(), data.clone(), 1, Some(filters.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!((subjects(&main, cx).len(), subjects(&tab, cx).len()), (2, 0));
+        show(&tab, cx);
+        assert_eq!(subjects(&tab, cx), ["second"]);
+
+        tab.update(cx, |view, cx| view.set_in_front(false, cx));
+        crate::test_support::commit(&root, &[("b.txt", "bb\n")], "third");
+        main.update(cx, |view, cx| view.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!((subjects(&main, cx).len(), subjects(&tab, cx)), (3, vec!["second".to_owned()]));
+        show(&tab, cx);
+        assert_eq!(subjects(&tab, cx), ["third", "second"]);
+
+        let again = cx.new(|cx| GitLogView::in_tab(root.clone(), data, 1, None, cx));
+        assert!(again.read_with(cx, |view, _| view.filters()) == filters);
+        assert!(main.read_with(cx, |view, _| view.filters().is_empty()));
     }
 
     /// The Find shortcut goes from the branches to their field and back.

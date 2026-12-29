@@ -14,7 +14,7 @@
 
 //! The log's menu for the selected commits, and what its entries do with them, the branch and the tags.
 
-use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Pixels, SharedString, WeakEntity, Window};
+use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, Pixels, SharedString, WeakEntity, Window};
 use jolt_git::{Commit, RefKind, Repository, ResetMode, UpdateFailure};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -33,6 +33,7 @@ use crate::commit_table::{GO_TO_CHILD, GO_TO_PARENT};
 use crate::context_menus;
 use crate::editor_area::DiffSource;
 use crate::log_refs::LogRefs;
+use crate::log_view::GitLogView;
 use crate::main_menu::message;
 use crate::push_dialog::PushSource;
 use crate::repository_browser::BROWSE_REPOSITORY;
@@ -171,8 +172,14 @@ pub(super) fn present_commit_action(item: &mut MenuItem, commits: &[Commit]) {
 
 impl Workbench {
     /// The commits table's popup menu (`Vcs.Log.ContextMenu`).
-    pub(super) fn show_log_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let log = self.log_view.read(cx);
+    pub(super) fn show_log_menu(
+        &mut self,
+        view: &Entity<GitLogView>,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let log = view.read(cx);
         let commits = log.table().read(cx).action_commits();
         let Some(commit) = commits.first() else { return };
         let single = commits.len() == 1;
@@ -248,6 +255,7 @@ impl Workbench {
             let at = entries.iter().position(is_new_branch).unwrap_or(entries.len());
             entries.splice(at..at, operations);
         }
+        let table = log.table().clone();
         ContextMenu::show(
             self,
             |this| &mut this.context_menu,
@@ -255,7 +263,6 @@ impl Workbench {
             position,
             move |this, id, window, cx| match id.as_ref() {
                 GO_TO_PARENT | GO_TO_CHILD => {
-                    let table = this.log_view.read(cx).table().clone();
                     table.update(cx, |table, cx| table.go_to_relative(id == GO_TO_PARENT, window, cx));
                 }
                 id => this.perform_on_commits(id, commits.clone(), window, cx),

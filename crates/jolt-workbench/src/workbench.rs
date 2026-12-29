@@ -88,6 +88,8 @@ mod frame_options;
 mod hierarchy;
 mod ide_zoom;
 mod ignoring;
+mod log_requests;
+mod log_tabs;
 pub(crate) mod menu;
 pub(crate) mod modal_progress;
 mod navigation_bar;
@@ -142,12 +144,11 @@ pub struct Workbench {
     pub(crate) project_view: Entity<ProjectView>,
     pub(crate) commit_view: Entity<CommitView>,
     pub(crate) log_view: Entity<GitLogView>,
-    /// The histories of files, and whether their tab is selected in the Git tool window rather than the log's.
     file_histories: Entity<crate::file_history_view::FileHistories>,
-    history_shown: bool,
+    /// The tabs of the Git tool window.
+    vcs_tabs: log_tabs::VcsTabs,
     /// When the list of the histories' tab was closed.
     history_list_closed: std::rc::Rc<std::cell::Cell<Option<std::time::Instant>>>,
-    vcs_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip,
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
     pub(crate) editors: Entity<EditorArea>,
@@ -466,11 +467,12 @@ impl Workbench {
         let processes = cx.new(|_| crate::background_processes::BackgroundProcesses::default());
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
+        let vcs_tabs = log_tabs::VcsTabs::restored(&root, &log_view, window, cx);
         let file_histories = cx.new(|cx| crate::file_history_view::FileHistories::new(root.clone(), cx));
         cx.observe(&file_histories, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&file_histories, window, |this, _, (view, request), window, cx| this.history_request(view, request, window, cx))
             .detach();
-        cx.subscribe(&file_histories, |this, _, _: &crate::file_history_view::NoHistories, cx| this.select_log_tab(cx)).detach();
+        cx.subscribe(&file_histories, |this, _, _: &crate::file_history_view::NoHistories, cx| this.remove_histories_tab(cx)).detach();
         let commit_open = cx.subscribe_in(&commit_view, window, |this, _, event: &OpenFile, window, cx| {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
@@ -507,117 +509,7 @@ impl Workbench {
             AfterCommit::Push => this.push_after_commit(window, cx),
             AfterCommit::Rebase(commit) => this.rebase_after_commit(commit.clone(), window, cx),
         });
-        let log_requests = cx.subscribe_in(&log_view, window, |this, _, request: &crate::log_view::LogRequest, window, cx| match request {
-            crate::log_view::LogRequest::ContextMenu(position) => this.show_log_menu(*position, window, cx),
-            // `ContentMainUiHolder`: the tab takes the log's new name.
-            crate::log_view::LogRequest::DisplayNameChanged => cx.notify(),
-            crate::log_view::LogRequest::ChooseBranchToCompare => this.choose_branch_to_compare(window, cx),
-            crate::log_view::LogRequest::CompareBranches { branch, target, number } => {
-                this.compare_branches(branch.clone(), target.clone(), *number, window, cx)
-            }
-            crate::log_view::LogRequest::ComparisonEnded(branch) => {
-                this.log_view.update(cx, |view, cx| view.tell_comparison_ended(branch, window, cx))
-            }
-            crate::log_view::LogRequest::CommitNotShown { target, filtered_out } => {
-                this.tell_commit_not_shown(target.clone(), *filtered_out, cx)
-            }
-            crate::log_view::LogRequest::NotAHash(text) => this.tell_no_hash(text, cx),
-            crate::log_view::LogRequest::CollapseBranches(collapses) => this.collapse_branches(*collapses, window, cx),
-            crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
-                let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
-                let refs = crate::branches_popup::RefsState::read(&repository);
-                let entries = crate::branches_popup::ref_menu(*kind, name, &refs, cx);
-                jolt_ui::popup_menu::ContextMenu::show(
-                    this,
-                    |this| &mut this.context_menu,
-                    entries,
-                    *position,
-                    move |_, id, window, cx| {
-                        let Some((action, kind, name)) = crate::branches_popup::parse_ref_action(&id) else { return };
-                        let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
-                        crate::branches_popup::run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
-                    },
-                    window,
-                    cx,
-                );
-            }
-            crate::log_view::LogRequest::ChangesMenu(position) => {
-                let entries = this.log_view.read(cx).changes_menu(cx);
-                jolt_ui::popup_menu::ContextMenu::show(
-                    this,
-                    |this| &mut this.context_menu,
-                    entries,
-                    *position,
-                    |this, id, _, cx| this.log_view.update(cx, |log, cx| log.perform_on_changes(&id, cx)),
-                    window,
-                    cx,
-                );
-            }
-            crate::log_view::LogRequest::Files(request) => this.perform_on_files(request.clone(), window, cx),
-            crate::log_view::LogRequest::Perform(id) => {
-                let commits = this.log_view.read(cx).table().read(cx).action_commits();
-                this.perform_on_commits(id, commits, window, cx);
-            }
-            crate::log_view::LogRequest::CherryPick => {
-                let commits = this.log_view.read(cx).table().read(cx).action_commits();
-                this.apply_commits(commits, true, cx)
-            }
-            // `BranchesDashboardActions` from the branches toolbar: New Branch from HEAD or the
-            // selected branch, Delete of each selected ref, Toggle Favorite of each.
-            crate::log_view::LogRequest::BranchToolbar { action, refs, head } => {
-                let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
-                let state = crate::branches_popup::RefsState::read(&repository);
-                let owner = window.window_handle();
-                match *action {
-                    "Git.New.Branch.In.Log" if *head => this.create_new_branch(window, cx),
-                    "Git.New.Branch.In.Log" => {
-                        if let Some((kind, name)) = refs.first() {
-                            let workbench = cx.weak_entity();
-                            crate::branches_popup::run_ref_action(
-                                repository,
-                                &state,
-                                workbench,
-                                owner,
-                                "GitCheckoutAsNewBranch",
-                                *kind,
-                                name,
-                                cx,
-                            );
-                        }
-                    }
-                    "Git.Delete.Branch" => {
-                        for (kind, name) in refs {
-                            let workbench = cx.weak_entity();
-                            crate::branches_popup::run_ref_action(
-                                repository.clone(),
-                                &state,
-                                workbench,
-                                owner,
-                                "GitDeleteRefAction",
-                                *kind,
-                                name,
-                                cx,
-                            );
-                        }
-                    }
-                    "Git.Toggle.Favorite" => {
-                        for (kind, name) in refs {
-                            crate::branches_popup::toggle_favorite(*kind, name, cx);
-                        }
-                        this.log_view.update(cx, |log, cx| log.refresh(cx));
-                    }
-                    _ => {}
-                }
-            }
-        });
-        // The log's diff preview (`VcsLogEditorDiffPreview`), which follows its changes.
-        let log_diff = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::ShowDiff, window, cx| {
-            let (chain, index) = (event.0.clone(), event.1);
-            this.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Log, window, cx));
-        });
-        let log_preview = cx.subscribe_in(&log_view, window, |this, _, event: &crate::commit_view::PreviewChange, window, cx| {
-            this.editors.update(cx, |editors, cx| editors.update_preview(event, DiffSource::Log, window, cx));
-        });
+        let [log_requests, log_diff, log_preview] = Self::listen_to_log(&log_view, window, cx);
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
             crate::editor_area::EditorAreaEvent::UnsavedChanged => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
@@ -675,13 +567,20 @@ impl Workbench {
             // changes it came from.
             crate::editor_area::EditorAreaEvent::PreviewShows(source, request) => match source {
                 DiffSource::Commit => this.commit_view.update(cx, |view, cx| view.select_shown(request, cx)),
-                DiffSource::Log => this.log_view.update(cx, |view, cx| view.select_shown(request, cx)),
+                DiffSource::Log(log) => {
+                    this.log_by_id(*log).inspect(|log| log.update(cx, |view, cx| view.select_shown(request, cx)));
+                }
                 DiffSource::Changes => this.changes_window.update(cx, |views, cx| views.select_shown(request, cx)),
                 DiffSource::History(..) | DiffSource::Chain => {}
             },
             crate::editor_area::EditorAreaEvent::PreviewClosed(source) => match source {
                 DiffSource::Commit => this.activate("Commit", window, cx),
-                DiffSource::Log => this.log_view.update(cx, |view, cx| view.focus_changes(window, cx)),
+                DiffSource::Log(log) => {
+                    if let Some(log) = this.log_by_id(*log) {
+                        this.select_log(&log, cx);
+                        log.update(cx, |view, cx| view.focus_changes(window, cx));
+                    }
+                }
                 DiffSource::Changes => this.show_tool_window(layout::CHANGES, window, cx),
                 DiffSource::History(..) => this.activate(VCS_TOOL_WINDOW, window, cx),
                 DiffSource::Chain => {}
@@ -784,9 +683,8 @@ impl Workbench {
             commit_view,
             log_view,
             file_histories,
-            history_shown: false,
             history_list_closed: Default::default(),
-            vcs_tab_strip: jolt_ui::content_tab_strip::ContentTabStrip::new(cx),
+            vcs_tabs,
             editors,
             docked: Default::default(),
             context_menu: jolt_ui::popup_menu::ContextMenu::default(),
@@ -2179,7 +2077,9 @@ impl Workbench {
 
     fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
         self.fetching = fetching;
-        self.log_view.update(cx, |log, cx| log.set_fetching(fetching, cx));
+        for log in self.logs() {
+            log.update(cx, |log, cx| log.set_fetching(fetching, cx));
+        }
         cx.notify();
     }
 
@@ -2263,23 +2163,24 @@ impl Workbench {
             layout::STRUCTURE => self.structure_view.read(cx).gear_entries(cx),
             layout::BOOKMARKS => self.bookmarks_view.read(cx).gear_entries(kind == ToolMenu::Gear, place, cx),
             "Commit" => jolt_ui::popup_menu::present(ActionGroups::entries_at("CommitView.GearActions", place, cx), &present_gear),
-            VCS_TOOL_WINDOW => {
-                jolt_ui::popup_menu::present(ActionGroups::entries_at("LocalChangesView.GearActions", place, cx), &present_gear)
-            }
+            // `LocalChangesView.GearActions` has nothing for the Git window while there is one for committing.
             _ => Vec::new(),
         };
         items.extend(additional);
         // `TW.ViewModeGroup`.
         let mut mode = MenuItem::new("ToolWindowViewMode", "View Mode");
         mode.submenu = Some(window_actions::view_modes(current));
-        // `GearActionGroup`: Speed Search after the tool window's own actions (ActionsBundle
-        // `action.SpeedSearch.text`), unported here.
-        // The Project view's options already hold it, working.
+        // `GearActionGroup`: Speed Search after the tool window's own actions. The options of views with a tree of their own
+        // already hold it.
         let has_speed_search = items.iter().any(|entry| matches!(entry, MenuEntry::Item(item) if item.text.as_ref() == "Speed Search"));
-        if !has_speed_search {
-            if matches!(items.last(), Some(MenuEntry::Item(_))) {
-                items.push(MenuEntry::Separator);
-            }
+        // `SpeedSearchAction.update`: not where nothing can be searched, as a file's history.
+        let has_nothing = tool == VCS_TOOL_WINDOW && self.shown_history(cx).is_some();
+        if !has_speed_search && !has_nothing && matches!(items.last(), Some(MenuEntry::Item(_))) {
+            items.push(MenuEntry::Separator);
+        }
+        if self.changes_tree_of(tool, cx).is_some() {
+            items.push(crate::context_menus::speed_search_entry(true, cx));
+        } else if !has_speed_search && !has_nothing {
             items.push(MenuEntry::Item(MenuItem {
                 enabled: false,
                 unported: true,
@@ -2369,6 +2270,14 @@ impl Workbench {
         let Some(current) = self.tool_windows.iter().find(|tw| tw.id == tool) else { return };
         let anchor = current.anchor;
         if tool == layout::FIND && self.usage_option_chosen(id, cx) {
+            return;
+        }
+        if id == "SpeedSearch"
+            && let Some(tree) = self.changes_tree_of(tool, cx)
+        {
+            use jolt_ui::speed_search::SpeedSearchHost as _;
+            let tree = tree.read(cx).tree().clone();
+            tree.update(cx, |tree, cx| tree.start_search("", window, cx));
             return;
         }
         if tool == layout::STRUCTURE && self.structure_view.update(cx, |view, cx| view.perform(id, window, cx)) {
@@ -2690,6 +2599,7 @@ impl Workbench {
             "Git.Configure.Remotes" => self.configure_remotes(window, cx),
             // `VcsShowLogAction`: the tool window with the main log.
             "Vcs.Show.Log" => self.show_tool_window(VCS_TOOL_WINDOW, window, cx),
+            log_tabs::OPEN_ANOTHER_TAB => self.open_another_log_tab(window, cx),
             // `GotoFileAction`: Search Everywhere on its Files tab; `SearchEverywhereAction` on All.
             "GotoFile" => self.show_search_everywhere("FileSearchEverywhereContributor", window, cx),
             // `GotoClassAction` and `GotoSymbolAction`: on the Classes and Symbols tabs.
@@ -3592,56 +3502,6 @@ impl Workbench {
         }
     }
 
-    /// Goes to a commit in the Git log: with a file, without taking the focus from the table's place until the file has it
-    /// (`IdeVcsProjectLog.showCommit`), else the commit's row takes it (`showRevisionInMainLog`).
-    fn show_in_log(&mut self, revision: &crate::annotate::ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_log_tab(cx);
-        self.show_tool_window(VCS_TOOL_WINDOW, window, cx);
-        let target = crate::log_view::CommitTarget { hash: revision.hash.clone(), path: revision.path.clone(), is_text: false };
-        let to_changes = target.path.is_some();
-        self.log_view.update(cx, |log, cx| {
-            log.show_commit(target, cx);
-            if to_changes {
-                log.focus_changes(window, cx);
-            }
-        });
-    }
-
-    /// `CollapseOrExpandGraphAction.performLongAction`.
-    fn collapse_branches(&mut self, collapses: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let key = if collapses { "action.process.collapsing.linear.branches" } else { "action.process.expanding.linear.branches" };
-        let collapsing = self.log_view.read(cx).collapsing(collapses);
-        let work = async move |cx: &mut gpui::AsyncWindowContext| cx.background_spawn(async move { collapsing() }).await;
-        let done = |this: &mut Self, collapsed, _: &mut Window, cx: &mut Context<Self>| {
-            this.log_view.update(cx, |view, cx| view.show_collapsed(collapsed, cx));
-        };
-        self.run_modally_to_the_end(crate::main_menu::log_message(key, &[], cx), work, done, window, cx);
-    }
-
-    /// `VcsLogUiImpl.handleCommitNotFound`.
-    fn tell_commit_not_shown(&mut self, target: crate::log_view::CommitTarget, filtered_out: bool, cx: &mut Context<Self>) {
-        let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
-        let commit = target.presentation(cx);
-        let message = text(if filtered_out { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
-        let log = self.log_view.downgrade();
-        let links = filtered_out.then(|| {
-            let reset = text("vcs.log.commit.does.not.match.view.and.reset.link", &[]);
-            jolt_ui::tool_window_balloon::BalloonLink::action(reset, move |_, cx| {
-                let target = target.clone();
-                log.update(cx, |log, cx| log.show_commit_without_filters(target, cx)).ok();
-            })
-        });
-        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
-        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
-    }
-
-    /// `VcsLogNavigationUtil.jumpToHash`: a text to go to in the log or a history isn't a hash.
-    fn tell_no_hash(&mut self, text: &str, cx: &mut Context<Self>) {
-        let message = crate::main_menu::log_message("vcs.log.string.is.not.a.hash", &[text], cx);
-        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
-        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.navigation.error", "", &message, Vec::new(), cx);
-    }
-
     fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool_window("Commit", window, cx);
     }
@@ -3863,7 +3723,7 @@ impl Workbench {
                     // its tab toolbar (`Vcs.Log.ToolWindow.TabActions`): open another log tab, and the
                     // drop-down of the other tab actions.
                     .when(id == "Version Control", |header| {
-                        header.child(self.vcs_tabs(active, cx)).child(
+                        header.child(self.render_vcs_tabs(active, cx)).child(
                             div()
                                 .flex_none()
                                 .when(!icons_visible, |d| d.hidden())
@@ -3878,9 +3738,14 @@ impl Workbench {
                                             &["Git"],
                                             cx,
                                         )))
-                                        .unported(),
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_another_log_tab(window, cx))),
                                 )
-                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).unported()),
+                                .child(ActionButton::new("vcs-tabs", general::CHEVRON_DOWN_LARGE).on_click_bounds({
+                                    let this = cx.weak_entity();
+                                    move |bounds, window, cx| {
+                                        this.update(cx, |this, cx| this.show_tab_actions(bounds, window, cx)).ok();
+                                    }
+                                })),
                         )
                     })
                     .when(id == layout::FIND, |header| header.child(self.content_tabs(layout::FIND, &self.usage_views, active, cx)))
@@ -4076,7 +3941,7 @@ impl Workbench {
             if let Some(handle) = self.focus_handles.get(id) {
                 content = content.track_focus(handle);
             }
-            content.child(self.log_view.clone()).into_any_element()
+            content.child(self.shown_log().clone()).into_any_element()
         } else {
             let mut content = div().size_full();
             if let Some(handle) = self.focus_handles.get(id) {

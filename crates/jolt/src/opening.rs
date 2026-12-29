@@ -1,7 +1,7 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/CommandLineProcessor.kt
-// - platform/platform-impl/src/com/intellij/platform/ide/bootstrap/IdeStarter.kt
+// - platform/platform-impl/bootstrap/src/com/intellij/idea/IdeStarter.kt
 
 //! What Jolt opens: what its command line names, what another start of the program or the system's file manager asks for
 //! while it runs, or else the last project.

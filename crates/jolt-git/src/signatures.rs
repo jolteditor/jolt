@@ -1,6 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
-// - plugins/git4idea/backend/src/log/GitCommitSignature.kt
+// - plugins/git4idea/backend/src/commit/signature/GitCommitSignature.kt
 // - plugins/git4idea/backend/src/log/GitCommitSignatureLoader.kt
 
 //! The signatures of commits, as git checks them.

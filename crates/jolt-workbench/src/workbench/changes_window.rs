@@ -32,7 +32,7 @@ impl Workbench {
             [newer, older] => (older, Some(newer.hash.clone())),
             _ => return,
         };
-        let paths = self.log_view.read(cx).compared_paths();
+        let paths = self.shown_log().read(cx).compared_paths();
         self.show_comparison(Comparison { repository, of: Compared::Commits { from: from.hash.clone(), to, paths } }, cx);
     }
 

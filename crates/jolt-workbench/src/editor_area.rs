@@ -142,8 +142,8 @@ pub(crate) enum DiffSource {
     /// The Commit view's changes or staging area (`ChangesViewEditorDiffPreview`,
     /// `GitStageEditorDiffPreview`).
     Commit,
-    /// The Git log's changes (`VcsLogEditorDiffPreview`).
-    Log,
+    /// The changes of a tab of the Git log (`VcsLogEditorDiffPreview`), each having a preview of its own.
+    Log(gpui::EntityId),
     /// The Changes tool window's changes (`ChangesBrowserToolWindowTreeEditorDiffPreview`).
     Changes,
     /// The changes of a file in its history (`FileHistoryEditorDiffPreview`), each history having a preview of its own, with
@@ -158,7 +158,7 @@ impl DiffSource {
     fn preview(&self) -> Option<&'static str> {
         match self {
             Self::Commit => Some("Commit"),
-            Self::Log => Some("Repository Diff"),
+            Self::Log(_) => Some("Repository Diff"),
             // VcsBundle `changes.editor.diff.preview.title`.
             Self::Changes => Some("Changes"),
             // VcsLogBundle `file.history.diff.preview.editor.tab.name`.
@@ -170,7 +170,7 @@ impl DiffSource {
     /// The path of the preview's tab.
     fn preview_key(&self) -> Option<PathBuf> {
         match self {
-            Self::History(view, _) => Some(diff_key(&format!("History {}", view.as_u64()))),
+            Self::History(view, _) | Self::Log(view) => Some(diff_key(&format!("{} {}", self.preview()?, view.as_u64()))),
             _ => self.preview().map(diff_key),
         }
     }
@@ -189,7 +189,7 @@ impl DiffSource {
 
     /// Whether the preview gets other files (`isNavigationEnabled`), which a file's history doesn't.
     fn has_other_files(&self) -> bool {
-        matches!(self, Self::Commit | Self::Log | Self::Changes)
+        matches!(self, Self::Commit | Self::Log(_) | Self::Changes)
     }
 }
 

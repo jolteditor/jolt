@@ -169,8 +169,8 @@ impl FileHistoryView {
         let details = cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx));
         cx.subscribe(&details, |_, _, OpenCommit(hash), cx| cx.emit(HistoryRequest::ShowInLog(hash.clone()))).detach();
         // `initialFilters`: the revision, or the current branch.
-        let mut filter = FilterState::default();
-        filter.set.branch = Some(vec![of.revision.clone().unwrap_or_else(|| "HEAD".to_owned())]);
+        let branch = Some(vec![of.revision.clone().unwrap_or_else(|| "HEAD".to_owned())]);
+        let filter = FilterState::new(crate::log_filters::Filters { branch, ..Default::default() }, properties.clone());
         let mut this = Self {
             of,
             log: WholeLog::default(),
@@ -207,6 +207,11 @@ impl FileHistoryView {
 
     pub(crate) fn table(&self) -> &Entity<CommitTable> {
         &self.table
+    }
+
+    /// The filters that a tab of the log opened from here takes over (`FileHistoryFilterUi.getFilters`; it has none for a history).
+    pub(crate) fn filters_for_log(&self) -> crate::log_view::LogFilters {
+        crate::log_view::LogFilters { filters: self.filter.set.clone(), ..Default::default() }
     }
 
     /// Reads the history again (`FileHistoryUi`'s `VisiblePackRefresher`), its first commits before the others for a filter that
