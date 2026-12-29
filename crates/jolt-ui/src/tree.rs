@@ -515,6 +515,8 @@ pub struct Tree<T: TreeId> {
     best_match: Option<Rc<dyn Fn(&[T]) -> usize>>,
     /// See [`Tree::set_search_expands`].
     search_expands: bool,
+    /// See [`Tree::set_searched_from_field`].
+    searched_from_field: bool,
     /// All nodes from the top down for a search that expands them (`treePathTraverser`), empty for one that doesn't.
     all_nodes: Vec<T>,
     /// See [`Tree::set_search_origin`].
@@ -741,6 +743,7 @@ impl<T: TreeId> Tree<T> {
             copied_text: None,
             best_match: None,
             search_expands: false,
+            searched_from_field: false,
             all_nodes: Vec::new(),
             search_origin: None,
             click_opens: false,
@@ -934,6 +937,16 @@ impl<T: TreeId> Tree<T> {
         let right = |row: &TreeRow<T>| layout.renderer_x(row.depth) + width.map_or(0., |width| width(row, window, cx)) + layout.inset_right;
         let widest = self.rows.iter().map(right).fold(0., f32::max);
         gpui::size(widest.ceil(), layout.inset_top + rows as f32 * layout.row_height + layout.inset_bottom)
+    }
+
+    /// The preferred height of a scroll pane of it without a border before it is laid out
+    /// (`JBViewport.getPreferredScrollableViewportSize`): as many rows as `JTree`'s `visibleRowCount`, and half a row more
+    /// where it has another number of them.
+    pub fn pane_height(&self) -> f32 {
+        const VISIBLE_ROWS: usize = 20;
+        let layout = self.layout();
+        let extra = if self.rows.len() == VISIBLE_ROWS { 0. } else { (layout.row_height / 2.).floor() };
+        layout.inset_top + layout.row_height * VISIBLE_ROWS as f32 + extra + layout.inset_bottom
     }
 
     /// Where the rows are scrolled to and the size of the viewport, the tree's insets included, as last laid out.
@@ -1291,6 +1304,12 @@ impl<T: TreeId> Tree<T> {
     pub fn set_search_expands(&mut self, on: bool) {
         self.search_expands = on;
         self.rebuild_rows();
+    }
+
+    /// A field outside the tree has its search ([`SpeedSearchHost::select_match`]), and typing in the tree starts none
+    /// (`SpeedSearchBase.isSpeedSearchEnabled`).
+    pub fn set_searched_from_field(&mut self) {
+        self.searched_from_field = true;
     }
 
     /// The nodes that the speed search goes through.
@@ -3173,7 +3192,7 @@ impl<T: TreeId> SpeedSearchHost for Tree<T> {
     }
 
     fn can_search(&self) -> bool {
-        self.search_text.is_some()
+        self.search_text.is_some() && !self.searched_from_field
     }
 
     fn element_count(&self) -> usize {

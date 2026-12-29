@@ -3655,6 +3655,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
+ "base64",
  "chrono",
  "dunce",
  "futures",
@@ -3675,6 +3676,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "regex",
+ "roxmltree",
  "smallvec",
  "tempfile",
  "ttf-parser",

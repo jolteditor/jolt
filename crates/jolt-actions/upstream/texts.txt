@@ -149,4 +149,5 @@ Vcs.Push.Simple	messages.DvcsBundle	action.complex.push
 Vcs.ReformatCommitMessage	messages.VcsBundle	commit.message.intention.family.name.reformat.commit.message
 Vcs.RefreshFileHistory	messages.VcsBundle	action.name.refresh
 Vcs.Shelf.UnshelveChanges	messages.VcsBundle	shelf.unshelve.changes.action.text
+main.toolbar.git.Branches	messages.GitBundle	action.main.toolbar.git.Branches.text
 plugin.InstallFromDiskAction	messages.IdeBundle	action.InstallFromDiskAction.text

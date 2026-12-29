@@ -7,6 +7,7 @@
 mod action_tree;
 mod bundle;
 mod bundled_keymaps;
+pub mod customization;
 mod group;
 mod group_mapping;
 mod keymap;

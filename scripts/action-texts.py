@@ -45,6 +45,15 @@ def body(text, name):
     return text[declared.start() :]
 
 
+def actions(xml):
+    """The attributes of each action, with the bundle that its text would be in (`ActionManagerImpl.registerActions`)."""
+    module = re.search(r"<resource-bundle>\s*messages\.(\w+)", xml)
+    for attributes, inner in re.findall(r"<actions\b([^>]*)>(.*?)</actions>", xml, re.S):
+        own = re.search(r'resource-bundle="messages\.(\w+)"', attributes) or module
+        for tag in re.findall(r"<action\b([^>]*)>", inner, re.S):
+            yield own[1] if own else "ActionsBundle", tag
+
+
 def named(text, imports):
     for start in (KOTLIN_SUPER, JAVA_SUPER, SETTER):
         for match in re.finditer(start + SUPPLIER + NAME, text):
@@ -66,11 +75,11 @@ def main(upstream, descriptors):
         bundles.setdefault(file.stem, set()).update(keys)
     lines = set()
     for xml in Path(descriptors).rglob("*.xml"):
-        for tag in re.findall(r"<action\b([^>]*)>", xml.read_text(), re.S):
+        for own_bundle, tag in actions(xml.read_text()):
             attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
             name = attributes.get("class", "")
             id = attributes.get("id", name.rpartition(".")[2])
-            if "text" in attributes or f"action.{id}.text" in set().union(*bundles.values()):
+            if "text" in attributes or f"action.{id}.text" in bundles.get(own_bundle, ()):
                 continue
             series = [row for row in SERIES if re.fullmatch(row[0] + "[0-9A-Z]", id)]
             if series:

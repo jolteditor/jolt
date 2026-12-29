@@ -137,7 +137,7 @@ pub(crate) fn before_action(id: &str, tool: Option<SharedString>, cx: &mut App) 
 }
 
 fn is_enabled(id: &str, cx: &App) -> bool {
-    match crate::main_menu::present_by_keyboard(id, "", cx) {
+    match crate::main_menu::present_at_focus(id, "", cx) {
         Some(presentation) => presentation.visible && presentation.enabled,
         None => jolt_editor::ACTIONS.contains(&id) || ActionAvailability::state(id, "", cx).enabled,
     }
@@ -156,7 +156,7 @@ fn action_text(id: &str, cx: &App) -> Option<SharedString> {
         Some(own) => own.text,
         None => text,
     };
-    let presentation = crate::main_menu::present_by_keyboard(id, &text, cx);
+    let presentation = crate::main_menu::present_at_focus(id, &text, cx);
     Some(presentation.map_or(text, |presentation| jolt_actions::strip_mnemonic(&presentation.text)).into())
 }
 

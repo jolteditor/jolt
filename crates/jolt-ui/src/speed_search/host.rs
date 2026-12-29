@@ -215,6 +215,19 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         }
     }
 
+    /// `findAndSelectElement` and `adjustSelection`, for a field outside the component: selects the first match from the selected
+    /// element on or, for one of the keys "up", "down", "home" and "end", the match that it goes to.
+    fn select_match(&mut self, key: Option<&str>, pattern: &str, cx: &mut Context<Self>) {
+        let found = match key {
+            None => self.find_element(pattern, cx),
+            Some(key @ ("up" | "down")) => self.find_next_element(pattern, key == "down", cx),
+            Some(key) => self.find_edge_element(pattern, key == "home", cx),
+        };
+        if let Some(index) = found {
+            self.select_element(index, cx);
+        }
+    }
+
     /// `SearchPopup.updateSelection`: a match is selected and the text shows normally; without
     /// one the text turns red and the selection stays.
     fn update_search_selection(&mut self, found: Option<usize>, cx: &mut Context<Self>) {

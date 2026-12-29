@@ -379,3 +379,7 @@ platform/icons/src/actions/presentationAssistantSettings.svg
 # The other kinds of Markdown lists
 plugins/markdown/core/resources/icons/expui/editorActions/numberedList.svg
 plugins/markdown/core/resources/icons/expui/editorActions/checkmarkList.svg
+
+# ActionIconInfo.getDefaultIcons (AllIcons.Toolbar.Unknown), AddSeparatorAction (AllIcons.General.SeparatorH)
+platform/icons/src/expui/toolbar/unknown.svg
+platform/icons/src/expui/general/separatorHorizontal.svg

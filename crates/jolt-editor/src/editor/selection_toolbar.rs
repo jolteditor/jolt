@@ -16,7 +16,7 @@ use std::time::Duration;
 use jolt_ui::advanced_settings::{HIDE_MARKDOWN_TOOLBAR, HIDE_SELECTION_TOOLBAR};
 use jolt_ui::hint_toolbar::{HintButton, HintToolbar};
 use jolt_ui::list_popup;
-use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionTexts, MenuEntry, MenuIcon, MenuItem};
+use jolt_ui::popup_menu::{ActionAvailability, ActionGroups, ActionKeystrokes, ActionState, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::popup_window;
 
 use super::*;
@@ -31,7 +31,7 @@ const VERTICAL_OFFSET: f32 = 2.;
 
 /// `ActionPlaces.EDITOR_FLOATING_TOOLBAR`.
 pub const PLACE: &str = "EditorFloatingToolbar";
-const GROUP: &str = "Floating.CodeToolbar";
+pub const GROUP: &str = "Floating.CodeToolbar";
 const EXTRACT: &str = "Floating.CodeToolbar.Extract";
 const SURROUND: &str = "Floating.CodeToolbar.Surround";
 pub const SHOW_ACTIONS: &str = "ShowIntentionActions";
@@ -39,9 +39,15 @@ const COMMENT: &str = "CommentByLineComment";
 const REFORMAT: &str = "ReformatCode";
 /// `MoreActionGroup`, and what is in it (`createConfigureGroup`).
 const MORE: &str = "MoreActionGroup";
-const CUSTOMIZE: &str = "Floating.CodeToolbar.Customize";
+/// Opens the dialog that changes what is in the toolbar. Whoever keeps the changes performs it.
+pub const CUSTOMIZE: &str = "Floating.CodeToolbar.Customize";
+/// `ActionButton.getFallbackIcon`.
+const UNKNOWN_ICON: &str = "expui/toolbar/unknown.svg";
 /// Turns the toolbar off for good (`DisableCodeFloatingToolbarAction`). Whoever keeps the settings performs it.
 pub const DISABLE: &str = "Floating.CodeToolbar.Disable";
+
+/// What needs a debugger's session (`XDebugger.Code.Toolbar`).
+const DEBUGGING: [&str; 2] = ["EvaluateExpression", "Debugger.AddToWatch"];
 
 /// The languages without anything to extract (`FloatingToolbarLanguageBean.isMinimal`), and those without the toolbar.
 const MINIMAL: &[&str] = &["bash", "css", "html", "json", "toml", "xml", "yaml"];
@@ -438,14 +444,23 @@ impl Editor {
         let text = |id: &str| ActionTexts::text(id, Some(PLACE), cx).unwrap_or_default();
         let actions = HintButton::new(SHOW_ACTIONS, text(SHOW_ACTIONS)).icon("expui/codeInsight/intentionBulb.svg").menu();
         let mut buttons = vec![actions];
+        let mut separated = false;
         for entry in ActionGroups::entries_at(GROUP, PLACE, cx) {
-            let MenuEntry::Item(item) = entry else { continue };
+            let MenuEntry::Item(mut item) = entry else {
+                separated = true;
+                continue;
+            };
             // `RefactorDropdownActionGroup.update`.
             if item.id == EXTRACT && minimal {
                 continue;
             }
-            let Some(enabled) = self.is_toolbar_action_enabled(&item.id, cx) else { continue };
-            let mut button = HintButton::new(item.id.clone(), item.text.clone()).enabled(enabled);
+            let Some(state) = self.toolbar_action_state(&item, cx) else { continue };
+            // A group has its text without an icon, an action the one for unknown ones.
+            if item.submenu.is_none() && matches!(item.icon, MenuIcon::None) {
+                item.icon = MenuIcon::Path(UNKNOWN_ICON.into());
+            }
+            let mut button = HintButton::new(item.id.clone(), item.text.clone()).enabled(state.enabled).selected(state.selected);
+            button.separated = std::mem::take(&mut separated) && buttons.len() > 1;
             if item.submenu.is_some() {
                 button = button.menu();
             }
@@ -462,14 +477,21 @@ impl Editor {
     }
 
     /// Whether an action of the toolbar can be performed now; none for one it doesn't show.
-    fn is_toolbar_action_enabled(&self, id: &str, cx: &App) -> Option<bool> {
-        Some(match id {
+    fn toolbar_action_state(&self, item: &MenuItem, cx: &App) -> Option<ActionState> {
+        let enabled = match item.id.as_ref() {
             COMMENT => crate::comments::available(&self.document).0,
-            REFORMAT => self.refactorings(cx).enabled(id) == Some(true),
+            REFORMAT => self.refactorings(cx).enabled(&item.id) == Some(true),
             EXTRACT | SURROUND => true,
             // Those of a debugger, without a session.
-            _ => return None,
-        })
+            id if DEBUGGING.contains(&id) => return None,
+            // Another one that the user has added.
+            _ if item.submenu.is_some() => true,
+            id => match self.refactorings(cx).enabled(id) {
+                Some(enabled) => enabled,
+                None => return Some(ActionAvailability::in_toolbar(id, &item.text, cx)),
+            },
+        };
+        Some(ActionState { enabled, selected: false })
     }
 
     /// What a menu's button opens, or none for the list of what can be done, which others show.
@@ -481,7 +503,7 @@ impl Editor {
         };
         if id == MORE {
             let text = ActionTexts::message("messages.ActionsBundle", "action.Floating.CodeToolbar.Customize.text", &[], cx);
-            let customize = MenuItem { unported: true, ..item(CUSTOMIZE, "Customize Toolbar\u{2026}") };
+            let customize = item(CUSTOMIZE, "Customize Toolbar\u{2026}");
             let customize = MenuItem { text: text.map_or(customize.text.clone(), Into::into), ..customize };
             return vec![MenuEntry::Item(customize), MenuEntry::Item(item(DISABLE, "Don't Show Toolbar"))];
         }
@@ -492,6 +514,10 @@ impl Editor {
         });
         let around = if id == SURROUND { self.surroundings_of_selection() } else { Vec::new() };
         let refactorings = self.refactorings(cx);
+        if id != EXTRACT && id != SURROUND {
+            children.iter_mut().for_each(|entries| self.present_added(entries, cx));
+            return children.unwrap_or_default();
+        }
         for entry in children.iter_mut().flatten() {
             if let MenuEntry::Item(item) = entry {
                 let enabled = refactorings.enabled(&item.id) == Some(true) || around.iter().any(|with| with.name == &*item.text);
@@ -502,6 +528,19 @@ impl Editor {
             }
         }
         children.unwrap_or_default()
+    }
+
+    /// The entries of a group that the user has added.
+    fn present_added(&self, entries: &mut [MenuEntry], cx: &App) {
+        for entry in entries {
+            let MenuEntry::Item(item) = entry else { continue };
+            let state = self.toolbar_action_state(item, cx).unwrap_or_default();
+            match &mut item.submenu {
+                Some(entries) => self.present_added(entries, cx),
+                None => item.unported = !state.enabled && item.unported,
+            }
+            item.enabled = state.enabled;
+        }
     }
 
     fn surroundings_of_selection(&self) -> Vec<Surrounding> {

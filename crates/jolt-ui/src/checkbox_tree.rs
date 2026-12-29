@@ -141,10 +141,6 @@ impl<T: TreeId> Checks<T> {
 type Fragments<T> = dyn Fn(&T, &crate::tree::CellState, &App) -> Vec<Fragment>;
 type Icons<T> = dyn Fn(&T) -> Option<SharedString>;
 
-/// `JTree`'s `visibleRowCount`, and half a row more.
-const VISIBLE_ROWS: f32 = 20.;
-const EXTRA_ROWS: f32 = 0.5;
-
 /// `CheckboxTree`. It notifies when a box changes; the selection is the [`tree`](Self::tree)'s.
 pub struct CheckboxTree<T: TreeId> {
     tree: Entity<Tree<T>>,
@@ -330,9 +326,7 @@ impl<T: TreeId> CheckboxTree<T> {
     /// The preferred size of a scroll pane of it without a border before it is laid out
     /// (`JBViewport.getPreferredScrollableViewportSize`).
     pub fn pane_size(&self, window: &Window, cx: &App) -> gpui::Size<f32> {
-        let layout = self.tree.read(cx).layout();
-        let rows = layout.inset_top + layout.row_height * (VISIBLE_ROWS + EXTRA_ROWS) + layout.inset_bottom;
-        gpui::size(self.preferred_size(window, cx).width + f32::from(crate::scrollbar::THICKNESS), rows)
+        gpui::size(self.preferred_size(window, cx).width + f32::from(crate::scrollbar::THICKNESS), self.tree.read(cx).pane_height())
     }
 
     /// `setEnabled`: a disabled tree looks the same.

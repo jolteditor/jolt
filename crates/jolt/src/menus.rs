@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 
 use gpui::{App, Global, KeyBinding, Menu, SystemMenuType, actions};
+use jolt_actions::customization::CustomActionsSchema;
 use jolt_actions::{ActionSystem, MAIN_MENU, MenuEntry};
+use jolt_settings::customization::Customization;
 use jolt_ui::menu_bar::BarMenu;
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{MenuEntry as Entry, MenuIcon, MenuItem};
@@ -24,6 +26,7 @@ const IMPLEMENTED: &[&str] = &[
     "Exit",
     "About",
     "ShowSettings",
+    "CustomizeMainToolbarAction",
     "CheckForUpdate",
     "CreateLauncherScript",
     "ShowLog",
@@ -123,10 +126,16 @@ pub fn init(cx: &mut App) {
     let bundled = std::rc::Rc::new(ActionSystem::load_bundled(jolt_actions::default_keymap_name()));
     cx.set_global(jolt_settings::Keymaps { active: bundled.clone(), bundled });
     let base: Vec<_> = cx.key_bindings().borrow().bindings().cloned().collect();
-    cx.observe_global::<jolt_settings::KeymapSchemes>(move |cx| {
+    let install_again = move |cx: &mut App| {
         cx.clear_key_bindings();
         cx.bind_keys(base.clone());
         install(cx);
+    };
+    cx.observe_global::<jolt_settings::KeymapSchemes>(install_again.clone()).detach();
+    // `CustomActionsListener.schemaChanged`.
+    cx.observe_global::<Customization>(move |cx| {
+        install_again(cx);
+        cx.refresh_windows();
     })
     .detach();
     // What Compact Mode, Enable Command Completion, Show Sticky Lines and Distraction Free Mode show as checked.
@@ -282,8 +291,14 @@ fn install(cx: &mut App) {
     let keymap = groups.clone();
     let keymap_system = groups.clone();
     let popup_texts = groups.clone();
+    let schema = Customization::schema(cx);
+    let code_toolbar = jolt_workbench::code_toolbar_name(cx);
     cx.set_global(jolt_ui::popup_menu::ActionGroups(std::rc::Rc::new(move |group, place| {
-        popup_entries(&groups, &groups.registry.menu_at(group, place), place)
+        let entries = match group {
+            jolt_editor::selection_toolbar::GROUP => groups.customized_menu(group, &code_toolbar, &schema, place),
+            _ => groups.registry.menu_at(group, place),
+        };
+        popup_entries(&groups, &schema, &entries, place)
     })));
     cx.set_global(jolt_ui::words::WordSettingsSource(jolt_editor::word_settings));
     cx.set_global(jolt_ui::documentation_font_size::WheelChangesFontSize(|cx| jolt_editor::GeneralSettings::get(cx).wheel_zooms));
@@ -346,19 +361,27 @@ fn install(cx: &mut App) {
         }),
     });
 
-    let (catalog, listed) = (keymap_system.clone(), std::cell::OnceCell::new());
-    cx.set_global(jolt_ui::popup_menu::ActionCatalog(std::rc::Rc::new(move || listed.get_or_init(|| all_actions(&catalog)).clone())));
+    let (catalog, changes, listed) = (keymap_system.clone(), Customization::schema(cx), std::cell::OnceCell::new());
+    cx.set_global(jolt_ui::popup_menu::ActionCatalog(std::rc::Rc::new(move || {
+        listed.get_or_init(|| all_actions(&catalog, &changes)).clone()
+    })));
 
     // Find Action and the other lists of actions see them enabled as the menu bar does.
-    cx.set_global(jolt_ui::popup_menu::ActionAvailability(std::rc::Rc::new(
-        |id, text, cx| match jolt_workbench::main_menu::present_in_search(id, text, cx) {
-            Some(presentation) => {
-                jolt_ui::popup_menu::ActionState { enabled: presentation.visible && presentation.enabled, selected: presentation.checked }
-            }
-            None => jolt_ui::popup_menu::ActionState { enabled: IMPLEMENTED.contains(&id), selected: is_on(id, cx) },
-        },
-    )));
+    let state = |presentation: Option<jolt_workbench::main_menu::MenuPresentation>, id: &str, cx: &App| match presentation {
+        Some(presentation) => {
+            jolt_ui::popup_menu::ActionState { enabled: presentation.visible && presentation.enabled, selected: presentation.checked }
+        }
+        None => jolt_ui::popup_menu::ActionState { enabled: IMPLEMENTED.contains(&id), selected: is_on(id, cx) },
+    };
+    cx.set_global(jolt_ui::popup_menu::ActionAvailability {
+        in_lists: std::rc::Rc::new(move |id, text, cx| state(jolt_workbench::main_menu::present_in_search(id, text, cx), id, cx)),
+        in_toolbars: std::rc::Rc::new(move |id, text, cx| state(jolt_workbench::main_menu::present_at_focus(id, text, cx), id, cx)),
+    });
     cx.set_global(Actions(system));
+    jolt_workbench::update_main_toolbar(cx);
+    cx.set_global(jolt_workbench::main_menu::PresentMenu(std::rc::Rc::new(|entries, cx| {
+        menu_entries(&cx.global::<Actions>().0.clone(), entries, false, cx)
+    })));
     // The workbench has the menu bar rebuilt when what its actions see changes.
     cx.set_global(jolt_workbench::main_menu::RefreshMenus(std::rc::Rc::new(set_menus)));
     cx.set_global(jolt_workbench::main_menu::MainMenus(std::rc::Rc::new(|cx| main_menus(cx))));
@@ -369,7 +392,7 @@ fn install(cx: &mut App) {
 const ACTION_SEARCH: &str = "GoToAction";
 
 /// The registry's actions that have a text, by id.
-fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction> {
+fn all_actions(system: &ActionSystem, schema: &CustomActionsSchema) -> Vec<jolt_ui::popup_menu::CatalogAction> {
     let mut groups = system.group_names();
     let mut actions: Vec<_> = system
         .registry
@@ -383,7 +406,7 @@ fn all_actions(system: &ActionSystem) -> Vec<jolt_ui::popup_menu::CatalogAction>
                 description: def.description.clone().map(Into::into),
                 // `ToggleUseSoftWrapsMenuAction.update`: an icon only on a toolbar.
                 icon: (def.id != "EditorToggleUseSoftWraps")
-                    .then(|| def.icon.as_deref().and_then(jolt_icons::action_icon).map(Into::into))
+                    .then(|| jolt_settings::customization::action_icon(&def.id, schema, system))
                     .flatten(),
                 shortcut: shortcut_text(system, &def.id),
                 group: groups.remove(&def.id).map(Into::into),
@@ -411,7 +434,7 @@ fn strokes(shortcut: &jolt_actions::Shortcut) -> Vec<jolt_ui::keymap_text::Strok
 
 /// A group's entries for a popup menu: each action's text and first shortcut, disabled until the
 /// menu's owner presents it.
-fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&str>) -> Vec<Entry> {
+fn popup_entries(system: &ActionSystem, schema: &CustomActionsSchema, entries: &[MenuEntry], place: Option<&str>) -> Vec<Entry> {
     entries
         .iter()
         .map(|entry| match entry {
@@ -421,7 +444,7 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&st
                 Entry::Item(MenuItem {
                     shortcut,
                     enabled: false,
-                    icon: action_icon(system, id),
+                    icon: action_icon(system, schema, id),
                     mnemonic: mnemonic_at(system, id, place),
                     unported: true,
                     ..MenuItem::new(id.clone(), text.clone())
@@ -430,8 +453,8 @@ fn popup_entries(system: &ActionSystem, entries: &[MenuEntry], place: Option<&st
             MenuEntry::Submenu { id, text, children } => Entry::Item(MenuItem {
                 unported: true,
                 enabled: false,
-                icon: action_icon(system, id),
-                submenu: Some(popup_entries(system, children, place)),
+                icon: action_icon(system, schema, id),
+                submenu: Some(popup_entries(system, schema, children, place)),
                 mnemonic: mnemonic_at(system, id, place),
                 ..MenuItem::new(id.clone(), text.clone())
             }),
@@ -530,6 +553,7 @@ fn collect_ids(entries: &[MenuEntry], ids: &mut HashSet<String>) {
 /// without items; what isn't ported yet stays.
 fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx: &App) -> Vec<Entry> {
     use jolt_workbench::main_menu;
+    let schema = Customization::schema(cx);
     let mut items = Vec::new();
     for entry in entries {
         match entry {
@@ -558,7 +582,7 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
                     }
                 };
                 let enabled = enabled && (id != "CheckForUpdate" || jolt_workbench::updates_itself(cx));
-                let icon = match action_icon(system, id) {
+                let icon = match action_icon(system, &schema, id) {
                     MenuIcon::Path(path) if system.is_toggle(id) => MenuIcon::Toggle { path, on: checked },
                     _ if checked || system.is_toggle(id) => MenuIcon::toggle(checked),
                     icon => icon,
@@ -597,7 +621,7 @@ fn menu_entries(system: &ActionSystem, entries: &[MenuEntry], compact: bool, cx:
                 let text = if text.is_empty() { main_menu::group_text(id, cx) } else { text.clone() };
                 items.push(Entry::Item(MenuItem {
                     enabled: !empty,
-                    icon: action_icon(system, id),
+                    icon: action_icon(system, &schema, id),
                     submenu: Some(submenu),
                     mnemonic: mnemonic(system, id),
                     ..MenuItem::new(id.clone(), text)
@@ -624,10 +648,9 @@ fn mnemonic_at(system: &ActionSystem, id: &str, place: Option<&str>) -> Option<M
     Some(Mnemonic::new(text, index?))
 }
 
-/// `ActionMenuItem.updateIcon`: an action's or a group's icon, where it has one.
-fn action_icon(system: &ActionSystem, id: &str) -> MenuIcon {
-    let icon = system.registry.get(id).and_then(|def| def.icon.as_deref()).and_then(jolt_icons::action_icon);
-    icon.map_or(MenuIcon::None, |path| MenuIcon::Path(path.into()))
+/// `ActionMenuItem.updateIcon`: an action's or a group's icon, where it has one, or the one the user has chosen for it.
+fn action_icon(system: &ActionSystem, schema: &CustomActionsSchema, id: &str) -> MenuIcon {
+    jolt_settings::customization::action_icon(id, schema, system).map_or(MenuIcon::None, MenuIcon::Path)
 }
 
 /// An item's text. The menu bar is native, so an unported item says so in its text rather than with

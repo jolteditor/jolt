@@ -308,6 +308,7 @@ impl Workbench {
                 self.tool_option_chosen(tool, &id[TOOL_OPTION.len()..], window, cx);
             }
             _ if self.perform_layout_action(id, window, cx) || self.perform_quick_switch(id, window, cx) => {}
+            _ if super::customizing::customize(id, window, cx) => {}
             "ToggleCompactMode" => super::quick_switch::toggle_compact_mode(cx),
             crate::presentation_assistant::TOGGLE => crate::presentation_assistant::toggle(cx),
             "EnableCommandCompletion" => {

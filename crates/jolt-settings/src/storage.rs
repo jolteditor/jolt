@@ -195,6 +195,7 @@ pub fn load(cx: &mut App) {
         rules: options.get("fileNestingRules").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
     });
     crate::view_modes::load(cx);
+    crate::customization::Customization::load(cx);
     let advanced = options.get("advanced").and_then(Value::as_object).into_iter().flatten();
     advanced_settings::load(advanced.filter_map(|(id, value)| Some((id.as_str(), value.as_str()?))));
     cx.set_global(crate::TabOptions::load(options.get("editorTabs").unwrap_or(&Value::Null)));

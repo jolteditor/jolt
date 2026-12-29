@@ -21,19 +21,16 @@ use gpui::{
 };
 use jolt_actions::{ActionDef, ActionSystem, Group, KeyStroke, MAC_KEYMAP, Node, Shortcut, ShortcutRestrictions};
 use jolt_ui::colored_text::{ColoredCell, Fragment, fragments_width};
-use jolt_ui::field_extensions::Extension;
-use jolt_ui::form::BorderedField;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::linked_label::{LabelPart, LinkedLabel};
 use jolt_ui::list_popup::from_menu;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
-use jolt_ui::search_history::{SearchHistory, SearchHistoryEvent};
 use jolt_ui::shortcut_text::{ShortcutKeys, ShortcutsCell};
-use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
-use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, UiSettings, action_toolbar};
+use jolt_ui::{ActionButton, ActiveTheme as _, UiSettings, action_toolbar};
 
+use crate::filter_field::{FilterEvent, FilterField};
 use crate::keyboard_shortcut_dialog::message;
 use crate::keymap::{Keymaps, Overrides, shortcut_text, strokes};
 use crate::keymap_schemes::KeymapSchemes;
@@ -59,8 +56,7 @@ const CONFLICTS_GAP: f32 = 5.;
 const BORDER: f32 = 1.;
 /// `EmptyIcon.ICON_18`: an action's icon slot.
 const ICON_SLOT: f32 = 18.;
-/// `FilterComponent.onChange` and `KeymapPanelUi`'s own alarm after it.
-const CHANGE_DELAY: Duration = Duration::from_millis(100);
+/// The page's own alarm, after the filter's.
 const FILTER_DELAY: Duration = Duration::from_millis(300);
 /// `FilterComponent("KEYMAP", 5)`.
 const FILTER_HISTORY_KEY: &str = "KEYMAP";
@@ -250,8 +246,7 @@ pub struct KeymapPage {
     /// While not 0 the monitor remembers nothing (`freeze`).
     frozen: usize,
     schemes: Entity<SchemesPanel>,
-    filter: Entity<TextField>,
-    filter_history: Entity<SearchHistory>,
+    filter: Entity<FilterField>,
     /// The filter the tree shows (`myFilter`).
     applied_filter: String,
     /// Bumped by each change, which replaces a filtering that waits.
@@ -316,12 +311,10 @@ impl KeymapPage {
             _ => {}
         })
         .detach();
-        let filter = cx.new(TextField::new);
-        cx.subscribe(&filter, |this, _, _: &TextFieldEvent, cx| this.request_filter(CHANGE_DELAY + FILTER_DELAY, cx)).detach();
-        let filter_history = crate::storage::search_history(&filter, FILTER_HISTORY_KEY, cx);
-        cx.subscribe(&filter_history, |this, _, event: &SearchHistoryEvent, cx| {
-            if matches!(event, SearchHistoryEvent::Chosen) {
-                this.request_filter(FILTER_DELAY, cx);
+        let filter = cx.new(|cx| FilterField::new(FILTER_HISTORY_KEY, cx));
+        cx.subscribe(&filter, |this, _, event: &FilterEvent, cx| {
+            if matches!(event, FilterEvent::Filter) {
+                this.request_filter(cx);
             }
         })
         .detach();
@@ -344,7 +337,6 @@ impl KeymapPage {
             frozen: 0,
             schemes,
             filter,
-            filter_history,
             applied_filter: String::new(),
             filter_request: 0,
             filtering,
@@ -514,11 +506,11 @@ impl KeymapPage {
         }
     }
 
-    fn request_filter(&mut self, delay: Duration, cx: &mut Context<Self>) {
+    fn request_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_request += 1;
         let request = self.filter_request;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(delay).await;
+            cx.background_executor().timer(FILTER_DELAY).await;
             this.update(cx, |this, cx| {
                 if this.filter_request == request {
                     this.apply_filter(cx);
@@ -534,7 +526,7 @@ impl KeymapPage {
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
         self.freeze(cx);
         self.filtering.update(cx, |panel, cx| panel.clear(cx));
-        self.applied_filter = self.filter.read(cx).text().to_owned();
+        self.applied_filter = self.filter.read(cx).text(cx);
         self.build_tree(cx);
         if self.applied_filter.is_empty() {
             self.tree.update(cx, |tree, cx| tree.collapse_all(cx));
@@ -554,8 +546,8 @@ impl KeymapPage {
 
     /// `FindByShortcutAction`.
     fn find_by_shortcut(&mut self, button: &Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.filter.read(cx).text().is_empty() {
-            self.filter.update(cx, |field, cx| field.set_text("", cx));
+        if !self.filter.read(cx).text(cx).is_empty() {
+            self.filter.update(cx, |filter, cx| filter.clear(cx));
         }
         self.reset_tree(cx);
         // The toolbar, whose first button this is.
@@ -747,19 +739,6 @@ impl KeymapPage {
         .detach();
     }
 
-    /// The filter's keys: Enter filters and goes no further, and a `JTextField` does nothing with
-    /// Up and Down.
-    fn filter_action(&mut self, action: &PerformAction, _: &mut Window, cx: &mut Context<Self>) {
-        match action.id.as_ref() {
-            "EditorEnter" => {
-                self.filter_history.update(cx, |history, cx| history.remember(cx));
-                self.request_filter(FILTER_DELAY, cx)
-            }
-            "EditorUp" | "EditorDown" => {}
-            _ => cx.propagate(),
-        }
-    }
-
     /// The conflicts' names and the link to more of them, with what a click on one does.
     fn render_conflicts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let link = |text: SharedString, conflict: Option<&Conflict>| {
@@ -883,18 +862,13 @@ impl KeymapPage {
             })
         };
         let _ = &window;
-        let clear = self.filter.clone();
-        let field = BorderedField::new(self.filter.clone(), half - right_toolbar_width(cx))
-            .history(&self.filter_history, cx)
-            .with_extension(Extension::clear(!self.filter.read(cx).text().is_empty(), move |_, cx| {
-                clear.update(cx, |field, cx| field.set_text("", cx));
-            }));
+        self.filter.update(cx, |filter, cx| filter.set_width(half - right_toolbar_width(cx), cx));
         div()
             .flex_none()
             .h(px(action_toolbar::height(cx.theme())))
             .flex()
             .child(div().flex_none().w(px(half)).child(left))
-            .child(div().flex_none().on_action(cx.listener(Self::filter_action)).child(field))
+            .child(self.filter.clone())
             .child(div().flex_none().w(px(right_toolbar_width(cx))).child(right))
     }
 }

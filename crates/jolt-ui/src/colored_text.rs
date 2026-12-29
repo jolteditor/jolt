@@ -327,6 +327,7 @@ pub fn fragments_width_in(texts: &[Fragment], cell_font: &CellFont, window: &Win
 #[derive(IntoElement, Clone)]
 pub struct ColoredCell {
     icon: Option<SharedString>,
+    icon_size: (f32, f32),
     /// Before the icon, or without one (`RowIcon`).
     bookmark: Option<BookmarkIcon>,
     /// Draws the icon's shapes in a color.
@@ -356,6 +357,7 @@ impl ColoredCell {
     pub fn new(height: f32) -> Self {
         Self {
             icon: None,
+            icon_size: (ICON_SIZE, ICON_SIZE),
             bookmark: None,
             icon_stroke: None,
             icon_slot: None,
@@ -426,6 +428,12 @@ impl ColoredCell {
 
     pub fn icon(mut self, path: impl Into<SharedString>) -> Self {
         self.icon = Some(path.into());
+        self
+    }
+
+    /// The icon's own size, where it can be another than usual (`Icon.getIconWidth`).
+    pub fn icon_size(mut self, size: (f32, f32)) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -531,8 +539,8 @@ impl ColoredCell {
 
     /// Where the text starts in this cell.
     pub fn text_left(&self) -> f32 {
-        let icons = usize::from(self.icon.is_some()) + usize::from(self.bookmark.is_some());
-        let icon = self.icon_slot.or((icons > 0).then_some(icons as f32 * ICON_SIZE));
+        let icons = [self.bookmark.as_ref().map(|_| ICON_SIZE), self.icon.as_ref().map(|_| self.icon_size.0)];
+        let icon = self.icon_slot.or(icons.into_iter().flatten().reduce(|bookmark, icon| bookmark + icon));
         Self::text_x_after(self.ipad.0, icon, self.icon_gap) + self.border
     }
 
@@ -565,8 +573,10 @@ impl RenderOnce for ColoredCell {
         let (top, inner) = (self.insets.0, self.height - self.insets.0 - self.insets.1);
         let baseline = top as i32 + metrics.colored_component_baseline(inner as i32);
         let text_x = self.text_left();
-        let icon_x = self.ipad.0 + self.icon_slot.map_or(0., |slot| ((slot - ICON_SIZE) / 2.).trunc());
-        let icon_y = top + ((inner as i32 - ICON_SIZE as i32) / 2) as f32;
+        let (icon_width, icon_height) = self.icon_size;
+        let icon_x = self.ipad.0 + self.icon_slot.map_or(0., |slot| ((slot - icon_width) / 2.).trunc());
+        let y_of = |height: f32| top + ((inner as i32 - height as i32) / 2) as f32;
+        let icon_y = y_of(icon_height);
         let after_bookmark = if self.bookmark.is_some() { ICON_SIZE } else { 0. };
         // `doPaintText` draws the plain fragments first, then in a second pass each search match's
         // highlight and its text over it (`JBColor(Gray._50, Gray._0)`), the highlight covering
@@ -612,10 +622,10 @@ impl RenderOnce for ColoredCell {
             .relative()
             .size_full()
             .children(self.icon_background.filter(|_| self.icon.is_some()).map(|color| {
-                let width = ICON_SIZE + self.ipad.0 + self.icon_gap;
+                let width = icon_width + self.ipad.0 + self.icon_gap;
                 div().absolute().left_0().top_0().w(px(width)).h_full().bg(color)
             }))
-            .children(self.bookmark.map(|icon| div().absolute().left(px(icon_x)).top(px(icon_y)).child(icon)))
+            .children(self.bookmark.map(|icon| div().absolute().left(px(icon_x)).top(px(y_of(ICON_SIZE))).child(icon)))
             .children(
                 self.icon
                     .map(|path| match self.icon_stroke {
@@ -624,6 +634,7 @@ impl RenderOnce for ColoredCell {
                     })
                     .into_iter()
                     .chain(self.icon_layer.map(icon))
+                    .map(|icon| icon.area(px(icon_width), px(icon_height)))
                     .map(|icon| div().absolute().left(px(icon_x + after_bookmark)).top(px(icon_y)).child(icon)),
             )
             .child(place(fragments_in(first_pass, text_x, &font, window, cx)))

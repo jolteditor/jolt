@@ -74,7 +74,7 @@ pub fn height(theme: &Theme) -> f32 {
 
 /// `MySeparator`'s preferred width (its length along the toolbar), and where its line goes: a gap
 /// in from the button's edges, at the center of the width.
-const SEPARATOR_WIDTH: f32 = 7.;
+pub const SEPARATOR_WIDTH: f32 = 7.;
 /// `getSeparatorHeight`: its length across the toolbar.
 const SEPARATOR_LENGTH: f32 = 24.;
 const SEPARATOR_GAP: f32 = 2.;
@@ -242,6 +242,13 @@ impl Entry {
             Item::Spacer => gpui::Empty.into_any_element(),
         }
     }
+}
+
+/// A separator between components that are no [`ActionToolbar`]'s items, `height` high in a toolbar with a taller one: its line goes
+/// down to its end.
+pub fn separator(height: f32, color: gpui::Hsla) -> gpui::Div {
+    let line = div().absolute().left(px(SEPARATOR_CENTER)).top(px(SEPARATOR_GAP)).bottom_0().w(px(1.));
+    div().relative().flex_none().w(px(SEPARATOR_WIDTH)).h(px(height)).child(line.bg(color))
 }
 
 /// `JBUI.Fonts.toolbarSmallComboBoxFont`: a label's font of 11 where that is 13.

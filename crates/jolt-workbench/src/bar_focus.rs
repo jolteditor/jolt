@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, Context, FocusHandle, KeyDownEvent, Window};
+use gpui::{App, Context, FocusHandle, KeyDownEvent, SharedString, Window};
 use jolt_ui::focus_order::FocusOrder;
 
 /// What a key does to a component, as a click on it.
@@ -43,7 +43,7 @@ pub(crate) struct FocusEditor;
 pub(crate) struct BarFocus {
     /// Whether the focus is in the bar.
     scope: FocusHandle,
-    handles: RefCell<HashMap<&'static str, FocusHandle>>,
+    handles: RefCell<HashMap<SharedString, FocusHandle>>,
     stops: Vec<Stop>,
     /// What had the focus before (`restoreFocusTargetRef`).
     came_from: Option<FocusHandle>,
@@ -63,8 +63,8 @@ impl BarFocus {
     }
 
     /// The focus of the component called `id`.
-    pub fn handle(&self, id: &'static str, cx: &App) -> FocusHandle {
-        self.handles.borrow_mut().entry(id).or_insert_with(|| cx.focus_handle()).clone()
+    pub fn handle(&self, id: impl Into<SharedString>, cx: &App) -> FocusHandle {
+        self.handles.borrow_mut().entry(id.into()).or_insert_with(|| cx.focus_handle()).clone()
     }
 
     /// Goes to the first component, unless the focus is in the bar already (`focusFirstItem`, `focusFirstWidget`).
@@ -179,7 +179,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|window, cx| IDS.iter().position(|id| bar.read(cx).handle(id, cx).is_focused(window)))
+        cx.update(|window, cx| IDS.iter().position(|id| bar.read(cx).handle(*id, cx).is_focused(window)))
     }
 
     #[gpui::test]

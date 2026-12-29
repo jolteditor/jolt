@@ -81,6 +81,7 @@ mod commit_editing;
 mod comparing_branches;
 mod content_tabs;
 mod custom_layouts;
+pub(crate) mod customizing;
 mod docked_areas;
 mod docking;
 mod file_actions;
@@ -1063,6 +1064,7 @@ impl Workbench {
                 self.show_search_everywhere("AllTab", window, cx);
             }
             ToolbarWidget::Update => self.update_button_clicked(bounds, window, cx),
+            ToolbarWidget::Action(index) => self.added_action_clicked(index, bounds, window, cx),
         }
     }
 
@@ -4153,7 +4155,9 @@ fn main_toolbar_menu(color_index: usize, cx: &App) -> Vec<jolt_ui::popup_menu::M
         let text = jolt_ui::popup_menu::ActionTexts::text(MENU_MODES, None, cx).unwrap_or_default();
         MenuEntry::Item(MenuItem { submenu: Some(modes), ..MenuItem::new(MENU_MODES, text) })
     });
-    let quick = [unported("CustomizeMainToolbarAction", "Customize Toolbar\u{2026}"), MenuEntry::Item(quick)];
+    let customize = customizing::CUSTOMIZE_MAIN_TOOLBAR;
+    let customize = MenuItem::new(customize, ActionTexts::text(customize, None, cx).unwrap_or_default());
+    let quick = [MenuEntry::Item(customize), MenuEntry::Item(quick)];
     let others = [
         MenuEntry::Separator,
         MenuEntry::Item(color),
@@ -4452,8 +4456,10 @@ impl Render for Workbench {
                                 |this| &mut this.context_menu,
                                 entries,
                                 event.position,
-                                |_, id, _, cx| {
-                                    choose_frame_option(&id, cx);
+                                |_, id, window, cx| {
+                                    if !customizing::customize(&id, window, cx) {
+                                        choose_frame_option(&id, cx);
+                                    }
                                 },
                                 window,
                                 cx,
@@ -4546,7 +4552,14 @@ pub(crate) fn settings_entries(enabled: impl Fn(&str) -> Option<bool>, cx: &App)
     entries.extend(settings);
     entries.push(MenuEntry::Separator);
     // `CustomizeMainToolbarGroup`, a popup group (`group.CustomizeMainToolbarGroup.text`).
-    let customize = ActionGroups::entries("CustomizeMainToolbarGroup", cx);
+    let mut customize = ActionGroups::entries("CustomizeMainToolbarGroup", cx);
+    for entry in &mut customize {
+        if let MenuEntry::Item(item) = entry
+            && customizing::is_customizing(&item.id)
+        {
+            (item.enabled, item.unported) = (true, false);
+        }
+    }
     entries.push(MenuEntry::Item(MenuItem {
         submenu: Some(customize),
         ..MenuItem::new("CustomizeMainToolbarGroup", "Customize Main Toolbar")

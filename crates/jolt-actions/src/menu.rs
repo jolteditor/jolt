@@ -1,6 +1,7 @@
 //! Menus built from action groups, the way IntelliJ expands a group into a menu: popup groups
 //! become submenus, other groups are inlined, and separators are tidied.
 
+use crate::customization::{Component, Item};
 use crate::group::Child;
 use crate::registry::{ActionKind, ActionRegistry};
 
@@ -30,7 +31,14 @@ impl ActionRegistry {
     /// texts the actions override there.
     pub fn menu_at(&self, group_id: &str, place: Option<&str>) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
-        self.expand(group_id, place, None, &mut entries, 0);
+        self.expand(group_id, None, place, None, &mut entries, 0);
+        tidy_separators(entries)
+    }
+
+    /// The entries of a group that the user has changed, with those in it (`CustomisedActionGroup.getChildren`).
+    pub fn menu_of(&self, group: &Item, place: Option<&str>) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        self.expand(group.component.action_id().unwrap_or_default(), Some(group), place, None, &mut entries, 0);
         tidy_separators(entries)
     }
 
@@ -38,16 +46,29 @@ impl ActionRegistry {
     /// text empty.
     pub fn menu_showing(&self, group_id: &str, place: Option<&str>, shows: &dyn Fn(&str) -> bool) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
-        self.expand(group_id, place, Some(shows), &mut entries, 0);
+        self.expand(group_id, None, place, Some(shows), &mut entries, 0);
         tidy_separators(entries)
     }
 
-    fn expand(&self, group_id: &str, place: Option<&str>, shows: Option<&dyn Fn(&str) -> bool>, out: &mut Vec<MenuEntry>, depth: usize) {
+    /// Adds a group's entries, as they are in `changed` if the user has changed it.
+    fn expand(
+        &self,
+        group_id: &str,
+        changed: Option<&Item>,
+        place: Option<&str>,
+        shows: Option<&dyn Fn(&str) -> bool>,
+        out: &mut Vec<MenuEntry>,
+        depth: usize,
+    ) {
         let Some(ActionKind::Group { children, .. }) = self.get(group_id).map(|def| &def.kind) else { return };
         if depth > 16 {
             return;
         }
-        for child in children.iter() {
+        let children: Vec<(Child, Option<&Item>)> = match changed {
+            Some(changed) => changed.children.iter().map(|item| (item.child(), Some(item))).collect(),
+            None => children.iter().map(|child| (child.clone(), None)).collect(),
+        };
+        for (child, changed) in &children {
             let id = match child {
                 Child::Separator(text) => {
                     out.push(MenuEntry::Separator(text.clone()));
@@ -70,9 +91,10 @@ impl ActionRegistry {
                 }
                 ActionKind::Group { .. } if shows.is_some_and(|shows| !shows(id)) => {}
                 ActionKind::Group { popup, children, .. } => {
-                    if *popup {
+                    let popup = *popup || changed.is_some_and(|item| matches!(item.component, Component::Group { popup: true, .. }));
+                    if popup {
                         let mut children = Vec::new();
-                        self.expand(id, place, shows, &mut children, depth + 1);
+                        self.expand(id, *changed, place, shows, &mut children, depth + 1);
                         let children = tidy_separators(children);
                         match (def.text_at(place), children.is_empty()) {
                             (Some(text), false) => {
@@ -98,7 +120,7 @@ impl ActionRegistry {
                             children: Vec::new(),
                         });
                     } else {
-                        self.expand(id, place, shows, out, depth + 1);
+                        self.expand(id, *changed, place, shows, out, depth + 1);
                     }
                 }
             }

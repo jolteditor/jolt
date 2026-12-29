@@ -15,7 +15,9 @@
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaMenuBarBorder.java
 
 //! The main toolbar across the top of the frame: on macOS it shares the window title bar with
-//! the traffic lights. Left: project and branch widgets; right: run widget, search, settings.
+//! the traffic lights. Left: project and branch widgets; right: run widget, search, settings. The user can change which are there.
+
+pub mod contents;
 
 use gpui::{
     AnyElement, App, Div, Edges, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -32,6 +34,7 @@ use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::toolbar_combo::{ToolbarCombo, least_text_width};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
 
+use self::contents::{ToolbarAction, ToolbarContents, ToolbarItem};
 use crate::bar_focus::{BarFocus, Press, Stop};
 use crate::branch_widget::BranchWidget;
 use crate::main_menu::MenuNames;
@@ -412,11 +415,13 @@ pub enum ToolbarWidget {
     AllProjects,
     /// The number of closed projects in it.
     ClosedProjects,
+    /// An action that the user added, by its place ([`contents::ToolbarAction::index`]).
+    Action(usize),
 }
 
 impl ToolbarWidget {
-    fn id(self) -> &'static str {
-        match self {
+    fn id(self) -> SharedString {
+        let id = match self {
             Self::MainMenu => "main menu",
             Self::Project => "project",
             Self::Vcs => "vcs",
@@ -431,7 +436,9 @@ impl ToolbarWidget {
             Self::AddProject => "add project",
             Self::AllProjects => "all projects",
             Self::ClosedProjects => "closed projects",
-        }
+            Self::Action(index) => return format!("action {index}").into(),
+        };
+        id.into()
     }
 }
 
@@ -459,10 +466,8 @@ pub fn render(
     let room = if in_header { window_header::frame_room(window, cx) } else { None }.unwrap_or_default();
     let left = toolbar_left(row, menu, window, cx);
     let border = window_header::border_width(window, cx);
-    let texts = compressed_texts(model, window.viewport_size().width - room.right - border * 2. - px(left), window, cx);
+    let placed = PlacedItems::new(model, window.viewport_size().width - room.right - border * 2. - px(left), window, cx);
     let handle = |widget: ToolbarWidget, cx: &App| focus.read(cx).handle(widget.id(), cx);
-    let file = file_widget(model, &texts, &on_click, handle(ToolbarWidget::File, cx), cx);
-    let branch = branch_widget(model, &texts, &on_click, handle(ToolbarWidget::Vcs, cx), cx);
     let height = main_toolbar::height(cx.theme());
     // `LinuxFrameButton.updateUI`: the icons are for the active window's background.
     let background = main_toolbar::background(cx.theme(), true);
@@ -481,36 +486,6 @@ pub fn render(
     let theme = cx.theme();
     // Out of the header it has the background of an active window's (`ToolbarCreator`).
     let active = !in_header || jolt_ui::popup_window::is_active(window, cx);
-    let run_color = run_widget::run_icon_color(theme);
-    let icon_color = run_widget::icon_color(theme);
-    let (run_configuration, open_configurations) = clickable(
-        run_configuration_selector(
-            model.gradient,
-            theme,
-            texts.run_configuration.clone(),
-            texts.run_configuration_width,
-            &handle(ToolbarWidget::RunConfiguration, cx),
-            window,
-            cx,
-        ),
-        ToolbarWidget::RunConfiguration,
-        &on_click,
-    );
-    let more_focus = handle(ToolbarWidget::RunMore, cx);
-    let (run_more, open_run_more) = clickable(
-        // `MoreRunToolbarActions`.
-        run_widget_button("run-more", general::MORE_VERTICAL, model.gradient, theme, |b| {
-            let help = HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx));
-            b.stroke(icon_color).help(help).focusable(&more_focus)
-        }),
-        ToolbarWidget::RunMore,
-        &on_click,
-    );
-    let search = main_toolbar_action("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx));
-    let search = search.focusable(&handle(ToolbarWidget::SearchEverywhere, cx));
-    let (search, open_search) = clickable(cell(main_toolbar::icon_insets(theme), search), ToolbarWidget::SearchEverywhere, &on_click);
-    let settings = settings_button(model.gradient, model.popup, &handle(ToolbarWidget::Settings, cx), &on_click, cx);
-    let (settings, open_settings) = settings.unzip();
     let list = ListButtons::new(sidebar, sidebar_left, model.gradient, model.popup, &|widget| handle(widget, cx), &on_click, cx);
     // Run and Debug are disabled. The button for updates is none that takes the focus (`isToolbarFocusableType`).
     let stop = |widget: ToolbarWidget, press: Option<Press>| Stop {
@@ -519,15 +494,19 @@ pub fn render(
         press,
         has_arrow: widget == ToolbarWidget::RunConfiguration,
     };
-    let mut stops = vec![stop(ToolbarWidget::Project, None)];
-    stops.extend(branch.is_some().then(|| stop(ToolbarWidget::Vcs, None)));
-    stops.extend(file.is_some().then(|| stop(ToolbarWidget::File, None)));
-    stops.extend([
-        stop(ToolbarWidget::RunConfiguration, Some(open_configurations)),
-        stop(ToolbarWidget::RunMore, Some(open_run_more)),
-        stop(ToolbarWidget::SearchEverywhere, Some(open_search)),
-    ]);
-    stops.extend(open_settings.map(|press| stop(ToolbarWidget::Settings, Some(press))));
+    let mut stops = Vec::new();
+    let mut section = |index: usize| {
+        placed.sections[index]
+            .iter()
+            .map(|(item, width)| {
+                let (element, presses) = render_item(item, *width, model, &placed, &on_click, &|widget| handle(widget, cx), window, cx);
+                stops.extend(presses.into_iter().map(|(widget, press)| stop(widget, press)));
+                element
+            })
+            .collect::<Vec<_>>()
+    };
+    let (left_items, middle_items, right_items) = (section(0), section(1), section(2));
+    let middle = placed.middle.map(|x| div().absolute().top_0().bottom_0().left(px(x as f32)).flex().items_center().children(middle_items));
     // `ToolbarFrameHeaderFocusTraversalPolicy`: the menu's button is between the last widget and the first.
     let (menu, open_menu) = menu.unzip();
     stops.extend(open_menu.map(|press| stop(ToolbarWidget::MainMenu, Some(press))));
@@ -542,42 +521,13 @@ pub fn render(
         .flex()
         .items_center()
         // The left toolbar (`MainToolbarLeft`), its widgets side by side.
-        .child(project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project, cx), cx))
-        .children(branch)
+        .children(left_items)
         // `HorizontalLayout.layoutContainer`: with too little room, two gaps stay at both sides of the middle toolbar, and what
         // is right of it runs out of the window.
-        .child(empty_middle(&texts).flex_1().min_w(px((texts.middle_width + 4 * LAYOUT_GAP) as f32)))
-        .children(file)
-        // The right toolbar (`MainToolbarRight`): the run widget (`RunToolbarMainActionGroup`) first,
-        // then the right-aligned Search Everywhere and Settings buttons, flush with the window edge.
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .pr(run_widget::TOOLBAR_RIGHT_INSET)
-                .child(jolt_ui::help_tooltip::tipped(
-                    "run-configuration-tooltip",
-                    texts.run_configuration_tooltip.clone(),
-                    run_configuration,
-                ))
-                // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
-                // cannot run. The run widget draws its icons as strokes.
-                .child(run_widget_button("run", run::RUN, model.gradient, theme, |b| {
-                    b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Run", cx))
-                }))
-                .child(run_widget_button("debug", run::DEBUG, model.gradient, theme, |b| {
-                    b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Debug", cx))
-                }))
-                .child(run_more)
-                // `InactiveStopActionPlaceholder`: an empty button as large as Stop, so the widget does
-                // not change width when something starts.
-                .child(cell(
-                    run_widget::button_insets(theme),
-                    div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
-                )),
-        )
-        .child(search)
-        .children(settings)
+        .child(empty_middle(&placed).flex_1().min_w(px((placed.widths[1] + 4 * LAYOUT_GAP) as f32)))
+        .children(middle)
+        // The right toolbar (`MainToolbarRight`), flush with the window's edge.
+        .children(right_items)
         .children(update);
     let content = header
         .relative()
@@ -605,6 +555,134 @@ pub fn render(
     focus.update(app, |focus, cx| focus.set_stops(stops, window, cx));
     let scope = focus.read(app).scope().clone();
     jolt_ui::focus_scope::focus_scope(&scope, content)
+}
+
+/// An item of the toolbar, `width` wide, and what a key does to its parts that take the focus.
+#[allow(clippy::too_many_arguments, reason = "each is another part of the toolbar")]
+fn render_item(
+    item: &ToolbarItem,
+    width: i32,
+    model: &MainToolbarModel,
+    placed: &PlacedItems,
+    on_click: &WidgetClick,
+    handle: &dyn Fn(ToolbarWidget) -> FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, Vec<(ToolbarWidget, Option<Press>)>) {
+    let theme = cx.theme();
+    let widget = match item {
+        ToolbarItem::Separator => {
+            let color = main_toolbar::split_dropdown::separator_color(theme);
+            let color = color.unwrap_or_else(|| jolt_ui::current_theme::action_button::separator(theme));
+            return (
+                jolt_ui::action_toolbar::separator(jolt_ui::current_theme::action_button::size(theme).into(), color).into_any_element(),
+                Vec::new(),
+            );
+        }
+        ToolbarItem::Action(action) => {
+            let widget = ToolbarWidget::Action(action.index);
+            let (button, press) = clickable(added_button(action, model, &handle(widget), cx), widget, on_click);
+            let press = action.state(cx).enabled.then(|| (widget, Some(press)));
+            return (button.into_any_element(), press.into_iter().collect());
+        }
+        ToolbarItem::Widget(widget) => *widget,
+    };
+    let element = match widget {
+        ToolbarWidget::Project => project_combo(model, width, on_click, handle(widget), cx).into_any_element(),
+        ToolbarWidget::Vcs => div().flex_none().children(branch_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
+        ToolbarWidget::File => div().flex_none().children(file_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
+        ToolbarWidget::RunConfiguration => return run_widget_parts(model, placed, on_click, handle, window, cx),
+        ToolbarWidget::SearchEverywhere => {
+            let search = main_toolbar_action("search-everywhere", general::SEARCH_20, model.gradient, theme, search_everywhere_tooltip(cx));
+            let search = cell(main_toolbar::icon_insets(theme), search.focusable(&handle(widget)));
+            let (search, press) = clickable(search, widget, on_click);
+            return (search.into_any_element(), vec![(widget, Some(press))]);
+        }
+        _ => {
+            let settings = settings_button(model.gradient, model.popup, &handle(ToolbarWidget::Settings), on_click, cx);
+            let (settings, press) = settings.unzip();
+            return (div().flex_none().children(settings).into_any_element(), vec![(ToolbarWidget::Settings, press)]);
+        }
+    };
+    (element, vec![(widget, None)])
+}
+
+/// The button of an action that the user has added.
+fn added_button(action: &ToolbarAction, model: &MainToolbarModel, focus: &FocusHandle, cx: &App) -> Div {
+    let theme = cx.theme();
+    let state = action.state(cx);
+    let shortcut = jolt_ui::popup_menu::ActionShortcuts::text(&action.id, cx);
+    let help = HelpTooltip::new(action.text.clone()).shortcut(shortcut);
+    let large = action.icon.replace(".svg", "@20x20.svg");
+    let icon = if jolt_icons::load(&large, false).is_some() { large.into() } else { action.icon.clone() };
+    let is_open = model.popup == Some(ToolbarWidget::Action(action.index));
+    let button = main_toolbar_action(("added", action.index), icon, model.gradient, theme, help)
+        .selected(state.selected || is_open, main_toolbar::icon_pressed_background(theme, model.gradient), None)
+        .disabled(!state.enabled)
+        .dropdown(action.menu.is_some())
+        .focusable(focus);
+    let button = if action.is_unported(cx) { button.unported() } else { button };
+    cell(main_toolbar::icon_insets(theme), button)
+}
+
+/// The run widget (`RunToolbarMainActionGroup`): its selector and buttons.
+fn run_widget_parts(
+    model: &MainToolbarModel,
+    placed: &PlacedItems,
+    on_click: &WidgetClick,
+    handle: &dyn Fn(ToolbarWidget) -> FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> (AnyElement, Vec<(ToolbarWidget, Option<Press>)>) {
+    let theme = cx.theme();
+    let run_color = run_widget::run_icon_color(theme);
+    let icon_color = run_widget::icon_color(theme);
+    let (run_configuration, open_configurations) = clickable(
+        run_configuration_selector(
+            model.gradient,
+            theme,
+            placed.run_configuration.clone(),
+            placed.run_configuration_width,
+            &handle(ToolbarWidget::RunConfiguration),
+            window,
+            cx,
+        ),
+        ToolbarWidget::RunConfiguration,
+        on_click,
+    );
+    let more_focus = handle(ToolbarWidget::RunMore);
+    let (run_more, open_run_more) = clickable(
+        // `MoreRunToolbarActions`.
+        run_widget_button("run-more", general::MORE_VERTICAL, model.gradient, theme, |b| {
+            let help = HelpTooltip::new(bundle("IdeBundle", "inline.actions.more.actions.text", &[], cx));
+            b.stroke(icon_color).help(help).focusable(&more_focus)
+        }),
+        ToolbarWidget::RunMore,
+        on_click,
+    );
+    let tooltip = placed.run_configuration_tooltip.clone();
+    let parts = div()
+        .flex()
+        .flex_none()
+        .pr(run_widget::TOOLBAR_RIGHT_INSET)
+        .child(jolt_ui::help_tooltip::tipped("run-configuration-tooltip", tooltip, run_configuration))
+        // Nothing is runnable yet, so Run and Debug show disabled, as they do for a file that
+        // cannot run. The run widget draws its icons as strokes.
+        .child(run_widget_button("run", run::RUN, model.gradient, theme, |b| {
+            b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Run", cx))
+        }))
+        .child(run_widget_button("debug", run::DEBUG, model.gradient, theme, |b| {
+            b.stroke(run_color).disabled(true).unported().help(not_runnable_tooltip("Debug", cx))
+        }))
+        .child(run_more)
+        // `InactiveStopActionPlaceholder`: an empty button as large as Stop, so the widget does
+        // not change width when something starts.
+        .child(cell(
+            run_widget::button_insets(theme),
+            div().w(run_widget::button_size(theme).width).h(run_widget::button_size(theme).height),
+        ));
+    let presses = [(ToolbarWidget::RunConfiguration, open_configurations), (ToolbarWidget::RunMore, open_run_more)];
+    (parts.into_any_element(), presses.map(|(widget, press)| (widget, Some(press))).into())
 }
 
 /// The buttons of the list of projects in the toolbar, and what a key does to press them.
@@ -721,9 +799,11 @@ pub(crate) fn render_without_project(
     let search = cell(main_toolbar::icon_insets(theme), search.disabled(true).unported());
     let (settings, open_settings) = settings_button(false, popup, &handle(ToolbarWidget::Settings), &on_click, cx).unzip();
     let (menu, open_menu) = menu.unzip();
-    let project = project.map(|model| {
-        let texts = compressed_texts(model, window.viewport_size().width - room.right - px(left), window, cx);
-        project_combo(model, texts.project, &on_click, handle(ToolbarWidget::Project), cx)
+    let project = project.and_then(|model| {
+        let placed = PlacedItems::new(model, window.viewport_size().width - room.right - px(left), window, cx);
+        let project = ToolbarItem::Widget(ToolbarWidget::Project);
+        let (_, width) = placed.sections.iter().flatten().find(|(item, _)| *item == project)?;
+        Some(project_combo(model, *width, &on_click, handle(ToolbarWidget::Project), cx))
     });
     let presses = open_settings.map(|press| (ToolbarWidget::Settings, press)).into_iter();
     let presses = presses.chain(open_menu.map(|press| (ToolbarWidget::MainMenu, press))).chain(list.presses);
@@ -776,24 +856,18 @@ fn project_combo(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, f
     combo(widget, ToolbarWidget::Project, width, model, on_click, focus, theme)
 }
 
-/// The toolbar's part without widgets, which moves the window: at both sides of the selected file's.
-fn empty_middle(texts: &CompressedTexts) -> Div {
-    let Some((_, x)) = texts.file else { return window_header::drag_area().h_full() };
-    let file = (x - texts.left_width) as f32;
+/// The toolbar's part without widgets, which moves the window: at both sides of the middle toolbar.
+fn empty_middle(placed: &PlacedItems) -> Div {
+    let Some(x) = placed.middle else { return window_header::drag_area().h_full() };
+    let before = (x - placed.widths[0]) as f32;
     let side = || window_header::drag_area().absolute().top_0().bottom_0();
-    let after = px(file + texts.middle_width as f32);
-    div().relative().h_full().child(side().left_0().w(px(file))).child(side().left(after).right_0())
+    let after = px(before + placed.widths[1] as f32);
+    div().relative().h_full().child(side().left_0().w(px(before))).child(side().left(after).right_0())
 }
 
 /// The repository's widget (`GitBranchToolbarComboButton`), with its description as the tooltip.
-fn branch_widget(
-    model: &MainToolbarModel,
-    texts: &CompressedTexts,
-    on_click: &WidgetClick,
-    focus: FocusHandle,
-    cx: &App,
-) -> Option<ToolbarCombo> {
-    let (branch, width) = (model.branch.as_ref()?, texts.branch?);
+fn branch_widget(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<ToolbarCombo> {
+    let branch = model.branch.as_ref()?;
     let theme = cx.theme();
     let widget = ToolbarCombo::button("vcs-widget", branch.text.clone()).left_icon(header_icon(branch.icon, theme), ICON);
     let widget = combo(widget, ToolbarWidget::Vcs, width, model, on_click, focus, theme);
@@ -803,10 +877,10 @@ fn branch_widget(
     })
 }
 
-/// The selected file's widget, where the toolbar's layout puts it. A middle click or a click with Shift
+/// The selected file's widget. A middle click or a click with Shift
 /// (`UIUtil.isCloseClick`) closes the file.
-fn file_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<Div> {
-    let (file, (width, x)) = (model.file.as_ref()?, texts.file?);
+fn file_widget(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<Div> {
+    let file = model.file.as_ref()?;
     let theme = cx.theme();
     let widget = ToolbarCombo::button("file-widget", file.text.clone())
         .left_icon(header_icon(file.icon.clone(), theme), ICON)
@@ -814,7 +888,7 @@ fn file_widget(model: &MainToolbarModel, texts: &CompressedTexts, on_click: &Wid
         .tooltip(HelpTooltip::new(file.tooltip.clone()));
     let widget = combo(widget, ToolbarWidget::File, width, model, on_click, focus, theme);
     let close = on_click.clone();
-    let place = div().absolute().top_0().bottom_0().left(px(x as f32)).flex().items_center().child(widget);
+    let place = div().flex().flex_none().items_center().child(widget);
     Some(place.on_mouse_up(MouseButton::Middle, move |_, window, cx| close(ToolbarWidget::CloseFile, Default::default(), window, cx)))
 }
 
@@ -942,14 +1016,13 @@ fn header_gradient(color: usize, left: f32, background: gpui::Hsla, theme: &Them
     Some(gradient.child(ramp(left, center - left, background, blended)).child(ramp(center, RADIUS, blended, background)).into_any_element())
 }
 
-/// How wide the combo widgets are once the toolbar is fitted to the window, with their borders.
-struct CompressedTexts {
-    project: i32,
-    branch: Option<i32>,
-    /// The selected file's, and where its widget starts in the toolbar.
-    file: Option<(i32, i32)>,
-    left_width: i32,
-    middle_width: i32,
+/// The toolbar's items and how wide they are once it is fitted to the window, with their borders.
+struct PlacedItems {
+    /// Those of the left, the middle and the right toolbar.
+    sections: [Vec<(ToolbarItem, i32)>; 3],
+    widths: [i32; 3],
+    /// Where the middle toolbar starts, if there is one.
+    middle: Option<i32>,
     run_configuration: SharedString,
     /// The selector's tooltip (`RedesignedRunConfigurationSelector.getToolTipText`), with the name if that is cut.
     run_configuration_tooltip: SharedString,
@@ -959,89 +1032,103 @@ struct CompressedTexts {
 
 /// The icon of a branch or a file.
 const ICON: i32 = 16;
+/// The only run configuration there is.
+const RUN_CONFIGURATION: &str = "Current File";
 
-/// How wide the toolbar's combo widgets and buttons are.
+/// How wide an item of the toolbar is.
+#[derive(Clone, Default)]
+struct ItemWidth {
+    /// The text that can be cut, and the item's width without it.
+    text: String,
+    frame: i32,
+    preferred: i32,
+    minimum: i32,
+    /// What else the item has, beside the part with the text.
+    rest: i32,
+}
+
+impl ItemWidth {
+    fn fixed(width: i32) -> Self {
+        Self { frame: width, preferred: width, minimum: width, ..Self::default() }
+    }
+
+    fn is_resizable(&self) -> bool {
+        self.minimum < self.preferred
+    }
+}
+
+/// How wide the toolbar's items are.
 struct ToolbarWidths {
-    /// The texts of the combo widgets, and their widths without them. The last is the run configuration selector.
-    combos: Vec<(String, i32)>,
-    preferred: Vec<i32>,
-    minimum: Vec<i32>,
-    run_buttons: i32,
-    icon_buttons: i32,
+    sections: [Vec<(ToolbarItem, ItemWidth)>; 3],
+    /// The button for updates, at the end.
+    update: i32,
 }
 
 impl ToolbarWidths {
     fn new(model: &MainToolbarModel, window: &Window, cx: &App) -> Self {
         let theme = cx.theme();
         let measures = TextMeasures::new(window, cx);
-        let (measure, fractional, integer) =
-            (|text: &str| measures.toolbar(text), |text: &str| measures.selector(text), |text: &str| measures.selector_integer(text));
+        let measure = |text: &str| measures.toolbar(text);
         let px_i = |p: Pixels| f32::from(p) as i32;
         let icon_insets = main_toolbar::icon_insets(theme);
-        let run_insets = run_widget::button_insets(theme);
-        let run_margin = run_widget::selector_margins(theme);
-        let combo_frame =
-            |icon: i32, chevron: bool| px_i(icon_insets.left + icon_insets.right) + ToolbarCombo::frame_width(icon, chevron, theme);
-        let has_settings = has_settings(cx);
-        // The selector's icon is `ActionButtonWithText.getFallbackIcon`, `EmptyIcon.ICON_0`: no width,
-        // but the label layout still puts `iconTextSpace` (`gapAfterLeftIcons`) before the text.
-        let selector_frame = px_i(run_insets.left + run_insets.right + run_margin.left + run_margin.right)
-            + SELECTOR_ICON_TEXT_GAP
-            + TEXT_ARROW_SPACE
-            + ARROW_ICON_SIZE;
-
-        // (text, width without the text)
-        let mut combos: Vec<(String, i32)> =
-            vec![(model.project_name.to_string(), combo_frame(main_toolbar::icon_size(theme), has_settings))];
-        if let Some(branch) = &model.branch {
-            combos.push((branch.text.to_string(), combo_frame(ICON, true)));
-        }
-        if let Some(file) = &model.file {
-            combos.push((file.text.to_string(), combo_frame(ICON, true)));
-        }
-        combos.push(("Current File".to_string(), selector_frame));
-        let selector = combos.len() - 1;
-
-        // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
-        // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
-        // integer metrics. The combo widgets keep 4 and "..." (`computeTextComponentMinimumSize`).
-        let preferred: Vec<i32> = combos
-            .iter()
-            .enumerate()
-            .map(|(i, (text, frame))| frame + if i == selector { fractional(text) } else { measure(text) })
-            .collect();
-        let minimum: Vec<i32> = combos
-            .iter()
-            .enumerate()
-            .zip(&preferred)
-            .map(|((i, (text, frame)), pref)| {
-                if i == selector {
-                    if text.chars().count() <= SELECTOR_MIN_LENGTH {
-                        return *pref;
-                    }
-                    let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
-                    return pref - (integer(text) - integer(&format!("{kept}{ELLIPSIS}")));
-                }
-                frame + least_text_width(text, &measure)
-            })
-            .collect();
-        let run_buttons = 4 * px_i(run_widget::button_size(theme).width + run_insets.left + run_insets.right);
-        let icon_buttons = (1 + i32::from(has_settings)) * px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right)
-            + crate::app_update::popup::button_width(window, cx).unwrap_or_default() as i32;
-        Self { combos, preferred, minimum, run_buttons, icon_buttons }
+        // The combo widgets keep 4 characters and "..." (`computeTextComponentMinimumSize`).
+        let combo = |text: &str, icon: i32, chevron: bool| {
+            let frame = px_i(icon_insets.left + icon_insets.right) + ToolbarCombo::frame_width(icon, chevron, theme);
+            let (preferred, minimum) = (frame + measure(text), frame + least_text_width(text, &measure));
+            ItemWidth { text: text.to_owned(), frame, preferred, minimum, rest: 0 }
+        };
+        let width = |item: &ToolbarItem| match item {
+            ToolbarItem::Widget(ToolbarWidget::Project) => combo(&model.project_name, main_toolbar::icon_size(theme), has_settings(cx)),
+            ToolbarItem::Widget(ToolbarWidget::Vcs) => combo(model.branch.as_ref().map_or("", |branch| &branch.text), ICON, true),
+            ToolbarItem::Widget(ToolbarWidget::File) => combo(model.file.as_ref().map_or("", |file| &file.text), ICON, true),
+            ToolbarItem::Widget(ToolbarWidget::RunConfiguration) => Self::run_widget(&measures, theme),
+            ToolbarItem::Separator => ItemWidth::fixed(jolt_ui::action_toolbar::SEPARATOR_WIDTH as i32),
+            ToolbarItem::Widget(_) | ToolbarItem::Action(_) => {
+                ItemWidth::fixed(px_i(main_toolbar::button_size(theme) + icon_insets.left + icon_insets.right))
+            }
+        };
+        let shown = ToolbarContents::get(cx).shown(model, cx);
+        let sections = shown.map(|items| items.into_iter().map(|item| (item.clone(), width(&item))).collect());
+        Self { sections, update: crate::app_update::popup::button_width(window, cx).unwrap_or_default() as i32 }
     }
 
-    /// What the widgets that can't be cut take, and those that can.
-    fn fixed(&self) -> (i32, Vec<usize>) {
-        let (resizable, others): (Vec<usize>, Vec<usize>) = (0..self.combos.len()).partition(|&i| self.minimum[i] < self.preferred[i]);
-        let inset = f32::from(run_widget::TOOLBAR_RIGHT_INSET) as i32;
-        (self.run_buttons + inset + self.icon_buttons + others.iter().map(|&i| self.preferred[i]).sum::<i32>(), resizable)
+    /// The run configuration's selector and the buttons after it.
+    fn run_widget(measures: &TextMeasures, theme: &Theme) -> ItemWidth {
+        let px_i = |p: Pixels| f32::from(p) as i32;
+        let insets = run_widget::button_insets(theme);
+        let margin = run_widget::selector_margins(theme);
+        // The selector's icon is `ActionButtonWithText.getFallbackIcon`, `EmptyIcon.ICON_0`: no width,
+        // but the label layout still puts `iconTextSpace` (`gapAfterLeftIcons`) before the text.
+        let frame =
+            px_i(insets.left + insets.right + margin.left + margin.right) + SELECTOR_ICON_TEXT_GAP + TEXT_ARROW_SPACE + ARROW_ICON_SIZE;
+        // The selector (`RedesignedRunConfigurationSelectorButton`) wants its text's fractional width;
+        // its minimum (`getMinimumSize`) keeps 5 characters and the ellipsis, by the component's
+        // integer metrics.
+        let text = RUN_CONFIGURATION;
+        let preferred = frame + measures.selector(text);
+        let minimum = match text.chars().count() <= SELECTOR_MIN_LENGTH {
+            true => preferred,
+            false => {
+                let kept: String = text.chars().take(SELECTOR_MIN_LENGTH).collect();
+                preferred - (measures.selector_integer(text) - measures.selector_integer(&format!("{kept}{ELLIPSIS}")))
+            }
+        };
+        let buttons = 4 * px_i(run_widget::button_size(theme).width + insets.left + insets.right);
+        ItemWidth { text: text.to_owned(), frame, preferred, minimum, rest: buttons + px_i(run_widget::TOOLBAR_RIGHT_INSET) }
+    }
+
+    fn items(&self) -> impl Iterator<Item = &ItemWidth> {
+        self.sections.iter().flatten().map(|(_, width)| width)
+    }
+
+    /// What can't be cut takes.
+    fn fixed(&self) -> i32 {
+        self.update + self.items().map(|item| item.rest + if item.is_resizable() { 0 } else { item.preferred }).sum::<i32>()
     }
 
     /// The preferred width of all its toolbars.
     fn total(&self) -> i32 {
-        let (fixed, resizable) = self.fixed();
-        fixed + resizable.iter().map(|&i| self.preferred[i]).sum::<i32>()
+        self.update + self.items().map(|item| item.rest + item.preferred).sum::<i32>()
     }
 }
 
@@ -1085,54 +1172,59 @@ impl<'a> TextMeasures<'a> {
 /// be cut. Each starts at its least width and the narrowest grows first, up to its preferred width.
 /// A widget narrower than preferred cuts its text (`DefaultCutStrategy`).
 /// `width` is the toolbar's.
-fn compressed_texts(model: &MainToolbarModel, width: Pixels, window: &Window, cx: &App) -> CompressedTexts {
-    let measures = TextMeasures::new(window, cx);
-    let fractional = |text: &str| measures.selector(text);
-    let widths = ToolbarWidths::new(model, window, cx);
-    let (fixed, resizable) = widths.fixed();
-    let ToolbarWidths { combos, preferred, minimum, run_buttons, icon_buttons } = widths;
-    let selector = combos.len() - 1;
-    let toolbar_width = f32::from(width) as i32 - 4 * LAYOUT_GAP;
-    let shared = distribute(toolbar_width - fixed, &resizable.iter().map(|&i| (minimum[i], preferred[i])).collect::<Vec<_>>());
-    let mut widths = preferred;
-    for (width, &i) in shared.into_iter().zip(&resizable) {
-        widths[i] = width;
-    }
-
-    // `layout`'s room for the text leaves out the arrow and its button rect, but not the gap before the arrow.
-    let (name, frame) = &combos[selector];
-    let run_configuration: SharedString = match resizable.contains(&selector) {
-        true => trim_run_configuration_name(name, widths[selector] - (frame - TEXT_ARROW_SPACE), &fractional).into(),
-        false => name.clone().into(),
-    };
-    let run_configuration_tooltip = {
-        let bundle = "messages.ExecutionBundle";
-        let is_trimmed = run_configuration.as_ref() != name;
-        let name = jolt_ui::notification_balloon::escape_html(name);
-        match is_trimmed {
-            true => crate::main_menu::message(bundle, "choose.run.configuration.action.new.ui.button.description.long", &[&name], cx),
-            false => crate::main_menu::message(bundle, "choose.run.configuration.action.new.ui.button.description", &[], cx),
+impl PlacedItems {
+    fn new(model: &MainToolbarModel, width: Pixels, window: &Window, cx: &App) -> Self {
+        let measures = TextMeasures::new(window, cx);
+        let fractional = |text: &str| measures.selector(text);
+        let widths = ToolbarWidths::new(model, window, cx);
+        let toolbar_width = f32::from(width) as i32 - 4 * LAYOUT_GAP;
+        let resizable: Vec<_> = widths.items().filter(|item| item.is_resizable()).map(|item| (item.minimum, item.preferred)).collect();
+        let mut shared = distribute(toolbar_width - widths.fixed(), &resizable).into_iter();
+        let update = widths.update;
+        let mut selector = None;
+        let sections = widths.sections.map(|items| {
+            let place = |(item, width): (ToolbarItem, ItemWidth)| {
+                let compressed = if width.is_resizable() { shared.next().unwrap_or(width.preferred) } else { width.preferred };
+                let rest = width.rest;
+                if item == ToolbarItem::Widget(ToolbarWidget::RunConfiguration) {
+                    selector = Some((width, compressed));
+                }
+                (item, compressed + rest)
+            };
+            items.into_iter().map(place).collect::<Vec<_>>()
+        });
+        let (run_configuration, tooltip, run_configuration_width) = match selector {
+            Some((item, width)) => {
+                // `layout`'s room for the text leaves out the arrow and its button rect, but not the gap before the arrow.
+                let text = match item.is_resizable() {
+                    true => trim_run_configuration_name(&item.text, width - (item.frame - TEXT_ARROW_SPACE), &fractional),
+                    false => item.text.clone(),
+                };
+                let bundle = "messages.ExecutionBundle";
+                let name = jolt_ui::notification_balloon::escape_html(&item.text);
+                let tooltip = match text != item.text {
+                    true => {
+                        let key = "choose.run.configuration.action.new.ui.button.description.long";
+                        crate::main_menu::message(bundle, key, &[&name], cx)
+                    }
+                    false => crate::main_menu::message(bundle, "choose.run.configuration.action.new.ui.button.description", &[], cx),
+                };
+                let widths = (fractional(&text), width - item.frame);
+                (text, tooltip, widths)
+            }
+            None => Default::default(),
+        };
+        let widths = sections.each_ref().map(|items| items.iter().map(|(_, width)| width).sum::<i32>());
+        let toolbars = (widths[0], widths[1], widths[2] + update);
+        let middle = (!sections[1].is_empty()).then(|| middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars));
+        Self {
+            sections,
+            widths,
+            middle,
+            run_configuration: run_configuration.into(),
+            run_configuration_tooltip: tooltip.into(),
+            run_configuration_width,
         }
-    };
-    let run_configuration_width = (fractional(&run_configuration), widths[selector] - frame);
-    let left = 1 + usize::from(model.branch.is_some());
-    let left_width = widths[..left].iter().sum();
-    let file = model.file.as_ref().map(|_| {
-        let right_width = widths[selector] + run_buttons + f32::from(run_widget::TOOLBAR_RIGHT_INSET) as i32 + icon_buttons;
-        let toolbars = (left_width, widths[left], right_width);
-        (widths[left], middle_start(toolbar_width + 4 * LAYOUT_GAP, toolbars))
-    });
-    let middle_width = if model.file.is_some() { widths[left] } else { 0 };
-    let branch = model.branch.as_ref().map(|_| widths[1]);
-    CompressedTexts {
-        project: widths[0],
-        branch,
-        file,
-        left_width,
-        middle_width,
-        run_configuration,
-        run_configuration_tooltip: run_configuration_tooltip.into(),
-        run_configuration_width,
     }
 }
 
@@ -1366,9 +1458,15 @@ fn run_widget_button(
 
 /// A main toolbar button (`MyActionToolbarImpl`): as large as the toolbar's minimum button size, with the toolbar's icon size
 /// (`HeaderToolbarButtonLook`). It goes inside `MainToolbar.Icon.insets`.
-fn main_toolbar_action(id: &'static str, path: &'static str, gradient: bool, theme: &Theme, help: HelpTooltip) -> ActionButton {
+fn main_toolbar_action(
+    id: impl Into<gpui::ElementId>,
+    path: impl Into<SharedString>,
+    gradient: bool,
+    theme: &Theme,
+    help: HelpTooltip,
+) -> ActionButton {
     let icon_size = main_toolbar::icon_size(theme);
-    ActionButton::new(id, jolt_ui::icon_of_size(path, icon_size))
+    ActionButton::new(id, jolt_ui::icon_of_size(path.into(), icon_size))
         .focus_ring()
         .dark_icon(is_dark_on_light(theme))
         .help(help)
@@ -1479,7 +1577,7 @@ mod compression_tests {
     struct Bar {
         model: MainToolbarModel,
         focus: Entity<BarFocus>,
-        clicked: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+        clicked: std::rc::Rc<std::cell::RefCell<Vec<gpui::SharedString>>>,
     }
 
     impl gpui::Render for Bar {
@@ -1526,18 +1624,18 @@ mod compression_tests {
         window.update(cx, |bar, window, cx| bar.focus.update(cx, |focus, cx| focus.focus_first(window, cx))).unwrap();
         let all = ["project", "file", "run configuration", "run more", "search everywhere", "settings", "project"];
         for expected in all {
-            assert_eq!(press("enter", cx), Some(expected));
-            assert_eq!(press("space", cx), Some(expected));
+            assert_eq!(press("enter", cx).as_deref(), Some(expected));
+            assert_eq!(press("space", cx).as_deref(), Some(expected));
             // Those with an arrow open by it, too.
             let has_arrow = matches!(expected, "project" | "file" | "run configuration");
-            assert_eq!(press("down", cx), has_arrow.then_some(expected));
+            assert_eq!(press("down", cx).as_deref(), has_arrow.then_some(expected));
             press("tab", cx);
         }
         // From the file's, which goes away.
-        assert_eq!(press("enter", cx), Some("file"));
+        assert_eq!(press("enter", cx).as_deref(), Some("file"));
         window.update(cx, |bar, _, cx| (bar.model.file, _) = (None, cx.notify())).unwrap();
-        assert_eq!(press("enter", cx), Some("run configuration"));
+        assert_eq!(press("enter", cx).as_deref(), Some("run configuration"));
         assert_eq!(press("left", cx), None);
-        assert_eq!(press("enter", cx), Some("project"));
+        assert_eq!(press("enter", cx).as_deref(), Some("project"));
     }
 }

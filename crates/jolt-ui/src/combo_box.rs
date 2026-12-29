@@ -172,6 +172,8 @@ enum Renderer {
     Label,
     /// `EditorComboBoxRenderer`, a `BasicComboBoxRenderer` in the editor's font.
     Editor,
+    /// A `ColoredListCellRenderer`.
+    Colored,
 }
 
 impl Renderer {
@@ -440,6 +442,8 @@ pub struct ComboBox {
     /// See [`Self::set_editable`].
     is_editable: bool,
     component: Option<EditorComponent>,
+    /// See [`Self::set_fixed_field`].
+    fixed_field: Option<crate::field_extensions::Extension>,
     /// Items drawn by a `SimpleListCellRenderer`, a label inside the list cells' paddings, rather
     /// than a `listCellRenderer` row.
     renderer: Renderer,
@@ -569,6 +573,7 @@ impl ComboBox {
             editor: None,
             is_editable: true,
             component: None,
+            fixed_field: None,
             renderer: Renderer::ListCellRenderer,
             flat: None,
             ends: Vec::new(),
@@ -687,7 +692,7 @@ impl ComboBox {
 
     /// Whether its items are drawn by a renderer that takes the popup's insets (`ComboBoxPopup.isRendererWithInsets`).
     fn has_insets(&self) -> bool {
-        self.ends.is_empty() && !matches!(self.renderer, Renderer::Simple | Renderer::Label | Renderer::Editor)
+        self.ends.is_empty() && !matches!(self.renderer, Renderer::Simple | Renderer::Label | Renderer::Editor | Renderer::Colored)
     }
 
     /// `showPopup`: the list below the combo box, its content on the box's (`getPopupHorizontalShift`), at least as wide as the
@@ -809,6 +814,8 @@ impl ComboBox {
             fixed_width: swing,
             combo_box: true,
             flat: !insets,
+            colored_cells: self.renderer == Renderer::Colored,
+            plain_separators: self.renderer == Renderer::Colored,
             unfocused: matches!(self.renderer, Renderer::Simple | Renderer::Label),
             // `DarculaJBPopupComboPopup.show`: at least as tall as the box.
             min_height: if swing { 0. } else { bounds.size.height.into() },
@@ -1125,6 +1132,14 @@ impl ComboBox {
         cx.notify();
     }
 
+    /// Shows the value in a text field that can't be edited (an editable `ComboBox` whose editor isn't): the item's icon before
+    /// its text, `button` after it, and the arrow button divided from the field, a press on which only takes the focus. The list's
+    /// rows are a `ColoredListCellRenderer`'s, and its separators lines from side to side.
+    pub fn set_fixed_field(&mut self, button: crate::field_extensions::Extension) {
+        self.fixed_field = Some(button);
+        self.renderer = Renderer::Colored;
+    }
+
     /// The text field of an editable combo box.
     pub fn editor(&self) -> Option<&gpui::Entity<TextField>> {
         self.editor.as_ref().and_then(ValueEditor::text_field)
@@ -1184,6 +1199,10 @@ impl ComboBox {
     /// `getSelectedItem` of a box with an editor.
     fn edited_item(&self, cx: &App) -> Option<usize> {
         if self.completed.is_some() { self.completed_item(cx) } else { self.chosen }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1316,7 +1335,9 @@ impl ComboBox {
     /// `JLabel`, `FontMetrics.stringWidth`.
     fn text_width(&self, text: &str, font: &gpui::Font, size: gpui::Pixels, window: &Window) -> f32 {
         match self.renderer {
-            Renderer::ListCellRenderer | Renderer::Grouped => crate::text_metrics::java_text_width(text, font, size, window).ceil(),
+            Renderer::ListCellRenderer | Renderer::Grouped | Renderer::Colored => {
+                crate::text_metrics::java_text_width(text, font, size, window).ceil()
+            }
             Renderer::Simple | Renderer::Default | Renderer::Label | Renderer::Editor => {
                 f32::from(java_string_width(text, font, size, window))
             }
@@ -1373,6 +1394,7 @@ impl ComboBox {
             Renderer::Editor => return self.label_renderer_width(BASIC_RENDERER_BORDER, BASIC_RENDERER_BORDER, window, cx),
             // Its item is as tall as a row (`GroupedComboBoxRenderer.layout`).
             Renderer::Grouped => return self.width_around(self.item_width, popup_row(cx), cx),
+            Renderer::Colored => return self.colored_width(window, cx),
             Renderer::ListCellRenderer => {}
         }
         let (font, size) = self.value_font(cx);
@@ -1393,6 +1415,18 @@ impl ComboBox {
         // A `SimpleColoredComponent` with a pixel above and below, and `LcrRowImpl.applyCellConstraints`' pixel above it.
         let metrics = FontMetrics::new(&font.family, size, font.weight, cx);
         self.width_around(display, metrics.height as f32 + 2. + 1., cx)
+    }
+
+    /// The width with a `ColoredListCellRenderer`, whose rows are at least as tall as a list's (`UIUtil.updateListRowHeight`).
+    fn colored_width(&self, window: &Window, cx: &App) -> f32 {
+        use crate::colored_text::{ICON_TEXT_GAP, TEXT_BORDER};
+        let (font, size) = self.value_font(cx);
+        let widest = self.items.iter().enumerate().map(|(index, item)| {
+            let icon = if self.icons.get(index).is_some_and(Option::is_some) { ICON_SIZE + ICON_TEXT_GAP } else { 0. };
+            icon + self.text_width(item, &font, size, window)
+        });
+        let around = 2. * (crate::list_popup::COLORED_CELL_PADDING + TEXT_BORDER);
+        self.width_around(widest.fold(0., f32::max) + around, popup_row(cx), cx)
     }
 
     /// `BasicComboBoxUI.getMinimumSize` around items of a size: a square arrow button, as wide as they are tall inside the
@@ -1696,10 +1730,12 @@ impl Render for ComboBox {
             div().absolute().left(px(left)).top(px(top)).w(px(wide)).h(px(tall)).child((component.draw)(wide, window, cx))
         });
         let theme = cx.theme();
-        let editable = self.shown_editor().is_some() || self.component.is_some();
+        let editable = self.shown_editor().is_some() || self.component.is_some() || self.fixed_field.is_some();
         let colors = Colors {
             // An editable box shows its editor's background (`DarculaComboBoxUI.paint`).
-            background: if self.enabled && self.component.is_some() {
+            background: if self.enabled && self.fixed_field.is_some() {
+                theme.color_or("TextField.inactiveBackground", 0x191A1C)
+            } else if self.enabled && self.component.is_some() {
                 theme.color_or("Panel.background", 0x191A1C)
             } else if self.enabled && editable {
                 theme.color_or("TextField.background", 0x191A1C)
@@ -1879,6 +1915,38 @@ impl Render for ComboBox {
                                 .child(editor.draw()),
                         )
                     }
+                    None if let Some(button) = &self.fixed_field => {
+                        use crate::field_extensions::{self, Extension};
+                        let icon =
+                            Extension { icon: self.icons.get(self.selected).cloned().flatten(), before_text: true, ..Extension::plain() };
+                        // `rectangleForCurrentValue`, in the middle of which the field is as tall as its font or its icons, and its
+                        // text in the middle of that.
+                        let (above, wide) = (body_top + value_padding.top, width - arrow_width - value_x - value_padding.right);
+                        let extensions = [button.clone(), icon];
+                        let margins = gpui::Edges::all(px(0.));
+                        let layout = field_extensions::layout(wide, body_height - 2. * value_padding.top, 0., margins, &extensions);
+                        let line_top = ((body_height - 2. * value_padding.top) as i32 - metrics.height) / 2;
+                        let baseline = above as i32 + line_top.max(0) + metrics.ascent;
+                        let holders = extensions.iter().zip(&layout.holders).enumerate().filter_map(|(index, (extension, holder))| {
+                            let holder = field_extensions::Holder {
+                                x: value_x + holder.x,
+                                y: above + holder.y,
+                                icon_x: value_x + holder.icon_x,
+                                icon_y: above + holder.icon_y,
+                                ..*holder
+                            };
+                            field_extensions::render_holder(("combo-field", index), extension, holder)
+                        });
+                        let shown = div()
+                            .absolute()
+                            .left(px(value_x + layout.text_left))
+                            .top_0()
+                            .w(px((wide - layout.text_left - layout.text_right).max(0.)))
+                            .h(px(height))
+                            .overflow_hidden()
+                            .child(text(self.selected_text(cx), 0., baseline, colors.text));
+                        area.child(shown).children(holders.collect::<Vec<_>>())
+                    }
                     // `rectangleForCurrentValue`.
                     None if !self.ends.is_empty() => {
                         let height = body_height - 2. * value_padding.top;
@@ -1984,6 +2052,16 @@ impl Render for ComboBox {
                     if !editor.covers(event.position, cx) {
                         toggle(event, window, cx);
                     }
+                });
+            } else if self.fixed_field.is_some() {
+                // The field takes the presses on it, and hands the focus to the box.
+                let (field, this) = (self.bounds.clone(), cx.weak_entity());
+                combo = combo.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    if event.position.x >= field.get().right() - px(arrow_width) {
+                        return toggle(event, window, cx);
+                    }
+                    // `cancelOnClickOutside`.
+                    _ = this.update(cx, |this, cx| this.close_list(cx));
                 });
             } else {
                 combo = combo.on_mouse_down(MouseButton::Left, toggle);

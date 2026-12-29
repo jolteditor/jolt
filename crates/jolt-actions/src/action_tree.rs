@@ -101,6 +101,21 @@ impl ActionSystem {
         self.registry.get(id).and_then(text_of).unwrap_or_else(|| id.to_owned())
     }
 
+    /// `ActionsTreeUtil.getName`: the text, the id, or for a nameless group its first child's name.
+    pub(crate) fn group_name(&self, def: &ActionDef) -> String {
+        if let Some(text) = text_of(def) {
+            return text;
+        }
+        if !def.is_anonymous() {
+            return def.id.clone();
+        }
+        let first = match &def.kind {
+            ActionKind::Group { children, .. } => children.iter().find_map(|child| self.registry.get(child.id()?)),
+            ActionKind::Action => None,
+        };
+        first.map_or_else(|| "Empty unnamed group".to_owned(), |child| format!("group.{}", self.group_name(child)))
+    }
+
     /// `ActionTreeGroupUtil.createMainGroup`, without a filter.
     pub fn main_group(&self) -> Group {
         Builder { system: self, filter: None }.main_group()
@@ -157,18 +172,6 @@ impl Builder<'_> {
             Some(ActionKind::Group { children, .. }) => children.iter().collect(),
             _ => Vec::new(),
         }
-    }
-
-    /// `ActionsTreeUtil.getName`: the text, the id, or for a nameless group its first child's name.
-    fn group_name(&self, def: &ActionDef) -> String {
-        if let Some(text) = text_of(def) {
-            return text;
-        }
-        if !def.is_anonymous() {
-            return def.id.clone();
-        }
-        let first = self.children_of(&def.id).into_iter().find_map(|child| self.registry.get(child.id()?));
-        first.map_or_else(|| "Empty unnamed group".to_owned(), |child| format!("group.{}", self.group_name(child)))
     }
 
     /// `ActionsTreeUtil.createGroup`.

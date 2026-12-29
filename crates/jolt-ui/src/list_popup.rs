@@ -64,6 +64,8 @@ const CHOOSER_ROW_COUNT: usize = 15;
 const ROW_PADDING: usize = 2;
 /// The sides of `CustomComboPopup.customizeListRendererComponent`'s border, in a [`ListStyle::flat`] list.
 const FLAT_INSET: f32 = 8.;
+/// `UIUtil.getListCellHPadding`, the sides of `ColoredListCellRenderer`'s padding.
+pub(crate) const COLORED_CELL_PADDING: f32 = 7.;
 /// The number column's room before its "W" (`JBUI.insetsLeft(4)`) and after it
 /// (`ActionsList.mnemonicsInsets`).
 const MNEMONIC_LEFT: f32 = 4.;
@@ -573,6 +575,11 @@ pub struct ListStyle {
     /// A combo box's Swing popup whose renderer isn't a row of its own (`ComboBoxPopup.isRendererWithInsets`): no insets
     /// around the rows, nor around the selection.
     pub flat: bool,
+    /// The rows of a combo box's `flat` list are a `ColoredListCellRenderer`'s: the icon is at its padding, and the popup's border
+    /// around it moves the text only.
+    pub colored_cells: bool,
+    /// The separators are lines from side to side without any room around them.
+    pub plain_separators: bool,
     /// Its renderer asks for the selection of a list with the focus, which a combo box's never has
     /// (`RenderingUtil.getSelectionBackground`, as `SimpleListCellRenderer` does).
     pub unfocused: bool,
@@ -1254,6 +1261,9 @@ impl ListPopup {
 
     /// Where a row's content starts.
     fn content_x(&self) -> f32 {
+        if self.style.colored_cells {
+            return COLORED_CELL_PADDING;
+        }
         if self.style.flat {
             return FLAT_INSET;
         }
@@ -1952,6 +1962,11 @@ impl ListPopup {
     /// The room an item's icon takes: its size and gap when any item has one
     /// (`ActionStepBuilder`'s empty icon of the widest), else none.
     fn icon_room(&self, item: &ListItem, cx: &App) -> f32 {
+        if self.style.colored_cells {
+            // `SimpleColoredComponent.doPaintText`: the insets of `ComboBoxPopup`'s border around the renderer come after the icon.
+            let icon = if item.icon.is_some() { ICON_SIZE + crate::colored_text::ICON_TEXT_GAP } else { 0. };
+            return icon + crate::colored_text::TEXT_BORDER + FLAT_INSET;
+        }
         if self.style.combo_box {
             return if item.icon.is_some() { ICON_SIZE + lcr_row::GAP } else { 0. };
         }
@@ -2031,6 +2046,9 @@ impl ListPopup {
     }
 
     fn separator_height(&self) -> f32 {
+        if self.style.plain_separators {
+            return 1.;
+        }
         SEPARATOR_HEIGHT + 2. * self.style.separator_border.0
     }
 
@@ -2500,8 +2518,10 @@ impl Render for ListPopup {
         let icon_size = self.icon_size(cx);
         let button_width = button_width(cx);
         let separator_height = self.separator_height();
-        let (separator_y, separator_x) =
-            (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X);
+        let (separator_y, separator_x) = match self.style.plain_separators {
+            true => (0., 0.),
+            false => (self.style.separator_border.0 + SEPARATOR_INSET_Y, self.style.separator_border.1 + SEPARATOR_INSET_X),
+        };
         let rows: Vec<_> = self
             .entries
             .iter()

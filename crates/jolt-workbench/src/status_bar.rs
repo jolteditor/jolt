@@ -523,7 +523,7 @@ mod tests {
                 let bar = frame.bar.read(cx);
                 let mut places: Vec<_> = bar.bounds.borrow().iter().map(|(id, bounds)| (f32::from(bounds.left()) as i32, *id)).collect();
                 places.sort();
-                let focused = all().iter().map(Widget::factory).find(|id| bar.focus.read(cx).handle(id, cx).is_focused(window));
+                let focused = all().iter().map(Widget::factory).find(|id| bar.focus.read(cx).handle(*id, cx).is_focused(window));
                 (places.into_iter().map(|(_, id)| id).collect(), focused)
             })
             .unwrap()

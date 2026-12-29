@@ -204,6 +204,7 @@ mod type_ahead;
 mod ui_settings;
 pub mod uniform_list;
 pub mod unported;
+pub mod user_icon;
 pub mod validation_popup;
 pub mod value_field;
 pub mod wheel;

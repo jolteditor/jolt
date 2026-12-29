@@ -190,6 +190,7 @@ pub use commit_view::VcsSettings;
 pub use dialogs::use_test_trash;
 pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
+pub use main_toolbar::contents::update as update_main_toolbar;
 pub use open_projects::{OpenProject, OpenProjects, open_project_folders, projects_to_reopen};
 pub(crate) use open_projects::{front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state, state as sidebar_state, width as sidebar_width};
@@ -199,6 +200,7 @@ pub use projects_window::{
     LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open, restore_projects,
 };
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
+pub use workbench::customizing::code_toolbar_name;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
 
 /// The key contexts of components with a speed search, which keep plain typing keys for it.

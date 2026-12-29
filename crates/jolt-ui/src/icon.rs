@@ -33,8 +33,9 @@ use crate::{ActiveTheme, Theme};
 
 /// `loadIconCustomVersionOrScale`: `icon`, a 20 pixel one, for a place `size` pixels large. Its 16 pixel version is the plain one,
 /// which other sizes are scaled from.
-pub fn icon_of_size(icon: &'static str, size: i32) -> SharedString {
-    if size == 20 { icon.into() } else { icon.replace("@20x20", "").into() }
+pub fn icon_of_size(icon: impl Into<SharedString>, size: i32) -> SharedString {
+    let icon = icon.into();
+    if size == 20 { icon } else { icon.replace("@20x20", "").into() }
 }
 
 /// How an icon is drawn.
@@ -107,6 +108,9 @@ fn icon_svg(path: &str, style: Style, sharp: bool, cx: &App) -> Option<Vec<u8>> 
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
         None if let Some(main) = scratch => scratch_svg(main, style, sharp, cx).map(Into::into),
         None if path.starts_with("<svg") => Some(path.as_bytes().to_vec().into()),
+        None if std::path::Path::new(path).is_absolute() => {
+            crate::user_icon::svg(path, theme.is_dark() || style.dark, sharp).map(Into::into)
+        }
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),
         // Check boxes take the theme's palette by element id, switches the colors their elements
         // name; other icons by color.

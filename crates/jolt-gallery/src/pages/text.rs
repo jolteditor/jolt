@@ -192,8 +192,28 @@ fn html_text(html: &str, width: f32, cx: &App) -> WrappedText {
     WrappedText::new(runs, width, theme.ui_font_size).links(links, Rc::new(|link, _, cx| say(format!("Followed the link {link}"), cx)))
 }
 
+/// Files for icons, as a user may have them, by what is special about them.
+fn icon_files() -> std::io::Result<Vec<(&'static str, String)>> {
+    let folder = std::env::temp_dir().join("jolt-gallery-icons");
+    std::fs::create_dir_all(&folder)?;
+    let write = |name: &str, width: u32, height: u32, color: &str| {
+        let radius = height / 2;
+        let shape = format!(r#"<rect width="{width}" height="{height}" rx="{radius}" fill="{color}"/>"#);
+        let path = folder.join(name);
+        std::fs::write(&path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{shape}</svg>"#))?;
+        Ok::<_, std::io::Error>(path.to_string_lossy().into_owned())
+    };
+    write("themed_dark.svg", 16, 16, "#6AAB73")?;
+    Ok(vec![
+        ("Green in dark themes, else blue", write("themed.svg", 16, 16, "#3574F0")?),
+        ("Large, made to fit", write("large.svg", 64, 32, "#C77D55")?),
+        ("Small, in the middle", write("small.svg", 8, 8, "#C77D55")?),
+    ])
+}
+
 pub fn icons(_: &mut Window, _: &mut App) -> Content {
-    Content::new(|_, cx| {
+    let files = icon_files().unwrap_or_default();
+    Content::new(move |_, cx| {
         let theme = cx.theme();
         let accent = theme.color_or("Component.focusColor", 0x3574F0);
         let settings = || icon("expui/general/settings.svg");
@@ -276,6 +296,8 @@ pub fn icons(_: &mut Window, _: &mut App) -> Content {
                 ],
             )
             .note("The common words have their own colors. For another word, take the secondary blue unless its meaning asks for a different color."),
+            section("From files", files.iter().map(|(name, path)| still(*name, icon(path.clone()))).collect())
+                .note("The user's own SVG or PNG file, by its whole path. A file beside it whose name ends with _dark is for dark themes."),
             section("Common icons", shown).note("jolt-icons has them all, in crates/jolt-icons/icons."),
         ]
     })

@@ -587,8 +587,8 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
   - Buttons at the end, and one with the actions that aren't on the toolbar ("more"). Separators with a text. Insets of its own, other
     sizes and distances of buttons, and the small toolbar that goes into the middle of something else.
   - Split buttons, buttons with a text, check boxes of two or three states, and components of the view's own.
-- **Missing:** its context menu with Customize Toolbar… (no toolbar can be customized yet). The layout that makes wide items narrower
-  first is the main toolbar's own (`main_toolbar.rs`).
+- **Missing:** its context menu with [Customize Toolbar…](#customize-toolbar), which only two toolbars of Jolt have. The layout that
+  makes wide items narrower first is the main toolbar's own (`main_toolbar.rs`).
 - **Differs:** where buttons at the end reach over others in a toolbar on one line, they are in front of them, not behind.
 - **Checked:** the gallery's Toolbars page against the reference in Islands Light and Dark, 30 kinds: only the icons' edges and letters
   up to a device pixel off. The places also by tests. Seven views of the app at two sizes before and after: the same.
@@ -615,8 +615,9 @@ in Jolt has one yet.
   Surround, Comment and Reformat, without Extract in formats such as JSON, and More. The mouse opens a menu by resting on its button, Tab
   and Shift+Tab go to the next and the one before, a click on the button closes it. ⌥⏎ shows its list under the toolbar. It scrolls
   with the text and goes by Escape, typing, a press elsewhere, another window or a popup over it; the selection stays. "Don't Show
-  Toolbar" turns it off, [Advanced Settings](#advanced-settings-page) on again.
-- **Missing:** "Customize Toolbar…". The buttons for expressions while debugging.
+  Toolbar" turns it off, [Advanced Settings](#advanced-settings-page) on again. "Customize Toolbar…" opens
+  [the dialog](#customize-toolbar) that says what is in it.
+- **Missing:** the buttons for expressions while debugging.
 - **Differs:** the mouse coming back to a button whose menu shows leaves that open. IntelliJ opens it anew.
 - **Checked:** the toolbar with each of its menus and tooltips against the reference in Islands Light and Dark: only letter edges differ,
   and what can be done in the file. When it shows and goes, by tests and in the app. **Not checked:** its edges and shadow on screen, a real
@@ -639,7 +640,7 @@ in Jolt has one yet.
     link's text is Go to Declaration.
   - Undo names what it takes back. An advanced setting turns the toolbar off.
 - **Missing:**
-  - "Customize Toolbar…". The editor's right toolbar with the layouts, and the live preview, which IntelliJ opens Markdown files in.
+  - "Customize Toolbar…", which works for two other toolbars only. The editor's right toolbar with the layouts, and the live preview, which IntelliJ opens Markdown files in.
   - The code style's options for the signs of lists and of italic text: `*` for italic, and a list keeps its signs.
 - **Differs:**
   - IntelliJ's formatter runs after a list is changed. It adds blank lines, moves tables, and may take a nested list apart. Jolt only moves
@@ -1492,9 +1493,9 @@ the editor's bar has them for lines. The Project view uses them for files with e
   - Focus Main Toolbar goes to the first widget. Tab and the arrows go round, with the main menu's button on Windows and Linux; Space and
     Enter do what a click does, Down too where there is an arrow; Escape goes back to where the focus was. Disabled buttons and the one
     for updates are left out, as in IntelliJ. A widget that goes away passes the focus to the one in its place.
+  - What is in it, and in what order, can be [changed](#customize-toolbar).
 - **Missing:**
-  - Right-click menu entries listed but not working: Customize Toolbar…, Add Action to Main Toolbar, Change Project Color, Set
-    Custom Project Icon….
+  - Right-click menu entries listed but not working: Add Action to Main Toolbar, Change Project Color, Set Custom Project Icon….
   - The branch widget's arrows for incoming and outgoing commits; following a branch changed outside Jolt; "Version Control"
     without a repository, and the root's name in the tooltip with several.
   - The selected file's icon is by its name; IntelliJ shows a Java file's class icon.
@@ -1506,6 +1507,36 @@ the editor's bar has them for lines. The Project view uses them for files with e
   On Windows, the places of all widgets, and the branch widget without a branch; its text is bolder in Jolt, which follows the
   system's contrast setting.
 - **Not checked:** the main menu's button with the focus on Windows and Linux; a comparison in the tab; two open projects of the same name; the popups' edges on screen.
+
+#### Customize Toolbar
+
+`jolt_settings::customize_toolbar` (`CustomizationUtil.ToolbarCustomizableActionsPanel`, `AddActionDialog`, `BrowseIconsComboBox`), and
+the changes themselves in `jolt_actions::customization` (`CustomActionsSchema`). The right-click menu of the main toolbar, its settings
+menu and the menu of the toolbar over selected text open it.
+
+- **Works:**
+  - Adding actions, groups and separators after the selected row or into a selected group, by OK or a double click; removing them; moving
+    them by the buttons, ⌥↑ and ⌥↓, or by dragging; the filter, whose arrows go through what it finds; the right-click menu.
+  - An icon for an action: one of the general ones, another action's, or an SVG or PNG file, which has to be one. Menus and lists of
+    actions show it too.
+  - Restore Last State and Restore Defaults, Apply, OK and Cancel. The changes are kept with the settings for the whole app.
+  - The main toolbar shows what was added after or between its widgets: actions with their state and tooltip, groups as a button with a
+    menu, separators.
+- **Missing:**
+  - Other toolbars and the Menus and Toolbars settings page, so menus can't be changed. "Add Action to Main Toolbar", and the actions it
+    offers. The other toolbars of Jolt don't show an icon that was chosen for one of their actions.
+  - The widget of a merge or rebase and the targets to run on are listed, as in IntelliJ, but the toolbar never shows them.
+- **Differs:**
+  - A widget of the main toolbar that is added a second time shows only where it is first.
+  - An icon from a file is made to fit into 16 points, in IntelliJ into 18.
+  - What was moved or removed inside a group that was added itself is kept. IntelliJ loses it.
+  - Left, Center and Right, which take no changes, can't be dragged either. In IntelliJ they can, and nothing comes of it.
+- **Checked:** the dialog, Add Action and Choose Action Icon with their menus, tooltips and lists against the reference in Islands Light and
+  Dark, 16 states: only letter edges differ, and which actions there are. The main toolbar with an action, a separator and a group added, in
+  Dark at 1x. In Jolt that Undo in the main toolbar and Toggle Case in the toolbar over selected text are enabled when they can be used,
+  and work. What the buttons, keys and filter do, saving and loading, by tests.
+- **Not checked:** dragging with a real mouse; Linux and Windows; the box for the icon while it is disabled; the main toolbar's separator
+  beside the reference in Light and at 2x.
 
 #### Tool windows
 

@@ -9,6 +9,7 @@ use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd, ItemKind};
 use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::combo_box_label::ComboBoxLabel;
+use jolt_ui::field_extensions::Extension;
 use jolt_ui::form_layout::{Cell, Row};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::marked_label::{Marked, MarkedLabel};
@@ -186,6 +187,21 @@ pub fn multi_select(_: &mut Window, cx: &mut App) -> Content {
     })
 }
 
+/// Items with icons, the last one after a line.
+const ICONS: [(&str, &str); 11] = [
+    ("Default icon", "toolbar/unknown"),
+    ("Add", "general/add"),
+    ("Remove", "general/remove"),
+    ("Edit", "general/edit"),
+    ("Filter", "general/filter"),
+    ("Find", "general/search"),
+    ("Gear plain", "general/settings"),
+    ("List files", "general/listFiles"),
+    ("Export", "general/export"),
+    ("Import", "general/import"),
+    ("Unlock", "general/unlocked"),
+];
+
 pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
     let vendors = [0, 1, 3, 0].map(|selected| {
         let items =
@@ -242,6 +258,23 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
         combo.set_enabled(false, cx);
         combo
     });
+    // With its button in the field, which shows the item and can't be edited.
+    let mut fixed = |change: &dyn Fn(&mut ComboBox, &mut gpui::Context<ComboBox>)| {
+        cx.new(|cx| {
+            let icons = ICONS.map(|(_, name)| Some(SharedString::from(format!("expui/{name}.svg"))));
+            let mut combo = ComboBox::new(ICONS.map(|(text, _)| text.into()).to_vec(), 5, cx);
+            let tooltip = jolt_ui::help_tooltip::HelpTooltip::new("Browse… (⇧⏎)");
+            combo.set_icons(icons.to_vec(), cx);
+            combo.set_separators(vec![(10, "".into())]);
+            combo.set_list_popup();
+            combo.set_speed_search();
+            combo.set_fixed_field(Extension::action("expui/inline/browse.svg", tooltip, |_, cx| say("Browse", cx)));
+            combo.set_width(406.);
+            change(&mut combo, cx);
+            combo
+        })
+    };
+    let fixed = [fixed(&|_, _| {}), fixed(&|combo, cx| combo.set_enabled(false, cx)), fixed(&|_, _| {})];
     let open = |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
         let entries = ["Error", "Warning", "Weak warning"].map(|text| ListEntry::Item(ListItem::new(text, text)));
         let origin = ComboBoxButton::popup_point(bounds, cx);
@@ -298,6 +331,11 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("The second item asks for a text, and the last one can be changed. The box is editable while one of them is chosen."),
+            section(
+                "A field that can't be edited",
+                vec![control("Regular", fixed[0].clone()), control("Disabled", fixed[1].clone()), opens_at_end("List", fixed[2].clone())],
+            )
+            .note("Its icon and the button are in the field, and the arrow opens the list."),
             section(
                 "Labels with an arrow",
                 vec![

@@ -3975,3 +3975,13 @@ Where Jolt is meant to differ from IntelliJ today.
   `shortcut_text_on` in `crates/jolt-ui/src/keymap_text.rs`).
 - **Fork:** stay while the mouse is over them; show over the dialog at once; snap to the centered positions while dragging; write each
   shortcut as its system does.
+
+### Customizing a toolbar
+
+- **IntelliJ** (`CustomizableActionsPanel`, `AddActionDialog`): a toolbar can only be changed in a dialog with a tree. Nothing is selected
+  after Remove, so the next one needs the mouse again. An action without an icon that is added gets the default icon as one that was chosen,
+  which every menu shows from then on. The tree lists what the toolbar never shows here, and names some of it by its id
+  ("ExecutionTargetsToolbarGroup"). The changes are remembered by places and by names in the language of the app.
+- **Jolt:** the same (`crates/jolt-settings/src/customize_toolbar`, `crates/jolt-actions/src/customization.rs`).
+- **Fork:** move, add and remove buttons in the toolbar itself; select the next row after Remove; keep the default icon to the toolbar;
+  remember the changes by ids.

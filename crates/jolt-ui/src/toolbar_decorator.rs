@@ -59,7 +59,7 @@ impl DecoratorButton {
     }
 
     /// `CommonActionsPanel.getCommonShortcut`, as the tooltip shows it.
-    fn shortcut(self, cx: &App) -> Option<SharedString> {
+    pub fn shortcut(self, cx: &App) -> Option<SharedString> {
         let mac = cfg!(target_os = "macos");
         let text = |stroke| Some(crate::keymap_text::shortcut_text(&[stroke]).into());
         match self {

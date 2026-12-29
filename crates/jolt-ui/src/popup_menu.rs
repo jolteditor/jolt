@@ -316,16 +316,28 @@ pub struct ActionState {
     pub selected: bool,
 }
 
-/// The state of an action by its id and text, for lists of actions such as Find Action's.
+type StateOfAction = std::rc::Rc<dyn Fn(&str, &str, &App) -> ActionState>;
+
+/// The state of an action by its id and text.
 #[derive(Clone)]
-pub struct ActionAvailability(pub std::rc::Rc<dyn Fn(&str, &str, &App) -> ActionState>);
+pub struct ActionAvailability {
+    /// For lists of actions such as Find Action's: what it can do in the window they were opened over.
+    pub in_lists: StateOfAction,
+    /// For toolbars: what it can do where the focus is.
+    pub in_toolbars: StateOfAction,
+}
 
 impl gpui::Global for ActionAvailability {}
 
 impl ActionAvailability {
     /// The action's state; disabled when the app has not said.
     pub fn state(id: &str, text: &str, cx: &App) -> ActionState {
-        cx.try_global::<Self>().map(|availability| (availability.0)(id, text, cx)).unwrap_or_default()
+        cx.try_global::<Self>().map(|availability| (availability.in_lists)(id, text, cx)).unwrap_or_default()
+    }
+
+    /// The same of an action in a toolbar.
+    pub fn in_toolbar(id: &str, text: &str, cx: &App) -> ActionState {
+        cx.try_global::<Self>().map(|availability| (availability.in_toolbars)(id, text, cx)).unwrap_or_default()
     }
 }
 

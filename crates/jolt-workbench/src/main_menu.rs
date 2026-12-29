@@ -523,6 +523,19 @@ impl MenuPresentation {
     }
 }
 
+/// Whoever knows all actions shows the entries of a menu as the main menu does.
+pub struct PresentMenu(pub Rc<PresentEntries>);
+
+type PresentEntries = dyn Fn(&[jolt_actions::MenuEntry], &App) -> Vec<MenuEntry>;
+
+impl gpui::Global for PresentMenu {}
+
+impl PresentMenu {
+    pub(crate) fn entries(menu: &[jolt_actions::MenuEntry], cx: &App) -> Vec<MenuEntry> {
+        cx.try_global::<Self>().map(|present| (present.0)(menu, cx)).unwrap_or_default()
+    }
+}
+
 /// The presentation of an action the workbench runs, or none for one it doesn't know.
 pub fn present_main_menu(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let state = cx.try_global::<MainMenuContext>()?;
@@ -571,8 +584,8 @@ pub fn present_in_search(id: &str, text: &str, cx: &App) -> Option<MenuPresentat
     present_elsewhere(id, text, state.search.editor, state, cx)
 }
 
-/// How an action is presented where it is performed by its shortcut.
-pub(crate) fn present_by_keyboard(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
+/// How an action is presented where the focus is: in toolbars, and performed by its shortcut.
+pub fn present_at_focus(id: &str, text: &str, cx: &App) -> Option<MenuPresentation> {
     let state = cx.try_global::<MainMenuContext>()?;
     present_elsewhere(id, text, state.editor, state, cx)
 }
@@ -1044,6 +1057,10 @@ pub fn rebuild_soon(cx: &mut App) {
 pub fn catch_up(cx: &mut App) {
     if std::mem::take(&mut cx.default_global::<MainMenuContext>().is_outdated) {
         rebuild(cx);
+        // Actions that the user has added to toolbars show the same state.
+        if !jolt_settings::customization::Customization::schema(cx).is_empty() {
+            cx.refresh_windows();
+        }
     }
 }
 
