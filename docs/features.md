@@ -1158,6 +1158,10 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
   - A press outside closes the menu and counts there too, so a right click elsewhere opens the menu there. The wheel closes it too.
   - On Windows a context menu opens when the button is let go.
   - A tool window's options button closes its own menu. No hover popup shows in an editor while a menu is open.
+  - Nothing beside an open menu is hovered: no colors, buttons, tooltips or cursors, in any window (`hover_rest.rs`). The same goes for the
+    window under a popup that a press beside it closes. The names of a menu bar go on, as the mouse over one opens its menu. This differs
+    from IntelliJ on purpose, whose components go on with their hover effects. Views have nothing to do for it, unless they listen to
+    `MouseMoveEvent` and go by the place alone: they have to ask `Hitbox::is_hovered`.
 - **Checked** against the reference: about 60 presses, moves and releases, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
 

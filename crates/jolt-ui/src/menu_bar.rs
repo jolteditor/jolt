@@ -280,7 +280,9 @@ impl MenuBar {
             bar.update(cx, chosen).ok();
         };
         let entries = move |cx: &mut App| source(cx).into_iter().find(|menu| menu.id == id).map(|menu| menu.entries);
-        popup.update(cx, |popup, _| popup.toggles = Some(Toggles::new(perform, entries)));
+        // The mouse over another name opens that one's menu.
+        let spared = self.header.as_ref().map(|header| header.bounds);
+        popup.update(cx, |popup, _| (popup.toggles, popup.spared) = (Some(Toggles::new(perform, entries)), spared));
         (popup, subscription)
     }
 
@@ -859,6 +861,13 @@ mod tests {
         assert_eq!(state(cx), Some((0, 1, false)));
         release(nothing, cx);
         assert_eq!(state(cx), None);
+        // Another name under the mouse opens its menu.
+        press(file, cx);
+        release(file, cx);
+        cx.simulate_mouse_move(edit, None, Default::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(state(cx), Some((1, 1, false)));
+        cx.update(|_, cx| bar.update(cx, |bar, cx| bar.close(cx)));
         // A press elsewhere, once it is open.
         press(file, cx);
         release(file, cx);

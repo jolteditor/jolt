@@ -395,7 +395,10 @@ pub(crate) fn owner_mouse(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, InteractiveElement as _, ParentElement as _, TestAppContext, VisualTestContext, div, point, px};
+    use gpui::{
+        Entity, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, TestAppContext, VisualTestContext, div,
+        point, px,
+    };
 
     use super::*;
     use crate::popup_menu::{ContextMenu, SUBMENU_DELAY};
@@ -404,13 +407,16 @@ mod tests {
     struct Host {
         menu: ContextMenu,
         log: Vec<String>,
+        is_hovered: bool,
     }
 
     impl gpui::Render for Host {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
+                .id("host")
                 .size_full()
                 .on_mouse_down(MouseButton::Left, cx.listener(|host, _, _, _| host.log.push("pressed".into())))
+                .on_hover(cx.listener(|host, hovered, _, _| host.is_hovered = *hovered))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|host, event: &MouseDownEvent, window, cx| {
@@ -448,7 +454,7 @@ mod tests {
     impl Fixture {
         fn new(cx: &mut TestAppContext) -> Self {
             cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
-            let (host, cx) = cx.add_window_view(|_, _| Host { menu: ContextMenu::default(), log: Vec::new() });
+            let (host, cx) = cx.add_window_view(|_, _| Host { menu: ContextMenu::default(), log: Vec::new(), is_hovered: false });
             Self { host, cx }
         }
 
@@ -674,6 +680,41 @@ mod tests {
         assert_eq!(test.state(), "+");
         test.cx.simulate_event(turn(-5.));
         assert_eq!(test.state(), "closed");
+    }
+
+    #[gpui::test]
+    fn nothing_beside_a_menu_is_hovered(cx: &mut TestAppContext) {
+        let mut test = Fixture::new(cx);
+        let is_hovered = |test: &mut Fixture| {
+            test.cx.run_until_parked_with_frame();
+            test.host.read_with(&test.cx, |host, _| host.is_hovered)
+        };
+        let move_to = |test: &mut Fixture, position| {
+            test.cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+            is_hovered(test)
+        };
+        assert!(move_to(&mut test, BESIDE));
+        test.open();
+        // It ends with the menu, not with the next move.
+        assert!(!is_hovered(&mut test));
+        assert!(!move_to(&mut test, BESIDE));
+        let two = test.item("Two");
+        test.hover(two);
+        test.wait(SUBMENU_DELAY);
+        assert_eq!(test.state(), "Two > +");
+        assert!(!move_to(&mut test, BESIDE));
+        test.press(MouseButton::Left, BESIDE);
+        test.release(MouseButton::Left, BESIDE);
+        assert_eq!(test.state(), "closed, pressed");
+        assert!(is_hovered(&mut test));
+        // Another in its place.
+        test.open();
+        test.press(MouseButton::Right, BESIDE);
+        assert_eq!(test.state(), "+");
+        assert!(!move_to(&mut test, AT));
+        test.own(|_, _, cx| cx.emit(crate::popup_menu::PopupMenuEvent::Dismissed), AT);
+        assert_eq!(test.state(), "closed");
+        assert!(is_hovered(&mut test));
     }
 
     /// What the reference did, 20 ms after each move.

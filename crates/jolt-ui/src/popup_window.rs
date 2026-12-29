@@ -25,6 +25,7 @@ use gpui::{
 };
 
 use crate::ActiveTheme;
+use crate::hover_rest::HoverRest;
 
 /// `PopupCornerType`: how the window's corners are rounded.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -432,7 +433,11 @@ pub(crate) fn takes_press(bounds: Bounds<Pixels>, window: &Window) -> bool {
 }
 
 /// Held while a popup with the focus shows, for its owner to stay active.
-pub struct Owned(WindowId, Option<Opener>);
+pub struct Owned {
+    owner: WindowId,
+    opener: Option<Opener>,
+    _hover: Option<HoverRest>,
+}
 
 impl Owned {
     pub fn by(owner: &Window) -> Self {
@@ -444,19 +449,24 @@ impl Owned {
             openers.showing.extend(opener);
             opener
         });
-        Self(owner, opener)
+        Self { owner, opener, _hover: Some(HoverRest::within(owner)) }
     }
 
     /// [`Self::by`] for a popup that a press elsewhere leaves open (`isCancelOnClickOutside`).
     pub fn staying(owner: &Window) -> Self {
         OPENERS.with_borrow_mut(|openers| openers.pressed = None);
-        Self::by(owner)
+        Self::step_of(owner)
+    }
+
+    /// [`Self::by`] for a popup beside which its owner goes on being used, as the list that it is a step of.
+    pub(crate) fn step_of(owner: &Window) -> Self {
+        Self { _hover: None, ..Self::by(owner) }
     }
 
     /// [`Self::by`] for a popup that shows already and gets the focus now.
     fn now_by(owner: WindowId) -> Self {
         OWNERS.with_borrow_mut(|owners| owners.push(owner));
-        Self(owner, None)
+        Self { owner, opener: None, _hover: None }
     }
 
     /// Held by the popup's content while that shows in `window`.
@@ -468,7 +478,7 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if let Some(opener) = self.1 {
+        if let Some(opener) = self.opener {
             OPENERS.with_borrow_mut(|openers| {
                 if let Some(index) = openers.showing.iter().position(|showing| *showing == opener) {
                     openers.showing.remove(index);
@@ -477,12 +487,12 @@ impl Drop for Owned {
             });
         }
         OWNERS.with_borrow_mut(|owners| {
-            if let Some(index) = owners.iter().position(|owner| *owner == self.0) {
+            if let Some(index) = owners.iter().position(|owner| *owner == self.owner) {
                 owners.remove(index);
             }
         });
-        if !owns_popup(self.0) {
-            let waiting = WAITING.with_borrow_mut(|waiting| waiting.extract_if(.., |(owner, _)| *owner == self.0).collect::<Vec<_>>());
+        if !owns_popup(self.owner) {
+            let waiting = WAITING.with_borrow_mut(|waiting| waiting.extract_if(.., |(owner, _)| *owner == self.owner).collect::<Vec<_>>());
             waiting.into_iter().for_each(|(_, done)| _ = done.send(()));
         }
     }

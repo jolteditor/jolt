@@ -711,6 +711,10 @@ pub struct PopupMenu {
     /// See [`ContextMenu::follow_mouse`].
     on_mouse_move: Option<std::rc::Rc<dyn Fn(Point<Pixels>, &mut App)>>,
     mouse: mouse::MenuMouse,
+    /// While it shows.
+    hover_rest: Option<crate::hover_rest::HoverRest>,
+    /// What goes on being hovered beside the menu.
+    pub(crate) spared: Option<gpui::Bounds<Pixels>>,
     is_closed: bool,
 }
 
@@ -765,6 +769,8 @@ impl PopupMenu {
             toggles: None,
             on_mouse_move: None,
             mouse: Default::default(),
+            hover_rest: None,
+            spared: None,
             is_closed: false,
         }
     }
@@ -772,6 +778,7 @@ impl PopupMenu {
     /// Closes the menu for good. Without that its windows go with the menu, which the last frame holds.
     fn close_windows(&mut self, cx: &mut App) {
         self.is_closed = true;
+        self.hover_rest = None;
         self.pending_submenu = None;
         for window in self.windows.drain(..) {
             window.close(cx);
@@ -1378,6 +1385,7 @@ impl PopupMenu {
         if self.is_closed || self.waits_for_release(window) {
             return;
         }
+        self.hover_rest.get_or_insert_with(|| crate::hover_rest::HoverRest::everywhere(self.spared, cx));
         let places = self.places(window, cx);
         let keep = self.windows.iter().zip(&places).take_while(|(shown, place)| shown.place == **place).count();
         self.close_levels(keep, cx);

@@ -3140,7 +3140,9 @@ impl PopupWindow {
             ..Default::default()
         };
         let handle: std::rc::Rc<std::cell::Cell<Option<gpui::WindowHandle<ListPopup>>>> = std::rc::Rc::default();
-        let owned = std::rc::Rc::new(std::cell::Cell::new(focus.then(|| crate::popup_window::Owned::by(parent))));
+        let is_step = popup.read(cx).style.nested;
+        let owned = || if is_step { crate::popup_window::Owned::step_of(parent) } else { crate::popup_window::Owned::by(parent) };
+        let owned = std::rc::Rc::new(std::cell::Cell::new(focus.then(owned)));
         let open = std::rc::Rc::new(std::cell::Cell::new(true));
         let close = {
             let (handle, open) = (handle.clone(), open.clone());

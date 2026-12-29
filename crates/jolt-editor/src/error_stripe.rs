@@ -450,8 +450,8 @@ impl Render for ErrorStripe {
         let (marks, mirrored) = (self.marks.clone(), self.mirrored);
         div().size_full().child(
             canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
+                |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                move |bounds, hitbox, window, cx| {
                     let range = range.get();
                     let geometry = Geometry::new(bounds, range, expand, style, mirrored);
                     // A scroll or a resize brightens the thumb (the adjustment and resize listeners).
@@ -500,9 +500,9 @@ impl Render for ErrorStripe {
                                 this.drag(f32::from(event.position.y), geometry.parts(), window, cx);
                             }
                             if !this.held.is_dragging() {
-                                this.hover(bounds.contains(&event.position), cx);
+                                this.hover(hitbox.is_hovered(window), cx);
                                 let on_thumb = geometry.thumb.is_some_and(|thumb| thumb.contains(&event.position));
-                                this.thumb_hover(on_thumb, cx);
+                                this.thumb_hover(on_thumb && hitbox.is_hovered(window), cx);
                             }
                         });
                     });

@@ -166,6 +166,7 @@ If Cargo can't fetch it by itself, use git's program: `CARGO_NET_GIT_FETCH_WITH_
 | `generic-font-family` | `TextSystem::generic_font_family`: which family is the desktop's sans-serif or monospace font |
 | `open-dialog-folder` | `PathPromptOptions::directory`: the folder that the system's open dialog starts in |
 | `external-text-drags` | Text can be dragged from other programs and dropped, and dragged to them on macOS, Windows and Wayland. gpui had only files |
+| `hover-filter` | `App::set_hover_filter`: where elements can be hovered. Everything beside an open menu rests with it |
 | gpui's pull request [871](https://github.com/zed-industries/gpui/pull/871) | On Wayland, closing a popup closes the popups opened from it first. In the other order the desktop ends the app |
 | gpui's pull request [1019](https://github.com/zed-industries/gpui/pull/1019) | `WindowKind::AnchoredPopup` on macOS and Windows. Jolt doesn't open such popups there yet |
 | `x11-anchored-popups` | `WindowKind::AnchoredPopup` on X11, on top of 1019: popups that belong to a window, move along with it and get its keyboard with `Window::activate_window` |

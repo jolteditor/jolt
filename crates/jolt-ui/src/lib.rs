@@ -82,6 +82,7 @@ pub mod help_topics;
 pub mod highlight_hover_popup;
 pub mod hint_toolbar;
 pub mod hover;
+mod hover_rest;
 pub mod html;
 pub mod hyperlink_label;
 pub use help_tooltip::with_help;
@@ -242,6 +243,7 @@ use gpui::{App, Hsla, IntoElement, ParentElement, Styled, div};
 /// Loads the bundled fonts and makes `theme_id` the active theme, or the one that stands in for it. Call once at startup.
 pub fn init(theme_id: &str, cx: &mut App) -> Result<(), jolt_theme::ThemeError> {
     application_activation::init(cx);
+    hover_rest::init(cx);
     drag_image::init();
     fonts::load(cx);
     scrollbar::watch_style(cx);
