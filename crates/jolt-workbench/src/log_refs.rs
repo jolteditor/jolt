@@ -183,6 +183,12 @@ impl LogRefs {
         tags
     }
 
+    /// What branches lead to, local and remote ones, and `HEAD` (`RefsModel.getBranches`).
+    pub(crate) fn branch_targets(&self) -> impl Iterator<Item = &str> {
+        let branches = self.refs.iter().filter(|r| r.kind != RefKind::Tag);
+        branches.map(|r| r.target.as_str()).chain(self.head.as_deref())
+    }
+
     /// The graph's heads in order of importance (`HeadCommitsComparator`), and each head's best
     /// reference (`RefsModel.getRefForHeadCommit`: the first of its references, `HEAD` among them,
     /// by `getBranchLayoutComparator`), which colors its branch; `row` gives a commit's row.

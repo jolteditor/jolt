@@ -596,7 +596,8 @@ impl State {
                 // background task, ends it, or lists the tasks, as the reference's `progress` does.
                 "progress" => return jolt_workbench::debug_progress(window, &args.join(" "), cx),
                 // modalprogress [TITLE|TEXT|DETAILS|FRACTION]: has the window wait for something, or changes how far that is;
-                // ends it without arguments. `modalprogress ?` only says whether the window waits.
+                // ends it without arguments; TITLE alone is for what can't be cancelled. `modalprogress ?` only says whether
+                // the window waits.
                 "modalprogress" => return jolt_workbench::debug_modal_progress(window, &args.join(" "), cx),
                 // notify [KIND|TITLE|CONTENT|ACTION|...|?HELP=TEXT]: shows a made-up notification (KIND: info, suggestion, warning or
                 // error) whose actions do nothing, or gives the actions run since the last time.

@@ -2113,6 +2113,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `CommitTable::graph_mouse_move`.
 - **Fork:** take the highlight away as the mouse leaves.
 
+### Collapsing all branches forgets the selected commit
+
+- **IntelliJ:** Collapse and Expand Linear Branches hand no earlier selection to `GraphCommitCellController.handleGraphAnswer`, so
+  that nothing is selected afterwards, even if the commit still shows. A click on the graph keeps the selection.
+- **Jolt:** the same (`GitLogView::show_collapsed`).
+- **Fork:** keep the selected commits that still show.
+
 ### The graph's recommended width rounds from NaN
 
 - **IntelliJ:** `PrintElementGeneratorImpl.calculateRecommendedWidth` adds the weighted standard

@@ -128,6 +128,16 @@ impl LogProperties {
         ProjectProperties::set(&self.project_root, &format!("{}.{name}", self.prefix), value.into());
     }
 
+    /// A property that is a list of texts.
+    pub fn texts(&self, name: &str) -> Option<Vec<String>> {
+        let texts = self.get(name)?;
+        texts.as_array()?.iter().map(|text| text.as_str().map(str::to_owned)).collect()
+    }
+
+    pub fn set_texts(&self, name: &str, texts: &[&str]) {
+        self.set(name, texts.to_vec());
+    }
+
     pub fn is_on(&self, (name, default): LogProperty) -> bool {
         self.get(name).and_then(|value| value.as_bool()).unwrap_or(default)
     }

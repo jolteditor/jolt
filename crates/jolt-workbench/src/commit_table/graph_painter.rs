@@ -13,12 +13,12 @@ use crate::log_graph::{self, EdgeHalf, EdgeKind, GraphElement, Row as GraphRow};
 
 /// The graph's unaligned lane width and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
 /// sizes).
-pub(crate) fn element_width(row_height: f32) -> f32 {
-    16. * row_height / 22.
+pub(crate) fn element_width(row_height: f32) -> f64 {
+    16. * f64::from(row_height) / 22.
 }
 
-fn graph_text_gap(row_height: f32) -> f32 {
-    2. * row_height / 22.
+fn graph_text_gap(row_height: f32) -> f64 {
+    2. * f64::from(row_height) / 22.
 }
 
 /// `GraphCommitCellUtil.getGraphWidth`: a row's graph up to its furthest element (an edge's
@@ -28,7 +28,7 @@ pub(crate) fn graph_width(row: &GraphRow, recommended: usize, row_height: f32) -
     const MAX_GRAPH_WIDTH: usize = 6;
     let furthest = row.edges.iter().map(|edge| (edge.from as f64).max((edge.from + edge.to) as f64 / 2.)).fold(row.node as f64, f64::max);
     let index = (furthest + 1.).max(recommended.min(MAX_GRAPH_WIDTH) as f64);
-    (index * element_width(row_height) as f64) as i32 as f32 + graph_text_gap(row_height) as i32 as f32
+    ((index * element_width(row_height)) as i32 + graph_text_gap(row_height) as i32) as f32
 }
 
 /// `SimpleGraphCellPainter.MyPainter`'s sizes for a row: `PaintParameters`' values for the row
@@ -276,5 +276,20 @@ pub(crate) fn paint_graph_row(
         if *node_selected {
             paint_node(if highlighted { mark } else { color(row.node_color) }, highlighted, window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_starts_a_whole_pixel_after_the_graph() {
+        let width = |node: usize, recommended: usize| graph_width(&GraphRow { node, node_color: 0, edges: Vec::new() }, recommended, 26.);
+        assert_eq!([width(0, 0), width(3, 0), width(0, 3), width(0, 9)], [20., 77., 58., 115.]);
+        // 5.5 times 16 * 26 / 22 is 104, which single precision falls short of.
+        let edge = log_graph::Edge { up: 0, down: 1, kind: EdgeKind::Usual };
+        let half = EdgeHalf { from: 4, to: 5, down: true, color: 0, edge, arrow: false, terminal: false };
+        assert_eq!(graph_width(&GraphRow { node: 4, node_color: 0, edges: vec![half] }, 0, 26.), 106.);
     }
 }

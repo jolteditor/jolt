@@ -172,7 +172,7 @@ mod tests {
 
     use super::*;
     use crate::known_commits::KnownCommits;
-    use crate::permanent_graph::GraphBuilder;
+    use crate::permanent_graph::{GraphBuilder, GraphKind};
     use crate::test_support::hash;
 
     /// Commits, newest first, by their subject and the rows of their parents, each with its row for its hash.
@@ -193,7 +193,7 @@ mod tests {
 
     fn shown(graph: &[Commit], known: Vec<Commit>) -> CommitRows {
         let graph = Arc::new(GraphBuilder::of_commits(graph).finish(&Default::default()));
-        graph.visible_rows(None, &KnownCommits::new(known), &Default::default(), None, true)
+        graph.visible_rows(None, &KnownCommits::new(known), &Default::default(), GraphKind::Fixed, true)
     }
 
     /// The links in a row's subject, by the rows of the commits that they lead to.

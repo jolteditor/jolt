@@ -16,6 +16,7 @@
 //! The Git tool window's Log tab (`MainFrame`): the branches at the left, the commits with their
 //! graph in the middle, and the selected commit's changes and details at the right.
 
+mod graph_options;
 mod view_options;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,7 +63,7 @@ use crate::log_graph::GraphElement;
 use crate::log_layout;
 use crate::log_refs::LogRefs;
 use crate::main_menu::{git_message, log_message, message};
-use crate::permanent_graph::Collapsed;
+use crate::permanent_graph::{Collapsed, GraphKind, GraphOptions};
 use crate::stage_tree::{self, Place};
 use crate::table_properties;
 use jolt_settings::log_properties::LogProperty;
@@ -153,6 +154,8 @@ pub enum LogRequest {
     },
     /// A text to go to is neither a reference nor a hash.
     NotAHash(String),
+    /// To collapse all linear branches of the graph, or to expand them (`CollapseOrExpandGraphAction`).
+    CollapseBranches(bool),
 }
 
 /// A commit to go to, and the file to select among its changes, from the repository's root.
@@ -259,6 +262,7 @@ pub struct GitLogView {
     /// The Branch, User and Date filters (`VcsLogClassicFilterUi`'s models), the values filtered
     /// by lately, and the filter popup showing.
     filter: FilterState,
+    options: GraphOptions,
     /// What the filters left of the log, which the table shows.
     filtered: Filtered,
     /// The filtering in the background, and whether it only looks for more commits for the same filters.
@@ -418,6 +422,7 @@ impl GitLogView {
         })
         .detach();
         let (show_details, only_affected) = (properties.is_on(SHOW_DETAILS), properties.is_on(SHOW_ONLY_AFFECTED));
+        let options = graph_options::kept_options(&properties);
         let mut to_parents = LogOption::ChangesToParents.is_on(cx);
         cx.observe_global::<LogOptions>(move |this: &mut Self, cx| {
             let now = LogOption::ChangesToParents.is_on(cx);
@@ -479,6 +484,7 @@ impl GitLogView {
             preview_update: None,
             measured_filters: None,
             filter: Default::default(),
+            options,
             filtered: Filtered::default(),
             filtering: None,
             count: CommitCount::default(),
@@ -621,6 +627,7 @@ impl GitLogView {
             me,
             text,
             filters: self.filter.set.clone(),
+            options: self.options,
             count: self.count,
         };
         let progress = Progress::default();
@@ -674,14 +681,18 @@ impl GitLogView {
     /// The commits that the filters left without those that the graph has collapsed; the scroll position
     /// kept by the commit at the top (`SelectionSnapshot.restore`) when `scroll`, else as it is.
     fn show_commits(&mut self, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
-        let Filtered { log: WholeLog { graph, refs, known, .. }, rows: shown, filters, text, highlight, .. } = &self.filtered;
+        let Filtered { log: WholeLog { refs, known, .. }, graph, rows: shown, filters, text, highlight, .. } = &self.filtered;
         let hidden: HashSet<u32> = self.collapsed.hidden.iter().filter_map(|hash| graph.find(hash)).map(|row| row as u32).collect();
         let shown = match shown {
             shown if hidden.is_empty() => shown.clone(),
             Some(shown) => Some(shown.iter().copied().filter(|row| !hidden.contains(row)).collect()),
             None => Some((0..graph.len() as u32).filter(|row| !hidden.contains(row)).collect()),
         };
-        let collapsed = self.filtered.is_collapsible().then_some(&self.collapsed);
+        let kind = match self.filtered.options {
+            GraphOptions::FirstParent => GraphKind::FirstParents,
+            _ if self.filtered.is_collapsible() => GraphKind::Collapsible(&self.collapsed),
+            _ => GraphKind::Fixed,
+        };
         let filtered_by_me = filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
         let highlights = |property| self.properties.is_on(property);
         let highlights_branch =
@@ -698,7 +709,7 @@ impl GitLogView {
             repository: self.data.read(cx).repository().cloned(),
             grays_merges: highlights(view_options::MERGE_COMMITS),
             can_request_more: self.filtered.can_request_more,
-            ..graph.visible_rows(shown, known, refs, collapsed, show_long_edges)
+            ..graph.visible_rows(shown, known, refs, kind, show_long_edges)
         };
         // `updateDataPack`: other filters measure the dynamic columns again.
         let filters = self.filtered.has_filters().then(|| (text.clone(), filters.clone()));
@@ -731,27 +742,30 @@ impl GitLogView {
     pub(crate) fn show_branches_only(&mut self, branches: Vec<String>, cx: &mut Context<Self>) {
         self.filter.set.branch = Some(branches);
         (self.filter.set.user, self.filter.set.date, self.filter.set.paths) = (None, None, None);
+        self.filter.set.no_merges = false;
         self.text_filter.update(cx, |field, cx| field.set_text("", cx));
         self.applied_filter.clear();
         self.apply_filters(cx);
     }
 
     /// The log's tab name (`VcsLogTabsUtil.generateDisplayName`): VcsLogBundle `vcs.log.tab.name`,
-    /// then the filters' presentation after a colon (`ContentUtilEx.getFullName`), shortened to 150
+    /// then the graph options' and the filters' presentation after a colon (`ContentUtilEx.getFullName`), shortened to 150
     /// characters. The text filter shows quoted (`VcsLogTextFilter.getDisplayText`); when its text
     /// is hashes, the hash filter's short hashes show instead (`getPresentation`).
     pub(crate) fn display_name(&self) -> String {
         const TAB_NAME: &str = "Log";
         let text = &self.applied_filter;
         let has_text = !text.trim().is_empty();
-        if !has_text && self.filter.set.is_empty() {
+        let options = self.options.text_in_tab();
+        if !has_text && self.filter.set.is_empty() && options.is_empty() {
             return TAB_NAME.to_owned();
         }
-        let presentation = match crate::log_filter::hashes(text).filter(|_| has_text) {
+        let filters = match crate::log_filter::hashes(text).filter(|_| has_text) {
             // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
             Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
-            None => log_filters::presentation(&self.filter.set, has_text.then(|| format!("'{text}'"))),
+            None => log_filters::presentation(&self.filter.set, has_text.then(|| format!("'{text}'")), !options.is_empty()),
         };
+        let presentation = [options, filters.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         // `StringUtil.shortenTextWithEllipsis(presentation, 150, 20)`: three dots.
         format!("{TAB_NAME}: {}", jolt_ui::strings::shorten_text_with_symbol(&presentation, 150, 20, "..."))
     }
@@ -1494,7 +1508,7 @@ impl GitLogView {
         // `VcsLogClassicFilterUi.createGraphComponent`: the graph options, a popup group
         // (`VcsLogGraphOptionsChooserGroup`, `VcsLogIcons.IntelliSort`). The separator and the
         // log toolbar group after it (`Vcs.Log.Toolbar.Internal`) show nothing in a tool window.
-        let toolbar = toolbar.button(ActionButton::new("log-graph-options", "new/intelliSort.svg").dropdown(true).unported());
+        let toolbar = toolbar.button(self.graph_options_button(cx));
 
         // `Vcs.Log.Toolbar.RightCorner` (Resume Indexing shows only while indexing is paused).
         let mut corner = ActionToolbar::new("log-corner");

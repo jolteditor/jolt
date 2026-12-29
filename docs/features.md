@@ -5168,7 +5168,6 @@ Apache 2.0.
 - **Missing:**
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
-  - Graph options do nothing.
 
 **Details and changes**
 
@@ -5255,9 +5254,21 @@ Apache 2.0.
   - While only branches filter the log: hovering a node or edge highlights the linear stretch a
     click would collapse, with the hand cursor; a click collapses or expands it, keeping
     selection and scroll; collapses last until the log reloads.
+  - The Graph Options button: commits sorted by date or topologically (a branch's commits together), First Parent, which follows only
+    the first parent of each merge, and No Merges. The first three are kept per project. The button has a dot while they differ from
+    the usual, and the tab's name says "--first-parent" and "--no-merges".
+  - Collapse and Expand Linear Branches there, with a progress window if it takes long.
 - **Checked:** filtered and unfiltered edges, hovered nodes and edges, a branch head, a fork, a
-  collapse and its expansion, arrows, one of them hovered, its tooltip and its click, pixel for pixel.
-- **Missing:** Collapse/Expand Linear Branches; Linear Bek merge collapsing.
+  collapse and its expansion, arrows, one of them hovered, its tooltip and its click, pixel for pixel. Each graph option alone and
+  with others, with a text filter, over an empty log, collapsed and expanded, over all 180 commits, with the place in the list and the
+  selection afterwards; the button, its popup and the progress window, light and dark. In Jolt only, on 200,000 commits: an option
+  answers in half a second, collapsing all branches in one.
+- **Differs:**
+  - Opening a toolbar's popup doesn't scroll the list to its selected row (in IntelliJ a side effect of
+    `Utils.expandActionGroup`, which looks for a place to show that it is loading).
+  - Collapse and Expand turn gray in the open popup as soon as the graph can't be collapsed any more, in IntelliJ not right away.
+- **Missing:** Linear Bek merge collapsing, which IntelliJ has switched off; Collapse and Expand Linear Branches in Find Action; No
+  Merges after a restart, as with the other filters.
 
 **Labels**
 

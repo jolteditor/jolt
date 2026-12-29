@@ -7,13 +7,14 @@
 //! commits and what they changed aren't there: git looks for these, for few commits at first and for more as they are asked for.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use jolt_git::{LogQuery, Progress, QueryText, RefKind, Repository};
 
 use crate::log_data::WholeLog;
 use crate::log_filter::{self, TextFilter};
 use crate::log_filters::{self, BranchFilter, DateFilter, Filters, User, UserResolver};
-use crate::permanent_graph::PermanentGraph;
+use crate::permanent_graph::{GraphOptions, PermanentGraph};
 
 /// The text filter with its options.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +68,7 @@ pub(crate) struct LogFilterer {
     pub me: Option<User>,
     pub text: AppliedText,
     pub filters: Filters,
+    pub options: GraphOptions,
     pub count: CommitCount,
 }
 
@@ -77,7 +79,10 @@ pub(crate) struct Filtered {
     /// The filters that it is left by.
     pub text: AppliedText,
     pub filters: Filters,
-    /// The rows of the commits among all of them, or none if there is no filter.
+    pub options: GraphOptions,
+    /// All commits in the order they show in.
+    pub graph: Arc<PermanentGraph>,
+    /// The rows there of the commits left, unless all are.
     pub rows: Option<Vec<u32>>,
     /// Whose matches in subjects the table highlights.
     pub highlight: Option<TextFilter>,
@@ -94,9 +99,9 @@ impl Filtered {
     }
 
     /// The commits filtered by branches alone (`VisiblePackBuilder` matches no commits), so the graph is `CollapsedController`'s,
-    /// whose clicks collapse; other filters make it `FilteredController`'s, which takes no actions.
+    /// whose clicks collapse; other filters make it `FilteredController`'s, which takes no actions, and so does First Parent.
     pub(crate) fn is_collapsible(&self) -> bool {
-        self.text.is_empty() && self.filters.user.is_none() && self.filters.date.is_none() && self.filters.paths.is_none()
+        self.options != GraphOptions::FirstParent && self.text.is_empty() && Filters { branch: None, ..self.filters.clone() }.is_empty()
     }
 }
 
@@ -115,15 +120,20 @@ impl Found {
 impl LogFilterer {
     /// Whether it takes no time.
     pub(crate) fn is_in_memory(&self) -> bool {
-        self.filters.paths.is_none() && (self.text.is_empty() || self.log.has_all_messages())
+        self.filters.paths.is_none()
+            && (self.text.is_empty() || self.log.has_all_messages())
+            && (self.options != GraphOptions::Topological || self.log.graph.is_sorted())
     }
 
     /// The commits that the filters let through; none once `progress` is cancelled.
     pub(crate) fn filter(self, progress: &Progress) -> Option<Filtered> {
         let has_text = !self.text.is_empty();
         if !has_text && self.filters.is_empty() {
-            return Some(Filtered { log: self.log, count: self.count, ..Filtered::default() });
+            let (graph, rows) = self.shown(None, None);
+            let Self { log, options, count, .. } = self;
+            return Some(Filtered { log, options, graph, rows, count, ..Filtered::default() }).filter(|_| !progress.is_cancelled());
         }
+        let mut heads = None;
         let mut highlight = has_text.then(|| self.text.filter());
         let mut found = Ok(None);
         // Hashes show whether they match other filters or not.
@@ -135,6 +145,7 @@ impl LogFilterer {
         }
         if matches!(found, Ok(None)) && !progress.is_cancelled() {
             let others = OtherFilters::new(&self);
+            heads = others.heads(&self);
             found = self.by_details(highlight.as_ref(), has_text.then(|| self.text.query()), &others, progress);
         }
         if progress.is_cancelled() {
@@ -145,8 +156,34 @@ impl LogFilterer {
             Err(error) => (None, Some(error.presentable())),
         };
         let Found { rows, can_request_more, count } = found.unwrap_or_else(|| Found::all(Vec::new(), self.count));
-        let Self { log, text, filters, .. } = self;
-        Some(Filtered { log, text, filters, rows: Some(rows), highlight, can_request_more, count, error })
+        let (graph, rows) = self.shown(Some(rows), heads);
+        let Self { log, text, filters, options, .. } = self;
+        Some(Filtered { log, text, filters, options, graph, rows, highlight, can_request_more, count, error })
+            .filter(|_| !progress.is_cancelled())
+    }
+
+    /// The commits in the order they show in, and which of them do, of those in `rows` or of all (`createFilteredController`).
+    /// `heads` are the rows that the branches shown start from, unless all do.
+    fn shown(&self, rows: Option<Vec<u32>>, heads: Option<Vec<usize>>) -> (Arc<PermanentGraph>, Option<Vec<u32>>) {
+        let graph = &self.log.graph;
+        match self.options {
+            GraphOptions::ByDate => (graph.clone(), rows),
+            GraphOptions::Topological => {
+                let sorted = graph.topological();
+                let place = |row: u32| sorted.find(&graph.hash(row as usize)).map(|row| row as u32);
+                let rows = rows.map(|rows| {
+                    let mut rows: Vec<u32> = rows.into_iter().filter_map(place).collect();
+                    rows.sort_unstable();
+                    rows
+                });
+                (sorted.clone(), rows)
+            }
+            GraphOptions::FirstParent => {
+                let is_shown = graph.first_parents(heads);
+                let rows = rows.unwrap_or_else(|| (0..graph.len() as u32).collect());
+                (graph.clone(), Some(rows.into_iter().filter(|row| is_shown[*row as usize]).collect()))
+            }
+        }
     }
 
     /// `applyHashFilter`: the commits whose hashes start so, then with them those whose messages have one of these.
@@ -214,6 +251,8 @@ impl LogFilterer {
             authors: authors.unwrap_or_default(),
             paths: paths.into_iter().flatten().map(|path| log_filters::plain_path(path).to_owned()).collect(),
             limit: is_exact.then_some(limit + 1),
+            first_parents: self.options == GraphOptions::FirstParent,
+            no_merges: others.no_merges,
         };
         let Some(hashes) = repository.find_commits(&query, progress)? else { return Ok(None) };
         let can_request_more = is_exact && hashes.len() > limit;
@@ -239,6 +278,7 @@ struct OtherFilters {
     /// Which of the graph's users are let through.
     users: Option<Vec<bool>>,
     date: Option<DateFilter>,
+    no_merges: bool,
 }
 
 /// What the Branch filter shows: the commits that `heads` lead to, and those that the ends of ranges do and their starts don't.
@@ -255,13 +295,28 @@ impl OtherFilters {
             let matches = UserResolver::new(&log.users(), me.clone()).matching(values);
             log.graph.users().iter().map(matches).collect()
         });
-        Self { are_set: true, branches: filters.branch.as_ref().map(|values| Branches::new(values, log)), users, date: filters.date }
+        let branches = filters.branch.as_ref().map(|values| Branches::new(values, log));
+        Self { are_set: true, branches, users, date: filters.date, no_merges: filters.no_merges }
+    }
+
+    /// `getMatchingHeads`: what shows starts from there. With ranges the commits that the Branch filter lets through are told one
+    /// by one, and so are those of the Paths filter.
+    fn heads(&self, filterer: &LogFilterer) -> Option<Vec<usize>> {
+        let LogFilterer { log: WholeLog { graph, refs, .. }, filters, .. } = filterer;
+        match &self.branches {
+            Some(branches) if branches.ranges.is_empty() => return Some(branches.heads.clone()),
+            None if filters.paths.is_none() => return None,
+            _ => {}
+        }
+        let targets = refs.refs.iter().map(|r| r.target.as_str()).chain(refs.head.as_deref());
+        Some(targets.filter_map(|hash| graph.row_of(hash)).collect())
     }
 
     fn match_row(&self, graph: &PermanentGraph, row: usize) -> bool {
         self.branches.as_ref().is_none_or(|branches| branches.reached[row])
             && self.users.as_ref().is_none_or(|users| users[graph.author(row)])
             && self.date.is_none_or(|date| date.matches(graph.time(row)))
+            && !(self.no_merges && !graph.is_no_merge(row))
     }
 
     /// What git is to start from, all references if nothing is told, and whether that leads to nothing else than what
@@ -374,6 +429,7 @@ mod tests {
             me: Some(User::new("Bob", "bob@example.com")),
             text: AppliedText::default(),
             filters: Filters::default(),
+            options: GraphOptions::default(),
             count: CommitCount::default(),
         }
     }
@@ -386,8 +442,8 @@ mod tests {
     fn found(filterer: LogFilterer, all: &[Commit]) -> (Vec<String>, bool) {
         let filtered = filterer.filter(&Progress::default()).unwrap();
         assert_eq!(filtered.error, None);
-        let rows = filtered.rows.unwrap_or_else(|| (0..filtered.log.graph.len() as u32).collect());
-        let hash = |row: u32| filtered.log.graph.hash(row as usize).to_string();
+        let rows = filtered.rows.unwrap_or_else(|| (0..filtered.graph.len() as u32).collect());
+        let hash = |row: u32| filtered.graph.hash(row as usize).to_string();
         let commit = |hash: String| all.iter().find(|commit| commit.hash == hash).unwrap();
         let name = |commit: &Commit| commit.subject.split(' ').take(2).collect::<Vec<_>>().join(" ");
         (rows.into_iter().map(|row| name(commit(hash(row)))).collect(), filtered.can_request_more)
@@ -467,6 +523,58 @@ mod tests {
         let with_text =
             LogFilterer { text: text("body", false, false), ..filters(Filters { paths: paths(&["kept"]), ..Filters::default() }) };
         assert_eq!(found(with_text, &all).0, ["Main 5"]);
+    }
+
+    #[test]
+    fn options_change_what_shows() {
+        let (folder, repository, _) = log(0);
+        let path = folder.path();
+        git(path, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+        let read = |known: usize| {
+            let mut log = WholeLog::default().read_whole(&repository).unwrap();
+            log.known = KnownCommits::new(repository.recent_commits(100).unwrap().commits.into_iter().take(known).collect());
+            log
+        };
+        let all = repository.recent_commits(100).unwrap().commits;
+        let one = |value: &str| Some(vec![value.to_owned()]);
+        let range = format!("{}..side", git(path, &["rev-parse", "main~1"]).trim());
+        let (no_filter, no_merges) = (Filters::default(), Filters { no_merges: true, ..Filters::default() });
+        let main = ["Main 11", "Main 10", "Main 6", "Main 5", "Main 4"];
+        let (side, before) = (["Side 9", "Side 8", "Side 7"], ["Main 3", "Main 2", "Main 1", "first"]);
+        let cases: Vec<(GraphOptions, &str, Filters, Vec<&str>)> = vec![
+            (GraphOptions::ByDate, "", no_filter.clone(), [&["Merge side"], &main[..2], &side, &main[2..], &before].concat()),
+            (GraphOptions::ByDate, "", no_merges.clone(), [&main[..2], &side, &main[2..], &before].concat()),
+            (GraphOptions::Topological, "", no_filter.clone(), [&["Merge side"], &side[..], &main, &before].concat()),
+            (GraphOptions::Topological, "main 1", no_merges.clone(), vec!["Main 11", "Main 10", "Main 1"]),
+            // The merged branch shows as it still is there.
+            (GraphOptions::FirstParent, "", no_filter.clone(), [&["Merge side"], &main[..2], &side, &main[2..], &before].concat()),
+            (
+                GraphOptions::FirstParent,
+                "",
+                Filters { branch: one("main"), ..no_filter.clone() },
+                [&["Merge side"], &main[..], &before].concat(),
+            ),
+            (GraphOptions::FirstParent, "", Filters { branch: one("main"), ..no_merges.clone() }, [&main[..], &before].concat()),
+            (GraphOptions::FirstParent, "", Filters { branch: one("side"), ..no_filter.clone() }, [&side[..], &before].concat()),
+            // Beside a range all branches are followed.
+            (GraphOptions::FirstParent, "", Filters { branch: one(&range), ..no_filter.clone() }, side.to_vec()),
+            (GraphOptions::FirstParent, "side", no_merges, side.to_vec()),
+            (GraphOptions::FirstParent, "", Filters { paths: one("kept"), ..no_filter }, vec!["Main 10", "Main 5"]),
+        ];
+        for (options, words, filters, expected) in cases {
+            for log in [read(100), read(0)] {
+                let count = CommitCount::default().next();
+                let text = text(words, false, false);
+                let of = LogFilterer { text, filters: filters.clone(), options, count, ..filterer(&log, &repository) };
+                assert_eq!(found(of, &all), (expected.iter().map(|it| it.to_string()).collect(), false), "{options:?} {words} {filters:?}");
+            }
+        }
+        // The order is worked out once.
+        let log = read(100);
+        let sorted = || LogFilterer { options: GraphOptions::Topological, ..filterer(&log, &repository) };
+        assert!(!sorted().is_in_memory());
+        sorted().filter(&Progress::default());
+        assert!(sorted().is_in_memory());
     }
 
     #[test]

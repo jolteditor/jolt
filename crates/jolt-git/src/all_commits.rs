@@ -100,6 +100,9 @@ pub struct LogQuery {
     pub authors: Vec<(String, String)>,
     /// Files and folders of which it changes one, from the root.
     pub paths: Vec<String>,
+    /// Whether only the first parents of merges are followed, and whether merges themselves are left out.
+    pub first_parents: bool,
+    pub no_merges: bool,
     /// The most commits to find.
     pub limit: Option<usize>,
 }
@@ -136,6 +139,8 @@ impl LogQuery {
             arguments.extend(authors.map(|author| format!("--author={}", author.replace('\\', "\\\\"))));
         }
         arguments.extend(self.limit.map(|limit| format!("--max-count={limit}")));
+        arguments.extend(self.first_parents.then(|| "--first-parent".to_owned()));
+        arguments.extend(self.no_merges.then(|| "--max-parents=1".to_owned()));
         if !self.paths.is_empty() {
             arguments.extend(["--full-history", "--simplify-merges"].map(str::to_owned));
         }

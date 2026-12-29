@@ -22,7 +22,7 @@ use crate::known_commits::KnownCommits;
 use crate::log_changes::{LogChange, Side};
 use crate::log_data::WholeLog;
 use crate::log_filters::{self, BranchFilter};
-use crate::permanent_graph::PermanentGraph;
+use crate::permanent_graph::{GraphKind, PermanentGraph};
 
 /// `FileHistoryFilterer.initialCommitCount`: how many commits show before the others are read.
 const FIRST_COMMITS: usize = 30;
@@ -117,7 +117,7 @@ impl HistoryQuery {
         let (shown, revisions): (Vec<usize>, Vec<FileRevision>) = revisions.into_iter().unzip();
         let shown = shown.into_iter().map(|row| row as u32).collect();
         let (commits, files) = split(revisions);
-        let mut rows = graph.visible_rows(Some(shown), &KnownCommits::new(commits), &log.refs, None, false);
+        let mut rows = graph.visible_rows(Some(shown), &KnownCommits::new(commits), &log.refs, GraphKind::Fixed, false);
         self.finish(&mut rows, &files);
         Ok(History { rows, files, has_graph: true, log })
     }
@@ -125,7 +125,7 @@ impl HistoryQuery {
     fn without_graph(&self, revisions: Vec<FileRevision>, log: WholeLog) -> History {
         let (commits, files) = split(revisions);
         let graph = Arc::new(PermanentGraph::without_edges(&commits, &log.refs));
-        let mut rows = graph.visible_rows(None, &KnownCommits::new(commits), &log.refs, None, false);
+        let mut rows = graph.visible_rows(None, &KnownCommits::new(commits), &log.refs, GraphKind::Fixed, false);
         self.finish(&mut rows, &files);
         History { rows, files, has_graph: false, log }
     }
@@ -202,7 +202,7 @@ mod tests {
             .collect();
         let graph = Arc::new(GraphBuilder::of_commits(&commits).finish(&Default::default()));
         let files = files.iter().map(|(path, is_deleted)| FileState { path: path.into(), is_deleted: *is_deleted }).collect();
-        (graph.visible_rows(None, &KnownCommits::new(commits), &Default::default(), None, true), files)
+        (graph.visible_rows(None, &KnownCommits::new(commits), &Default::default(), GraphKind::Fixed, true), files)
     }
 
     fn told(change: Option<LogChange>) -> Option<(String, String)> {

@@ -97,11 +97,13 @@ pub(crate) struct Filters {
     /// The Paths filter's paths (`VcsLogStructureFilter`), relative to the root, a folder's
     /// ending with a slash (`path2Text`).
     pub paths: Option<Vec<String>>,
+    /// Without merges (`VcsLogFilterObject.noMerges`).
+    pub no_merges: bool,
 }
 
 impl Filters {
     pub(crate) fn is_empty(&self) -> bool {
-        self.branch.is_none() && self.user.is_none() && self.date.is_none() && self.paths.is_none()
+        self.branch.is_none() && self.user.is_none() && self.date.is_none() && self.paths.is_none() && !self.no_merges
     }
 }
 
@@ -441,16 +443,24 @@ pub(crate) fn branch_values(values: &[String]) -> Vec<String> {
 
 /// The log's filters as its tab names them (`VcsLogFilterCollection.getPresentation`), by their
 /// keys' names (`VcsLogFilterCollectionImpl`'s `TreeMap`): one alone by its display text, several
-/// each with its prefix, joined by spaces.
-pub(crate) fn presentation(filters: &Filters, text: Option<String>) -> String {
+/// each with its prefix, joined by spaces; so is one alone where `with_prefix` says that something else comes before it.
+pub(crate) fn presentation(filters: &Filters, text: Option<String>, with_prefix: bool) -> String {
     let mut parts: Vec<(String, String)> = Vec::new();
-    if let Some(values) = &filters.branch {
-        let filter = BranchFilter::new(values, &HashSet::new());
+    let of_branches = filters.branch.as_ref().map(|values| BranchFilter::new(values, &HashSet::new()));
+    if let (Some(values), Some(filter)) = (&filters.branch, &of_branches)
+        && filter.has_branches()
+    {
         let branches: Vec<String> = values.iter().filter(|value| !is_full_hash(value) && !value.contains("..")).cloned().collect();
-        if filter.has_branches() {
-            let text = branches.join(", ");
-            parts.push((format!("on {text}"), text));
-        }
+        let text = branches.join(", ");
+        parts.push((format!("on {text}"), text));
+    }
+    if let Some(date) = &filters.date {
+        parts.push((date.display_text_with_prefix(), date.display_text()));
+    }
+    if filters.no_merges {
+        parts.push(("--no-merges".to_owned(), "--no-merges".to_owned()));
+    }
+    if let Some(filter) = &of_branches {
         if !filter.ranges.is_empty() {
             let text = filter.ranges.iter().map(|(from, to)| format!("{from}..{to}")).collect::<Vec<_>>().join(", ");
             parts.push((text.clone(), text));
@@ -459,9 +469,6 @@ pub(crate) fn presentation(filters: &Filters, text: Option<String>) -> String {
             let text = filter.revisions.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", ");
             parts.push((text.clone(), text));
         }
-    }
-    if let Some(date) = &filters.date {
-        parts.push((date.display_text_with_prefix(), date.display_text()));
     }
     if let Some(paths) = &filters.paths {
         let text = paths_display_text(paths);
@@ -474,7 +481,7 @@ pub(crate) fn presentation(filters: &Filters, text: Option<String>) -> String {
         let text = localized_users(values).join(", ");
         parts.push((format!("by {text}"), text));
     }
-    if parts.len() == 1 {
+    if parts.len() == 1 && !with_prefix {
         return parts.remove(0).1;
     }
     parts.into_iter().map(|(with_prefix, _)| with_prefix).collect::<Vec<_>>().join(" ")
@@ -682,7 +689,10 @@ mod tests {
         assert_eq!(paths_text(&["src/main.rs".into(), "Cargo.toml".into()]), "Cargo.toml + 1");
         assert_eq!(paths_text(&["a/very/long/path/to/some/deep/file.rs".into()]), "a/very.../to/some/deep/file.rs");
         let filters = Filters { paths: Some(vec!["src/".into(), "Cargo.toml".into()]), ..Default::default() };
-        assert_eq!(presentation(&filters, None), "src, Cargo.toml");
+        assert_eq!(presentation(&filters, None, false), "src, Cargo.toml");
+        assert_eq!(presentation(&filters, None, true), "for src, Cargo.toml");
+        let filters = Filters { branch: Some(vec!["a..b".into(), "main".into()]), no_merges: true, ..filters };
+        assert_eq!(presentation(&filters, Some("'fix'".into()), false), "on main --no-merges a..b for src, Cargo.toml containing 'fix'");
     }
 
     #[test]

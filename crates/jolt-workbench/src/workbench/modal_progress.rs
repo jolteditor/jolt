@@ -62,6 +62,32 @@ impl Workbench {
         let (cancel, cancelled) = async_channel::bounded::<()>(1);
         let progress = ModalProgress { shown: Default::default(), cancelled };
         let dialog = ProgressDialog::open(title, move |_| _ = cancel.close(), window, cx);
+        self.wait_for(dialog, progress, work, done, window, cx);
+    }
+
+    /// As [`Self::run_modally`], for work that can't be cancelled.
+    pub(crate) fn run_modally_to_the_end<T: 'static>(
+        &mut self,
+        title: impl Into<SharedString>,
+        work: impl AsyncFnOnce(&mut AsyncWindowContext) -> T + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let progress = ModalProgress { shown: Default::default(), cancelled: async_channel::bounded::<()>(1).1 };
+        let dialog = ProgressDialog::open_to_the_end(title, window, cx);
+        self.wait_for(dialog, progress, async move |_, cx| work(cx).await, done, window, cx);
+    }
+
+    fn wait_for<T: 'static>(
+        &mut self,
+        dialog: Entity<ProgressDialog>,
+        progress: ModalProgress,
+        work: impl AsyncFnOnce(ModalProgress, &mut AsyncWindowContext) -> T + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.modal_progress = Some(dialog.clone());
         cx.notify();
         let (updated, shown) = (dialog.downgrade(), progress.shown.clone());

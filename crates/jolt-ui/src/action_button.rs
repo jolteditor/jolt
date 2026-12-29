@@ -59,6 +59,12 @@ pub(crate) fn capture_bounds(element: gpui::Div) -> (gpui::Div, std::rc::Rc<std:
     (element, bounds)
 }
 
+/// How large an icon is drawn, which its badge makes larger.
+fn drawn_size(size: Pixels, badge: Option<Hsla>, cx: &App) -> gpui::Size<Pixels> {
+    let size = gpui::size(size, size);
+    if badge.is_some() { crate::icon::badged_size(size, cx) } else { size }
+}
+
 /// The live indicator's color (`JBUI.CurrentTheme.IconBadge.SUCCESS`).
 pub fn live_indicator(theme: &crate::Theme) -> Hsla {
     theme.color_or("IconBadge.successBackground", if theme.is_dark() { 0x5FAD65 } else { 0x55A76A })
@@ -462,9 +468,9 @@ impl ActionButton {
         if let Some(color) = self.badge {
             own = own.badge(color);
         }
-        let size = f32::from(self.icon_size);
-        let place = |room: f32| px(((room - size) / 2.).floor());
-        let own = div().absolute().left(place(line_at)).top(place(inner_height)).child(own);
+        let size = drawn_size(self.icon_size, self.badge, cx).map(f32::from);
+        let place = |room: f32, size: f32| px(((room - size) / 2.).floor());
+        let own = div().absolute().left(place(line_at, size.width)).top(place(inner_height, size.height)).child(own);
         button = button.child(look.child(arrow).child(own)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if self.disabled {
             return button.into_any_element();
@@ -538,6 +544,7 @@ impl ActionButton {
         // (`ActionButton.paintButtonLook`, `getEnableOrDisable`).
         let dropdown = self.dropdown;
         let icon_size = self.icon_size;
+        let drawn = drawn_size(icon_size, self.badge, cx);
         // `updateToolTipText`: no tooltip for an action without text.
         let help = self.help.or_else(|| {
             let (id, place) = self.action.as_ref()?;
@@ -554,8 +561,8 @@ impl ActionButton {
         let disabled = self.disabled;
         // `IconLook.getIconPosition`, and the default size's icon by the flex layout.
         let icon_place = self.area.map(|area| {
-            let middle = |length: Pixels| ((length - icon_size) / 2.).floor();
-            gpui::point(middle(area.width), middle(self.icon_area.unwrap_or(area.height)))
+            let middle = |length: Pixels, icon: Pixels| ((length - icon) / 2.).floor();
+            gpui::point(middle(area.width, drawn.width), middle(self.icon_area.unwrap_or(area.height), drawn.height))
         });
         let label = self.label.map(|label| label(group.clone()));
         let with_mark = move |icon: gpui::AnyElement| -> gpui::AnyElement {
@@ -564,11 +571,14 @@ impl ActionButton {
             }
             let Some(shift) = dropdown else { return icon };
             let mark = crate::icon(crate::icons::general::DROPDOWN).size(icon_size).disabled(disabled);
+            // `ActionButtonLook.paintDownArrow`: at the end of the icon with its badge.
+            let at = |drawn: Pixels| drawn - icon_size + px(shift);
             div()
                 .relative()
-                .size(icon_size)
+                .w(drawn.width)
+                .h(drawn.height)
                 .child(icon)
-                .child(div().absolute().left(px(shift)).top(px(shift)).child(mark))
+                .child(div().absolute().left(at(drawn.width)).top(at(drawn.height)).child(mark))
                 .into_any_element()
         };
         // `getPopState`: a selected toggle is pushed even while disabled.

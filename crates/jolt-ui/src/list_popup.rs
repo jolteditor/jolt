@@ -2524,6 +2524,7 @@ impl Render for ListPopup {
                             if selected { item.selected_icon.clone().or_else(|| item.icon.clone()) } else { item.icon.clone() }
                                 .filter(|path| path != EMPTY_ICON)
                                 .map(|path| {
+                                    let is_checkmark = path.as_ref() == CHECKMARK;
                                     let path = match path.as_ref() {
                                         CHECKMARK => crate::popup_menu::checkmark(cx.theme(), item.enabled, selected).into(),
                                         _ => path,
@@ -2544,7 +2545,8 @@ impl Render for ListPopup {
                                             // An icon with a badge is as large as the others with it.
                                             let own = if item.badge.is_some() { ICON_SIZE } else { icon_size };
                                             let shown = icon(path).size(px(sized_icons.map_or(own, |(_, size)| size)));
-                                            let shown = shown.disabled(!item.enabled).marked(item.mark);
+                                            // `ActionStepBuilder.calcRawIcons`: the check mark has an icon of its own for that.
+                                            let shown = shown.disabled(!item.enabled && !is_checkmark).marked(item.mark);
                                             let shown = match item.icon_color {
                                                 Some(color) => shown.stroke(color),
                                                 None => shown,

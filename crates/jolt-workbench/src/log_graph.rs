@@ -136,6 +136,16 @@ impl Edges {
         ends.iter().filter(|(_, kind)| *kind != EdgeKind::NotRead).map(|&(end, _)| end as usize)
     }
 
+    /// Those to the first parents alone, and to the parents that aren't here (`FirstParentController`'s hidden edges).
+    pub fn to_first_parents(&self) -> Self {
+        let first = |row: usize| {
+            let mut has_first = false;
+            let is_shown = move |edge: &Edge| edge.kind == EdgeKind::NotRead || !std::mem::replace(&mut has_first, true);
+            self.down(row).filter(is_shown).map(|edge| (edge.down, edge.kind))
+        };
+        (0..self.len()).map(first).collect()
+    }
+
     /// Which rows the edges down lead to from `starts`, themselves included.
     pub fn reached_from(&self, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
         let mut reached = vec![false; self.len()];
@@ -282,8 +292,8 @@ enum Element {
 #[cfg(test)]
 pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> Vec<Row> {
     let edges = usual_edges(parents);
-    let (layout, colors) = layout_indexes(&edges, heads, head_ref);
-    let graph = ShownGraph::new(edges.into(), layout.into(), colors.into(), false);
+    let layout = layout_indexes(&edges, heads, head_ref);
+    let graph = ShownGraph::new(edges.into(), layout.indexes.into(), layout.colors.into(), false);
     (0..parents.len()).map(|row| Row::clone(&graph.row(row).unwrap())).collect()
 }
 
@@ -364,10 +374,17 @@ pub fn dotted_edges(graph: &Edges, visible: &[bool]) -> Vec<(usize, usize)> {
     edges
 }
 
-/// Each node's layout index (`GraphLayoutImpl`) and color id (`GraphColorGetterByHead`) in `graph`, laid out from `heads`,
-/// ordered by importance; `head_ref` is the name of the first reference of a head row. A filtered log's rows take
-/// those of the whole graph (`PermanentGraphInfo`'s layout).
-pub fn layout_indexes(graph: &Edges, heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> (Vec<i32>, Vec<i32>) {
+/// Where the nodes of a graph go (`GraphLayoutImpl`): each one's layout index and color id (`GraphColorGetterByHead`), and the
+/// heads that weren't below others before them.
+pub struct Layout {
+    pub indexes: Vec<i32>,
+    pub colors: Vec<i32>,
+    pub heads: Vec<usize>,
+}
+
+/// That of `graph`, laid out from `heads`, ordered by importance; `head_ref` is the name of the first reference of a head row. A
+/// filtered log's rows take those of the whole graph (`PermanentGraphInfo`'s layout).
+pub fn layout_indexes(graph: &Edges, heads: &[usize], head_ref: impl Fn(usize) -> Option<String>) -> Layout {
     let count = graph.len();
     // The heads: the given ones, then the rows without children.
     let given: HashSet<usize> = heads.iter().copied().collect();
@@ -414,7 +431,7 @@ pub fn layout_indexes(graph: &Edges, heads: &[usize], head_ref: impl Fn(usize) -
         if layout[head] == index { head_colors.get(&head).copied().unwrap_or(DEFAULT_COLOR) } else { index }
     };
     let colors = (0..count).map(node_color).collect();
-    (layout, colors)
+    Layout { indexes: layout, colors, heads: important_heads }
 }
 
 /// The graph that a table shows (`PrintElementGeneratorImpl` with `GraphElementComparatorByLayoutIndex` and
@@ -694,6 +711,11 @@ impl Edges {
         self.long_fragment(self.relative_fragment(element, pinned), usize::MAX, pinned)
     }
 
+    /// `getLongDownFragment`: the fragment down from a node.
+    pub fn long_down_fragment(&self, node: usize, pinned: &HashSet<usize>) -> Option<(usize, usize)> {
+        self.long_fragment(self.down_fragment(node, pinned), usize::MAX, pinned)
+    }
+
     /// `FragmentGenerator.getWalkNodes`: the nodes reached from `start` going up or down, the
     /// nearest first (`TreeSetNodeIterator`), not past `stop`.
     fn walk(&self, start: usize, is_up: bool, stop: impl Fn(usize) -> bool) -> HashSet<usize> {
@@ -869,7 +891,7 @@ mod tests {
     fn long_edges_show_at_their_ends() {
         let shown = |size: usize, long_edges: bool| {
             let edges = usual_edges(&long_branch(size));
-            let (layout, colors) = layout_indexes(&edges, &[0], |_| None);
+            let Layout { indexes: layout, colors, .. } = layout_indexes(&edges, &[0], |_| None);
             let graph = ShownGraph::new(edges.into(), layout.into(), colors.into(), long_edges);
             (rows(&graph), graph.recommended_width)
         };

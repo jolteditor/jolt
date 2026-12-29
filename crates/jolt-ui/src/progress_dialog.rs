@@ -59,6 +59,8 @@ pub struct ProgressDialog {
     focus: FocusHandle,
     /// What cancelling does; none once it is done.
     cancel: Option<Box<dyn FnOnce(&mut App)>>,
+    /// Whether it can be cancelled at all (`TaskCancellation`): there is no button otherwise.
+    is_cancellable: bool,
     /// Where the panel's top left corner is, with its shadow; none in the middle of the window.
     place: Option<Point<f32>>,
     /// While the title is dragged, the mouse in the panel.
@@ -83,8 +85,12 @@ pub struct ProgressWindow {
 impl ProgressWindow {
     /// Over `owner`, whose input it blocks with that of all others.
     pub fn open(title: impl Into<SharedString>, cancel: impl FnOnce(&mut App) + 'static, owner: &Window, cx: &mut App) -> Self {
-        let dialog =
-            cx.new(|cx| ProgressDialog { shows: true, in_window: true, ..ProgressDialog::new(title.into(), Box::new(cancel), cx) });
+        let dialog = cx.new(|cx| ProgressDialog {
+            shows: true,
+            in_window: true,
+            cancel: Some(Box::new(cancel)),
+            ..ProgressDialog::new(title.into(), cx)
+        });
         let (window, closed): (Rc<Cell<Option<AnyWindowHandle>>>, Rc<Cell<bool>>) = Default::default();
         let (opened, given_up) = (window.clone(), closed.clone());
         let (shown, owner) = (dialog.downgrade(), owner.window_handle());
@@ -126,6 +132,15 @@ impl ProgressDialog {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        Self::open_with(title.into(), Some(Box::new(cancel)), window, cx)
+    }
+
+    /// As [`Self::open`], for what can't be cancelled (`TaskCancellation.nonCancellable`).
+    pub fn open_to_the_end(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        Self::open_with(title.into(), None, window, cx)
+    }
+
+    fn open_with(title: SharedString, cancel: Option<Box<dyn FnOnce(&mut App)>>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let this = cx.new(|cx| {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(DELAY).await;
@@ -138,7 +153,7 @@ impl ProgressDialog {
             })
             .detach();
             let keys = Self::take_keys(window, cx);
-            Self { _keys: Some(keys), ..Self::new(title.into(), Box::new(cancel), cx) }
+            Self { _keys: Some(keys), is_cancellable: cancel.is_some(), cancel, ..Self::new(title, cx) }
         });
         crate::dialog::enter_modal(window, &this, cx);
         this
@@ -154,7 +169,7 @@ impl ProgressDialog {
     /// Its window, over the middle of `owner` (`setLocationRelativeTo`). Its corners aren't round: `WindowRoundedCornersManager`
     /// isn't asked for them.
     fn open_window(this: Entity<Self>, owner: &Window, cx: &mut App) -> gpui::Task<anyhow::Result<gpui::WindowHandle<Self>>> {
-        let size = Self::panel_size(&Self::form(owner, cx), cx);
+        let size = Self::panel_size(&this.read(cx).form(owner, cx), cx);
         let (around, owned_by) = (owner.bounds(), owner.window_handle());
         let halved = |start: Pixels, room: Pixels, size: f32| start + px(((f32::from(room) - size) / 2.).trunc());
         let origin =
@@ -184,21 +199,24 @@ impl ProgressDialog {
             if key.key == "escape" && !key.modifiers.modified() {
                 this.update(cx, |this, cx| this.cancel(cx)).ok();
             } else if key.key == "space" && !key.modifiers.modified() {
-                // The button's.
-                return;
+                // The button's, once there is one.
+                if this.read_with(cx, |this, _| this.shows && this.is_cancellable).unwrap_or_default() {
+                    return;
+                }
             }
             cx.stop_propagation();
         })
     }
 
-    fn new(title: SharedString, cancel: Box<dyn FnOnce(&mut App)>, cx: &mut Context<Self>) -> Self {
+    fn new(title: SharedString, cx: &mut Context<Self>) -> Self {
         Self {
             title,
             text: SharedString::default(),
             details: SharedString::default(),
             bar: cx.new(|_| ProgressBar::default()),
             focus: cx.focus_handle(),
-            cancel: Some(cancel),
+            cancel: None,
+            is_cancellable: true,
             place: None,
             grip: None,
             shows: false,
@@ -254,7 +272,7 @@ impl ProgressDialog {
         C::new(row, column, 1, columns, C::ANCHOR_CENTER, C::FILL_HORIZONTAL, grows, C::SIZEPOLICY_FIXED)
     }
 
-    fn form(window: &Window, cx: &App) -> GridForm {
+    fn form(&self, window: &Window, cx: &App) -> GridForm {
         let theme = cx.theme();
         let (_, small) = Self::small_metrics(cx);
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
@@ -284,8 +302,11 @@ impl ProgressDialog {
         let buttons = GridPanel {
             layout: grid(2, 1),
             insets: Insets::all(0),
-            // The Background button is never there.
-            items: vec![Item::new(C { h_size_policy: both, ..Self::constraints(0, 0, 1) }, cancel, cancel)],
+            // The Background button is never there. A hidden one takes no room.
+            items: match self.is_cancellable {
+                true => vec![Item::new(C { h_size_policy: both, ..Self::constraints(0, 0, 1) }, cancel, cancel)],
+                false => Vec::new(),
+            },
         };
         let progress_constraints =
             C { v_size_policy: C::SIZEPOLICY_CAN_GROW, ..Self::constraints(0, 0, 1) }.with_preferred_size(Size::new(WIDTH, -1));
@@ -352,7 +373,9 @@ impl Render for ProgressDialog {
         if !self.shows {
             return pane;
         }
-        let form = Self::form(window, cx);
+        // Without the button nothing else can have the focus.
+        let pane = if self.is_cancellable { pane } else { pane.track_focus(&self.focus) };
+        let form = self.form(window, cx);
         let popup_border = crate::popup_window::root_border(cx);
         let (border, panel, size) = (Self::border(cx), Self::panel_size(&form, cx), form.preferred_size());
         let (theme, shadow) = (cx.theme(), Shadow::Ide);
@@ -529,6 +552,39 @@ mod tests {
         cx.run_until_parked();
         drop(progress);
         assert_eq!(cx.windows().len(), 0);
+    }
+
+    struct Waits(Entity<ProgressDialog>);
+
+    impl Render for Waits {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn without_a_way_to_cancel_it_has_no_button(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (host, mut cx) = cx.add_window_view(|window, cx| Waits(ProgressDialog::open_to_the_end("Collapsing", window, cx)));
+        let cx = &mut cx;
+        cx.advance_clock(DELAY);
+        cx.run_until_parked();
+        let dialog = host.read_with(cx, |host, _| host.0.clone());
+        let mut size = |is_cancellable: bool| {
+            dialog.update(cx, |dialog, _| dialog.is_cancellable = is_cancellable);
+            cx.update(|window, cx| {
+                let form = dialog.read(cx).form(window, cx);
+                let size = form.preferred_size();
+                let layout = form.layout(size);
+                (size.width as i32, ProgressDialog::bounds_in(&layout, CANCEL, 0).is_some())
+            })
+        };
+        let (with, without) = (size(true), size(false));
+        assert!(with.0 > without.0 && with.1 && !without.1, "{with:?} {without:?}");
+        // The gap before where the button would be stays.
+        assert_eq!(without.0, WIDTH + 30);
+        cx.simulate_keystrokes("escape space");
+        assert!(cx.update(|window, cx| dialog.read(cx).focus.is_focused(window)));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
-use jolt_git::{Commit, CommitHash, RefKind};
+use jolt_git::{Commit, CommitHash};
 use jolt_settings::{LogColumn, LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format;
@@ -848,6 +848,10 @@ impl CommitTable {
         jolt_ui::table_header::column_at(&specs, f32::from(position.x - self.columns_origin().x))
     }
 
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.set_selection(ListSelection::default(), cx);
+    }
+
     fn set_selection(&mut self, selection: ListSelection, cx: &mut Context<Self>) {
         if self.selection != selection {
             self.selection = selection;
@@ -1364,8 +1368,7 @@ impl CommitTable {
     /// The shown rows a fragment can't pass through (`PermanentGraphInfo.getBranchNodeIds`, the
     /// commits of `RefsModel.branches`: `HEAD`, local and remote branches).
     pub(crate) fn pinned_rows(&self) -> HashSet<usize> {
-        let targets = self.rows.refs.refs.iter().filter(|r| r.kind != RefKind::Tag).map(|r| r.target.as_str());
-        targets.chain(self.rows.refs.head.as_deref()).filter_map(|hash| self.rows.row_of(hash)).collect()
+        self.rows.refs.branch_targets().filter_map(|hash| self.rows.row_of(hash)).collect()
     }
 
     /// `CollapsedActionManager.getDottedEdge`, for a collapse's own edges (`isForDelegateGraph`):

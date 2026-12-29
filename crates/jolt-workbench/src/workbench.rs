@@ -522,6 +522,7 @@ impl Workbench {
                 this.tell_commit_not_shown(target.clone(), *filtered_out, cx)
             }
             crate::log_view::LogRequest::NotAHash(text) => this.tell_no_hash(text, cx),
+            crate::log_view::LogRequest::CollapseBranches(collapses) => this.collapse_branches(*collapses, window, cx),
             crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
                 let refs = crate::branches_popup::RefsState::read(&repository);
@@ -3600,6 +3601,17 @@ impl Workbench {
                 log.focus_changes(window, cx);
             }
         });
+    }
+
+    /// `CollapseOrExpandGraphAction.performLongAction`.
+    fn collapse_branches(&mut self, collapses: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let key = if collapses { "action.process.collapsing.linear.branches" } else { "action.process.expanding.linear.branches" };
+        let collapsing = self.log_view.read(cx).collapsing(collapses);
+        let work = async move |cx: &mut gpui::AsyncWindowContext| cx.background_spawn(async move { collapsing() }).await;
+        let done = |this: &mut Self, collapsed, _: &mut Window, cx: &mut Context<Self>| {
+            this.log_view.update(cx, |view, cx| view.show_collapsed(collapsed, cx));
+        };
+        self.run_modally_to_the_end(crate::main_menu::log_message(key, &[], cx), work, done, window, cx);
     }
 
     /// `VcsLogUiImpl.handleCommitNotFound`.

@@ -230,7 +230,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(px(element_width(row_height(cx)) * 8.))
+                    .w(px(element_width(row_height(cx)) as f32 * 8.))
                     .h_full()
                 }))
                 .into_any_element(),

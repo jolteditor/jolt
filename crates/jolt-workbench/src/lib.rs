@@ -72,6 +72,7 @@ mod git_operations;
 mod git_options;
 mod go_to_ref;
 mod goto_line_dialog;
+mod graph_sort;
 mod hierarchy_view;
 mod inlay_hints;
 mod intention_preview;
@@ -1075,17 +1076,27 @@ pub fn debug_push(window: &mut gpui::Window, spec: Option<&str>, cx: &mut App) -
 }
 
 /// For the debug port: has the window wait for something that does nothing, or changes how far it is, from
-/// `TITLE|TEXT|DETAILS|FRACTION`; ends it without a title, and does nothing for `?`. Says whether the window waits.
+/// `TITLE|TEXT|DETAILS|FRACTION`, or from `TITLE` alone what can't be cancelled; ends it without a title, and does nothing for
+/// `?`. Says whether the window waits.
 pub fn debug_modal_progress(window: &mut gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
     use workbench::modal_progress::ModalProgress;
     thread_local! {
         /// The wait's progress, and what ends it.
         static SHOWN: std::cell::RefCell<Option<(ModalProgress, async_channel::Sender<()>)>> = Default::default();
+        /// What ends one that can't be cancelled.
+        static FIXED: std::cell::RefCell<Option<async_channel::Sender<()>>> = Default::default();
     }
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     match spec.split('|').collect::<Vec<_>>()[..] {
         ["?"] => {}
-        [""] => _ = SHOWN.take(),
+        [""] => drop((SHOWN.take(), FIXED.take())),
+        [title] => {
+            let (end, ended) = async_channel::bounded::<()>(1);
+            FIXED.set(Some(end));
+            let work = async move |_: &mut gpui::AsyncWindowContext| _ = ended.recv().await;
+            let title = title.to_owned();
+            workbench.update(cx, |workbench, cx| workbench.run_modally_to_the_end(title, work, |_, _, _, _| {}, window, cx));
+        }
         [title, text, details, fraction] => {
             let fraction = (!fraction.is_empty()).then(|| fraction.parse()).transpose().map_err(|_| "expected a fraction")?;
             let (text, details) = (text.to_owned(), details.to_owned());

@@ -51,6 +51,21 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
     let shown = host.clone();
     Content::new(move |_, _| {
         let host = shown.clone();
+        let shown = host.clone();
+        let to_the_end = opened("Without Cancel", move |_, window, cx| {
+            let dialog = ProgressDialog::open_to_the_end("Collapsing Linear Branches\u{2026}", window, cx);
+            shown.update(cx, |host, cx| {
+                host.dialog = Some(dialog);
+                cx.notify();
+            });
+            // Nothing else can close it.
+            let host = shown.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                cx.update(|cx| host.update(cx, |host, cx| host.close(cx)));
+            })
+            .detach();
+        });
         let progress = opened("Dialog", move |_, window, cx| {
             let closing = host.clone();
             let dialog = ProgressDialog::open("Formatting", move |cx| closing.update(cx, |host, cx| host.close(cx)), window, cx);
@@ -123,7 +138,7 @@ pub fn dialogs(_: &mut Window, cx: &mut App) -> Content {
                 ],
             ),
             section("Input", vec![input, asks]),
-            section("Progress, over the window", vec![progress]).note("Until it ends, nothing else in the window can be used."),
+            section("Progress, over the window", vec![progress, to_the_end]).note("Until it ends, nothing else in the window can be used."),
         ]
     })
     .over(host)
