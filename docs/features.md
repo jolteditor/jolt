@@ -1317,6 +1317,9 @@ Settings are one.
 - **Checked at 2x:** Project view, chooser, Commit view changes, log changes, push tree, and an IME
   composition: match, no match, empty, long pattern, Backspace, Cmd+Backspace, highlights, wrapping,
   Cmd+A, Escape, caret position. The tip after ⌘F, in the Project view and the push dialog.
+- **Missing:** all of IntelliJ's popups of actions filter while typing (`ActionPopupStep.isSpeedSearchEnabled` is always true). In Jolt only
+  those do that call `with_speed_search`. The other uses of `ListPopup` still have to be compared one by one, among them the log's Date and
+  Paths filters, the git options and the lists of tabs.
 - **Differs (see fork-candidates):** a Space in the paths chooser both searches and toggles.
 - **Differs, on purpose:** characters typed with ⌥, such as @ on a German keyboard, go into the search. IntelliJ leaves them out.
 - **Missing:**
@@ -1711,8 +1714,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
   the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
-  folder from the file manager.
-- **Not checked:** popups with real focus on the Mac's screen; Windows.
+  folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden.
+- **Not checked:** popups with real focus on the Mac's screen.
 
 #### No project
 
@@ -1733,8 +1736,9 @@ What the window shows without a project (`no_project.rs`), where IntelliJ has it
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
 - **Checked:** dark and light, the three ways of the list, compact, windows 340 to 1400 wide, the Windows header in its three menu
   modes; every click, menu and key above, a folder that is gone, and the restarts.
-  In Ubuntu 26.04 (GNOME, Wayland) with a real mouse: both screens, opening a project, and a folder dropped from the file manager.
-- **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen; Windows.
+  In Ubuntu 26.04 (GNOME, Wayland) and Windows 11 with a real mouse: both screens, opening a project, a folder dropped from the file
+  manager, and in Windows closing Jolt and starting it again.
+- **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen.
 
 #### Clone Repository
 
@@ -1756,9 +1760,11 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
   - IntelliJ's list of addresses used before, shallow clone, and the check of git's version.
   - The text of a failure can't be selected or copied.
   - Leaving or restarting Jolt stops a clone without asking, and the list of clones isn't kept for the next start.
+  - Close All Projects and the next and previous project's window are disabled while a clone's screen is shown.
 - **Checked:** clones over a slowed-down connection and one that is refused, with every way above to start, stop and repeat them; the
   trust question accepted and declined; dark and light, the three ways of the list, a 700 wide window, the Windows and Linux headers.
-- **Not checked:** Windows and Linux themselves, where a clone stopped by leaving Jolt may leave its folder on Windows.
+  In Ubuntu 26.04 and Windows 11 a clone from a folder. In Windows also Stop and leaving Jolt during a clone from a server that doesn't
+  answer: git ends with the programs it started (`jolt_env::kill_tree`), and the folder is gone.
 
 #### Compact mode
 

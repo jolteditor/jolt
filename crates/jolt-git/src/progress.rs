@@ -40,7 +40,7 @@ fn stop(child: &mut Child) {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
     #[cfg(not(unix))]
-    child.kill().ok();
+    jolt_env::kill_tree(child).ok();
 }
 
 /// Starts a command that signals reach. It gets the mask of the thread that starts it, and one of macOS's dispatch queues,
@@ -64,8 +64,17 @@ impl Progress {
     /// Stops the command that runs and those still to come.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
-        if let Some(child) = locked(&self.0.child).as_mut() {
-            stop(child);
+        let state = self.0.clone();
+        let end = move || {
+            if let Some(child) = locked(&state.child).as_mut() {
+                stop(child);
+            }
+        };
+        // Windows takes a while for it, which whoever cancels shouldn't wait for.
+        if cfg!(unix) {
+            end();
+        } else {
+            thread::spawn(end);
         }
     }
 

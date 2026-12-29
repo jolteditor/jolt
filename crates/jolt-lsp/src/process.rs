@@ -63,6 +63,6 @@ pub(crate) fn terminate(mut process: Child) {
         }
     }
     log::info!("LSP server process {} did not exit in time: killing it", process.id());
-    let _ = process.kill();
+    let _ = jolt_env::kill_tree(&mut process);
     let _ = process.wait();
 }

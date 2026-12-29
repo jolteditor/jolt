@@ -1465,7 +1465,7 @@ fn run_installer(command: &Command, root: &Path, stopped: impl Fn() -> bool) -> 
             break status;
         }
         if stopped() {
-            process.kill()?;
+            jolt_env::kill_tree(&mut process)?;
             process.wait()?;
             return Ok(false);
         }

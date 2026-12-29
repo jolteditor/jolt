@@ -66,6 +66,20 @@ pub fn without_console(command: &mut Command) -> &mut Command {
     command
 }
 
+/// Ends a process at once. On Windows with all that it started, as in `WinProcessManager.kill`: Git's `git.exe` and npm's
+/// scripts there only start another program, which would go on.
+pub fn kill_tree(process: &mut Child) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let id = process.id().to_string();
+        let ended = without_console(Command::new("taskkill").args(["/f", "/pid", &id, "/t"])).output();
+        if ended.is_ok_and(|output| output.status.success()) {
+            return Ok(());
+        }
+    }
+    process.kill()
+}
+
 /// Starts [`variables`]' first call, so that later ones need not wait.
 pub fn load() {
     thread::spawn(variables);
@@ -176,6 +190,22 @@ mod tests {
         assert!(!should_load(true, Some(OsStr::new("1"))));
         assert!(!should_load(true, Some(OsStr::new("x"))));
         assert!(!should_load(false, None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ends_what_a_process_started() {
+        use std::io::Read as _;
+        let mut command = Command::new("cmd");
+        command.args(["/c", "ping -n 60 127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        let (mut process, start) = (command.spawn().unwrap(), Instant::now());
+        let mut output = process.stdout.take().unwrap();
+        output.read_exact(&mut [0]).unwrap();
+        kill_tree(&mut process).unwrap();
+        process.wait().unwrap();
+        // It ends with the last process that can write to it.
+        output.read_to_end(&mut Vec::new()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(40));
     }
 
     #[test]

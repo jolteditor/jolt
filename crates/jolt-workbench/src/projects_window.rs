@@ -105,7 +105,7 @@ impl ProjectsWindow {
         });
         cx.on_app_quit(|this, cx| {
             for clone in &this.clones {
-                clone.cloning.update(cx, |clone, _| clone.stop()).detach();
+                clone.cloning.read(cx).leave();
             }
             std::future::ready(())
         })

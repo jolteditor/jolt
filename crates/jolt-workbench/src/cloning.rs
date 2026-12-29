@@ -2,6 +2,7 @@
 //! in another window, and shows how far it is on its welcome screen only.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
@@ -9,6 +10,8 @@ use jolt_ui::progress_bar::ProgressBar;
 
 /// How often it looks how far git is.
 const UPDATES: Duration = Duration::from_millis(100);
+/// How long Jolt stays when it is left, for git to end.
+const LEAVING: Duration = Duration::from_secs(5);
 
 /// What to clone, and where to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,6 +40,8 @@ pub(crate) struct Cloning {
     line: SharedString,
     bar: Entity<ProgressBar>,
     work: Task<()>,
+    /// Closes when git has ended, and what a stopped one leaves is gone.
+    running: mpsc::Receiver<()>,
 }
 
 /// All of it is there.
@@ -55,6 +60,7 @@ impl Cloning {
             line: SharedString::default(),
             bar: cx.new(|_| ProgressBar::default()),
             work: Task::ready(()),
+            running: mpsc::channel().1,
         };
         this.start(cx);
         this
@@ -68,7 +74,12 @@ impl Cloning {
         self.line = self.request.url.clone().into();
         self.bar.update(cx, |bar, cx| bar.set_value(None, cx));
         let (CloneRequest { url, folder }, git) = (self.request.clone(), self.git.clone());
-        let clone = cx.background_spawn(async move { jolt_git::clone(&url, &folder, &git) });
+        let (runs, running) = mpsc::channel();
+        self.running = running;
+        let clone = cx.background_spawn(async move {
+            let _runs: mpsc::Sender<()> = runs;
+            jolt_git::clone(&url, &folder, &git)
+        });
         self.work = cx.spawn(async move |this, cx| {
             let updates = async {
                 while this.update(cx, |this, cx| this.update_progress(cx)).is_ok() {
@@ -154,13 +165,24 @@ impl Cloning {
     /// Has git end what it is doing. It has taken away what was there once the task is done.
     pub fn stop(&mut self) -> Task<()> {
         self.git.cancel();
+        // The task tells, so there is nothing to wait for when this is dropped.
+        self.running = mpsc::channel().1;
         std::mem::replace(&mut self.work, Task::ready(()))
+    }
+
+    /// Ends git before Jolt itself ends. On Windows it would go on, and leave what it has made.
+    pub fn leave(&self) {
+        self.git.cancel();
+        if cfg!(windows) {
+            self.running.recv_timeout(LEAVING).ok();
+        }
     }
 }
 
+/// With the window, whose closing ends Jolt before it is told that it ends.
 impl Drop for Cloning {
     fn drop(&mut self) {
-        self.git.cancel();
+        self.leave();
     }
 }
 
