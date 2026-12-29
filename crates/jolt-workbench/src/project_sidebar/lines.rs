@@ -186,41 +186,52 @@ impl ProjectSidebar {
         };
         let muted = window_theme::info_foreground(theme);
         let text = this.name_text(&name, note, state.row_height, window, cx).when(open.is_none(), |text| text.text_color(muted));
-        let close = |list: &Entity<Self>, root: &Path| {
-            let (list, item) = (list.downgrade(), Item::Project(root.to_owned()));
-            move |cx: &mut App| {
-                list.update(cx, |list, cx| list.close(&item, cx)).ok();
-            }
-        };
-        let can_close = this.can_close(&Item::Project(root.to_owned()));
-        let pin_text = this.pin_text(root);
-        // As the pin in the menu of the stripes' More button (`StripeActionGroup`).
-        let pin_icon = if this.is_pinned(root) { general::PIN_SELECTED } else { general::PIN };
-        let end = state.hovered.then(|| {
-            let (text, close_project) = (if open.is_some() { "Close" } else { REMOVE_TEXT }, close(list, root));
-            let close = ActionButton::new(("project-close", state.index), general::CLOSE).tooltip(text);
-            let close = can_close.then(|| close.on_click(move |_, _, cx| close_project(cx)));
-            let (list, root) = (list.downgrade(), root.to_owned());
-            let new_worktree = this.can_have_worktrees(&root).then(|| {
-                let (button, root) = (ActionButton::new(("project-worktree", state.index), general::ADD), root.clone());
-                button.tooltip(NEW_WORKTREE_TEXT).on_click(move |_, _, cx| new_worktree(root.clone(), None, cx))
-            });
-            let pin = ActionButton::new(("project-pin", state.index), pin_icon).tooltip(pin_text).on_click(move |_, _, cx| {
-                list.update(cx, |list, cx| list.toggle_pinned(&root, cx)).ok();
-            });
-            buttons([new_worktree, Some(pin), close].into_iter().flatten())
-        });
+        let item = Item::Project(root.to_owned());
+        let end = state.hovered.then(|| buttons(Self::line_buttons(list, &item, state.index, cx)));
         // How many lines it would have below it.
-        let count = this.below(&Item::Project(root.to_owned())).count;
+        let count = this.below(&item).count;
         let count = (count > 0 && !state.expanded && !state.hovered)
             .then(|| div().flex_none().pr(px(END)).text_color(muted).child(count.to_string()).into_any_element());
-        let clicks = closing_clicks(state, close(list, root));
+        let clicks = closing_clicks(state, Self::closes(list, &item));
         let line = line(state, [avatar, text.into_any_element()].into_iter().chain(count).chain(end).chain([clicks]));
         let card = match &open {
             Some(row) => card::card(this, row),
             None => card::closed_card(this, name, root),
         };
         card.install_on(line, ("project-card", state.index), window, cx).into_any_element()
+    }
+
+    /// Closes the line's project or takes it off the list.
+    pub(super) fn closes(list: &Entity<Self>, item: &Item) -> impl Fn(&mut App) + use<> {
+        let (list, item) = (list.downgrade(), item.clone());
+        move |cx| {
+            list.update(cx, |list, cx| list.close(&item, cx)).ok();
+        }
+    }
+
+    /// The buttons that a project's or a worktree's line has under the mouse.
+    pub(super) fn line_buttons(list: &Entity<Self>, item: &Item, index: usize, cx: &App) -> Vec<ActionButton> {
+        let this = list.read(cx);
+        let (Item::Project(root) | Item::Worktree(root)) = item else { return Vec::new() };
+        let (is_project, is_open) = (matches!(item, Item::Project(_)), this.row(root).is_some());
+        let new_worktree = (is_project && this.can_have_worktrees(root)).then(|| {
+            let (button, root) = (ActionButton::new(("project-worktree", index), general::ADD), root.clone());
+            button.tooltip(NEW_WORKTREE_TEXT).on_click(move |_, _, cx| new_worktree(root.clone(), None, cx))
+        });
+        let pin = is_project.then(|| {
+            // As the pin in the menu of the stripes' More button (`StripeActionGroup`).
+            let icon = if this.is_pinned(root) { general::PIN_SELECTED } else { general::PIN };
+            let (list, root) = (list.downgrade(), root.clone());
+            ActionButton::new(("project-pin", index), icon).tooltip(this.pin_text(&root)).on_click(move |_, _, cx| {
+                list.update(cx, |list, cx| list.toggle_pinned(&root, cx)).ok();
+            })
+        });
+        let close = this.can_close(item).then(|| {
+            let close = Self::closes(list, item);
+            let close = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| close(cx);
+            ActionButton::new(("project-close", index), general::CLOSE).tooltip(if is_open { "Close" } else { REMOVE_TEXT }).on_click(close)
+        });
+        [new_worktree, pin, close].into_iter().flatten().collect()
     }
 
     /// A worktree, muted unless it is open.
@@ -232,19 +243,9 @@ impl ProjectSidebar {
         let project = this.found.as_ref().and_then(|_| this.main_of_worktree(root)).map(name_of);
         let name = this.name_of_worktree(root);
         let text = this.name_text(&name, project, state.row_height, window, cx).when(!is_open, |text| text.text_color(muted));
-        let close = |list: &Entity<Self>| {
-            let (list, item) = (list.downgrade(), Item::Worktree(root.to_owned()));
-            move |cx: &mut App| {
-                list.update(cx, |list, cx| list.close(&item, cx)).ok();
-            }
-        };
-        let end = (state.hovered && is_open).then(|| {
-            let close = close(list);
-            buttons([ActionButton::new(("worktree-close", state.index), general::CLOSE)
-                .tooltip("Close")
-                .on_click(move |_, _, cx| close(cx))])
-        });
-        let clicks = closing_clicks(state, close(list));
+        let item = Item::Worktree(root.to_owned());
+        let end = (state.hovered && is_open).then(|| buttons(Self::line_buttons(list, &item, state.index, cx)));
+        let clicks = closing_clicks(state, Self::closes(list, &item));
         let line = line(state, [line_icon(BRANCH), text.into_any_element()].into_iter().chain(end).chain([clicks]));
         card::worktree_card(this, root).install_on(line, ("worktree-card", state.index), window, cx).into_any_element()
     }

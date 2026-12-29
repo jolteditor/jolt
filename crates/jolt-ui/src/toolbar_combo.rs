@@ -510,9 +510,12 @@ impl RenderOnce for ToolbarCombo {
             .group(group)
             .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(inner.child(content))
-            // A click doesn't focus it, nor drag the window.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            // A click doesn't focus it, nor drag the window, if it does something.
+            .when(self.on_click.is_some(), |whole| {
+                whole
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
+            })
             .when_some(focus.as_ref(), |whole, focus| {
                 let (on_click, on_expand) = (on_click.clone(), on_expand);
                 whole.track_focus(focus).on_key_down(move |event, window, cx| {

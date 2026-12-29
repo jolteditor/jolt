@@ -565,8 +565,8 @@ impl State {
                     }
                 }
                 "unsaved" => {
-                    // unsaved: the files with unsaved changes in the window's editors, `|`-separated.
-                    let Some(files) = jolt_workbench::unsaved_files(window, cx) else { return Err("no workbench".into()) };
+                    // unsaved: the files with unsaved changes of all open projects, `|`-separated.
+                    let files = jolt_workbench::all_unsaved_files(cx);
                     return Ok(format!(
                         "{} unsaved{}",
                         files.len(),

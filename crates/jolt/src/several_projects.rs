@@ -36,6 +36,12 @@ fn perform(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
 }
 
+/// What this computer's home says, without the columns beside the names. Nothing while a project is in front.
+fn home(cx: &TestAppContext) -> Vec<String> {
+    let rows = cx.read(jolt_workbench::describe_empty);
+    rows.iter().map(|row| row.split('\t').next().unwrap_or_default().to_owned()).collect()
+}
+
 fn unsaved(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<PathBuf> {
     window.update(cx, |_, window, cx| jolt_workbench::unsaved_files(window, cx)).expect("it is open").expect("it shows a project")
 }
@@ -115,6 +121,7 @@ fn one_window(cx: &mut TestAppContext) {
     assert_eq!(unsaved(window, cx), [roots[1].join("text.txt")]);
     perform("NextProjectWindow", window, cx);
     assert_eq!((open(cx), unsaved(window, cx)), (vec!["a".into(), "b".into(), "C".into()], Vec::new()));
+    assert_eq!(cx.read(jolt_workbench::all_unsaved_files), [roots[1].join("text.txt")]);
     type_text("nowhere", cx);
     perform("NextProjectWindow", window, cx);
     assert_eq!(open(cx), ["A", "b", "c"]);
@@ -142,18 +149,14 @@ fn one_window(cx: &mut TestAppContext) {
     assert_eq!(open(cx), ["A"]);
     type_text("5", cx);
     perform("CloseProject", window, cx);
-    // Without any the window stays, with those used last, and the next start knows that all were closed.
+    // Without any the window stays, with this computer's home, and the next start knows that all were closed.
     assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (1, Vec::new(), "035text\n".into()));
     let mut left = list(cx)[1..].to_vec();
     left.sort();
     assert_eq!(left, ["  a (closed)", "  b (closed)", "  c (closed)"]);
     assert_eq!(jolt_workbench::last_open(), Some(LastOpen::default()));
-    let last_used = |cx: &mut TestAppContext| -> Vec<String> {
-        let rows = cx.read(jolt_workbench::describe_empty);
-        rows.iter().map(|row| row.split('\t').next().unwrap_or_default().to_owned()).collect()
-    };
-    let shown = last_used(cx);
-    assert_eq!((shown[0].as_str(), shown.len()), ("last used", 4));
+    let shown = home(cx);
+    assert_eq!((shown[0].as_str(), shown.len()), ("home", 4));
     // What acts on a project does nothing then.
     for id in ["CloseProject", "FindInPath", "SaveAll", "NextProjectWindow", "ActivateProjectToolWindow"] {
         perform(id, window, cx);
@@ -168,10 +171,10 @@ fn one_window(cx: &mut TestAppContext) {
         cx.run_until_parked_with_frame();
     };
     press("down down up down", cx);
-    let chosen = last_used(cx)[2].strip_prefix("* ").expect("the second one is selected").to_owned();
+    let chosen = home(cx)[2].strip_prefix("* ").expect("the second one is selected").replace(" (closed)", "");
     press("enter", cx);
     assert_eq!((cx.windows().len(), open(cx)), (1, vec![chosen.to_uppercase()]));
-    assert!(last_used(cx).is_empty());
+    assert!(home(cx).is_empty());
     let chosen = folder.path().join(&chosen);
     assert_eq!(jolt_workbench::last_open(), Some(LastOpen { folders: vec![chosen.clone()], front: Some(chosen) }));
 }
@@ -636,6 +639,91 @@ fn closed(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn are_on_this_computers_home() {
+    run_alone("several_projects::at_home");
+}
+
+#[gpui::test]
+#[ignore = "are_on_this_computers_home runs it in a process of its own"]
+fn at_home(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = folder.path();
+    let roots = ["a", "b", "c", "d"].map(|name| folder.join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        cx.update(|cx| trusted_projects::set_trusted(root, true, cx));
+    }
+    git(folder, &["init", "-q", "-b", "main", "a"]);
+    git(folder, &["-C", "a", "commit", "-q", "--allow-empty", "-m", "one"]);
+    git(folder, &["-C", "a", "worktree", "add", "-q", "-b", "fix", "../fix"]);
+    jolt_settings::recent_projects::project_opened(&roots[2]);
+    let open_behind = |root: &Path, cx: &mut TestAppContext| {
+        cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::Behind, |_, _, _| {}, cx));
+        cx.run_until_parked_with_frame();
+    };
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let click = |x: f32, y: f32, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(x), gpui::px(y));
+        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let is_in_front = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[0].starts_with("* ");
+    assert_eq!((home(cx), is_in_front(cx)), (Vec::new(), false));
+    // A click on this computer's line shows its home. The projects stay open, and the next start has the one that was in front.
+    let front = jolt_workbench::last_open().and_then(|last| last.front);
+    click(100., line_at(-1.), cx);
+    assert_eq!((home(cx), is_in_front(cx)), (["home", "  a +1", "  b", "  c (closed)"].map(String::from).into(), true));
+    assert_eq!((open(cx), front.as_ref()), (vec!["a".into(), "b".into()], Some(&roots[1])));
+    assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), front);
+    // What acts on the project in front does nothing, and one that opens behind stays there.
+    for id in ["CloseProject", "FindInPath", "SaveAll", "ActivateProjectToolWindow"] {
+        perform(id, window, cx);
+    }
+    open_behind(&roots[3], cx);
+    assert_eq!((home(cx).len(), open(cx)), (5, vec!["a".into(), "b".into(), "d".into()]));
+    // The keys expand and collapse a project with worktrees, close one, and open one.
+    press("down right", cx);
+    assert_eq!(home(cx)[1..4], ["* a", "    fix (closed)", "  b"]);
+    press("down left left", cx);
+    assert_eq!(home(cx)[1..3], ["* a +1", "  b"]);
+    press("down delete", cx);
+    assert_eq!((home(cx)[1..].join(","), open(cx)), ("  a +1,  d,* b (closed),  c (closed)".into(), vec!["a".into(), "d".into()]));
+    press("delete", cx);
+    assert_eq!(home(cx)[1..].join(","), "  a +1,  d,* c (closed)");
+    press("home enter", cx);
+    assert_eq!((home(cx), open(cx), is_in_front(cx)), (Vec::new(), vec!["A".into(), "d".into()], false));
+    // The folded list has it as its first icon, and it is where the arrow keys begin.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
+    cx.run_until_parked_with_frame();
+    click(24., 40. + 17., cx);
+    assert_eq!((home(cx).len(), open(cx)), (4, vec!["a".into(), "d".into()]));
+    press("down space", cx);
+    assert_eq!(home(cx), [""; 0]);
+    click(24., 40. + 17., cx);
+    perform("PreviousProjectWindow", window, cx);
+    assert_eq!((home(cx), open(cx)), (Vec::new(), vec!["a".into(), "D".into()]));
+    perform("FocusProjectList", window, cx);
+    press("home enter", cx);
+    assert_eq!(home(cx).len(), 4);
+    perform("CloseAllProjects", window, cx);
+    assert_eq!((home(cx).len(), open(cx)), (4, Vec::new()));
+    // Now there is nothing to stay behind.
+    open_behind(&roots[0], cx);
+    assert_eq!((home(cx), open(cx)), (Vec::new(), vec!["A".into()]));
+}
+
+#[test]
 fn keep_their_place_when_pinned() {
     run_alone("several_projects::pinned");
 }
@@ -710,10 +798,10 @@ fn pinned(cx: &mut TestAppContext) {
     assert_eq!(list(cx), "b!-,d!-,* c,a,e-");
     press("up enter", cx);
     assert_eq!((list(cx).as_str(), open(cx)), ("* b!,d!-,c,a,e-", vec!["B".into(), "c".into(), "a".into()]));
-    // The folded list has the pinned ones too, closed or not, under the computer's icon.
+    // The folded list has the pinned ones too, closed or not, under this computer's icon.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
     cx.run_until_parked_with_frame();
-    let icon = |row: f32| (24., 40. + 22. + 34. * (row + 0.5));
+    let icon = |row: f32| (24., 40. + 34. * (row + 1.5));
     drag(icon(0.), (24., icon(1.).1 + 10.), cx);
     assert_eq!(list(cx), "d!-,* b!,c,a,e-");
     drag(icon(3.), icon(0.), cx);

@@ -33,6 +33,12 @@ fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::State
     if in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
 }
 
+/// Around the cell that the keys are at.
+fn lead_ring(theme: &Theme) -> impl IntoElement + use<> {
+    let radius = toolbar_theme::button_radius(theme);
+    jolt_ui::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full()
+}
+
 /// The icon of a project with the sign of a branch at its corner, for a worktree of it.
 fn with_branch_sign(avatar: AnyElement, theme: &Theme) -> AnyElement {
     const SIGN: f32 = 15.;
@@ -43,31 +49,21 @@ fn with_branch_sign(avatar: AnyElement, theme: &Theme) -> AnyElement {
 }
 
 impl ProjectSidebar {
-    /// What it shows, under this computer's icon.
-    pub(super) fn cells(&self, cx: &App) -> Vec<Item> {
-        if self.is_shut(cx) { Vec::new() } else { self.icons() }
+    /// What it shows: this computer's icon and those of the projects.
+    pub(super) fn cells(&self) -> Vec<Item> {
+        std::iter::once(Item::Place).chain(self.icons()).collect()
     }
 
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lead = self.focus.is_focused(window).then(|| self.lead(cx)).flatten().filter(|_| window.is_window_active());
-        let cells = self.cells(cx).into_iter().enumerate();
+        let cells = self.icons().into_iter().enumerate();
         let cells: Vec<_> = cells.filter_map(|(at, item)| self.render_cell(at, &item, lead.as_ref() == Some(&item), window, cx)).collect();
-        let theme = cx.theme();
-        let hover = tree::hover_background(theme);
-        let place = div()
-            .id("place")
-            .flex_none()
-            .w(px(30.))
-            .h(px(22.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(tree::selection_radius(theme))
-            .hover(move |style| style.bg(hover))
+        let is_lead = lead == Some(Item::Place);
+        let place = cell(("place", 0), self.shows_home, cx.theme())
             .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
-            .child(div().opacity(0.7).child(icon(LAPTOP).size(px(16.))));
+            .child(icon(LAPTOP).size(px(16.)))
+            .children(is_lead.then(|| lead_ring(cx.theme())));
         let place = HelpTooltip::new(this_computer()).location(Alignment::Right).install_on(place, "place-help", window, cx);
-        let has_cells = !cells.is_empty();
         let list = div()
             .id("projects")
             .size_full()
@@ -81,7 +77,7 @@ impl ProjectSidebar {
             .key_context(KEY_CONTEXT);
         // A press in it leaves the focus where it is.
         let list = Self::with_speed_search_keys(list, cx)
-            .track_focus(&self.focus.clone().tab_stop(has_cells))
+            .track_focus(&self.focus.clone().tab_stop(true))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::show_lead_menu))
             .on_any_mouse_down(|_, window, _| window.prevent_default());
@@ -126,11 +122,10 @@ impl ProjectSidebar {
 
     /// The menu of the project that the keys are at, a quarter into it at its bottom, as a list's (`ShowPopupMenuAction`).
     fn show_lead_menu(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        let cells = self.cells(cx);
+        let cells = self.cells();
         let lead = self.lead(cx).and_then(|lead| cells.iter().position(|cell| *cell == lead));
         let (jolt_ui::SHOW_CONTEXT_MENU, Some(at)) = (action.id.as_ref(), lead) else { return cx.propagate() };
-        // After this computer's own.
-        let Some(cell) = self.scroll.bounds_for_item(at + 1) else { return };
+        let Some(cell) = self.scroll.bounds_for_item(at) else { return };
         let corner = cell.origin + self.scroll.offset() + gpui::point(cell.size.width / 4., cell.size.height - px(1.));
         let list = self.scroll.bounds();
         let position = gpui::point(corner.x, corner.y.clamp(list.top(), list.bottom()));
@@ -158,10 +153,8 @@ impl ProjectSidebar {
             Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), row.in_front, card::clone_card(row)))?,
             Item::Place | Item::More | Item::MoreWorktrees(_) => return None,
         };
-        let radius = toolbar_theme::button_radius(theme);
-        let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full();
         let cell = cell(("project", at), in_front, theme).child(avatar);
-        let cell = cell.children(is_lead.then(ring));
+        let cell = cell.children(is_lead.then(|| lead_ring(theme)));
         let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
         let cell = cell
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {

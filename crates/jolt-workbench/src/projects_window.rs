@@ -102,7 +102,7 @@ impl Project {
 
 struct Clone {
     cloning: Entity<Cloning>,
-    /// The project that was in front before it.
+    /// The project that was in front before it, if one was.
     before: Option<EntityId>,
     _done: Subscription,
 }
@@ -183,6 +183,7 @@ impl ProjectsWindow {
 
     /// Opens the project at `root` unless it is.
     pub(crate) fn open(&mut self, root: PathBuf, showing: Showing, window: &mut Window, cx: &mut Context<Self>) -> Entity<Workbench> {
+        let shows_nothing = self.shows_nothing(cx);
         let listed = self.projects.iter().position(|project| project.root == root);
         let open = listed.and_then(|index| self.projects[index].workbench.clone());
         let workbench = open.unwrap_or_else(|| {
@@ -196,7 +197,7 @@ impl ProjectsWindow {
             workbench
         });
         let was_cloned = self.shown_clone(cx).is_some_and(|clone| clone.read(cx).folder() == root);
-        if showing != Showing::Behind || was_cloned || self.shows_nothing(cx) {
+        if showing != Showing::Behind || was_cloned || shows_nothing {
             self.show(workbench.entity_id(), window, cx);
         }
         self.clones.retain(|clone| clone.cloning.read(cx).folder() != root);
@@ -209,7 +210,16 @@ impl ProjectsWindow {
         workbench
     }
 
-    /// Shows ways to open a project, as none is in front. What a stopped clone leaves is gone once that has `ended`.
+    /// Shows this computer's home instead of a project. The projects stay open.
+    pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_shown = self.empty.is_some() && self.shown_clone(cx).is_none();
+        self.leave_front(window, cx);
+        if !is_shown {
+            self.show_none(Task::ready(()), window, cx);
+        }
+    }
+
+    /// Shows this computer's home, as no project is in front. What a stopped clone leaves is gone once that has `ended`.
     fn show_none(&mut self, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
         match self.empty.clone() {
             Some(empty) => empty.update(cx, |empty, cx| empty.set_clone(None, ended, window, cx)),
@@ -225,9 +235,10 @@ impl ProjectsWindow {
         self.empty.as_ref()?.read(cx).clone_shown().cloned()
     }
 
-    /// Whether the window shows no project, not one that is being cloned either.
+    /// Whether the window shows no project, not one that is being cloned either, because none is loaded. The user may also have gone
+    /// to this computer's home.
     fn shows_nothing(&self, cx: &App) -> bool {
-        self.front.is_none() && self.shown_clone(cx).is_none()
+        self.shown_clone(cx).is_none() && self.projects.iter().all(|project| project.workbench.is_none())
     }
 
     /// Clones a repository, which opens as a project then. One that goes into the same folder already is shown instead.
@@ -255,13 +266,13 @@ impl ProjectsWindow {
 
     /// Shows how far a clone is, or opens it once it is there.
     pub(crate) fn show_clone(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let front = self.front;
+        let shown = self.shown_clone(cx);
+        let before = self.clones.iter().find(|clone| Some(&clone.cloning) == shown.as_ref()).and_then(|clone| clone.before);
+        let before = self.front.or(before);
         let Some(clone) = self.clones.iter_mut().find(|clone| clone.cloning.entity_id() == id) else { return };
         let cloning = clone.cloning.clone();
-        if front.is_some() {
-            clone.before = front;
-        }
-        if self.shown_clone(cx).as_ref() != Some(&cloning) {
+        if shown.as_ref() != Some(&cloning) {
+            clone.before = before;
             self.leave_front(window, cx);
             let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
             empty.update(cx, |empty, cx| empty.set_clone(Some(cloning.clone()), Task::ready(()), window, cx));
@@ -273,7 +284,7 @@ impl ProjectsWindow {
         }
     }
 
-    /// Stops a clone, or takes one off the list that failed. The project that was in front before it is there again.
+    /// Stops a clone, or takes one off the list that failed. What the window showed before it is there again.
     pub(crate) fn remove_clone(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.clones.iter().position(|clone| clone.cloning.entity_id() == id) else { return };
         let shown = self.shown_clone(cx).is_some_and(|clone| clone.entity_id() == id);
@@ -283,8 +294,8 @@ impl ProjectsWindow {
         if !shown {
             ended.detach();
         } else {
-            let before = clone.before.and_then(|before| self.project(before)).map(|project| project.root.clone());
-            match before.or_else(|| self.nearest(self.projects.len())) {
+            let known = |before| self.project(before).map(|project| project.root.clone());
+            match clone.before.and_then(|before| known(before).or_else(|| self.nearest(self.projects.len()))) {
                 Some(before) => {
                     ended.detach();
                     self.open(before, Showing::InFront, window, cx);
@@ -295,11 +306,12 @@ impl ProjectsWindow {
         cx.notify();
     }
 
-    /// Tells the list of projects which are being cloned.
+    /// Tells the list of projects which are being cloned, and what the window shows without a project.
     fn list_clones(&self, cx: &mut Context<Self>) {
         let clones: Vec<_> = self.clones.iter().map(|clone| clone.cloning.clone()).collect();
         let shown = self.shown_clone(cx).map(|clone| clone.entity_id());
-        self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, cx));
+        let shows_home = self.empty.is_some() && shown.is_none();
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_clones(clones, shown, shows_home, cx));
     }
 
     /// Puts the project at `root` above or `below` another one in the list, along with the worktrees that are below it.
@@ -399,6 +411,9 @@ impl ProjectsWindow {
         // The list isn't part of the project.
         let focused = self.sidebar.update(cx, |list, cx| list.gives_back(window, cx)).unwrap_or_else(|| window.focused(cx));
         let Some(front) = self.front.take() else { return };
+        if let Some(root) = self.project(front).map(|project| project.root.clone()) {
+            jolt_settings::recent_projects::project_opened(&root);
+        }
         OpenProjects::hide(front, cx);
         let Some(last) = self.projects.iter_mut().find(|project| project.id() == Some(front)) else { return };
         last.focused = focused;
@@ -503,6 +518,11 @@ pub fn clone_repository(cx: &mut App) {
             crate::clone_dialog::show(None, window, cx);
         }
     });
+}
+
+/// Shows this computer's home.
+pub(crate) fn show_home(cx: &mut App) {
+    with_window(cx, |this, window, cx| this.show_home(window, cx));
 }
 
 /// Shows how far the clone is, or opens it once it is there.

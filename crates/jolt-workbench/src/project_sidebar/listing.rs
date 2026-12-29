@@ -10,7 +10,7 @@ use crate::cloning::{CloneState, Cloning};
 
 /// A line of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Item {
+pub(crate) enum Item {
     /// This computer, which the others are in.
     Place,
     /// A project by its folder, open or closed.

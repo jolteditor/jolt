@@ -33,6 +33,7 @@ pub(super) struct Worktree {
     /// What its line says: its branch, or what was committed last if that has a generated name.
     pub name: SharedString,
     pub branch: Option<SharedString>,
+    pub used: Option<SystemTime>,
 }
 
 impl Repository {
@@ -51,16 +52,15 @@ impl Worktree {
         let linked = all.into_iter().filter(|worktree| !worktree.is_main);
         // One on a drive that isn't there can't be opened.
         let mut read: Vec<_> = linked.filter_map(|worktree| Self::read(worktree.path, worktree.branch)).collect();
-        read.sort_by(|(_, a), (_, b)| b.cmp(a));
-        read.into_iter().map(|(worktree, _)| worktree).collect()
+        read.sort_by(|a, b| b.used.cmp(&a.used));
+        read
     }
 
-    /// With when it was used last.
-    fn read(root: PathBuf, branch: Option<String>) -> Option<(Self, Option<SystemTime>)> {
+    fn read(root: PathBuf, branch: Option<String>) -> Option<Self> {
         let repository = jolt_git::Repository::locate(&root).filter(|repository| repository.root() == root)?;
         let head = branch.clone().unwrap_or_else(|| name_of(&root).to_string());
         let name = if is_generated(&head) { repository.last_committed().unwrap_or(head) } else { head };
-        Some((Self { root, name: name.into(), branch: branch.map(Into::into) }, repository.last_used()))
+        Some(Self { root, name: name.into(), branch: branch.map(Into::into), used: repository.last_used() })
     }
 }
 
@@ -174,9 +174,11 @@ impl ProjectSidebar {
     /// The lines below a project.
     pub(super) fn below(&self, item: &Item) -> Below {
         let Item::Project(main) = item else { return Below::default() };
-        if self.found.is_some() {
-            return Below::default();
-        }
+        if self.found.is_some() { Below::default() } else { self.worktree_lines(main) }
+    }
+
+    /// The lines of a project's worktrees.
+    pub(super) fn worktree_lines(&self, main: &PathBuf) -> Below {
         let all = self.all_worktrees(main);
         let count = all.len();
         let most = SHOWN.max(self.open_worktrees(main).count());
@@ -215,6 +217,19 @@ impl ProjectSidebar {
         }
         let item = Item::Project(main.to_owned());
         self.tree.update(cx, |tree, cx| tree.expand_all_of([item], cx));
+    }
+
+    pub(super) fn is_expanded(&self, main: &Path) -> bool {
+        self.expanded.contains(main)
+    }
+
+    /// Shows the worktrees below a project, or takes them back.
+    pub(crate) fn toggle_expanded(&mut self, main: &Path, cx: &mut Context<Self>) {
+        if !self.expanded.remove(main) {
+            return self.expand_project(main, cx);
+        }
+        store_expanded(&self.expanded);
+        self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Project(main.to_owned()), false, cx));
     }
 
     /// The user has expanded or collapsed a line.

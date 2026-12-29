@@ -140,7 +140,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
 | [Zoom IDE](#zoom-ide) | Scaling the whole UI | Partial |
 | Switcher | Ctrl+Tab popup of files and tool windows | Partial (see [Recent files and locations](#recent-files-and-locations)) |
 | Zen, distraction-free and presentation modes | Alternative frame layouts | Ported, gaps in [View modes](#view-modes) |
-| Welcome screen | Project list before a project is open | Partial, Jolt's own: see [No project](#no-project) |
+| Welcome screen | Project list before a project is open | Partial, Jolt's own: see [This computer's home](#this-computers-home) |
 
 #### New UI and Islands themes
 
@@ -1865,8 +1865,10 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
     ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
     empty field Up and Down go to the list, and Escape to where the focus was.
-  - Folded to icons, it has the pinned and the open projects, open worktrees with the sign of a branch at the project's icon, and a button opens a popup with all of them under such a field. A click on the computer's
-    name collapses its projects.
+  - Folded to icons, it has the pinned and the open projects, open worktrees with the sign of a branch at the project's icon, and a button opens a popup with all of them under such a field. This computer's icon is the
+    first one.
+  - A click on the computer's name shows [its home](#this-computers-home), and its line is highlighted then. The arrow collapses its
+    projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
@@ -1916,28 +1918,38 @@ branches popup (for the repository and for each branch and tag), the Git menu, a
   `worktrees` have tests.
 - **Not checked:** Windows and Linux, and the second try there.
 
-#### No project
+#### This computer's home
 
-What the window shows without a project (`no_project.rs`), where IntelliJ has its welcome screen. Jolt's own.
+What the window shows without a project in front (`no_project.rs`), where IntelliJ has its welcome screen. Jolt's own.
 
 - **Works:**
-  - Jolt's logo. Before the first project: Open Folder… and the repositories on this computer, the last changed first. They are
+  - A click on the computer's name in the list of projects shows it, with "This Mac", "This PC" or "This Computer" in the toolbar. The
+    projects stay open, and the next start shows the one that was in front. It is also there before the first project and once all are
+    closed, which the next start remembers.
+  - Jolt's logo, Open Folder… and Clone Repository….
+  - A table (`no_project/table.rs`) of the projects in the list, with branch and when each was used last: the minutes within the last
+    hour, then the day. A worktree that Jolt hasn't opened has git's time, and its branch only if that isn't its name. The eight
+    closed projects used last show, and the others after Show N more. Projects of the same name have their folders beside it. A narrow
+    window leaves out the branch, then the time.
+  - Before the first project the table has the repositories on this computer, the last changed first. They are
     looked for down to four levels below the home folder, for five seconds at most, up to 50. Hidden folders, the system's
     (Documents, Desktop, Downloads, Library, … on macOS and Windows) and those that tools fill (`node_modules`, `target`, …) are
     left out.
-  - With all projects closed: the eight used last with folder, branch and day, and a link to all of them.
-  - Click opens one, right click has Open, Copy Path and Remove from Recent Projects. Up, Down and Enter do it from the keyboard;
-    Enter alone is Open Folder…. A folder can be dropped on the window.
-  - The list of projects, the toolbar's update button, Settings and the main menu, where what needs a project is disabled.
-  - The next start leads there too once all were closed.
+  - A row does what its line in the list does: click opens, middle click and Shift+click close, right click has the same menu, and under
+    the mouse there are New Worktree…, Pin and Close. The arrow shows a project's worktrees there and in the list.
+  - Up, Down, Home and End go through the table, Enter and Space open, Left and Right collapse and expand, Delete closes, and
+    the keymap's Show Context Menu opens the menu.
+  - Next Project and Previous Project go to the first and the last open one. What needs a project in front is disabled in the main menu.
+  - A folder can be dropped on the window. The list of projects, the toolbar's update button and Settings work as with a project.
 - **Missing:**
+  - Changed files, memory and disk of the design, and its sections for scratch files and what runs.
+  - Speed search and dragging in the table; the list has both.
   - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.
-- **Checked:** dark and light, the three ways of the list, compact, windows 340 to 1400 wide, the Windows header in its three menu
-  modes; every click, menu and key above, a folder that is gone, and the restarts.
-  In Ubuntu 26.04 (GNOME, Wayland) and Windows 11 with a real mouse: both screens, opening a project, a folder dropped from the file
-  manager, and in Windows closing Jolt and starting it again.
-- **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen.
+- **Checked:** on macOS, dark and light, the three ways of the list, windows 620 and 1280 wide, with projects open, all closed and
+  before the first one; the clicks, menu and keys above.
+- **Not checked:** Windows and Linux, where the screens before the table were; dropping a real folder on macOS; popups with real focus on
+  the Mac's screen.
 
 #### Clone Repository
 

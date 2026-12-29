@@ -543,6 +543,12 @@ pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
     Some(workbench.read(cx).unsaved_files(cx))
 }
 
+/// The same of all open projects, in front or not.
+pub fn all_unsaved_files(cx: &App) -> Vec<PathBuf> {
+    let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
+    projects.iter().filter_map(|project| project.workbench.upgrade()).flat_map(|workbench| workbench.read(cx).unsaved_files(cx)).collect()
+}
+
 /// For the debug port: opens the file at `path` in `window`. False without a project in it.
 pub fn open_in(window: &mut gpui::Window, path: PathBuf, cx: &mut App) -> bool {
     let Some(workbench) = front_workbench(window, cx) else { return false };

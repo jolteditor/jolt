@@ -768,7 +768,7 @@ fn settings_button(
 }
 
 /// The toolbar of a window without a project: the main menu, the buttons of the list of projects, and those that need none; and
-/// the widget of `project`, one that isn't here yet.
+/// the widget of `project`, one that isn't here yet, or else this computer's name.
 #[allow(clippy::too_many_arguments, reason = "each is another part of the window")]
 pub(crate) fn render_without_project(
     project: Option<&MainToolbarModel>,
@@ -809,6 +809,7 @@ pub(crate) fn render_without_project(
         let (_, width) = placed.sections.iter().flatten().find(|(item, _)| *item == project)?;
         Some(project_combo(model, *width, &on_click, handle(ToolbarWidget::Project), cx))
     });
+    let place = project.is_none().then(|| place_title(theme));
     let presses = open_settings.map(|press| (ToolbarWidget::Settings, press)).into_iter();
     let presses = presses.chain(open_menu.map(|press| (ToolbarWidget::MainMenu, press))).chain(list.presses);
     let first = project.is_some().then_some((ToolbarWidget::Project, None));
@@ -826,7 +827,7 @@ pub(crate) fn render_without_project(
         .text_size(main_toolbar::font_size(theme))
         .child(div().w(px(left)).flex_none())
         .children(project)
-        .child(window_header::drag_area().flex_1().h_full())
+        .child(window_header::drag_area().flex_1().h_full().flex().items_center().children(place))
         .children(update)
         .child(search)
         .children(settings)
@@ -858,6 +859,17 @@ fn project_combo(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, f
         // The projects are in the list beside it.
         .chevron(has_settings(cx));
     combo(widget, ToolbarWidget::Project, width, model, on_click, focus, theme)
+}
+
+/// This computer's name, over its home, as a project's widget without anything to click.
+fn place_title(theme: &Theme) -> ToolbarCombo {
+    ToolbarCombo::button("place-title", project_sidebar::this_computer())
+        .left_icon(header_icon(project_sidebar::LAPTOP, theme).size(px(ICON as f32)), ICON)
+        .chevron(false)
+        .in_row(f32::from(main_toolbar::height(theme)) as i32)
+        .border(main_toolbar::icon_insets(theme))
+        .least_height(f32::from(main_toolbar::button_size(theme)) as i32)
+        .font_size(main_toolbar::font_size(theme))
 }
 
 /// The toolbar's part without widgets, which moves the window: at both sides of the middle toolbar.

@@ -680,7 +680,10 @@ fn present_action(
         }
         // `GotoCustomRegionAction.update`.
         "GotoCustomRegion" if editor.is_none() => return Some(MenuPresentation::hidden()),
-        "NextProjectWindow" | "PreviousProjectWindow" => return Some(MenuPresentation::new(text, projects > 1)),
+        // From this computer's home, to any.
+        "NextProjectWindow" | "PreviousProjectWindow" => {
+            return Some(MenuPresentation::new(text, projects > usize::from(state.root.is_some())));
+        }
         // `StartUseVcsAction` and `GitInit`: without a repository.
         "Start.Use.Vcs" | "Git.Init" if state.context.as_ref().is_some_and(|context| context.vcs.is_some()) => {
             return Some(MenuPresentation::hidden());
@@ -1006,10 +1009,13 @@ pub fn require_project(entries: &mut [MenuEntry], cx: &App) {
         match &mut item.submenu {
             Some(entries) => require_project(entries, cx),
             // What isn't ported stays marked.
-            None => item.enabled &= works_without_project(&item.id),
+            None => item.enabled &= works_without_project(&item.id) || BETWEEN_PROJECTS.contains(&item.id.as_ref()),
         }
     }
 }
+
+/// What works without a project in front, as long as others are open.
+const BETWEEN_PROJECTS: [&str; 3] = ["NextProjectWindow", "PreviousProjectWindow", "CloseAllProjects"];
 
 fn works_without_project(id: &str) -> bool {
     const WITHOUT: [&str; 14] = [

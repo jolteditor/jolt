@@ -58,6 +58,6 @@ impl Found {
 }
 
 /// The folder that a project is in.
-pub(super) fn folder(root: &Path) -> String {
+pub(crate) fn folder(root: &Path) -> String {
     root.parent().map(path_to_display).unwrap_or_default()
 }

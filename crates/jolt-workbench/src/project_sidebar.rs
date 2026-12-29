@@ -37,11 +37,14 @@ mod found;
 mod icons;
 mod lines;
 mod listing;
+mod table;
 pub(crate) mod worktrees;
 
+pub(crate) use found::folder;
 use found::{Found, Texts};
-pub(crate) use listing::name_of;
-use listing::{CLOSED, CloneRow, Item, Row};
+use listing::{CLOSED, CloneRow, Row};
+pub(crate) use listing::{Item, name_of};
+pub(crate) use table::TableLine;
 
 /// How the list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,11 +317,15 @@ pub struct ProjectSidebar {
     rows: Vec<Row>,
     /// Those that aren't here yet.
     clones: Vec<CloneRow>,
+    /// Whether the window shows this computer's home.
+    shows_home: bool,
     watched_clones: Vec<Subscription>,
     /// Those that are always in the list, open or not.
     pinned: Vec<PathBuf>,
     /// The other recent projects that aren't open, the last used first.
     closed: Vec<PathBuf>,
+    /// When the projects and worktrees were used last, in milliseconds since the epoch.
+    used: HashMap<PathBuf, u64>,
     /// Whether all of those show.
     shows_all: bool,
     /// The repositories of the projects in the list, by the projects' folders, once they are read.
@@ -400,9 +407,11 @@ impl ProjectSidebar {
         let mut this = Self {
             rows: Vec::new(),
             clones: Vec::new(),
+            shows_home: false,
             watched_clones: Vec::new(),
             pinned: Vec::new(),
             closed: Vec::new(),
+            used: HashMap::new(),
             shows_all: false,
             repositories: HashMap::new(),
             reading: Task::ready(()),
@@ -438,14 +447,18 @@ impl ProjectSidebar {
         self.frame = Some(frame);
     }
 
-    /// The projects that are being cloned, and which of them the window shows.
-    pub(crate) fn set_clones(&mut self, clones: Vec<Entity<Cloning>>, shown: Option<EntityId>, cx: &mut Context<Self>) {
+    /// The projects that are being cloned, and which of them the window shows, if it doesn't show this computer's home.
+    pub(crate) fn set_clones(&mut self, clones: Vec<Entity<Cloning>>, shown: Option<EntityId>, home: bool, cx: &mut Context<Self>) {
         let same = clones.iter().eq(self.clones.iter().map(|row| &row.cloning));
         if !same {
             self.watched_clones = clones.iter().map(|clone| cx.observe(clone, |this, _, cx| this.update_clones(cx))).collect();
         }
         self.clones = clones.into_iter().map(|cloning| CloneRow::new(cloning, shown, cx)).collect();
+        let was_home = std::mem::replace(&mut self.shows_home, home);
         self.relist(cx);
+        if home && !was_home && self.found.is_none() {
+            self.go_to_front(cx);
+        }
     }
 
     fn update_clones(&mut self, cx: &mut Context<Self>) {
@@ -471,7 +484,9 @@ impl ProjectSidebar {
         // Those with an open worktree are in the list as open ones are.
         let is_open = |root: &PathBuf| projects.iter().any(|project| project.root == *root || project.main.as_ref() == Some(root));
         let mut closed: Vec<PathBuf> = Vec::new();
+        self.used.clear();
         for recent in jolt_settings::recent_projects::recent_projects() {
+            self.used.insert(recent.path.clone(), recent.activation_timestamp);
             let root = self.main_of(&recent.path).unwrap_or(recent.path);
             if !is_open(&root) && !pinned.contains(&root) && !closed.contains(&root) {
                 closed.push(root);
@@ -630,7 +645,7 @@ impl ProjectSidebar {
 
     /// The lines that the keys go through.
     fn stops(&self, cx: &App) -> Vec<Item> {
-        if self.is_open { self.tree.read(cx).rows().iter().map(|row| row.id.clone()).collect() } else { self.cells(cx) }
+        if self.is_open { self.tree.read(cx).rows().iter().map(|row| row.id.clone()).collect() } else { self.cells() }
     }
 
     /// The one that the keys are at.
@@ -653,17 +668,20 @@ impl ProjectSidebar {
 
     /// What the window shows.
     fn front(&self) -> Option<Item> {
+        if self.shows_home {
+            return Some(Item::Place);
+        }
         let row = self.rows.iter().find(|row| row.in_front).map(Row::item);
         row.or_else(|| self.clones.iter().find(|row| row.in_front).map(CloneRow::item))
     }
 
     fn go_to(&mut self, item: Item, cx: &mut Context<Self>) {
         if !self.is_open
-            && let Some(cell) = self.cells(cx).iter().position(|cell| *cell == item)
+            && let Some(cell) = self.cells().iter().position(|cell| *cell == item)
         {
-            self.lead_cell = cell;
-            // After this computer's own.
-            self.scroll.scroll_to_item(cell + 1);
+            // This computer's own is the first cell.
+            self.lead_cell = cell.saturating_sub(1);
+            self.scroll.scroll_to_item(cell);
         }
         self.tree.update(cx, |tree, cx| tree.select(Some(item), cx));
         cx.notify();
@@ -671,7 +689,7 @@ impl ProjectSidebar {
 
     fn go_to_front(&mut self, cx: &mut Context<Self>) {
         let front = if self.is_open { self.front_line(cx) } else { self.front() };
-        let front = front.or_else(|| self.items().first().cloned()).filter(|_| !self.is_shut(cx));
+        let front = front.or_else(|| self.items().first().cloned()).filter(|_| !self.is_open || !self.is_shut(cx));
         self.go_to(front.unwrap_or(Item::Place), cx);
     }
 
@@ -733,7 +751,10 @@ impl ProjectSidebar {
         };
         let head = match &self.found {
             Some(found) => format!("{}, {} found", this_computer(), found.items.len()),
-            None => format!("{}{}", this_computer(), if self.is_shut(cx) { " (shut)" } else { "" }),
+            None => {
+                let mark = if self.shows_home { "* " } else { "" };
+                format!("{mark}{}{}", this_computer(), if self.is_shut(cx) { " (shut)" } else { "" })
+            }
         };
         let with_below = |item: Item| {
             let is_expanded = self.tree.read(cx).is_expanded(&item);
@@ -798,15 +819,14 @@ impl ProjectSidebar {
     }
 
     /// Does what a click on a line does. All projects show again once one was opened.
-    fn open_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         match item {
-            Item::Place => return self.tree.update(cx, |tree, cx| tree.toggle(&Item::Place, cx)),
             Item::More => {
                 self.shows_all = !self.shows_all;
                 return self.relist(cx);
             }
             Item::MoreWorktrees(main) => return self.toggle_worktrees(&main.clone(), cx),
-            Item::Project(_) | Item::Worktree(_) | Item::Clone(_) => {}
+            Item::Place | Item::Project(_) | Item::Worktree(_) | Item::Clone(_) => {}
         }
         self.end_search(cx);
         if self.has_focus(window, cx) {
@@ -815,7 +835,8 @@ impl ProjectSidebar {
         match item {
             Item::Project(root) | Item::Worktree(root) => show(root, cx),
             Item::Clone(id) => projects_window::show_clone(*id, cx),
-            Item::Place | Item::More | Item::MoreWorktrees(_) => {}
+            Item::Place => projects_window::show_home(cx),
+            Item::More | Item::MoreWorktrees(_) => {}
         }
     }
 
@@ -931,17 +952,17 @@ impl ProjectSidebar {
     }
 
     /// Whether [`Self::close`] does something: a closed project stays if it is pinned or a worktree of it is open, and a closed worktree
-    /// stays as long as there is one.
+    /// stays as long as there is one. A repository that is no project isn't in the list.
     fn can_close(&self, item: &Item) -> bool {
         match item {
-            Item::Project(root) => self.row(root).is_some() || !self.is_pinned(root) && !self.is_active(root),
+            Item::Project(root) => self.row(root).is_some() || self.closed.contains(root),
             Item::Worktree(root) => self.row(root).is_some(),
             _ => true,
         }
     }
 
     /// Closes an open project, and takes what isn't open off the list.
-    fn close(&self, item: &Item, cx: &mut App) {
+    pub(crate) fn close(&self, item: &Item, cx: &mut App) {
         match item {
             _ if !self.can_close(item) => {}
             Item::Project(root) | Item::Worktree(root) if self.row(root).is_some() => {
@@ -961,7 +982,7 @@ impl ProjectSidebar {
         crate::forget_project(root, cx);
     }
 
-    fn show_menu(&mut self, item: &Item, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_menu(&mut self, item: &Item, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match item {
             Item::Project(root) if self.row(root).is_some() => self.show_row_menu(root.clone(), position, window, cx),
             Item::Project(root) => self.show_closed_menu(root.clone(), position, window, cx),
@@ -1068,14 +1089,6 @@ impl ProjectSidebar {
         let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| state_chosen(&id, cx);
         ContextMenu::show(self, |this| &mut this.menu, state_menu(cx), position, chosen, window, cx);
     }
-
-    pub(crate) fn all_text(&self) -> String {
-        match self.members().len() - self.clones.len() + self.closed.len() {
-            0 => SEARCH_TEXT.to_owned(),
-            1 => "All Projects".to_owned(),
-            count => format!("All {count} Projects"),
-        }
-    }
 }
 
 impl Focusable for ProjectSidebar {
@@ -1096,7 +1109,7 @@ impl SpeedSearchHost for ProjectSidebar {
     /// What is typed in the open list goes to its field.
     fn start_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_open {
-            return if self.is_shut(cx) { cx.propagate() } else { self.show_search(text, window, cx) };
+            return self.show_search(text, window, cx);
         }
         TextField::focus(&self.field, window, cx);
         self.field.update(cx, |field, cx| {
@@ -1126,7 +1139,11 @@ impl SpeedSearchHost for ProjectSidebar {
 
 impl Render for ProjectSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.is_open = state(cx) == Some(SidebarState::Open);
+        let was_open = std::mem::replace(&mut self.is_open, state(cx) == Some(SidebarState::Open));
+        // A worktree has an icon there, also one that a collapsed project stood for.
+        if was_open && !self.is_open && self.tree.read(cx).selected() == self.front_line(cx).as_ref() {
+            cx.defer_in(window, |this, _, cx| this.go_to_front(cx));
+        }
         let is_field_gone = !self.is_open && (self.found.is_some() || self.field.read(cx).is_focused(window));
         let is_gone = matches!(state(cx), None | Some(SidebarState::Hidden));
         if is_gone && self.focus.is_focused(window) || is_field_gone {
@@ -1167,7 +1184,7 @@ impl Render for ProjectSidebar {
 
 const REMOVE_TEXT: &str = "Remove from List";
 const NEW_WORKTREE_TEXT: &str = "New Worktree\u{2026}";
-const FEWER_TEXT: &str = "Show fewer";
+pub(crate) const FEWER_TEXT: &str = "Show fewer";
 
 /// The text of a line that shows `count` others.
 pub(crate) fn more_text(count: usize) -> SharedString {
@@ -1177,7 +1194,7 @@ pub(crate) fn more_text(count: usize) -> SharedString {
 const PIN: &str = "pin";
 const NEW_WORKTREE: &str = "Git.CreateNewWorkingTree";
 
-const LAPTOP: &str = "own/laptop.svg";
+pub(crate) const LAPTOP: &str = "own/laptop.svg";
 /// `AllIcons.Vcs.Branch`.
 pub(crate) const BRANCH: &str = "expui/general/vcs.svg";
 
