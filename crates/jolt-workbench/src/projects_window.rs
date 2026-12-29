@@ -110,7 +110,7 @@ impl ProjectsWindow {
         })
         .detach();
         // Before the projects change: a view hears only of what happens after it was made.
-        let sidebar = cx.new(ProjectSidebar::new);
+        let sidebar = cx.new(|cx| ProjectSidebar::new(window, cx));
         let restored = std::mem::take(cx.default_global::<LastOpen>()).folders;
         OpenProjects::wait(window.window_handle().window_id(), &restored, cx);
         let mut this = Self {
@@ -496,7 +496,7 @@ pub(crate) fn edit_clone(cloning: &Entity<Cloning>, cx: &mut App) {
 /// The list of projects in the window, for the debug port.
 pub fn describe_sidebar(cx: &App) -> Vec<String> {
     let sidebar = ProjectsWindow::find(cx).and_then(|window| Some(window.read(cx).ok()?.sidebar.clone()));
-    sidebar.map(|sidebar| sidebar.read(cx).describe()).unwrap_or_default()
+    sidebar.map(|sidebar| sidebar.read(cx).describe(cx)).unwrap_or_default()
 }
 
 /// What the window shows without a project in front, for the debug port; nothing with one.

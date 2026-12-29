@@ -52,8 +52,6 @@ pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: 
         ToolbarWidget::Project => gpui::point(bounds.left() + crate::main_toolbar::popup_x_offset(cx.theme()), bounds.bottom()),
         // The button of the folded list.
         ToolbarWidget::AllProjects => project_sidebar::beside(bounds),
-        // Beside the list.
-        ToolbarWidget::ClosedProjects => gpui::point(project_sidebar::width(cx), bounds.top()),
         ToolbarWidget::AddProject => {
             let origin = project_sidebar::popup_origin(bounds, window, cx);
             let entries = jolt_ui::list_popup::from_menu(project_sidebar::add_menu());
@@ -64,7 +62,6 @@ pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: 
     };
     let origin = window.bounds().origin + place;
     let listed = match widget {
-        ToolbarWidget::ClosedProjects => Listed::Closed,
         ToolbarWidget::AllProjects => Listed::All,
         _ => Listed::OfWidget,
     };
@@ -78,7 +75,6 @@ pub(crate) enum Listed {
     OfWidget,
     /// The open projects and the recent ones, under a field that finds them.
     All,
-    Closed,
 }
 
 /// The popup with the projects at `origin` on the screen.
@@ -87,7 +83,6 @@ pub(crate) fn open_projects(origin: Point<Pixels>, listed: Listed, window: &mut 
     let entries = match listed {
         Listed::OfWidget => entries(&open, window, cx),
         Listed::All => project_entries(&open, window, cx),
-        Listed::Closed => closed_entries(&open, window, cx),
     };
     let frame = window.window_handle();
     let chosen = move |id: Option<SharedString>, cx: &mut App| {
@@ -118,13 +113,6 @@ pub(crate) fn color_of(path: &Path) -> usize {
         stored_color: crate::main_toolbar::stored_color_index(path),
     }
     .color_index()
-}
-
-/// The closed projects alone, for the list of projects.
-fn closed_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
-    let recent = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path);
-    let closed = recent.filter(|path| !open.contains(path)).take(MAX_RECENT_COUNT);
-    closed.map(|path| project_row(&Project::at(path, open), window, cx)).collect()
 }
 
 impl Project {

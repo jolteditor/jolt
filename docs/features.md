@@ -1821,35 +1821,41 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Open, folded to icons, or hidden, kept for all windows. It is folded at first, and a [Got It tooltip](#got-it-tooltips) at the
     button says once that the button shows the names. A button in the main toolbar goes between the first two and brings a
     hidden list back; a right click on it or on the list has all three.
+  - Its lines are a [tree](#trees)'s, with the same height, indents, arrow and keys as in the project view: Left goes from a project to
+    its computer and collapses that, Right expands it. It differs where the lines stand for what the window can show
+    (`Tree::show_opened`): one click opens, the project in front is highlighted, and the line that the keys are at has a ring.
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
-    right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that
-    it isn't loaded.
+    right click has Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it isn't
+    loaded.
+  - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
+    Remove from List in its menu take it out of the recent projects.
   - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
-    then the closed ones under a heading, with the folder of those that only it finds. Up and Down go through them, Enter opens the one
-    with the ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all
-    back. In the empty field Up and Down go to the list, and Escape to where the focus was. A closed one's menu has Open, Copy Path,
-    Reveal and Remove from Recent Projects.
-  - "N closed" lists the closed projects, which typing filters. Folded to icons, a button opens all projects under such a field. A click
-    on the computer's name folds its projects.
+    then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
+    ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
+    empty field Up and Down go to the list, and Escape to where the focus was.
+  - Folded to icons, it has the open projects, and a button opens a popup with all of them under such a field. A click on the computer's
+    name collapses its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
-    and Space show a project, Alt+Up and Alt+Down move it, Delete closes it, Escape goes back to where the focus was. Typing goes to
+    and Space show a project, Alt+Up and Alt+Down move an open one, Delete closes it, Escape goes back to where the focus was. Typing goes to
     the field, or folded to the projects with that text ([speed search](#speed-search)). Find Action has all four.
-  - Dragging a project up or down changes the order, which is kept. A line shows where it goes, Escape ends it, and the list scrolls
+  - Dragging an open project up or down changes the order, which is kept. Closed ones are in the order in which they were used. A line shows where it goes, Escape ends it, and the list scrolls
     near its ends.
   - A folder dropped on the list opens as a project.
   - Dragging its edge changes the width, from 200 to half of the window; a double click there takes the first width again. The width is
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
-- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap.
+- **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. The branch of a
+  closed project.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
   the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
   folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden. The search field
   and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too).
-- **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method.
+- **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method. The
+  list as a tree, with closed projects in it, on Windows and Linux.
 
 #### No project
 

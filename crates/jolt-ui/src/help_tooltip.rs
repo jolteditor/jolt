@@ -479,9 +479,14 @@ impl State {
         self.owner_window.is_some_and(|owner| crate::popup_window::owns_popup(owner.window_id()))
     }
 
-    /// Whether the tooltip is the one for a pointer at `mouse`. It isn't over a part of its owner that has one of its own: the
-    /// innermost component's shows, or the icon's in a field (`TextFieldWithPopupHandlerUI.getToolTipText`).
+    /// Whether the tooltip is the one for a pointer at `mouse`.
     fn has_text_at(&self, tooltip: &HelpTooltip, mouse: Point<Pixels>, cx: &Context<Self>) -> bool {
+        tooltip.at(mouse - self.owner.origin, cx).is_some() && !self.is_at_inner(cx)
+    }
+
+    /// Whether the pointer is over a part of the owner that has a tooltip of its own: the innermost component's shows, or the icon's in a
+    /// field (`TextFieldWithPopupHandlerUI.getToolTipText`).
+    fn is_at_inner(&self, cx: &Context<Self>) -> bool {
         let own = cx.entity_id();
         let is_inner = |state: &State| {
             state.hovered
@@ -491,8 +496,7 @@ impl State {
         };
         // The parts have heard of the mouse first.
         let others: Vec<_> = STATES.with(|states| states.borrow().iter().filter_map(|state| state.upgrade()).collect());
-        tooltip.at(mouse - self.owner.origin, cx).is_some()
-            && !others.iter().any(|state| state.entity_id() != own && is_inner(state.read(cx)))
+        others.iter().any(|state| state.entity_id() != own && is_inner(state.read(cx)))
     }
 
     /// The component's own text where the pointer is (`getToolTipText`).
@@ -547,6 +551,10 @@ impl State {
                     return;
                 }
                 state.initial_show_scheduled = false;
+                // It may have come there under the pointer, as a button that shows while the mouse is over its row.
+                if state.is_at_inner(cx) {
+                    return;
+                }
                 // One that shows stays, unless the pointer is at another text by now.
                 let text = state.own_text(cx);
                 let stays = state.popup.as_ref().is_some_and(|popup| text.is_none() || text == popup.text);
@@ -1227,6 +1235,44 @@ mod tests {
         };
         let seen: Vec<_> = (0..5).map(|row| [at(16., row), at(186., row), at(100., row)].join(", ")).collect();
         assert_eq!(seen, ["Own, Icon, Own", ", Icon, ", "Own, Own, Own", "Own, Own, Own", "Own, Icon, Own"]);
+    }
+
+    /// A row with a card, and a button that is there while the mouse is over the row.
+    #[derive(Default)]
+    struct RowWithButton {
+        is_hovered: bool,
+    }
+
+    impl gpui::Render for RowWithButton {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let button = self.is_hovered.then(|| {
+                let button = div().id("button").absolute().right_0().size(px(20.));
+                HelpTooltip::new("Close").install_on(button, "button-help", window, cx)
+            });
+            let row = div().id("row").relative().w(px(200.)).h(px(20.)).children(button);
+            let row = HelpTooltip::new("Card").install_on(row, "row-help", window, cx);
+            div().id("hover").w(px(200.)).child(row).on_hover(cx.listener(|this, hovered, _, cx| {
+                this.is_hovered = *hovered;
+                cx.notify();
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn a_button_that_comes_under_the_mouse_has_its_own(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (_, mut cx) = cx.add_window_view(|_, _| RowWithButton::default());
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        for (x, text) in [(190., "Close"), (20., "Card"), (190., "Close")] {
+            cx.simulate_mouse_move(point(px(x), px(10.)), None, gpui::Modifiers::default());
+            cx.run_until_parked_with_frame();
+            cx.advance_clock(Duration::from_millis(1300));
+            cx.run_until_parked_with_frame();
+            let shown = cx.update(|_, cx| describe_shown(cx));
+            let shown: Vec<_> = shown.iter().map(|shown| shown.split('\t').next().unwrap_or_default()).collect();
+            assert_eq!(shown, [text]);
+        }
     }
 
     #[gpui::test]

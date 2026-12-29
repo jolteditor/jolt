@@ -1,0 +1,110 @@
+//! The lines of the list of projects.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Entity, EntityId, SharedString};
+
+use super::found::Texts;
+use crate::OpenProject;
+use crate::cloning::{CloneState, Cloning};
+
+/// A line of the list.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Item {
+    /// This computer, which the others are in.
+    Place,
+    /// A project by its folder, open or closed.
+    Project(PathBuf),
+    /// One that is being cloned.
+    Clone(EntityId),
+    /// Shows the other closed projects, or takes them back.
+    More,
+}
+
+/// An open project.
+#[derive(Clone, PartialEq)]
+pub(super) struct Row {
+    pub root: PathBuf,
+    pub name: SharedString,
+    /// Its branch, unless that goes without saying.
+    pub branch: Option<SharedString>,
+    pub color: usize,
+    pub in_front: bool,
+}
+
+impl Row {
+    pub fn new(project: &OpenProject, cx: &App) -> Option<Self> {
+        let (branch, color) = if project.is_waiting {
+            (project.branch.clone(), crate::project_widget::color_of(&project.root))
+        } else {
+            let workbench = project.workbench.upgrade()?;
+            let workbench = workbench.read(cx);
+            let toolbar = workbench.toolbar();
+            let branch = toolbar.branch.as_ref().filter(|_| workbench.is_trusted());
+            (branch.map(|branch| branch.text.clone()), toolbar.color_index())
+        };
+        Some(Self {
+            root: project.root.clone(),
+            name: project.name.clone(),
+            branch: branch.filter(|branch| tells_apart(branch, &project.name)),
+            color,
+            in_front: project.in_front,
+        })
+    }
+
+    pub fn item(&self) -> Item {
+        Item::Project(self.root.clone())
+    }
+
+    pub fn texts(&self) -> Texts<'_> {
+        Texts { name: &self.name, branch: self.branch.as_deref(), root: &self.root }
+    }
+}
+
+/// A project that is being cloned.
+#[derive(Clone, PartialEq)]
+pub(super) struct CloneRow {
+    pub cloning: Entity<Cloning>,
+    pub name: SharedString,
+    pub root: PathBuf,
+    pub color: usize,
+    pub status: SharedString,
+    pub state: CloneState,
+    pub in_front: bool,
+}
+
+impl CloneRow {
+    pub fn new(cloning: Entity<Cloning>, shown: Option<EntityId>, cx: &App) -> Self {
+        let clone = cloning.read(cx);
+        Self {
+            name: clone.name().clone(),
+            root: clone.folder().to_owned(),
+            color: crate::project_widget::color_of(clone.folder()),
+            status: clone.status(),
+            state: clone.state().clone(),
+            in_front: shown == Some(cloning.entity_id()),
+            cloning,
+        }
+    }
+
+    pub fn item(&self) -> Item {
+        Item::Clone(self.cloning.entity_id())
+    }
+
+    pub fn texts(&self) -> Texts<'_> {
+        Texts { name: &self.name, branch: None, root: &self.root }
+    }
+}
+
+/// Whether a project's branch says more than its name does: most are on the main one.
+fn tells_apart(branch: &str, name: &str) -> bool {
+    !matches!(branch, "" | "main" | "master") && branch != name
+}
+
+/// How many of the closed projects always show, the last used first.
+pub(super) const CLOSED: usize = 3;
+
+/// The name of the project at `root`.
+pub(super) fn name_of(root: &Path) -> SharedString {
+    root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into()
+}

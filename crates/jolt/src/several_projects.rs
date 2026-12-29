@@ -9,6 +9,13 @@ use jolt_workbench::{LastOpen, OpenProjects, Showing, SidebarState};
 
 use crate::random_input::{own_folder, run_alone, start};
 
+/// How far down the middle of a line of the open list is: a tree's lines, under the toolbar, the search field and the computer's name.
+fn line_at(row: f32) -> f32 {
+    LIST_TOP + 24. * (row + 1.5)
+}
+
+const LIST_TOP: f32 = 84.;
+
 #[test]
 fn go_on_in_one_window() {
     run_alone("several_projects::one_window");
@@ -63,11 +70,9 @@ fn one_window(cx: &mut TestAppContext) {
     assert!(hint_seen());
     let window = cx.windows()[0];
     let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
-    assert!(list(cx)[0].ends_with(", 0 closed"));
     assert_eq!(list(cx)[1..], ["  a", "* b", "  c"]);
     let click = |row: f32, cx: &mut TestAppContext| {
-        // `project_sidebar`: the lines are 26 high, the first under the toolbar, the search field and the computer's name.
-        let place = gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
+        let place = gpui::point(gpui::px(100.), gpui::px(line_at(row)));
         VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
         cx.run_until_parked_with_frame();
     };
@@ -132,15 +137,16 @@ fn one_window(cx: &mut TestAppContext) {
     type_text("4", cx);
     perform("CloseProject", window, cx);
     assert_eq!((open(cx), text(&roots[1])), (vec!["a".into(), "C".into()], "124text\n".into()));
-    assert!(list(cx)[0].ends_with(", 1 closed"));
-    assert_eq!(list(cx)[1..], ["  a", "* c"]);
+    assert_eq!(list(cx)[1..], ["  a", "* c", "  b (closed)"]);
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["A"]);
     type_text("5", cx);
     perform("CloseProject", window, cx);
     // Without any the window stays, with those used last, and the next start knows that all were closed.
     assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (1, Vec::new(), "035text\n".into()));
-    assert!(list(cx)[0].ends_with(", 3 closed"));
+    let mut left = list(cx)[1..].to_vec();
+    left.sort();
+    assert_eq!(left, ["  a (closed)", "  b (closed)", "  c (closed)"]);
     assert_eq!(jolt_workbench::last_open(), Some(LastOpen::default()));
     let last_used = |cx: &mut TestAppContext| -> Vec<String> {
         let rows = cx.read(jolt_workbench::describe_empty);
@@ -237,14 +243,14 @@ fn cloning(cx: &mut TestAppContext) {
     keys.simulate_click(gpui::point(gpui::px(100.), gpui::px(62.)), Default::default());
     keys.simulate_input("bro");
     cx.run_until_parked_with_frame();
-    assert_eq!(list(cx), ["  broken <"]);
+    assert_eq!(list(cx), ["  broken\tFailed <"]);
     VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     assert!(shown(cx).starts_with("clone broken Failed\t"));
     cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
     cx.run_until_parked_with_frame();
     assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
-    let line = gpui::point(gpui::px(100.), gpui::px(123. + 26. * 2.));
+    let line = gpui::point(gpui::px(100.), gpui::px(line_at(2.)));
     let click = |button: gpui::MouseButton, cx: &mut TestAppContext| {
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_mouse_down(line, button, Default::default());
@@ -267,9 +273,12 @@ fn cloning(cx: &mut TestAppContext) {
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["other", "LAMP"]);
     clone(&folder.join("from"), cx);
-    assert_eq!(list(cx), ["  other", "  lamp", "* from\tFailed"]);
+    assert_eq!(list(cx), ["  other", "  lamp", "* from\tFailed", "  broken (closed)"]);
     click(gpui::MouseButton::Middle, cx);
-    assert_eq!((open(cx), list(cx)), (vec!["other".into(), "LAMP".into()], ["  other", "* lamp"].map(String::from).into()));
+    assert_eq!(
+        (open(cx), list(cx)),
+        (vec!["other".into(), "LAMP".into()], ["  other", "* lamp", "  broken (closed)"].map(String::from).into())
+    );
 }
 
 #[test]
@@ -362,7 +371,7 @@ fn restart(cx: &mut TestAppContext) {
     assert!(cx.update(jolt_workbench::save_all));
     // Dragging changes the order, which is kept. The projects go on waiting.
     let drag = |from: f32, to: f32, cx: &mut TestAppContext| {
-        let place = |row: f32| gpui::point(gpui::px(100.), gpui::px(123. + 26. * row));
+        let place = |row: f32| gpui::point(gpui::px(100.), gpui::px(line_at(row)));
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.simulate_mouse_down(place(from), gpui::MouseButton::Left, Default::default());
         for row in [(from + to) / 2., to] {
@@ -443,8 +452,7 @@ fn searching(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
     let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
-    let all = ["  website", "  web", "* editor"];
-    assert!(list(cx)[0].ends_with(", 2 closed"));
+    let all = ["  website", "  web", "* editor", "  docs (closed)", "  old-web (closed)"];
     assert_eq!(list(cx)[1..], all);
     let click = |y: f32, cx: &mut TestAppContext| {
         let place = gpui::point(gpui::px(100.), gpui::px(y));
@@ -477,16 +485,15 @@ fn searching(cx: &mut TestAppContext) {
     write("web", cx);
     press("enter", cx);
     assert_eq!(open(cx), ["website", "WEB", "editor"]);
-    assert_eq!(list(cx)[1..], ["  website", "* web", "  editor"]);
+    assert_eq!(list(cx)[1..], ["  website", "* web", "  editor", "  docs (closed)", "  old-web (closed)"]);
     // What is typed now goes to the project.
     write("doc", cx);
-    assert_eq!(list(cx).len(), 4);
-    // A closed one opens with a click too: after the computer's line, the open projects found and the heading.
+    assert_eq!(list(cx).len(), 6);
+    // A closed one opens with a click too.
     click(FIELD, cx);
     write("web", cx);
-    click(123. + 26. * 3., cx);
+    click(line_at(2.), cx);
     assert_eq!(open(cx), ["website", "web", "editor", "OLD-WEB"]);
-    assert!(list(cx)[0].ends_with(", 1 closed"));
     // Typing in the list goes to the field, and its folder finds a project too.
     perform("FocusProjectList", window, cx);
     write("docs", cx);
@@ -498,5 +505,79 @@ fn searching(cx: &mut TestAppContext) {
     // All of them show again once the list doesn't.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
     cx.run_until_parked_with_frame();
-    assert_eq!(list(cx)[1..], ["  website", "  web", "  editor", "* old-web"]);
+    assert_eq!(list(cx)[1..], ["  website", "  web", "  editor", "* old-web", "  docs (closed)"]);
+}
+
+#[test]
+fn stay_in_the_list_when_closed() {
+    run_alone("several_projects::closed");
+}
+
+#[gpui::test]
+#[ignore = "stay_in_the_list_when_closed runs it in a process of its own"]
+fn closed(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["a", "b", "c", "d", "e", "f", "g"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+        jolt_settings::recent_projects::project_opened(root);
+        // They are in the order of these times.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let list =
+        |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].join(",").replace(" (closed)", "-").replace("  ", "");
+    let click = |row: f32, button: gpui::MouseButton, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(100.), gpui::px(line_at(row)));
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(place, button, Default::default());
+        cx.simulate_mouse_up(place, button, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let (left, middle) = (gpui::MouseButton::Left, gpui::MouseButton::Middle);
+    // The last three used, and the others on demand.
+    assert_eq!(list(cx), "a,* b,g-,f-,e-,Show 2 more");
+    click(5., left, cx);
+    assert_eq!(list(cx), "a,* b,g-,f-,e-,d-,c-,Show fewer");
+    click(7., left, cx);
+    assert_eq!(list(cx), "a,* b,g-,f-,e-,Show 2 more");
+    // A click opens one, and closing it makes it the one used last.
+    click(3., left, cx);
+    assert_eq!(list(cx), "a,b,* f,g-,e-,d-,Show 1 more");
+    click(2., middle, cx);
+    assert_eq!(list(cx), "a,* b,f-,g-,e-,Show 2 more");
+    // Closing one that is closed takes it off the list.
+    click(2., middle, cx);
+    assert_eq!(list(cx), "a,* b,g-,e-,d-,Show 1 more");
+    // The arrow of this computer's line takes them all away, and the keys do too.
+    let arrow = gpui::point(gpui::px(6. + 12. + 8.), gpui::px(line_at(-1.)));
+    let is_shut = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[0].ends_with(" (shut)");
+    for shut in [true, false] {
+        VisualTestContext::from_window(window, cx).simulate_click(arrow, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+        assert_eq!(is_shut(cx), shut);
+    }
+    perform("FocusProjectList", window, cx);
+    // As in any tree: to what the line is in, then collapse that.
+    press("left left", cx);
+    assert!(is_shut(cx));
+    press("right right down", cx);
+    assert!(!is_shut(cx));
+    // The keys go on to the next line when theirs goes away, and Enter opens a closed project.
+    press("down delete", cx);
+    assert_eq!(list(cx), "a,* b,e-,d-,c-");
+    press("enter", cx);
+    assert_eq!(list(cx), "a,b,* e,d-,c-");
 }

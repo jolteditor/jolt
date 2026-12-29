@@ -415,8 +415,6 @@ pub enum ToolbarWidget {
     AddProject,
     /// Its search field.
     AllProjects,
-    /// The number of closed projects in it.
-    ClosedProjects,
     /// An action that the user added, by its place ([`contents::ToolbarAction::index`]).
     Action(usize),
 }
@@ -437,7 +435,6 @@ impl ToolbarWidget {
             Self::Sidebar => "projects",
             Self::AddProject => "add project",
             Self::AllProjects => "all projects",
-            Self::ClosedProjects => "closed projects",
             Self::Action(index) => return format!("action {index}").into(),
         };
         id.into()
@@ -1486,8 +1483,24 @@ fn main_toolbar_action(
 
 /// The icon of the project `name`, with the project's color.
 pub(crate) fn project_avatar(name: &str, color: usize, size: i32, theme: &Theme) -> AvatarIcon {
+    AvatarIcon::new(name, project_colors(color, theme), size).arc_ratio(PROJECT_ARC)
+}
+
+fn project_colors(color: usize, theme: &Theme) -> (Hsla, Hsla) {
     let color = |end: &str, default| theme.color_or(&format!("RecentProject.Color{color}.Avatar.{end}"), default);
-    AvatarIcon::new(name, (color("Start", 0xCE443C), color("End", 0xE77E41)), size).arc_ratio(PROJECT_ARC)
+    (color("Start", 0xCE443C), color("End", 0xE77E41))
+}
+
+/// The icon of a project that isn't open: gray, and half as opaque.
+pub(crate) fn closed_avatar(name: &str, color: usize, size: i32, theme: &Theme) -> Div {
+    let gray = |color: Hsla| {
+        let color = color.to_rgb();
+        // The luminance of its sRGB values, as CSS's `grayscale` has it.
+        let light = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        Hsla::from(gpui::Rgba { r: light, g: light, b: light, a: color.a })
+    };
+    let (start, end) = project_colors(color, theme);
+    div().flex_none().opacity(0.55).child(AvatarIcon::new(name, (gray(start), gray(end)), size).arc_ratio(PROJECT_ARC))
 }
 
 /// `RecentProjectIconHelper`'s ratio of the arc to the icon's size.

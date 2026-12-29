@@ -1,0 +1,206 @@
+//! The folded list: the projects' icons.
+
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use jolt_ui::current_theme::{main_toolbar as toolbar_theme, tool_window::stripe, tree};
+use jolt_ui::help_tooltip::{Alignment, HelpTooltip};
+use jolt_ui::icons::general;
+use jolt_ui::popup_menu::ActionTexts;
+use jolt_ui::press::Releases;
+use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
+use jolt_ui::speed_search::SpeedSearchHost as _;
+use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
+
+use super::listing::{CloneRow, Item, Row};
+use super::{
+    ADD_TEXT, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer, toggle_text,
+};
+use crate::main_toolbar::{ToolbarWidget, project_avatar};
+use crate::projects_window;
+
+/// A project in the folded list.
+const CELL: (f32, f32) = (36., 34.);
+const CELL_ICON: i32 = 24;
+
+/// A project's place.
+fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let hover = tree::hover_background(theme);
+    let cell = div().id(ElementId::from(id)).relative().flex_none().w(px(CELL.0)).h(px(CELL.1));
+    let cell = cell.flex().items_center().justify_center().rounded(toolbar_theme::button_radius(theme));
+    if in_front { cell.bg(tree::selection_background(theme, true)) } else { cell.hover(move |style| style.bg(hover)) }
+}
+
+impl ProjectSidebar {
+    /// What it shows, under this computer's icon: what is open.
+    pub(super) fn cells(&self, cx: &App) -> Vec<Item> {
+        if self.is_shut(cx) {
+            return Vec::new();
+        }
+        self.rows.iter().map(Row::item).chain(self.clones.iter().map(CloneRow::item)).collect()
+    }
+
+    pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lead = self.focus.is_focused(window).then(|| self.lead(cx)).flatten().filter(|_| window.is_window_active());
+        let cells = self.cells(cx).into_iter().enumerate();
+        let cells: Vec<_> = cells.filter_map(|(at, item)| self.render_cell(at, &item, lead.as_ref() == Some(&item), window, cx)).collect();
+        let theme = cx.theme();
+        let hover = tree::hover_background(theme);
+        let place = div()
+            .id("place")
+            .flex_none()
+            .w(px(30.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(tree::selection_radius(theme))
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
+            .child(div().opacity(0.7).child(icon(LAPTOP).size(px(16.))));
+        let place = HelpTooltip::new(this_computer()).location(Alignment::Right).install_on(place, "place-help", window, cx);
+        let has_cells = !cells.is_empty();
+        let list = div()
+            .id("projects")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(place)
+            .children(cells)
+            .key_context(KEY_CONTEXT);
+        // A press in it leaves the focus where it is.
+        let list = Self::with_speed_search_keys(list, cx)
+            .track_focus(&self.focus.clone().tab_stop(has_cells))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::show_lead_menu))
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
+        let list = row_dragging::droppable(self, list, cx);
+        let list = div().relative().size_full().child(list).children(row_dragging::drop_mark(self, cx));
+        let theme = cx.theme();
+        let button = |id: &'static str, path: &'static str, text: SharedString, widget: ToolbarWidget| {
+            let click = frame.on_widget.clone();
+            bar_button(id, path, theme, false)
+                .help(HelpTooltip::new(text).location(Alignment::Right))
+                .on_click_bounds(move |bounds, window, cx| click(widget, *bounds, window, cx))
+        };
+        let settings = ActionTexts::message("messages.ActionsBundle", "group.SettingsEntryPoint.text", &[], cx).unwrap_or_default();
+        let toggle =
+            (!frame.has_header).then(|| button("projects-toggle", general::LAYOUT, toggle_text(cx).into(), ToolbarWidget::Sidebar));
+        let toggle = toggle.map(|toggle| pointed_at(toggle, cx));
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(7.))
+            .opacity(frame.opacity)
+            .children(toggle)
+            .child(div().flex_1().min_h_0().w_full().child(list))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(button("add-project", general::ADD, ADD_TEXT.into(), ToolbarWidget::AddProject))
+                    .child(button("all-projects", general::SEARCH_20, SEARCH_TEXT.into(), ToolbarWidget::AllProjects))
+                    .child(button("projects-settings", general::SETTINGS_20, settings, ToolbarWidget::Settings)),
+            )
+            .child(div().absolute().right_0().top(px(10.)).bottom(px(10.)).w(px(1.)).bg(stripe::separator(theme)))
+            .into_any_element()
+    }
+
+    /// The menu of the project that the keys are at, a quarter into it at its bottom, as a list's (`ShowPopupMenuAction`).
+    fn show_lead_menu(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
+        let cells = self.cells(cx);
+        let lead = self.lead(cx).and_then(|lead| cells.iter().position(|cell| *cell == lead));
+        let (jolt_ui::SHOW_CONTEXT_MENU, Some(at)) = (action.id.as_ref(), lead) else { return cx.propagate() };
+        // After this computer's own.
+        let Some(cell) = self.scroll.bounds_for_item(at + 1) else { return };
+        let corner = cell.origin + self.scroll.offset() + gpui::point(cell.size.width / 4., cell.size.height - px(1.));
+        let list = self.scroll.bounds();
+        let position = gpui::point(corner.x, corner.y.clamp(list.top(), list.bottom()));
+        self.show_menu(&cells[at], position, window, cx);
+    }
+
+    fn render_cell(&self, at: usize, item: &Item, is_lead: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (name, color, in_front, card) = match item {
+            Item::Project(root) => self.row(root).map(|row| (&row.name, row.color, row.in_front, card::card(row)))?,
+            Item::Clone(id) => self.clone_row(*id).map(|row| (&row.name, row.color, row.in_front, card::clone_card(row)))?,
+            Item::Place | Item::More => return None,
+        };
+        let radius = toolbar_theme::button_radius(theme);
+        let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., theme).top_0().left_0().size_full();
+        let cell = cell(("project", at), in_front, theme).child(project_avatar(name, color, CELL_ICON, theme));
+        let cell = cell.children(is_lead.then(ring));
+        let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
+        let cell = cell
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                if !event.modifiers().shift {
+                    this.open_item(&opened, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_menu(&shown, event.position, window, cx);
+                }),
+            )
+            .child(Releases::closing("close-clicks", move |_, _, cx| {
+                list.update(cx, |list, cx| list.close(&closed, cx)).ok();
+            }));
+        let cell = if at < self.rows.len() { row_dragging::draggable(self, at, cell, window, cx) } else { cell };
+        Some(card.install_on(cell, ("project-card", at), window, cx).into_any_element())
+    }
+}
+
+/// Dragging a project changes its place in the folded list.
+impl RowOwner for ProjectSidebar {
+    fn row_dragging(&self) -> &RowDragging {
+        &self.dragging
+    }
+
+    fn row_dragging_mut(&mut self) -> &mut RowDragging {
+        &mut self.dragging
+    }
+
+    fn takes_rows(&self) -> bool {
+        true
+    }
+
+    fn rows_view(&self) -> (Bounds<Pixels>, ScrollHandle) {
+        (self.scroll.bounds(), self.scroll.clone())
+    }
+
+    /// The nearest one, as in a `JList`.
+    fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
+        let y = f32::from(position.y - self.scroll.bounds().top());
+        let last = self.rows.len().checked_sub(1)?;
+        let is_above_end = |&row: &usize| {
+            let (top, height) = self.row_extent(row, cx);
+            y < top + height
+        };
+        Some((0..last).find(is_above_end).unwrap_or(last))
+    }
+
+    fn row_extent(&self, row: usize, _: &App) -> (f32, f32) {
+        // After this computer's own.
+        let place = self.scroll.bounds_for_item(row + 1).unwrap_or_default();
+        ((place.top() + self.scroll.offset().y - self.scroll.bounds().top()).into(), place.size.height.into())
+    }
+
+    fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
+        if let (Some(moved), Some(other)) = (self.rows.get(row), self.rows.get(other)) {
+            projects_window::move_project(moved.root.clone(), other.root.clone(), place == DropPlace::Below, cx);
+        }
+    }
+}

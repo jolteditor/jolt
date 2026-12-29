@@ -187,7 +187,8 @@ fn application_in_dock(in_dock: bool) -> gpui::Application {
         // As the runtime IntelliJ runs on places them (`WindowDecorations.CustomTitleBar`) whatever the title bar's height. The
         // system's own distance differs between its versions.
         window_button_spacing: Some(jolt_workbench::WINDOW_BUTTON_SPACING),
-        always_active: false,
+        // For pictures of what only an active window shows, without taking the focus.
+        always_active: cfg!(feature = "debug-port") && std::env::var_os("JOLT_ALWAYS_ACTIVE").is_some(),
         isolated: false,
     };
     let system = gpui_platform::current_platform(false);

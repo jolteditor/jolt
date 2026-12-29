@@ -1057,7 +1057,7 @@ impl Workbench {
             ToolbarWidget::RunConfiguration => self.show_run_configurations(bounds, window, cx),
             ToolbarWidget::RunMore => self.show_run_more(bounds, window, cx),
             ToolbarWidget::Sidebar => project_sidebar::toggle(cx),
-            ToolbarWidget::Project | ToolbarWidget::AddProject | ToolbarWidget::AllProjects | ToolbarWidget::ClosedProjects => {
+            ToolbarWidget::Project | ToolbarWidget::AddProject | ToolbarWidget::AllProjects => {
                 self.toolbar_popup = crate::project_widget::open_popup(widget, bounds, window, cx);
                 self.toolbar.popup = Some(widget);
                 cx.notify();

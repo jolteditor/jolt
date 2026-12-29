@@ -388,6 +388,8 @@ pub struct CellState {
     pub speed_search: Option<Rc<crate::name_matcher::MinusculeMatcher>>,
     pub hovered: bool,
     pub row_height: f32,
+    /// Where the cell starts in the row.
+    pub x: f32,
 }
 
 impl CellState {
@@ -404,6 +406,7 @@ impl CellState {
             speed_search: None,
             hovered: false,
             row_height,
+            x: 0.,
         }
     }
 }
@@ -2630,6 +2633,7 @@ impl<T: TreeId> Tree<T> {
             speed_search: self.speed_search.shown_matcher(),
             hovered,
             row_height,
+            x: self.renderer_x(row.depth),
         };
         // The renderer reads the cell here, in the tree's window; the hint only paints it.
         let painter = (self.renderer.clone())(&row, state, window, cx);
@@ -2682,6 +2686,7 @@ impl<T: TreeId> Tree<T> {
             speed_search: self.speed_search.shown_matcher(),
             hovered,
             row_height: height,
+            x: self.renderer_x(row.depth),
         };
         let own_background = self.row_background.as_ref().and_then(|color| color(&row.id, cx));
         let hover_icon = self.hover_icon.is_some().then(|| {
