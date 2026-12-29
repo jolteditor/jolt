@@ -17,6 +17,7 @@ mod lists;
 mod panels;
 mod plugins;
 mod popups;
+mod tags;
 mod text;
 mod theme;
 mod trees;
@@ -69,6 +70,7 @@ pub const PAGES: &[Page] = &[
     page!("toolbars", "Toolbars", BUTTONS, ["action_toolbar", "toolbar_decorator"], buttons::toolbars),
     page!("toolbar-combos", "Main toolbar buttons", BUTTONS, ["toolbar_combo"], buttons::toolbar_combos),
     page!("other-buttons", "Other buttons", BUTTONS, ["segmented_button", "pill_button", "on_off_button"], buttons::other_buttons),
+    page!("tags", "Tags that can be removed", BUTTONS, ["tag_button", "tag_row", "inplace_button"], tags::tags),
     page!("plugin-parts", "Parts of plugin pages", BUTTONS, ["plugin_button", "tag", "rating", "count"], plugins::plugins),
     page!("links", "Links", BUTTONS, ["link_label", "browser_link", "hyperlink_label", "drop_down_link", "linked_label"], buttons::links),
     page!("checkboxes", "Check boxes and radio buttons", INPUTS, ["checkbox"], choices::checkboxes),

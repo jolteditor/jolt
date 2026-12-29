@@ -668,6 +668,20 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `SELECTOR_ICON_TEXT_GAP` in `main_toolbar.rs`.
 - **Fork:** no gap without an icon.
 
+### Small icon buttons ignore a quick press
+
+- **IntelliJ:** `BaseButtonBehavior` has a `TimedDeadzone` of 150 ms: a press on an `InplaceButton` (the cross of a tag or a popup's
+  title, the help icon) does nothing if the mouse came over the button less than that before.
+- **Jolt:** not reproduced: `inplace_button.rs` and the others like it answer at once.
+- **Fork:** keep it that way.
+
+### The cross of a tag looks the same pressed as hovered
+
+- **IntelliJ:** `InplaceButton` only has an icon for the mouse being over it, and `TagButton` itself doesn't change under the mouse or a
+  press at all.
+- **Jolt:** the same (`tag_button.rs`, `inplace_button.rs`).
+- **Fork:** a hover and a pressed background for both, as toolbar buttons have.
+
 ### A toolbar button's cut text pushes its arrow out
 
 - **IntelliJ:** `ActionButtonWithText.paintComponent` cuts a text that is too wide to the whole button's width and only then puts the

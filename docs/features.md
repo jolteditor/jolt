@@ -595,6 +595,23 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
   pressed: the sizes and places are the same, the letters are up to a device pixel off (the known difference in placing glyphs). The
   three popups that use it look the same as before.
 
+#### Tags that can be removed
+
+`jolt_ui::tag_button` (`TagButton`) for an option that is on, and `jolt_ui::tag_row` (`BeforeRunComponent`) for tags in an order, such as
+the steps before a launch. For run configurations, which Jolt doesn't have yet; nothing uses them.
+
+- **Works:**
+  - A tag's cross, Delete and Backspace remove it, and the focus goes on to the next one. An icon, a tooltip, an error or warning
+    outline, a double click.
+  - A value after the name to choose from a list, which a click on it and Down open (`VariantTagButton`).
+  - `tags_panel` for several, in as many rows as they need.
+  - The row in an order numbers its tags, and has a button that adds one, with a link beside it while there are none. Tags are dragged
+    to other places, shown by a line, and Escape ends the drag.
+- **Differs:** the cross works at once. IntelliJ ignores a press within 150 ms of the mouse coming over it.
+- **Checked:** the gallery's Tags page against the reference in Islands Light and Dark: 15 states and both places of the line. Only the
+  letters are up to a device pixel off (the known difference in placing glyphs). Removing, keys and the places to drop by tests.
+- **Not checked:** dragging with a real mouse, and the pointer meanwhile.
+
 #### Progress bars
 
 `jolt_ui::progress_bar` (`ProgressBar`): how far something is, or only that it goes on.

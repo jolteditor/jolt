@@ -189,6 +189,8 @@ platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/intellij/checkmar
 platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/intellij/checkmarkDisabled.svg
 platform/icons/src/general/ellipsis.svg
 platform/icons/src/general/buttonDropTriangle.svg
+platform/icons/src/general/dropPlace.svg
+platform/icons/src/actions/closeDarkGrey.svg
 platform/icons/src/expui/fileTypes/changedFiles.svg
 platform/icons/src/expui/general/questionDialog.svg
 platform/icons/src/expui/general/informationDialog.svg

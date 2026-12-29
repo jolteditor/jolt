@@ -8,8 +8,8 @@
 //! Escape.
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, IntoElement as _, ParentElement as _, Pixels, Point, ScrollHandle, Styled as _, Subscription,
-    Window, div, point, px,
+    AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, IntoElement, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, Styled as _, Subscription, Window, div, point, px,
 };
 
 use crate::{ActiveTheme as _, UiSettings};
@@ -78,6 +78,23 @@ pub(crate) fn ends_with_escape(cx: &mut App) -> Subscription {
             cx.stop_propagation();
         }
     })
+}
+
+/// What follows the pointer where nothing does (`DnDManagerImpl.EMPTY_IMAGE`). Escape ends the drag.
+pub(crate) struct NoImage {
+    _keys: Subscription,
+}
+
+impl NoImage {
+    pub fn new(cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| Self { _keys: ends_with_escape(cx) })
+    }
+}
+
+impl Render for NoImage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 /// The height of a line between rows.

@@ -11,12 +11,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement as _, IntoElement, Pixels, Point,
-    Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Subscription, Window, div, px,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, EntityId, InteractiveElement as _, Pixels, Point, ScrollHandle, Stateful,
+    StatefulInteractiveElement as _, Window, px,
 };
 
 use crate::UiSettings;
-use crate::drop_target::{self, DropPlace, LINE};
+use crate::drop_target::{self, DropPlace, LINE, NoImage};
 
 /// Whether two rows can change places (`EditableModel.canExchangeRows`).
 pub(crate) type MayExchange = dyn Fn(usize, usize, &App) -> bool;
@@ -63,17 +63,6 @@ enum Rules {
 struct DraggedRow {
     owner: EntityId,
     row: usize,
-}
-
-/// What follows the pointer: nothing (`DnDManagerImpl.EMPTY_IMAGE`).
-struct NoImage {
-    _keys: Subscription,
-}
-
-impl Render for NoImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
 }
 
 /// How the rows of a table or a list are dragged, and what a drag has come to.
@@ -151,7 +140,7 @@ pub fn draggable<T: RowOwner>(owner: &T, row: usize, element: Stateful<Div>, win
             (dragging.mark, dragging.accepted) = (None, false);
         })
         .ok();
-        cx.new(|cx| NoImage { _keys: drop_target::ends_with_escape(cx) })
+        NoImage::new(cx)
     })
 }
 
