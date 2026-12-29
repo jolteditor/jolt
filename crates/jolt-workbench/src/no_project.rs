@@ -442,7 +442,7 @@ impl NoProject {
             let link = jolt_ui::with_bounds(div().flex().child(link), move |bounds, window, cx| {
                 let popup = |this: &mut Self, cx: &mut Context<Self>| {
                     let origin = window.bounds().origin + bounds.bottom_left();
-                    this.popup = Some(project_widget::open_projects(origin, false, window, cx));
+                    this.popup = Some(project_widget::open_projects(origin, project_widget::Listed::All, window, cx));
                 };
                 this.update(cx, popup).ok();
             });

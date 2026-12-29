@@ -50,8 +50,8 @@ pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: 
         // `ProjectToolbarWidgetAction`'s popup under its widget, their contents lined up (`showUnderneathOf` with the combo's
         // alignment).
         ToolbarWidget::Project => gpui::point(bounds.left() + crate::main_toolbar::popup_x_offset(cx.theme()), bounds.bottom()),
-        ToolbarWidget::AllProjects if project_sidebar::is_folded(cx) => project_sidebar::beside(bounds),
-        ToolbarWidget::AllProjects => bounds.bottom_left(),
+        // The button of the folded list.
+        ToolbarWidget::AllProjects => project_sidebar::beside(bounds),
         // Beside the list.
         ToolbarWidget::ClosedProjects => gpui::point(project_sidebar::width(cx), bounds.top()),
         ToolbarWidget::AddProject => {
@@ -63,13 +63,32 @@ pub(crate) fn open_popup(widget: ToolbarWidget, bounds: Bounds<Pixels>, window: 
         _ => return None,
     };
     let origin = window.bounds().origin + place;
-    Some(open_projects(origin, widget == ToolbarWidget::ClosedProjects, window, cx))
+    let listed = match widget {
+        ToolbarWidget::ClosedProjects => Listed::Closed,
+        ToolbarWidget::AllProjects => Listed::All,
+        _ => Listed::OfWidget,
+    };
+    Some(open_projects(origin, listed, window, cx))
 }
 
-/// The popup with the projects at `origin` on the screen, or with the closed ones only.
-pub(crate) fn open_projects(origin: Point<Pixels>, only_closed: bool, window: &mut Window, cx: &mut App) -> PopupWindow {
+/// What a popup with projects has.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Listed {
+    /// What IntelliJ's has: the ways to open one, the open projects and the recent ones.
+    OfWidget,
+    /// The open projects and the recent ones, under a field that finds them.
+    All,
+    Closed,
+}
+
+/// The popup with the projects at `origin` on the screen.
+pub(crate) fn open_projects(origin: Point<Pixels>, listed: Listed, window: &mut Window, cx: &mut App) -> PopupWindow {
     let open = crate::open_project_folders(cx);
-    let entries = if only_closed { closed_entries(&open, window, cx) } else { entries(&open, window, cx) };
+    let entries = match listed {
+        Listed::OfWidget => entries(&open, window, cx),
+        Listed::All => project_entries(&open, window, cx),
+        Listed::Closed => closed_entries(&open, window, cx),
+    };
     let frame = window.window_handle();
     let chosen = move |id: Option<SharedString>, cx: &mut App| {
         let Some(id) = id else { return };
@@ -79,7 +98,10 @@ pub(crate) fn open_projects(origin: Point<Pixels>, only_closed: bool, window: &m
             crate::reopen_project(PathBuf::from(path), frame, cx);
         }
     };
-    let popup = cx.new(|cx| ListPopup::new(None, entries, cx).with_speed_search());
+    let popup = cx.new(|cx| {
+        let popup = ListPopup::new(None, entries, cx);
+        if listed == Listed::All { popup.searchable(project_sidebar::SEARCH_TEXT, cx) } else { popup.with_speed_search() }
+    });
     PopupWindow::open_popup(popup, origin, window, chosen, cx)
 }
 
@@ -127,6 +149,13 @@ fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
         }
     }
     let mut entries = jolt_ui::list_popup::from_menu(actions);
+    entries.extend(project_entries(open, window, cx));
+    entries
+}
+
+/// The open projects and the recent ones under their captions.
+fn project_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+    let mut entries = Vec::new();
     // `RecentProjectListActionProvider.getActions`: the recent paths, the open projects among them.
     let mut paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
     for root in open {

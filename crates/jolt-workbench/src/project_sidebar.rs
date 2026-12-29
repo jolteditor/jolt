@@ -5,15 +5,14 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, canvas, div, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Div, ElementId, Entity, EntityId, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, canvas, div, px,
 };
 use jolt_settings::AppProperties;
 use jolt_ui::balloon::Position;
@@ -29,14 +28,20 @@ use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts, ContextMenu, MenuEntry,
 use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::{self, RowDragging, RowDrops, RowOwner};
 use jolt_ui::scrollbar::{self, Scrollbar};
+use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
+use jolt_ui::text_field::TextField;
 use jolt_ui::{ActionButton, ActiveTheme, DropPlace, Theme, icon};
 
 use crate::cloning::{CloneState, Cloning};
 use crate::island::{IslandCorners, island};
 use crate::main_toolbar::{ToolbarWidget, WidgetClick, project_avatar};
 use crate::{OpenProject, OpenProjects, context_menus, projects_window};
+
+mod found;
+
+use found::{Closed, Found, Line, Texts, folder};
 
 /// How the list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +251,7 @@ pub(crate) fn toggle_text(cx: &App) -> &'static str {
 }
 
 pub(crate) const ADD_TEXT: &str = "Open or Create a Project";
+pub(crate) const SEARCH_TEXT: &str = "Search Projects";
 
 /// How the list shows, as a menu.
 pub(crate) fn state_menu(cx: &App) -> Vec<MenuEntry> {
@@ -327,6 +333,12 @@ impl Row {
     }
 }
 
+impl Row {
+    fn texts(&self) -> Texts<'_> {
+        Texts { name: &self.name, branch: self.branch.as_deref(), root: &self.root }
+    }
+}
+
 /// A project in the list that is being cloned.
 #[derive(Clone, PartialEq)]
 struct CloneRow {
@@ -349,8 +361,8 @@ pub struct ProjectSidebar {
     /// Those that aren't here yet, after the others.
     clones: Vec<CloneRow>,
     watched_clones: Vec<Subscription>,
-    /// How many of the recent projects aren't open.
-    closed: usize,
+    /// The recent projects that aren't open, the last used first.
+    closed: Vec<PathBuf>,
     /// What the rows show of the projects.
     watched: HashMap<EntityId, Subscription>,
     /// Whether the projects of this computer are folded under its name.
@@ -362,9 +374,13 @@ pub struct ProjectSidebar {
     focus: FocusHandle,
     /// What had the focus before the list, if an action brought it here.
     came_from: Option<FocusHandle>,
-    /// The line that the keys go to: a project, or after them one that is being cloned.
+    /// The line that the keys go to, by its place in [`Self::lines`].
     lead: usize,
-    /// Typing goes to the line that has the text.
+    /// The field over the open list, and what its text finds while it has one. Typing in the list goes there.
+    field: Entity<TextField>,
+    found: Option<Found>,
+    is_open: bool,
+    /// Typing in the folded list goes to the project that has the text.
     search: SpeedSearch,
     menu: ContextMenu,
     _projects: Subscription,
@@ -389,11 +405,18 @@ impl ProjectSidebar {
         let mut dragging = RowDragging::default();
         // Above or below any other.
         dragging.set_drops(RowDrops::new(|_, _, _| false, |_, _, _, _| true));
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx);
+            field.clear_on_escape();
+            field.claim_keys(&["up", "down"]);
+            field
+        });
+        cx.subscribe(&field, |this, _, _, cx| this.find(cx)).detach();
         let mut this = Self {
             rows: Vec::new(),
             clones: Vec::new(),
             watched_clones: Vec::new(),
-            closed: 0,
+            closed: Vec::new(),
             watched: HashMap::new(),
             is_shut: false,
             frame: None,
@@ -403,6 +426,9 @@ impl ProjectSidebar {
             focus: cx.focus_handle(),
             came_from: None,
             lead: 0,
+            field,
+            found: None,
+            is_open: false,
             search: SpeedSearch::new(Comparator::DEFAULT),
             menu: ContextMenu::default(),
             _projects: cx.observe_global::<OpenProjects>(Self::update),
@@ -434,6 +460,7 @@ impl ProjectSidebar {
             }
         };
         self.clones = clones.into_iter().map(row).collect();
+        self.find_again();
         cx.notify();
     }
 
@@ -455,10 +482,14 @@ impl ProjectSidebar {
         for workbench in projects.iter().filter_map(|project| project.workbench.upgrade()) {
             self.watched.entry(workbench.entity_id()).or_insert_with(|| cx.observe(&workbench, |this, _, cx| this.update_rows(cx)));
         }
-        let recent = jolt_settings::recent_projects::recent_projects();
-        let closed = recent.iter().filter(|recent| !projects.iter().any(|project| project.root == recent.path)).count();
+        let recent = jolt_settings::recent_projects::recent_projects().into_iter().map(|recent| recent.path);
+        let closed: Vec<PathBuf> = recent.filter(|recent| !projects.iter().any(|project| project.root == *recent)).collect();
         if self.closed != closed {
             self.closed = closed;
+            if let Some(found) = &mut self.found {
+                found.closed = self.closed.iter().map(|root| Closed::at(root)).collect();
+            }
+            self.find_again();
             cx.notify();
         }
         self.update_rows(cx);
@@ -469,19 +500,97 @@ impl ProjectSidebar {
         let rows: Vec<Row> = projects.iter().filter_map(|project| Row::new(project, cx)).collect();
         if rows != self.rows {
             self.rows = rows;
+            self.find_again();
             cx.notify();
         }
     }
 
-    /// The projects, for the debug port: a line for each, as the open list has them.
+    /// Looks for what the field has now.
+    fn find(&mut self, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return self.end_search(cx);
+        }
+        let closed = self.found.take().map(|found| found.closed);
+        let closed = closed.unwrap_or_else(|| self.closed.iter().map(|root| Closed::at(root)).collect());
+        self.found = Some(Found::new(&text, closed));
+        self.find_again();
+        let best = self.found.as_ref().map_or(0, |found| found.best(|line| self.name_of(line).to_string()));
+        self.go_to(best, cx);
+    }
+
+    /// The same text in other lines.
+    fn find_again(&mut self) {
+        let Some(found) = &self.found else { return };
+        let row = |row: &Row| found.has(&row.texts());
+        let clone = |row: &CloneRow| found.has(&Texts { name: &row.name, branch: None, root: &row.root });
+        let closed = |row: &Closed| found.has(&Texts { name: &row.name, branch: None, root: &row.root });
+        let mut lines: Vec<Line> = (0..self.rows.len()).filter(|&at| row(&self.rows[at])).map(Line::Project).collect();
+        lines.extend((0..self.clones.len()).filter(|&at| clone(&self.clones[at])).map(Line::Clone));
+        lines.extend((0..found.closed.len()).filter(|&at| closed(&found.closed[at])).map(Line::Closed));
+        if let Some(found) = &mut self.found {
+            found.lines = lines;
+        }
+    }
+
+    /// All projects show again.
+    fn end_search(&mut self, cx: &mut Context<Self>) {
+        if !self.field.read(cx).text().is_empty() {
+            self.field.update(cx, |field, cx| field.set_text("", cx));
+        }
+        if self.found.take().is_some() {
+            self.lead = self.front_line();
+            self.scroll.scroll_to_item(self.child_of(self.lead));
+            cx.notify();
+        }
+    }
+
+    /// The lines that show, as the keys go through them.
+    fn lines(&self) -> Vec<Line> {
+        match &self.found {
+            Some(found) => found.lines.clone(),
+            None if self.is_shut => Vec::new(),
+            None => (0..self.rows.len()).map(Line::Project).chain((0..self.clones.len()).map(Line::Clone)).collect(),
+        }
+    }
+
+    /// The one that the keys are at.
+    fn lead_line(&self) -> Option<Line> {
+        let lines = self.lines();
+        lines.get(self.lead.min(lines.len().checked_sub(1)?)).copied()
+    }
+
+    /// The place of what the window shows.
+    fn front_line(&self) -> usize {
+        self.rows.iter().map(|row| row.in_front).chain(self.clones.iter().map(|row| row.in_front)).position(|front| front).unwrap_or(0)
+    }
+
+    fn name_of(&self, line: Line) -> SharedString {
+        match line {
+            Line::Project(index) => self.rows[index].name.clone(),
+            Line::Clone(index) => self.clones[index].name.clone(),
+            Line::Closed(index) => self.found.as_ref().map(|found| found.closed[index].name.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// The projects, for the debug port: a line for each, as the open list has them. While it searches, what it found, with a mark
+    /// after the one that Enter opens.
     pub fn describe(&self) -> Vec<String> {
+        if let Some(found) = &self.found {
+            let line = |(at, line): (usize, &Line)| {
+                let kind = if matches!(line, Line::Closed(_)) { " (closed)" } else { "" };
+                format!("  {}{kind}{}", self.name_of(*line), if at == self.lead { " <" } else { "" })
+            };
+            let head = format!("{}, {} found", this_computer(), found.lines.len());
+            return std::iter::once(head).chain(found.lines.iter().enumerate().map(line)).collect();
+        }
         let line = |row: &Row| {
             let branch = row.branch.as_ref().map(|branch| format!(" {branch}")).unwrap_or_default();
             format!("{} {}{branch}", if row.in_front { "*" } else { " " }, row.name)
         };
         let shut = if self.is_shut { " (shut)" } else { "" };
         let clone = |row: &CloneRow| format!("{} {}\t{}", if row.in_front { "*" } else { " " }, row.name, row.status);
-        let head = format!("{}{shut}, {} closed", this_computer(), self.closed);
+        let head = format!("{}{shut}, {} closed", this_computer(), self.closed.len());
         std::iter::once(head).chain(self.rows.iter().map(line)).chain(self.clones.iter().map(clone)).collect()
     }
 
@@ -496,16 +605,28 @@ impl ProjectSidebar {
         if self.focus.is_focused(window) || self.rows.is_empty() && self.clones.is_empty() {
             return;
         }
+        self.end_search(cx);
         self.is_shut = false;
-        self.came_from = window.focused(cx);
+        self.remember_focus(window, cx);
         window.focus(&self.focus, cx);
-        let in_front = self.rows.iter().map(|row| row.in_front).chain(self.clones.iter().map(|row| row.in_front)).position(|front| front);
-        self.go_to(in_front.unwrap_or(0), cx);
+        self.go_to(self.front_line(), cx);
+    }
+
+    /// Whether the list or its field has the focus.
+    fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.field.read(cx).is_focused(window)
+    }
+
+    /// Keeps what has the focus before it comes here.
+    fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if !self.has_focus(window, cx) {
+            self.came_from = window.focused(cx);
+        }
     }
 
     /// What the focus goes back to if the list has it, for a project that remembers its focus.
-    pub(crate) fn gives_back(&mut self, window: &Window) -> Option<Option<FocusHandle>> {
-        self.focus.is_focused(window).then(|| self.came_from.take())
+    pub(crate) fn gives_back(&mut self, window: &Window, cx: &App) -> Option<Option<FocusHandle>> {
+        self.has_focus(window, cx).then(|| self.came_from.take())
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,18 +638,68 @@ impl ProjectSidebar {
 
     fn go_to(&mut self, line: usize, cx: &mut Context<Self>) {
         self.lead = line;
-        // After this computer's own line.
-        self.scroll.scroll_to_item(line + 1);
+        self.scroll.scroll_to_item(self.child_of(line));
         cx.notify();
     }
 
+    /// The place of a line in the list: after this computer's own, and the heading of the closed ones.
+    fn child_of(&self, line: usize) -> usize {
+        let heading = self.found.as_ref().and_then(Found::first_closed).is_some_and(|first| line >= first);
+        line + 1 + usize::from(heading)
+    }
+
+    /// Does what a click on the line does, after which all projects show again.
+    fn open_line(&mut self, line: Line, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = match line {
+            Line::Project(index) => self.rows.get(index).map(|row| row.root.clone()),
+            Line::Closed(index) => self.found.as_ref().and_then(|found| Some(found.closed.get(index)?.root.clone())),
+            Line::Clone(_) => None,
+        };
+        let clone = if let Line::Clone(index) = line { self.clones.get(index).map(|row| row.cloning.entity_id()) } else { None };
+        self.end_search(cx);
+        if self.has_focus(window, cx) {
+            self.leave(window, cx);
+        }
+        if let Some(root) = opened {
+            show(&root, cx);
+        } else if let Some(clone) = clone {
+            projects_window::show_clone(clone, cx);
+        }
+    }
+
+    /// The keys that the field leaves to the list: Up and Down go through what it finds, or else into the list, Enter opens the line
+    /// they are at, and Escape goes back to where the focus was once the field is empty.
+    fn field_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.lines().len();
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        match (event.keystroke.key.as_str(), self.found.is_some()) {
+            ("up", true) => self.go_to(self.lead.saturating_sub(1), cx),
+            ("down", true) => self.go_to((self.lead + 1).min(count.saturating_sub(1)), cx),
+            ("up" | "down", false) if count > 0 => {
+                window.focus(&self.focus, cx);
+                self.go_to(self.front_line(), cx);
+            }
+            ("enter", _) => {
+                if let Some(line) = self.lead_line().filter(|_| self.found.is_some()) {
+                    self.open_line(line, window, cx);
+                }
+            }
+            ("escape", false) => self.leave(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// Up, Down, Home and End go through the lines, Enter and Space show one, Alt+Up and Alt+Down move a project
-    /// (`CommonShortcuts.MOVE_UP`, `MOVE_DOWN`), Delete closes one, and Escape goes back to where the focus was. While something is
-    /// typed, the first four go through the lines that have it.
+    /// (`CommonShortcuts.MOVE_UP`, `MOVE_DOWN`), Delete closes one, and Escape goes back to where the focus was, or first ends a search.
+    /// While something is typed in the folded list, the first four go through the projects that have it.
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let searches = self.search.is_active();
-        if !searches && self.can_search() && ActionKeystrokes::matches("$Delete", &event.keystroke, cx) {
+        let lines = self.lines();
+        if !searches && !lines.is_empty() && ActionKeystrokes::matches("$Delete", &event.keystroke, cx) {
             cx.stop_propagation();
             return self.close_lead(cx);
         }
@@ -539,14 +710,14 @@ impl ProjectSidebar {
         if !moves && matches!(key, "up" | "down" | "home" | "end") && self.search_navigate(key, cx) {
             return cx.stop_propagation();
         }
-        let count = if self.is_shut { 0 } else { self.rows.len() + self.clones.len() };
-        let Some(last) = count.checked_sub(1).filter(|_| key != "escape") else {
-            if key == "escape" {
-                self.leave(window, cx);
-                cx.stop_propagation();
+        if key == "escape" {
+            match self.found.is_some() {
+                true => self.end_search(cx),
+                false => self.leave(window, cx),
             }
-            return;
-        };
+            return cx.stop_propagation();
+        }
+        let Some(last) = lines.len().checked_sub(1) else { return };
         let lead = self.lead.min(last);
         let to = match key {
             "up" => lead.saturating_sub(1),
@@ -554,12 +725,7 @@ impl ProjectSidebar {
             "home" => 0,
             "end" => last,
             "enter" | "space" => {
-                self.leave(window, cx);
-                match (self.rows.get(lead), self.clones.get(lead.saturating_sub(self.rows.len()))) {
-                    (Some(row), _) => show(&row.root, cx),
-                    (None, Some(clone)) => projects_window::show_clone(clone.cloning.entity_id(), cx),
-                    (None, None) => {}
-                }
+                self.open_line(lines[lead], window, cx);
                 return cx.stop_propagation();
             }
             _ => return,
@@ -568,6 +734,7 @@ impl ProjectSidebar {
         if !moves {
             self.go_to(to, cx);
         } else if to != lead
+            && self.found.is_none()
             && let (Some(moved), Some(other)) = (self.rows.get(lead), self.rows.get(to))
         {
             projects_window::move_project(moved.root.clone(), other.root.clone(), to > lead, cx);
@@ -577,11 +744,10 @@ impl ProjectSidebar {
 
     /// Closes the project that the keys are at, or takes the clone there off the list. The keys stay in the list.
     fn close_lead(&self, cx: &mut App) {
-        let lead = self.lead.min((self.rows.len() + self.clones.len()).saturating_sub(1));
-        match (self.rows.get(lead), self.clones.get(lead.saturating_sub(self.rows.len()))) {
-            (Some(row), _) => projects_window::close_projects(vec![row.root.clone()], cx),
-            (None, Some(clone)) => projects_window::remove_clone(clone.cloning.entity_id(), cx),
-            (None, None) => return,
+        match self.lead_line() {
+            Some(Line::Project(index)) => projects_window::close_projects(vec![self.rows[index].root.clone()], cx),
+            Some(Line::Clone(index)) => projects_window::remove_clone(self.clones[index].cloning.entity_id(), cx),
+            Some(Line::Closed(_)) | None => return,
         }
         // The project that comes to the front instead of it takes the focus.
         projects_window::focus_project_list(cx);
@@ -589,33 +755,34 @@ impl ProjectSidebar {
 
     /// The menu of the line that the keys are at, a quarter into it at its bottom, as a list's (`ShowPopupMenuAction`).
     fn show_lead_menu(&mut self, action: &jolt_ui::PerformAction, window: &mut Window, cx: &mut Context<Self>) {
-        let last = (self.rows.len() + self.clones.len()).checked_sub(1).filter(|_| !self.is_shut);
-        let (jolt_ui::SHOW_CONTEXT_MENU, Some(last)) = (action.id.as_ref(), last) else { return cx.propagate() };
-        let lead = self.lead.min(last);
-        // After this computer's own line.
-        let Some(line) = self.scroll.bounds_for_item(lead + 1) else { return };
+        let lead = self.lead.min(self.lines().len().saturating_sub(1));
+        let (jolt_ui::SHOW_CONTEXT_MENU, Some(shown)) = (action.id.as_ref(), self.lead_line()) else { return cx.propagate() };
+        let Some(line) = self.scroll.bounds_for_item(self.child_of(lead)) else { return };
         let corner = line.origin + self.scroll.offset() + gpui::point(line.size.width / 4., line.size.height - px(1.));
         let list = self.scroll.bounds();
         let position = gpui::point(corner.x, corner.y.clamp(list.top(), list.bottom()));
-        match self.rows.get(lead) {
-            Some(row) => self.show_row_menu(row.root.clone(), position, window, cx),
-            None => self.show_clone_menu(lead - self.rows.len(), position, window, cx),
+        match shown {
+            Line::Project(index) => self.show_row_menu(self.rows[index].root.clone(), position, window, cx),
+            Line::Clone(index) => self.show_clone_menu(index, position, window, cx),
+            Line::Closed(index) => self.show_closed_menu(index, position, window, cx),
         }
     }
 
     /// The list, which the keys go to while it has the focus. A press in it leaves the focus where it is.
     fn with_keys(&self, list: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let has_lines = !self.is_shut && !(self.rows.is_empty() && self.clones.is_empty());
+        let has_lines = !self.lines().is_empty();
         let list = Self::with_speed_search_keys(list.key_context(KEY_CONTEXT), cx);
         let list = list.track_focus(&self.focus.clone().tab_stop(has_lines)).on_key_down(cx.listener(Self::key_down));
-        let list = list.on_action(cx.listener(Self::show_lead_menu));
-        row_dragging::droppable(self, list.on_any_mouse_down(|_, window, _| window.prevent_default()), cx)
+        let list = list.on_action(cx.listener(Self::show_lead_menu)).on_any_mouse_down(|_, window, _| window.prevent_default());
+        // What is found has no order of its own to change.
+        if self.found.is_some() { list } else { row_dragging::droppable(self, list, cx) }
     }
 
     /// The ring around the line that the keys are at.
     fn lead_ring(&self, line: usize, radius: Pixels, window: &Window, cx: &App) -> Option<AnyElement> {
-        let last = (self.rows.len() + self.clones.len()).checked_sub(1)?;
-        let has_keys = self.focus.is_focused(window) && window.is_window_active();
+        let last = self.lines().len().checked_sub(1)?;
+        let searches = self.found.is_some() && self.field.read(cx).is_focused(window);
+        let has_keys = (self.focus.is_focused(window) || searches) && window.is_window_active();
         let ring = || jolt_ui::darcula::focus_ring(f32::from(radius) * 2., cx.theme()).top_0().left_0().size_full();
         (has_keys && line == self.lead.min(last)).then(|| ring().into_any_element())
     }
@@ -666,20 +833,44 @@ impl ProjectSidebar {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
 
+    fn show_closed_menu(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.found.as_ref().and_then(|found| Some(found.closed.get(index)?.root.clone())) else { return };
+        let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
+        let entries = vec![
+            item("open", "Open"),
+            MenuEntry::Separator,
+            item("CopyAbsolutePath", "Copy Path"),
+            MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
+            MenuEntry::Separator,
+            item("remove", "Remove from Recent Projects"),
+        ];
+        let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            "open" => this.open_line(Line::Closed(index), window, cx),
+            "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
+            "RevealIn" => context_menus::reveal(&root, cx),
+            "remove" => {
+                crate::forget_project(&root, cx);
+                this.update(cx);
+            }
+            _ => {}
+        };
+        ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
+    }
+
     fn show_state_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| state_chosen(&id, cx);
         ContextMenu::show(self, |this| &mut this.menu, state_menu(cx), position, chosen, window, cx);
     }
 
     /// What every place that stands for a project does with the mouse.
-    fn on_project(&self, element: gpui::Stateful<Div>, row: &Row, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let (shown, closed, root) = (row.root.clone(), row.root.clone(), row.root.clone());
+    fn on_project(&self, element: gpui::Stateful<Div>, index: usize, row: &Row, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let (closed, root) = (row.root.clone(), row.root.clone());
         element
-            .on_click(move |event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if !event.modifiers().shift {
-                    show(&shown, cx);
+                    this.open_line(Line::Project(index), window, cx);
                 }
-            })
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -693,11 +884,11 @@ impl ProjectSidebar {
     /// The same for one that is being cloned.
     fn on_clone(&self, element: gpui::Stateful<Div>, index: usize, id: EntityId, cx: &Context<Self>) -> gpui::Stateful<Div> {
         element
-            .on_click(move |event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if !event.modifiers().shift {
-                    projects_window::show_clone(id, cx);
+                    this.open_line(Line::Clone(index), window, cx);
                 }
-            })
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -711,23 +902,28 @@ impl ProjectSidebar {
     /// The projects by name.
     fn render_open(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let list = div().id("projects").size_full().overflow_y_scroll().track_scroll(&self.scroll).px(px(PADDING));
-        let list = list.child(self.render_place(&frame.on_widget, cx)).when(!self.is_shut, |list| {
-            let mut rows: Vec<_> = self.rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, window, cx)).collect();
-            rows.extend(self.clones.iter().enumerate().map(|(index, row)| self.render_clone(index, row, window, cx)));
-            // Where their names would be.
-            let none = || div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child("No projects yet");
-            let none = (rows.is_empty() && self.closed == 0).then(|| none().text_color(window_theme::info_foreground(cx.theme())));
-            list.children(rows).children(none)
+        let list = list.child(self.render_place(&frame.on_widget, cx));
+        // Where their names would be.
+        let none = |text: &'static str| div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child(text);
+        let none = match &self.found {
+            Some(found) => found.lines.is_empty().then(|| none("No matches found")),
+            None => (self.lines().is_empty() && !self.is_shut && self.closed.is_empty()).then(|| none("No projects yet")),
+        };
+        let muted = window_theme::info_foreground(cx.theme());
+        let heading = || div().h(px(ROW_HEIGHT)).px(px(PADDING)).flex().items_center().text_color(muted).child("Closed");
+        let heading_at = self.found.as_ref().and_then(Found::first_closed);
+        let lines = self.lines().into_iter().enumerate().flat_map(|(at, line)| {
+            let shown = match line {
+                Line::Project(index) => self.render_row(at, index, &self.rows[index], window, cx),
+                Line::Clone(index) => self.render_clone(at, index, &self.clones[index], window, cx),
+                Line::Closed(index) => self.render_closed(at, index, window, cx),
+            };
+            (heading_at == Some(at)).then(|| heading().into_any_element()).into_iter().chain([shown])
         });
+        let list = list.children(lines.collect::<Vec<_>>()).children(none.map(|none| none.text_color(muted)));
         let list = self.with_keys(list, cx);
         let list = scrollbar::vertical_pane(list, &self.scroll, &self.scrollbar, cx).children(row_dragging::drop_mark(self, cx));
-        let content = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .pt(px(PADDING))
-            .child(self.render_search(&frame.on_widget, cx))
-            .child(list.flex_1().min_h_0());
+        let content = div().size_full().flex().flex_col().pt(px(PADDING)).child(self.render_field(cx)).child(list.flex_1().min_h_0());
         let theme = cx.theme();
         let top = if frame.has_header { islands::margin(theme) } else { px(0.) };
         div()
@@ -747,37 +943,28 @@ impl ProjectSidebar {
             .into_any_element()
     }
 
-    /// The field that lists all projects, the closed ones too.
-    fn render_search(&self, on_widget: &WidgetClick, cx: &App) -> impl IntoElement + use<> {
-        const HEIGHT: f32 = 28.;
-        let theme = cx.theme();
-        let field = div()
-            .id("all-projects")
+    /// The field that finds projects, the closed ones too.
+    fn render_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // As high as a text field, inside its border too.
+        let height = search_field::field_height(cx) - 2. * search_field::CONTENT_INSET;
+        let nothing = self.found.as_ref().is_some_and(|found| found.lines.is_empty());
+        // `ListWithFilter.noHits`.
+        let nothing = nothing.then(|| cx.theme().color_or("SearchField.errorBackground", 0x743A3A));
+        let field = SearchFieldWithExtension::new(SEARCH_TEXT).editor(self.field.clone()).field_height(height);
+        div()
             .flex_none()
-            .h(px(HEIGHT))
-            .mx(px(PADDING))
-            .mb(px(6.))
-            .pl(px(7.))
-            .pr(px(PADDING))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(jolt_ui::current_theme::component_radius(theme))
-            .border_1()
-            .border_color(theme.color_or("Component.borderColor", 0x4E5157))
-            .bg(theme.color_or("TextField.background", 0x2B2D30))
-            .text_color(window_theme::info_foreground(theme))
-            .child(icon(general::SEARCH).size(px(16.)))
-            .child(div().flex_1().min_w_0().truncate().child(self.all_text()));
-        let click = on_widget.clone();
-        jolt_ui::with_bounds(div().flex_none().child(field), move |bounds, window, cx| {
-            click(ToolbarWidget::AllProjects, *bounds, window, cx)
-        })
+            .h(px(height + 2. * (search_field::CONTENT_INSET + search_field::BORDER_INSET)))
+            .mx(px(PADDING - search_field::BORDER_INSET))
+            .mt(px(-search_field::BORDER_INSET))
+            .mb(px(6. - search_field::BORDER_INSET))
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| this.remember_focus(window, cx)))
+            .capture_key_down(cx.listener(Self::field_key_down))
+            .child(field.when_some(nothing, SearchFieldWithExtension::background))
     }
 
     pub(crate) fn all_text(&self) -> String {
-        match self.rows.len() + self.closed {
-            0 => "Find a Project".to_owned(),
+        match self.rows.len() + self.closed.len() {
+            0 => SEARCH_TEXT.to_owned(),
             1 => "All Projects".to_owned(),
             count => format!("All {count} Projects"),
         }
@@ -791,25 +978,21 @@ impl ProjectSidebar {
         let muted = window_theme::info_foreground(theme);
         let group = SharedString::new_static("project-place");
         let hover = tree::hover_background(theme);
-        let name = div()
-            .id("place")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pr(px(4.))
-            .flex()
-            .items_center()
-            .rounded(row_radius(theme))
-            .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.is_shut = !this.is_shut;
-                cx.notify();
-            }))
+        // What is found shows whether they are folded or not.
+        let (searches, is_shut) = (self.found.is_some(), self.is_shut && self.found.is_none());
+        let name = div().id("place").flex_1().min_w_0().h_full().pr(px(4.)).flex().items_center().rounded(row_radius(theme));
+        let name = name
+            .when(!searches, |name| {
+                name.hover(move |style| style.bg(hover)).on_click(cx.listener(|this, _, _, cx| {
+                    this.is_shut = !this.is_shut;
+                    cx.notify();
+                }))
+            })
             .child(
                 div()
                     .flex_none()
                     .w(px(ARROW - 1.))
-                    .child(icon(if self.is_shut { general::CHEVRON_RIGHT } else { general::CHEVRON_DOWN }).size(px(ARROW))),
+                    .child(icon(if is_shut { general::CHEVRON_RIGHT } else { general::CHEVRON_DOWN }).size(px(ARROW))),
             )
             .child(div().flex_none().w(px(ICON_ROOM)).child(icon(LAPTOP).size(px(16.))))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(this_computer()));
@@ -837,10 +1020,11 @@ impl ProjectSidebar {
                 ),
             }
         };
-        let side = if self.is_shut {
-            Some(small("open-projects", format!("{} open", self.rows.len()), None))
-        } else {
-            (self.closed > 0).then(|| small("closed-projects", format!("{} closed", self.closed), Some(ToolbarWidget::ClosedProjects)))
+        let closed = self.closed.len();
+        let side = match is_shut {
+            true => Some(small("open-projects", format!("{} open", self.rows.len()), None)),
+            false if searches || closed == 0 => None,
+            false => Some(small("closed-projects", format!("{closed} closed"), Some(ToolbarWidget::ClosedProjects))),
         };
         let add = ActionButton::new("add-here", general::ADD).tooltip(ADD_TEXT);
         let click = on_widget.clone();
@@ -857,14 +1041,18 @@ impl ProjectSidebar {
             .children(side)
     }
 
-    fn render_row(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// What follows a line's name: `usually`, or the folder that it is in if the text of the field is only there.
+    fn note(&self, texts: &Texts, usually: Option<SharedString>) -> Option<SharedString> {
+        let is_there = self.found.as_ref().is_some_and(|found| !found.is_told_by_name(texts));
+        if is_there { Some(folder(texts.root).into()) } else { usually }
+    }
+
+    /// A project as the line `at`.
+    fn render_row(&self, at: usize, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, ROW_ICON, cx.theme());
         let theme = cx.theme();
         let group = SharedString::from(format!("project-row-{index}"));
-        let muted = HighlightStyle { color: Some(window_theme::info_foreground(theme)), ..Default::default() };
-        let text = row.branch.as_ref().map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name));
-        let muted = (row.name.len()..text.len(), muted);
-        let (text, matches) = self.name_text(text, vec![muted], window, cx);
+        let (text, matches) = self.name_text(&row.name, self.note(&row.texts(), row.branch.clone()), window, cx);
         let (closed, root) = (row.root.clone(), row.root.clone());
         let more = ActionButton::new(("project-more", index), general::MORE_VERTICAL).on_click(
             cx.listener(move |this, event: &ClickEvent, window, cx| this.show_row_menu(root.clone(), event.position(), window, cx)),
@@ -872,22 +1060,44 @@ impl ProjectSidebar {
         let close = ActionButton::new(("project-close", index), general::CLOSE)
             .on_click(move |_, _, cx| projects_window::close_projects(vec![closed.clone()], cx));
         let line = line(("project", index), &group, row.in_front, theme).child(avatar);
-        let line = line.child(line_text(&group).children(matches).child(text));
-        let line = self.on_project(line, row, cx).child(line_buttons(group, more, close));
-        let line = line.children(self.lead_ring(index, row_radius(cx.theme()), window, cx));
-        let line = row_dragging::draggable(self, index, line, window, cx);
+        let line = line.child(line_text(&group, 2).children(matches).child(text));
+        let line = self.on_project(line, index, row, cx).child(line_buttons(group, [more, close]));
+        let line = line.children(self.lead_ring(at, row_radius(cx.theme()), window, cx));
+        let line = if self.found.is_some() { line } else { row_dragging::draggable(self, index, line, window, cx) };
         card(row).install_on(line, ("project-card", index), window, cx).into_any_element()
     }
 
-    /// A line's text with the matches of what is typed, and the boxes behind those (`ColoredCell`).
-    fn name_text(
-        &self,
-        text: String,
-        styles: Vec<(Range<usize>, HighlightStyle)>,
-        window: &Window,
-        cx: &App,
-    ) -> (StyledText, Vec<AnyElement>) {
-        let found = self.search.shown_matcher().and_then(|matcher| matcher.matching_fragments(&text));
+    /// A closed project that the field finds, with the folder that it is in.
+    fn render_closed(&self, at: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.found.as_ref().and_then(|found| found.closed.get(index)) else { return div().into_any_element() };
+        let group = SharedString::from(format!("closed-row-{index}"));
+        let more = ActionButton::new(("closed-more", index), general::MORE_VERTICAL)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.show_closed_menu(index, event.position(), window, cx)));
+        let (text, matches) = self.name_text(&row.name, Some(folder(&row.root).into()), window, cx);
+        let line = line(("closed", index), &group, false, cx.theme())
+            .child(project_avatar(&row.name, row.color, ROW_ICON, cx.theme()))
+            .child(line_text(&group, 1).children(matches).child(text))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_line(Line::Closed(index), window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.show_closed_menu(index, event.position, window, cx);
+                }),
+            )
+            .child(line_buttons(group, [more]))
+            .children(self.lead_ring(at, row_radius(cx.theme()), window, cx));
+        let card = card_with(row.name.clone(), row.root.clone(), |_| Some(None));
+        card.install_on(line, ("closed-card", index), window, cx).into_any_element()
+    }
+
+    /// A line's text, the `note` after its name muted, with the matches of what is typed and the boxes behind those (`ColoredCell`).
+    fn name_text(&self, name: &str, note: Option<SharedString>, window: &Window, cx: &App) -> (StyledText, Vec<AnyElement>) {
+        let text = note.map_or(name.to_owned(), |note| format!("{name} {note}"));
+        let muted = HighlightStyle { color: Some(window_theme::info_foreground(cx.theme())), ..Default::default() };
+        let matcher = self.found.as_ref().map(|found| &found.matcher);
+        // In the name, if that has them.
+        let found = matcher.and_then(|matcher| matcher.matching_fragments(name).or_else(|| matcher.matching_fragments(&text)));
         let found = found.map(|fragments| jolt_ui::name_matcher::byte_ranges(&text, &fragments)).unwrap_or_default();
         let color = Some(if cx.theme().is_dark() { gpui::black() } else { gpui::rgb(0x323232).into() });
         let marked = found.iter().map(|range| (range.clone(), HighlightStyle { color, ..Default::default() }));
@@ -895,12 +1105,12 @@ impl ProjectSidebar {
         let boxes =
             found.iter().flat_map(|range| search_match(width(range.start), width(range.end), ROW_HEIGHT as i32, window.scale_factor(), cx));
         let boxes = boxes.collect();
-        let styles: Vec<_> = gpui::combine_highlights(styles, marked).collect();
+        let styles: Vec<_> = gpui::combine_highlights([(name.len()..text.len(), muted)], marked).collect();
         (StyledText::new(text).with_highlights(styles), boxes)
     }
 
     /// A project that is being cloned, with how far it is.
-    fn render_clone(&self, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_clone(&self, at: usize, index: usize, row: &CloneRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, ROW_ICON, cx.theme());
         let theme = cx.theme();
         let group = SharedString::from(format!("clone-row-{index}"));
@@ -916,10 +1126,11 @@ impl ProjectSidebar {
         // The buttons are over it.
         let status = div().flex_none().text_color(color).group_hover(group.clone(), |style| style.invisible()).child(row.status.clone());
         let line = line(("clone", index), &group, row.in_front, theme).child(avatar);
-        let (name, matches) = self.name_text(row.name.to_string(), Vec::new(), window, cx);
-        let line = line.child(line_text(&group).children(matches).child(name)).child(status);
-        let line = self.on_clone(line, index, id, cx).child(line_buttons(group, more, close));
-        let line = line.children(self.lead_ring(self.rows.len() + index, row_radius(cx.theme()), window, cx));
+        let note = self.note(&Texts { name: &row.name, branch: None, root: &row.root }, None);
+        let (name, matches) = self.name_text(&row.name, note, window, cx);
+        let line = line.child(line_text(&group, 2).children(matches).child(name)).child(status);
+        let line = self.on_clone(line, index, id, cx).child(line_buttons(group, [more, close]));
+        let line = line.children(self.lead_ring(at, row_radius(cx.theme()), window, cx));
         clone_card(row).install_on(line, ("clone-card", index), window, cx).into_any_element()
     }
 
@@ -992,7 +1203,7 @@ impl ProjectSidebar {
                     .flex_col()
                     .items_center()
                     .child(button("add-project", general::ADD, ADD_TEXT.into(), ToolbarWidget::AddProject))
-                    .child(button("all-projects", general::SEARCH_20, self.all_text().into(), ToolbarWidget::AllProjects))
+                    .child(button("all-projects", general::SEARCH_20, SEARCH_TEXT.into(), ToolbarWidget::AllProjects))
                     .child(button("projects-settings", general::SETTINGS_20, settings, ToolbarWidget::Settings)),
             )
             .child(div().absolute().right_0().top(px(10.)).bottom(px(10.)).w(px(1.)).bg(stripe::separator(theme)))
@@ -1002,7 +1213,7 @@ impl ProjectSidebar {
     fn render_cell(&self, index: usize, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let avatar = project_avatar(&row.name, row.color, CELL_ICON, cx.theme());
         let cell = cell(("project", index), row.in_front, cx.theme()).child(avatar);
-        let cell = self.on_project(cell, row, cx);
+        let cell = self.on_project(cell, index, row, cx);
         let cell = cell.children(self.lead_ring(index, toolbar_theme::button_radius(cx.theme()), window, cx));
         let cell = row_dragging::draggable(self, index, cell, window, cx);
         card(row).install_on(cell, ("project-card", index), window, cx).into_any_element()
@@ -1029,7 +1240,7 @@ impl RowOwner for ProjectSidebar {
     }
 
     fn takes_rows(&self) -> bool {
-        !self.is_shut
+        !self.is_shut && self.found.is_none()
     }
 
     fn rows_view(&self) -> (Bounds<Pixels>, ScrollHandle) {
@@ -1072,18 +1283,28 @@ impl SpeedSearchHost for ProjectSidebar {
     }
 
     fn can_search(&self) -> bool {
-        !self.is_shut && self.element_count() > 0
+        self.is_open || !self.is_shut && self.element_count() > 0
+    }
+
+    /// What is typed in the open list goes to its field.
+    fn start_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open {
+            return self.show_search(text, window, cx);
+        }
+        TextField::focus(&self.field, window, cx);
+        self.field.update(cx, |field, cx| {
+            field.move_to_end(cx);
+            field.type_text(text, cx);
+        });
     }
 
     fn element_count(&self) -> usize {
         self.rows.len() + self.clones.len()
     }
 
-    /// Its name, and the branch where that shows.
-    fn element_text(&self, index: usize, cx: &App) -> Option<String> {
+    fn element_text(&self, index: usize, _: &App) -> Option<String> {
         let Some(row) = self.rows.get(index) else { return Some(self.clones.get(index - self.rows.len())?.name.to_string()) };
-        let branch = row.branch.as_ref().filter(|_| !is_folded(cx));
-        Some(branch.map_or(row.name.to_string(), |branch| format!("{} {branch}", row.name)))
+        Some(row.name.to_string())
     }
 
     fn selected_element(&self) -> Option<usize> {
@@ -1104,17 +1325,17 @@ fn line(id: (&'static str, usize), group: &SharedString, in_front: bool, theme: 
 }
 
 /// The room for a line's text.
-fn line_text(group: &SharedString) -> Div {
+fn line_text(group: &SharedString, buttons: usize) -> Div {
     let text = div().relative().flex_1().min_w_0().line_height(px(ROW_HEIGHT)).truncate();
     // The buttons are over its end.
-    text.group_hover(group.clone(), |style| style.mr(px(2. * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
+    text.group_hover(group.clone(), move |style| style.mr(px(buttons as f32 * jolt_ui::action_toolbar::BUTTON_WIDTH - PADDING + 4.)))
 }
 
 /// The buttons at a line's end, while the mouse is over it.
-fn line_buttons(group: SharedString, more: ActionButton, close: ActionButton) -> Div {
-    let buttons = div().absolute().right(px(4.)).top(px(1.)).flex().invisible().group_hover(group, |style| style.visible());
+fn line_buttons(group: SharedString, buttons: impl IntoIterator<Item = ActionButton>) -> Div {
+    let place = div().absolute().right(px(4.)).top(px(1.)).flex().invisible().group_hover(group, |style| style.visible());
     // A press on them doesn't drag the line.
-    buttons.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(more).child(close)
+    place.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(buttons)
 }
 
 /// A project's place in the folded list.
@@ -1127,8 +1348,19 @@ fn cell(id: (&'static str, usize), in_front: bool, theme: &Theme) -> gpui::State
 
 impl Render for ProjectSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if matches!(state(cx), None | Some(SidebarState::Hidden)) && self.focus.is_focused(window) {
-            cx.defer_in(window, |this, window, cx| this.leave(window, cx));
+        self.is_open = state(cx) == Some(SidebarState::Open);
+        let is_field_gone = !self.is_open && (self.found.is_some() || self.field.read(cx).is_focused(window));
+        let is_gone = matches!(state(cx), None | Some(SidebarState::Hidden));
+        if is_gone && self.focus.is_focused(window) || is_field_gone {
+            cx.defer_in(window, move |this, window, cx| {
+                this.end_search(cx);
+                if is_gone && this.focus.is_focused(window) || this.field.read(cx).is_focused(window) {
+                    this.leave(window, cx);
+                }
+            });
+        }
+        if self.is_open && self.search.is_active() {
+            cx.defer_in(window, |this, _, cx| this.cancel_search(cx));
         }
         let content = self.frame.clone().and_then(|frame| match state(cx)? {
             SidebarState::Open => Some(self.render_open(frame, window, cx)),

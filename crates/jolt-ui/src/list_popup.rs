@@ -687,6 +687,8 @@ pub(crate) fn describe_open(cx: &App) -> Vec<String> {
 
 pub struct ListPopup {
     search: Option<gpui::Entity<crate::text_field::TextField>>,
+    /// Its size with all its rows, which it keeps while the field for `search` has text (`onSpeedSearchPatternChanged` packs nothing).
+    unfiltered_size: Option<gpui::Size<f32>>,
     style: ListStyle,
     title: Option<SharedString>,
     entries: Vec<ListEntry>,
@@ -770,6 +772,7 @@ impl ListPopup {
             scroll,
             scrollbar,
             search: None,
+            unfiltered_size: None,
             style: ListStyle::default(),
             title,
             entries,
@@ -822,7 +825,7 @@ impl ListPopup {
     }
 
     /// AbstractPopup.setSpeedSearchAlwaysShown: a focusable filter over the list.
-    pub(crate) fn searchable(mut self, hint: &str, cx: &mut Context<Self>) -> Self {
+    pub fn searchable(mut self, hint: &str, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             let mut field = crate::text_field::TextField::new(cx);
             field.set_placeholder(hint.to_owned());
@@ -833,12 +836,15 @@ impl ListPopup {
         let entries = self.entries.clone();
         cx.subscribe(&field, move |this, field, _, cx| {
             let query = field.read(cx).text();
-            let matcher = crate::name_matcher::build_matcher(&format!("*{query}"), crate::name_matcher::MatchingMode::IgnoreCase);
+            let matcher = crate::name_matcher::MatcherBuilder::new(&format!("*{query}"))
+                .with_matching_mode(crate::name_matcher::MatchingMode::IgnoreCase)
+                .with_separators(crate::speed_search::HARD_SEPARATORS)
+                .build();
             this.entries = trim_separators(
                 entries
                     .iter()
                     .filter(|e| match e {
-                        ListEntry::Item(i) => query.is_empty() || matcher.matches(&i.text),
+                        ListEntry::Item(i) => query.is_empty() || i.matches(&matcher),
                         _ => true,
                     })
                     .cloned()
@@ -2034,6 +2040,9 @@ impl ListPopup {
         if let Some(size) = self.speed_search.as_ref().and_then(|search| search.size) {
             return size;
         }
+        if let Some(size) = self.unfiltered_size.filter(|_| self.search.as_ref().is_some_and(|field| !field.read(cx).text().is_empty())) {
+            return size;
+        }
         if let Some(size) = self.style.size {
             return size.map(|side| side - 2. * crate::popup_window::border_inset(crate::popup_window::default_content_border(cx)));
         }
@@ -2423,6 +2432,7 @@ impl Render for ListPopup {
         self.fit_to_scale(window, cx);
         let size = self.size(window, cx);
         self.drawn_width = size.width;
+        self.unfiltered_size = Some(size);
         let theme = cx.theme();
         let background = self.background(cx);
         let foreground = theme.color_or("List.foreground", 0xD1D3D9);

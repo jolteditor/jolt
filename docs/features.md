@@ -1757,13 +1757,18 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
     right click and ⋮ have Close, Close Others, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that
     it isn't loaded.
-  - The field at the top lists all projects, and "N closed" the closed ones; typing filters them by name and path, as in the project
-    widget (`ProjectWidgetSpeedsearchFilter`). A click on the computer's name folds its projects.
+  - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
+    then the closed ones under a heading, with the folder of those that only it finds. Up and Down go through them, Enter opens the one
+    with the ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all
+    back. In the empty field Up and Down go to the list, and Escape to where the focus was. A closed one's menu has Open, Copy Path,
+    Reveal and Remove from Recent Projects.
+  - "N closed" lists the closed projects, which typing filters. Folded to icons, a button opens all projects under such a field. A click
+    on the computer's name folds its projects.
   - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
     and Space show a project, Alt+Up and Alt+Down move it, Delete closes it, Escape goes back to where the focus was. Typing goes to
-    the projects with that text ([speed search](#speed-search)). Find Action has all four.
+    the field, or folded to the projects with that text ([speed search](#speed-search)). Find Action has all four.
   - Dragging a project up or down changes the order, which is kept. A line shows where it goes, Escape ends it, and the list scrolls
     near its ends.
   - A folder dropped on the list opens as a project.
@@ -1775,8 +1780,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,
   the menus and popups with typing in them and closing by a click outside, the keys in the list, dragging a project, the edge and a
-  folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden.
-- **Not checked:** popups with real focus on the Mac's screen.
+  folder from the file manager. In Windows 11 the same, and the three menu modes with the list open, folded and hidden. The search field
+  and the popup with one on macOS, with the system's own key events (`several_projects` in `crates/jolt` has the field too).
+- **Not checked:** popups with real focus on the Mac's screen. The search field on Windows and Linux, and with an input method.
 
 #### No project
 

@@ -231,6 +231,18 @@ fn cloning(cx: &mut TestAppContext) {
     cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
     cx.run_until_parked_with_frame();
     assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
+    // The field over the list finds it, and Enter shows it.
+    let mut keys = VisualTestContext::from_window(window, cx);
+    keys.simulate_click(gpui::point(gpui::px(100.), gpui::px(62.)), Default::default());
+    keys.simulate_input("bro");
+    cx.run_until_parked_with_frame();
+    assert_eq!(list(cx), ["  broken <"]);
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    assert!(shown(cx).starts_with("clone broken Failed\t"));
+    cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
     let line = gpui::point(gpui::px(100.), gpui::px(123. + 26. * 2.));
     let click = |button: gpui::MouseButton, cx: &mut TestAppContext| {
         let mut cx = VisualTestContext::from_window(window, cx);
@@ -345,4 +357,88 @@ fn restart(cx: &mut TestAppContext) {
     assert_eq!(open(cx), ["D"]);
     perform("CloseAllProjects", window, cx);
     assert_eq!((open(cx), jolt_workbench::last_open()), (Vec::new(), Some(LastOpen::default())));
+}
+
+#[test]
+fn are_found_by_the_field() {
+    run_alone("several_projects::searching");
+}
+
+#[gpui::test]
+#[ignore = "are_found_by_the_field runs it in a process of its own"]
+fn searching(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["website", "web", "editor", "old-web", "docs"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+    }
+    // The last two were open before.
+    roots[3..].iter().for_each(|root| jolt_settings::recent_projects::project_opened(root));
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        for root in &roots[..3] {
+            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        }
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
+    let all = ["  website", "  web", "* editor"];
+    assert!(list(cx)[0].ends_with(", 2 closed"));
+    assert_eq!(list(cx)[1..], all);
+    let click = |y: f32, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(100.), gpui::px(y));
+        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let write = |text: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_input(text);
+        cx.run_until_parked_with_frame();
+    };
+    // The field is under the toolbar. The project with this very name is the one that Enter opens.
+    const FIELD: f32 = 62.;
+    click(FIELD, cx);
+    write("web", cx);
+    assert!(list(cx)[0].ends_with(", 3 found"));
+    assert_eq!(list(cx)[1..], ["  website", "  web <", "  old-web (closed)"]);
+    press("up", cx);
+    assert_eq!(list(cx)[1..], ["  website <", "  web", "  old-web (closed)"]);
+    // Escape takes the text away first, and then the focus back.
+    press("escape", cx);
+    assert_eq!(list(cx)[1..], all);
+    press("escape", cx);
+    write("web", cx);
+    assert_eq!(list(cx)[1..], all);
+    click(FIELD, cx);
+    write("web", cx);
+    press("enter", cx);
+    assert_eq!(open(cx), ["website", "WEB", "editor"]);
+    assert_eq!(list(cx)[1..], ["  website", "* web", "  editor"]);
+    // What is typed now goes to the project.
+    write("doc", cx);
+    assert_eq!(list(cx).len(), 4);
+    // A closed one opens with a click too: after the computer's line, the open projects found and the heading.
+    click(FIELD, cx);
+    write("web", cx);
+    click(123. + 26. * 3., cx);
+    assert_eq!(open(cx), ["website", "web", "editor", "OLD-WEB"]);
+    assert!(list(cx)[0].ends_with(", 1 closed"));
+    // Typing in the list goes to the field, and its folder finds a project too.
+    perform("FocusProjectList", window, cx);
+    write("docs", cx);
+    assert_eq!(list(cx)[1..], ["  docs (closed) <"]);
+    write("nothing", cx);
+    assert_eq!(list(cx).len(), 1);
+    press("enter", cx);
+    assert_eq!(list(cx).len(), 1);
+    // All of them show again once the list doesn't.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(list(cx)[1..], ["  website", "  web", "  editor", "* old-web"]);
 }

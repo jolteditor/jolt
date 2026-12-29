@@ -232,9 +232,14 @@ pub trait SpeedSearchHost: Focusable + Sized + 'static {
         cx.notify();
     }
 
+    /// What typing `text` does while no popup shows. A component with a search field of its own can take it there.
+    fn start_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search(text, window, cx);
+    }
+
     /// `SpeedSearchBase.showPopup`: the popup with `text`, the first match from the selection
     /// selected. It closes when the component loses the focus (`focusLost`).
-    fn start_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_search() {
             return;
         }

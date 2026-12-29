@@ -369,7 +369,7 @@ impl ProjectsWindow {
     /// The project in front isn't there from now on.
     fn leave_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The list isn't part of the project.
-        let focused = self.sidebar.update(cx, |list, _| list.gives_back(window)).unwrap_or_else(|| window.focused(cx));
+        let focused = self.sidebar.update(cx, |list, cx| list.gives_back(window, cx)).unwrap_or_else(|| window.focused(cx));
         let Some(front) = self.front.take() else { return };
         OpenProjects::hide(front, cx);
         let Some(last) = self.projects.iter_mut().find(|project| project.id() == Some(front)) else { return };
