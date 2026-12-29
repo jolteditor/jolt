@@ -591,6 +591,21 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
 - **Checked:** the gallery's Toolbars page against the reference in Islands Light and Dark, 30 kinds: only the icons' edges and letters
   up to a device pixel off. The places also by tests. Seven views of the app at two sizes before and after: the same.
 
+#### Floating toolbars
+
+`jolt_ui::floating_toolbar` (`FloatingToolbar`, `AbstractFloatingToolbarComponent`): a toolbar that fades in over what it is on. Nothing
+in Jolt has one yet.
+
+- **Works:** fading in and out in times of its own, and back from half way; more or less of its background, or another color; hiding by
+  itself after a while, unless the mouse is over it or close to it; several at the top right of a pane, which come as the mouse moves over
+  that (`with_floating_toolbars`, `EditorFloatingToolbar`) and go at once by Escape, until the mouse has left where they were.
+- **Missing:** the editor doesn't have them, as nothing in Jolt puts actions there yet (IntelliJ: reloading a changed build project, opening
+  a page in a browser, reloading changed classes). Buttons in the color scheme's look, where that is dark in a light theme or the other
+  way around (`EditorFloatingToolbarButtonLook`). The toolbar over text selected with the mouse (`CodeFloatingToolbar`), with Show Context
+  Actions, Extract, Surround, Comment and Reformat.
+- **Checked:** the gallery's Floating toolbars page against the reference in Islands Light and Dark, 6 pictures each: only the icons' edges
+  differ. When it comes and goes, and its place, by a test. **Not checked:** the fading by eye beside the reference.
+
 #### Split buttons of toolbars
 
 `ActionButton::split` (`SplitButtonAction`): an icon that acts, and an arrow after it that opens a menu. Nothing in Jolt has one yet.

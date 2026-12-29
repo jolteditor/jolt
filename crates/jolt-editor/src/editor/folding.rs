@@ -10,7 +10,6 @@
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/DocumentFragmentTooltipRenderer.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentHint.java
 // - platform/platform-impl/src/com/intellij/codeInsight/hint/EditorFragmentComponent.java
-// - platform/platform-impl/src/com/intellij/util/animation/ShowHideAnimator.kt
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/UpdateFoldRegionsOperation.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/DocumentFoldingInfo.java
 // - platform/foldings/src/com/intellij/codeInsight/folding/impl/CollapseSelectionHandler.java
@@ -26,6 +25,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::Task;
+use jolt_ui::show_hide_animator::ShowHideAnimator;
 
 use super::fragment_hint::Subject;
 use super::*;
@@ -40,10 +40,6 @@ const ARROW_SIZE: f32 = 9.;
 const POPUP_DELAY: Duration = Duration::from_millis(300);
 /// How many edits another view of the text can be behind.
 const KNOWN_EDITS: usize = 100;
-/// `ide.animation.showing.duration`, `ide.animation.hiding.delay` and `ide.animation.hiding.duration`.
-const SHOWING: Duration = Duration::from_millis(130);
-const HIDING_DELAY: Duration = Duration::from_millis(140);
-const HIDING: Duration = Duration::from_millis(150);
 
 /// The actions that fold and unfold.
 pub const ACTIONS: &[&str] = &[
@@ -546,38 +542,6 @@ struct Arrow {
     range: Range<usize>,
 }
 
-/// `ShowHideAnimator` of the arrows of expanded regions (`myAlphaContext`).
-#[derive(Clone, Copy, Default)]
-struct Fade {
-    shown: bool,
-    /// How much of them showed when that changed, and when it did.
-    from: f32,
-    since: Option<Instant>,
-}
-
-impl Fade {
-    fn value(&self, now: Instant) -> f32 {
-        let to = f32::from(u8::from(self.shown));
-        let Some(since) = self.since else { return to };
-        let (delay, duration) = match self.shown {
-            true => (Duration::ZERO, SHOWING.mul_f32(1. - self.from)),
-            false if self.from >= 1. => (HIDING_DELAY, HIDING),
-            false => (Duration::ZERO, HIDING.mul_f32(self.from)),
-        };
-        let done = now.saturating_duration_since(since).saturating_sub(delay).as_secs_f32();
-        if done >= duration.as_secs_f32() { to } else { self.from + (to - self.from) * done / duration.as_secs_f32() }
-    }
-
-    /// Whether that is news.
-    fn set(&mut self, shown: bool, now: Instant) -> bool {
-        if self.shown == shown {
-            return false;
-        }
-        *self = Self { from: self.value(now), shown, since: Some(now) };
-        true
-    }
-}
-
 /// An edit another view of the text may not have yet: the text before, and what was replaced by how much.
 type Known = (ropey::Rope, usize, usize, usize);
 
@@ -598,7 +562,8 @@ pub(super) struct Folding {
     edits: VecDeque<Known>,
     /// The placeholder pressed (`myMouseSelectedRegion`).
     pressed: Option<Range<usize>>,
-    arrows: Fade,
+    /// How much shows of the arrows of expanded regions (`myAlphaContext`).
+    arrows: ShowHideAnimator,
     /// Shows the text of what is folded under the mouse after a while.
     popup: Option<Task<()>>,
     /// The arrows drawn last.
@@ -1187,12 +1152,11 @@ impl Editor {
         }
         let settings = CodeFoldingSettings::get(cx);
         if !settings.arrows_on_hover {
-            self.folding.arrows = Fade { shown: true, ..Fade::default() };
+            self.folding.arrows.set_immediately(true);
         }
-        let alpha = self.folding.arrows.value(Instant::now());
-        if alpha == f32::from(u8::from(self.folding.arrows.shown)) {
-            self.folding.arrows.since = None;
-        } else {
+        let now = Instant::now();
+        let alpha = self.folding.arrows.value(now);
+        if !self.folding.arrows.remaining(now).is_zero() {
             window.request_animation_frame();
         }
         let line_height = self.metrics(cx).line_height;
@@ -1379,19 +1343,5 @@ mod tests {
         assert_eq!(shown(&folds, true), [(0, ArrowKind::Top, 8), (4, bottom, 8), (5, ArrowKind::Top, 50), (8, bottom, 50), (9, bottom, 5)]);
         folds.set(&[0], true);
         assert_eq!(shown(&folds, true), [(0, ArrowKind::Collapsed, 5)]);
-    }
-
-    #[test]
-    fn arrows_fade() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut fade = Fade::default();
-        assert!(fade.set(true, start) && !fade.set(true, start));
-        assert_eq!((fade.value(start), fade.value(at(65)), fade.value(at(130))), (0., 0.5, 1.));
-        // Hidden whole after a delay, or at once from half way.
-        fade.set(false, at(200));
-        assert_eq!((fade.value(at(340)), fade.value(at(415)), fade.value(at(490))), (1., 0.5, 0.));
-        fade.set(true, at(415));
-        assert_eq!(fade.value(at(480)), 1.);
     }
 }

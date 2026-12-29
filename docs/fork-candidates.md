@@ -761,6 +761,14 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** the same, `Placing::place_in_order` in `crates/jolt-ui/src/action_toolbar.rs`.
 - **Fork:** center the items between the insets, leave room only on the last line, and use as many lines as it takes.
 
+### A floating toolbar can stay when the mouse has left
+
+- **IntelliJ:** a floating toolbar hides 1.5 seconds after the mouse last moved over the editor. If the mouse is over the toolbar then,
+  it stays, and nothing hides it until the mouse moves over the editor again (`TransparentComponentAnimator`). So it stays for good if the
+  mouse goes from the toolbar right to another window.
+- **Jolt:** the same, `FloatingToolbar::schedule_show` in `crates/jolt-ui/src/floating_toolbar.rs`.
+- **Fork:** start waiting again as the mouse leaves the toolbar.
+
 ### A diff title's revision takes a pixel for a caret it hasn't
 
 - **IntelliJ:** the revision in a diff side's title is a text pane (`ContentRevisionLabel`), whose

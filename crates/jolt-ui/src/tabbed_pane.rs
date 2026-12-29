@@ -793,7 +793,18 @@ mod tests {
 
     fn style(count: usize, placement: Placement, selected: usize) -> Style {
         let tabs = Rc::new(vec![Tab::new(""); count]);
-        Style { tabs, selected, placement, scrolls: false, header: false, enabled: true, focusable: true, font_size: None, on_select: None }
+        Style {
+            tabs,
+            selected,
+            placement,
+            border: PageBorder::Line,
+            scrolls: false,
+            header: false,
+            enabled: true,
+            focusable: true,
+            font_size: None,
+            on_select: None,
+        }
     }
 
     fn counts(lengths: &[f32], room: f32) -> Vec<usize> {

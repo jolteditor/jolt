@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
-    Styled as _, Window, canvas, div, px,
+    App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, SharedString, Styled as _, Window, canvas, div, px,
 };
 use jolt_ui::action_button_with_text::TextAlignment;
 use jolt_ui::action_toolbar::{ActionToolbar, ToolbarLayout};
@@ -14,6 +14,7 @@ use jolt_ui::button::{Button, HelpButton, OptionButton};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::disclosure_button::DisclosureButton;
 use jolt_ui::drop_down_link::DropDownLink;
+use jolt_ui::floating_toolbar::{FloatingToolbar, TRANSLUCENT_BACKGROUND_ALPHA, with_floating_toolbars};
 use jolt_ui::form::Outline;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::hyperlink_label::HyperlinkLabel;
@@ -694,6 +695,64 @@ pub fn links(_: &mut Window, _: &mut App) -> Content {
                     .then_mouse_at(80., 24.),
                 ],
             ),
+        ]
+    })
+}
+
+/// Toolbars that fade in over what they are on.
+pub fn floating_toolbars(_: &mut Window, cx: &mut App) -> Content {
+    let toolbar = |id: &'static str, few: bool| {
+        FloatingToolbar::new(move |_, cx| {
+            let button = |name: &'static str, icon: &'static str| {
+                ActionButton::new(SharedString::from(format!("{id}-{name}")), icon)
+                    .tooltip(name)
+                    .on_click(move |_, _, cx| say(format!("Pressed {name}"), cx))
+            };
+            let pushed = current_theme::action_button::pressed_background(cx.theme());
+            let toolbar = ActionToolbar::new(id).button(button("Refresh", "expui/general/refresh.svg"));
+            if few {
+                return toolbar;
+            }
+            toolbar
+                .button(button("Expand", "expui/general/expandAll.svg"))
+                .separator()
+                .button(button("Collapse", "expui/general/collapseAll.svg").pushed(true, pushed, gpui::transparent_black()))
+                .button(button("Settings", "expui/general/settings.svg").disabled(true))
+        })
+    };
+    let shown = cx.new(|_| toolbar("shown", false).still_at(1.));
+    let fading = cx.new(|_| toolbar("fading", false).still_at(0.5));
+    let opaque = cx.new(|_| toolbar("opaque", false).background_alpha(TRANSLUCENT_BACKGROUND_ALPHA).still_at(1.));
+    let bare = cx.new(|_| toolbar("bare", false).background_alpha(0.).still_at(1.));
+    let one = cx.new(|_| toolbar("one", true).still_at(1.));
+    let tried = [cx.new(|_| toolbar("tried-one", true).auto_hides()), cx.new(|_| toolbar("tried", false).auto_hides())];
+    let focus = cx.focus_handle();
+    Content::new(move |_, cx| {
+        let theme = cx.theme();
+        let background = theme.scheme_attributes("TEXT").and_then(|text| text.background).map(jolt_ui::hsla).unwrap_or_default();
+        let stripe = gpui::rgb(0x3574F0);
+        // Something for the background to let through.
+        let on = |width: f32, height: f32| {
+            let stripe = div().absolute().top_0().left(px(60.)).w(px(40.)).h_full().bg(stripe);
+            div().relative().flex_none().w(px(width)).h(px(height)).bg(background).child(stripe)
+        };
+        let over = |toolbar: &Entity<FloatingToolbar>| {
+            on(240., 80.).child(div().absolute().top(px(20.)).right(px(20.)).child(toolbar.clone())).into_any_element()
+        };
+        let pane = on(500., 160.).track_focus(&focus).cursor_text();
+        vec![
+            section(
+                "Pictures",
+                vec![
+                    control("Shown", over(&shown)),
+                    still("Fading", over(&fading)),
+                    still("Nearly opaque", over(&opaque)),
+                    still("No background", over(&bare)),
+                    still("One", over(&one)),
+                ],
+            ),
+            section("Over a pane", vec![still("Two that come with the mouse", with_floating_toolbars(pane, tried.to_vec(), 0.))])
+                .note("Move the mouse over it. They go after a while without the mouse over them, and at once by Escape after a click."),
         ]
     })
 }
