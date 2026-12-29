@@ -2458,7 +2458,7 @@ impl TabGeometry {
                 let start = f32::from(self.text_x - self.icon_x);
                 let font = (&theme.ui_font_family, font_size, FontWeight::NORMAL);
                 let wave = jolt_ui::colored_text::wave(color, start, self.line_width, font, cx);
-                wave.left(self.text_x).top(self.text_top + px(metrics.exact_ascent()))
+                wave.left(self.text_x).top(self.text_top + px(metrics.ascent as f32))
             }))
     }
 }

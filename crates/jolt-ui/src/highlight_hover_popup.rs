@@ -311,7 +311,7 @@ fn layout(message: &str, fix: Option<&Fix>, shows_fix: bool, highlighted: bool, 
         block.top = y;
         y += wrapped_text::height(&wrapped_text::layout(&block.runs, text_width, font_size, true, window, cx));
     }
-    let line = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx).line_height();
+    let line = FontMetrics::new(&theme.ui_font_family, font_size, gpui::FontWeight::NORMAL, cx).glyph_height();
     Message { blocks, text_width, height: PADDING_Y + y.max(f32::from(line)) + bottom, menu, row }
 }
 

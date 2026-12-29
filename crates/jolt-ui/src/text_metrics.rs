@@ -59,12 +59,6 @@ impl FontMetrics {
         (height, height - self.descent - (height - self.height) / 2)
     }
 
-    /// The ascent before rounding, which puts the baseline that far into a line placed with
-    /// [`Self::top_for_baseline`].
-    pub fn exact_ascent(&self) -> f32 {
-        self.exact_ascent
-    }
-
     /// `EffectPainter2D.paintUnderline` for `LINE_UNDERSCORE` with `ide.text.effect.new.metrics`:
     /// the line's offset below the baseline and its thickness, from the font's underline at
     /// `size` ([`crate::fonts::underline_metrics`]), at least one of the screen's pixels at `scale` each, the offset kept
@@ -121,27 +115,28 @@ impl FontMetrics {
         (center - bounds_height / 2. + self.exact_ascent) as i32 + self.leading
     }
 
-    /// The line height to give gpui text placed with [`Self::top_for_baseline`].
+    /// The line height to give gpui text placed with [`Self::top_for_baseline`]: with it the baseline is [`Self::ascent`] below the top.
     ///
-    /// It is a multiple of half a pixel: gpui rounds the height and the top to the screen's pixels
-    /// each on its own, and at 11 points on a 2x screen the two together put the baseline half way
-    /// between two pixels, from where it could go either way.
+    /// gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`, and rounds the top and the height to the
+    /// screen's pixels each on its own. The top is a whole pixel, and the height is halved, so that the baseline is never more than a
+    /// quarter of the screen's pixels off, and the glyphs are on it on every screen.
     pub fn line_height(&self) -> Pixels {
-        px(((self.exact_ascent + self.exact_descent) * 2.).floor() / 2.)
+        px(2. * self.ascent as f32 - self.exact_ascent + self.exact_descent)
     }
 
-    /// The top and the line height of a gpui text line with its baseline at `baseline`. The top is a
-    /// whole pixel: gpui rounds it to the screen's pixels, which moves the text of some fonts off its
-    /// baseline when it is not.
+    /// The top and the line height of a gpui text line with its baseline at `baseline`.
     pub fn whole_line(&self, baseline: i32) -> (Pixels, Pixels) {
-        // gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`.
-        (px((baseline - self.ascent) as f32), px(2. * self.ascent as f32 - self.exact_ascent + self.exact_descent))
+        (self.top_for_baseline(baseline), self.line_height())
     }
 
     /// The top of a gpui text line of [`Self::line_height`] whose baseline is at `baseline`.
-    /// gpui puts the baseline at `top + (line_height - ascent - descent) / 2 + ascent`.
     pub fn top_for_baseline(&self, baseline: i32) -> Pixels {
-        px(baseline as f32 - self.exact_ascent)
+        px((baseline - self.ascent) as f32)
+    }
+
+    /// The height of the glyphs, for lines of text in a flow of gpui's.
+    pub fn glyph_height(&self) -> Pixels {
+        px(((self.exact_ascent + self.exact_descent) * 2.).floor() / 2.)
     }
 }
 
@@ -479,6 +474,25 @@ mod tests {
         assert_eq!((metrics.ascent, metrics.descent, metrics.height), (13, 4, 17));
         let metrics = FontMetrics::from_exact(12.04, 3.04, 0.);
         assert_eq!((metrics.ascent, metrics.descent), (12, 3));
+    }
+
+    /// Text is on its baseline at every size and scale, as gpui rounds (`TextLayout::measurement`, `LineLayout::baseline_offset`).
+    #[test]
+    fn text_is_on_its_baseline() {
+        let snap = |value: f32, scale: f32| (value * scale - 0.5).ceil() / scale;
+        // Inter and JetBrains Mono.
+        for (ascent, descent) in [(2728. / 2816., 680. / 2816.), (1.02, 0.3)] {
+            for size in 9..=40 {
+                let (ascent, descent) = (ascent * size as f32, descent * size as f32);
+                let metrics = FontMetrics::from_exact(ascent, descent, 0.);
+                for scale in [1., 2., 3.] {
+                    let (top, height) = metrics.whole_line(50);
+                    let (top, height) = (snap(top.into(), scale), snap(height.into(), scale));
+                    let baseline = top + (height - ascent - descent) / 2. + ascent;
+                    assert_eq!(snap(baseline, scale), 50., "{size} at {scale}");
+                }
+            }
+        }
     }
 
     #[test]

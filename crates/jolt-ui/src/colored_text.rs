@@ -266,19 +266,19 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, start: f32, cell_font
             let metrics = FontMetrics::new(family, font_size, fragment.weight, cx);
             let (offset, thickness) =
                 FontMetrics::underline(family, font_size, fragment.weight, metrics.descent as f32, window.scale_factor());
-            let baseline = metrics.exact_ascent();
+            let baseline = metrics.ascent as f32;
             div().absolute().left(px(line_x)).top(px(baseline + offset)).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
         // `EffectPainter2D.STRIKE_THROUGH`, not over a search match.
         let strikeout = (fragment.strikeout && !fragment.search_match).then(|| {
             let metrics = FontMetrics::new(family, font_size, fragment.weight, cx);
             let (offset, thickness) = metrics.strikeout(family, font_size, window.scale_factor());
-            let top = px(metrics.exact_ascent() - offset);
+            let top = px(metrics.ascent as f32 - offset);
             div().absolute().left(px(line_x)).top(top).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
         let wave = fragment.wave.map(|color| {
             let color = if let WaveColor::Own(own) = color { own } else { fragment.color };
-            let baseline = px(FontMetrics::new(family, font_size, fragment.weight, cx).exact_ascent());
+            let baseline = px(FontMetrics::new(family, font_size, fragment.weight, cx).ascent as f32);
             wave(color, start + line_x, line_width, (family, font_size, fragment.weight), cx).left(px(line_x)).top(baseline)
         });
         row = row
@@ -288,7 +288,7 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, start: f32, cell_font
                     .when(fragment.smaller, |d| {
                         let base = FontMetrics::new(family, font_size, fragment.weight, cx);
                         let small = FontMetrics::new(family, size, fragment.weight, cx);
-                        d.text_size(size).line_height(small.line_height()).top(px(base.exact_ascent() - small.exact_ascent()))
+                        d.text_size(size).line_height(small.line_height()).top(px((base.ascent - small.ascent) as f32))
                     })
                     .when(!fragment.smaller, |d| d.top_0())
                     .left(px(x))

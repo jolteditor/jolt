@@ -859,7 +859,7 @@ fn error_panel(message: SharedString, cx: &mut App) -> gpui::Div {
     let title = error_title(cx);
     let theme = cx.theme();
     let size = theme.ui_font_size * ERROR_FONT_SCALE;
-    let line = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx).line_height();
+    let line = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx).glyph_height();
     let (top, side) = ERROR_BORDER;
     // `LightColors.RED`, and a label's foreground.
     let background = theme.color_or("SearchField.errorBackground", if theme.is_dark() { 0x743A3A } else { 0xFFCCCC });
