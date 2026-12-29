@@ -193,9 +193,9 @@ impl CloneDialog {
         let theme = cx.theme();
         let muted = theme.color_or("Label.infoForeground", 0x868A91);
         let (note, color): (SharedString, _) = match &problem {
-            Some(Problem::Url) => ("This is not the address of a repository yet.".into(), muted),
+            Some(Problem::Url) => ("Invalid repository URL".into(), muted),
             Some(Problem::Folder(problem)) => (problem.clone().into(), theme.color_or("Label.errorForeground", 0xF0717A)),
-            _ => (format!("Git uses the keys and sign-ins it has on {}.", this_computer_in_text()).into(), muted),
+            _ => (format!("Uses the Git credentials on {}", this_computer_in_text()).into(), muted),
         };
         let url = BorderedField::new(self.url.clone(), field).outline((problem == Some(Problem::Url)).then_some(Outline::Warning));
         let this = cx.weak_entity();
@@ -227,15 +227,15 @@ impl CloneDialog {
 fn folder_problem(folder: &Path) -> Option<String> {
     let name = || path_to_display(folder);
     if !folder.is_absolute() || folder.file_name().is_none() {
-        return Some("The folder needs a whole path.".to_owned());
+        return Some("Invalid folder path".to_owned());
     }
     if !folder.exists() {
         return None;
     }
     match std::fs::read_dir(folder) {
-        Ok(mut entries) => entries.next().is_some().then(|| format!("The folder {} is there already.", name())),
-        Err(_) if folder.is_dir() => Some(format!("The folder {} cannot be read.", name())),
-        Err(_) => Some(format!("There is a file {} already.", name())),
+        Ok(mut entries) => entries.next().is_some().then(|| format!("The folder {} already exists and is not empty", name())),
+        Err(_) if folder.is_dir() => Some(format!("Cannot read the folder {}", name())),
+        Err(_) => Some(format!("{} is not a folder", name())),
     }
 }
 
@@ -319,7 +319,7 @@ mod tests {
         assert!(folder_problem("jolt".as_ref()).is_some());
         assert!(folder_problem("/".as_ref()).is_some());
         std::fs::write(folder.path().join("file"), "").unwrap();
-        assert!(folder_problem(folder.path()).unwrap().ends_with(" is there already."));
-        assert!(folder_problem(&folder.path().join("file")).unwrap().starts_with("There is a file "));
+        assert!(folder_problem(folder.path()).unwrap().ends_with(" already exists and is not empty"));
+        assert!(folder_problem(&folder.path().join("file")).unwrap().ends_with(" is not a folder"));
     }
 }

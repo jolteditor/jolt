@@ -162,7 +162,7 @@ pub(crate) fn show_hint(window: &Window, cx: &mut App) {
     }
     // Without the main toolbar the icons are under the button, which the hint would cover.
     let has_toolbar = |cx: &App| crate::workbench::frame_option("ViewToolBar", cx) == Some(true);
-    let hint = GotItTooltip::new(HINT, "Your open projects are at the left as icons. This button shows their names.")
+    let hint = GotItTooltip::new(HINT, "Open projects are shown as icons. Click to show their names.")
         .header("Projects")
         .position(if has_toolbar(cx) { Position::Below } else { Position::AtRight });
     let target = move |_: &Window, cx: &App| {
@@ -909,7 +909,7 @@ impl ProjectSidebar {
         let none = |text: &'static str| div().h(px(ROW_HEIGHT)).pl(px(PADDING + ROW_ICON as f32 + 8.)).flex().items_center().child(text);
         let none = match &self.found {
             Some(found) => found.lines.is_empty().then(|| none("No matches found")),
-            None => (self.lines().is_empty() && !self.is_shut && self.closed.is_empty()).then(|| none("No projects yet")),
+            None => (self.lines().is_empty() && !self.is_shut && self.closed.is_empty()).then(|| none("No projects")),
         };
         let muted = window_theme::info_foreground(cx.theme());
         let heading = || div().h(px(ROW_HEIGHT)).px(px(PADDING)).flex().items_center().text_color(muted).child("Closed");
