@@ -148,6 +148,14 @@ impl LogRefs {
         self.current_branch.as_ref().or(self.rebased_branch.as_ref()).is_some_and(|current| current == branch)
     }
 
+    /// The names of all references with their commits, `HEAD` among them, in the labels' order (`VcsGoToRefComparator`).
+    pub(crate) fn all(&self) -> Vec<(String, String)> {
+        let mut all: Vec<(LabelKey, &str)> = self.refs.iter().map(|r| (self.key(r), r.target.as_str())).collect();
+        all.extend(self.head.as_deref().map(|head| (LabelKey::head(), head)));
+        all.sort_by(|(a, _), (b, _)| commit_details::labels_cmp(a, b));
+        all.into_iter().map(|(key, commit)| (key.name, commit.to_owned())).collect()
+    }
+
     /// The references on a commit in the labels' order, without `HEAD`.
     pub(crate) fn refs_of(&self, hash: &str) -> Vec<&Ref> {
         let mut refs: Vec<&Ref> = self.refs.iter().filter(|r| r.target == hash).collect();

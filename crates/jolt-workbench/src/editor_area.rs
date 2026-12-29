@@ -1066,6 +1066,8 @@ impl EditorArea {
                     EditorEvent::FontSizeChanged => this.show_zoom_indicator(editor, cx),
                     EditorEvent::FontSizeOfAllChanged => jolt_settings::save(cx),
                     EditorEvent::OpenSettings(page) => this.open_settings(page, cx),
+                    // Only text fields have values.
+                    EditorEvent::ValueChosen(_) => {}
                     EditorEvent::ChooseExpression(_) => crate::target_chooser::on_event(&editor, event, cx),
                     EditorEvent::EditLiveTemplate(template) => {
                         let (area, root, template) = (cx.weak_entity(), this.root.clone(), template.clone());

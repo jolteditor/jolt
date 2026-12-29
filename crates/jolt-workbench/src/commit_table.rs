@@ -198,6 +198,13 @@ impl CommitRows {
         self.find(&CommitHash::parse(hash)?)
     }
 
+    /// The whole hash of a commit whose own starts so: of the first that is shown, else of the first of all
+    /// (`VcsLogNavigationUtil.getCommitRow`).
+    pub(crate) fn hash_starting_with(&self, start: &str) -> Option<CommitHash> {
+        let hashes = || self.whole.rows_starting_with(start).map(|row| self.whole.hash(row));
+        hashes().find(|hash| self.find(hash).is_some()).or_else(|| hashes().next())
+    }
+
     /// A row's commit, once it is read.
     pub(crate) fn known_commit(&self, row: usize) -> Option<Arc<Commit>> {
         self.known.get(&self.hash(row))
@@ -536,6 +543,14 @@ impl CommitTable {
     /// Measures the dynamic columns again from the next rows, as other filters do.
     pub(crate) fn measure_columns_again(&mut self) {
         self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Hash, LogColumn::Date]);
+    }
+
+    /// The table takes the focus of its window.
+    pub(crate) fn take_focus(&self, cx: &mut Context<Self>) {
+        let (table, focus) = (cx.entity_id(), self.table_focus.clone());
+        cx.defer(move |cx| {
+            cx.with_window(table, |window, cx| window.focus(&focus, cx));
+        });
     }
 
     /// Selects one row and brings it to the middle (`jumpToGraphRow`).

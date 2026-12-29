@@ -70,6 +70,7 @@ mod frame_bounds;
 mod full_commit_details;
 mod git_operations;
 mod git_options;
+mod go_to_ref;
 mod goto_line_dialog;
 mod hierarchy_view;
 mod inlay_hints;
@@ -212,6 +213,8 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
         ("ChangesTree > Tree", changes_tree::ACTIONS.to_vec()),
         ("DiffPanel > Editor", clipboard_diff::ACTIONS.to_vec()),
         (commit_table::TABLE_KEY_CONTEXT, commit_table::TABLE_ACTIONS.to_vec()),
+        (go_to_ref::KEY_CONTEXT, vec![go_to_ref::GO_TO_REF]),
+        (log_view::BRANCHES_SHORTCUTS_CONTEXT, vec![log_view::FIND]),
         (filter_popups::FILTER_POPUP_KEY_CONTEXT, filter_popups::FILTER_POPUP_ACTIONS.to_vec()),
         (jolt_settings::PATTERNS_LIST_KEY_CONTEXT, jolt_settings::PATTERNS_LIST_ACTIONS.to_vec()),
     ]
@@ -547,12 +550,12 @@ pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result
     Ok(format!("ok {}", diagnostics.len()))
 }
 
-/// For the debug port: shows the strip over the log of `window`, or the dots under it, or takes them away.
-pub fn debug_log_busy(window: &gpui::Window, dots: bool, on: bool, cx: &mut App) -> Result<(), String> {
+/// For the debug port: shows that the log of `window` is busy, or no longer: the `strip` over it, the `dots` under it, or the icon of
+/// its open `goto` popup.
+pub fn debug_log_busy(window: &gpui::Window, part: &str, on: bool, cx: &mut App) -> Result<(), String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let log = workbench.read(cx).log_view.clone();
-    log.update(cx, |log, cx| log.show_busy(dots, on, cx));
-    Ok(())
+    log.update(cx, |log, cx| log.show_busy(part, on, cx))
 }
 
 /// For the debug port: where the editor tabs of `window` are.

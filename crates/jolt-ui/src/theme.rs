@@ -281,6 +281,12 @@ impl Theme {
         self.defaults.string("grayFilter").and_then(jolt_icons::GrayFilter::parse).unwrap_or_default()
     }
 
+    /// The filter for the texts of a component that draws itself grayed (`UIUtil.getTextGrayFilter`).
+    pub fn text_gray_filter(&self) -> jolt_icons::GrayFilter {
+        let filter = self.defaults.string("text.grayFilter").and_then(jolt_icons::GrayFilter::parse);
+        filter.unwrap_or_else(|| jolt_icons::GrayFilter::new(20, 0, 100))
+    }
+
     /// Whether the theme asks for the Islands frame (`Islands` = 1).
     pub fn is_islands(&self) -> bool {
         self.defaults.int("Islands") == Some(1)

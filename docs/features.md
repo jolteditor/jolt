@@ -5053,7 +5053,6 @@ Apache 2.0.
   commit's changes for the files then: it hides that entry, and enables Add, which would add the files of those names on the disk.
 - **Missing:**
   - Dragging past the table's ends doesn't scroll it.
-  - Cmd+F (Go to Hash/Branch/Tag, `Vcs.Log.GoToRef`) does nothing.
   - "Comparing Branches…" can't be canceled.
   - The moving strip over the branches tree and the staging area's tree.
   - Rows beyond about 640,000 are drawn a little off, as gpui counts in 32-bit numbers.
@@ -5084,7 +5083,7 @@ Apache 2.0.
 - **Missing:**
   - Undo Commit doesn't ask for a changelist, as there are none.
   - Find Action doesn't have the options of the log and the file histories.
-  - Go to Ref and graph options do nothing.
+  - Graph options do nothing.
 
 **Details and changes**
 
@@ -5191,6 +5190,19 @@ Apache 2.0.
 - **Not checked:** the label of a branch being rebased, on screen.
 - **Missing:** bookmarks.
 
+**Go to Hash/Branch/Tag**
+
+- **Works** (`go_to_ref.rs`): Cmd+F in the log or in a file's history, or the magnifier in the toolbar, asks for a hash, branch or tag.
+  - Typing lists the branches and tags as completion finds names in code: "fsr" finds "feature/some-really-…". Choosing one goes there.
+  - Enter takes the first branch or tag that starts as the text, or else a commit by 4 or more digits of its hash. Quotes and
+    parentheses around it don't matter.
+  - While the log is still being read an icon turns until the commit is there. Escape cancels.
+  - A balloon tells what isn't a hash, what isn't found, and what the filters hide, with a link to clear them.
+- **Checked** against the reference, light and dark: the popup empty, with a text and while it waits, the lists for ten texts, the button
+  and its tooltip, the focus in each part of the log, the rows reached and how the list scrolls to them, Escape, a click outside,
+  Enter with modifiers, each message, a file's history. In Jolt only: 200,000 commits, while they are read.
+- **Differs:** IntelliJ takes the text in "… does not look like a commit hash" as HTML, so that `<b>` in it makes the rest bold.
+
 **Text filter**
 
 - **Works:**
@@ -5222,7 +5234,8 @@ Apache 2.0.
   - The popups are the same for the log and a file's history (`filter_popups.rs`).
   - Typing in the Branch and User popups filters them (`FlatSpeedSearchPopup`).
   - Select… in Branch and User opens the text popup (`MultilinePopupBuilder`); Cmd+Enter applies. It is as large as its text.
-  - Typing there lists the branches, or the users and "me": any that contain it, for a branch also after `..` or a minus.
+  - Typing there lists the branches, or the users and "me", as completion finds names in code, for a branch also after `..` or a
+    minus.
     Enter puts one in with a line break, Tab without one; ⌃Space lists all, Escape closes only the list.
   - The tab is named after the filters; Reset Filters clears them; a wider filter row moves filters
     behind the expand icon, the text field shrinking to 150.
@@ -5270,12 +5283,14 @@ Apache 2.0.
 - **Works:**
   - The search field filters the tree (`BranchesFilteringSpeedSearch`): matches highlighted, best
     one selected, red when nothing matches.
+  - Cmd+F goes from the tree to the search field and back.
   - Toolbar: New Branch, Delete, Toggle Favorite, Navigate Log to Branch, Expand and Collapse All.
   - Its right-click menu runs the branches popup's actions.
   - Hide Branches folds it to a stripe with a "Branches" button, which is kept for the project.
   - Order: current branch, favorites, folders with favorites, other folders, other refs.
   - An empty repository's current branch shows before its first commit.
 - **Checked:** a branch selected, a favorite toggled, navigating, folded, the stripe hovered and clicked.
+- **Not checked** against the reference: Cmd+F, which needs the real focus there.
 - **Differs:** the branch node icon's line sits half a pixel higher (IntelliJ recolors the light
   artwork; the rule is still to be found).
 - **Missing:** Compare with Current (enabled, not ported); Show My Branches and settings are

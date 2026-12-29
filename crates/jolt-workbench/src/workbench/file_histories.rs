@@ -17,6 +17,7 @@ use super::*;
 use crate::contents::ContentManager;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistories, FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
+use crate::log_view::CommitTarget;
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
 /// The number of the histories' tab, after the log's.
@@ -217,23 +218,32 @@ impl Workbench {
             HistoryRequest::ShowInLog(hash) => {
                 self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: hash.clone(), path: None }, window, cx);
             }
-            HistoryRequest::CommitNotShown(hash) => self.tell_not_in_history(view, hash, window, cx),
+            HistoryRequest::CommitNotShown(target, Some(hash)) => self.tell_not_in_history(view, target, hash, window, cx),
+            HistoryRequest::CommitNotShown(target, None) => self.tell_commit_not_shown(target.clone(), false, cx),
+            HistoryRequest::NotAHash(text) => self.tell_no_hash(text, cx),
         }
     }
 
-    /// `FileHistoryUi.handleCommitNotFound`.
-    fn tell_not_in_history(&mut self, view: &Entity<FileHistoryView>, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// `FileHistoryUi.handleCommitNotFound`, for a commit that the log has.
+    fn tell_not_in_history(
+        &mut self,
+        view: &Entity<FileHistoryView>,
+        target: &CommitTarget,
+        hash: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
         let history = view.read(cx);
         let is_filtered = history.has_branch_filter();
-        let commit = text("vcs.log.commit.or.reference.prefix", &[crate::change_diff::short_hash(hash)]);
+        let commit = target.presentation(cx);
         let key = if is_filtered { "file.history.commit.not.found.in.branch" } else { "file.history.commit.not.found" };
         let message = text(key, &[&commit, &history.of().file_name()]);
         let mut links = Vec::new();
         if is_filtered {
-            let (view, hash) = (view.downgrade(), hash.to_owned());
+            let (view, target) = (view.downgrade(), target.clone());
             let show = move |_: &mut Window, cx: &mut App| {
-                view.update(cx, |view, cx| view.go_to_among_all_branches(&hash, cx)).ok();
+                view.update(cx, |view, cx| view.go_to_among_all_branches(target.clone(), cx)).ok();
             };
             links.push(BalloonLink::action(text("file.history.commit.not.found.view.and.show.all.branches.link", &[]), show));
         }

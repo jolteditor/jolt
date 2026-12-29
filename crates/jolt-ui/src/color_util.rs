@@ -3,6 +3,7 @@
 // - platform/util/ui/src/com/intellij/ui/ColorUtil.java
 // - platform/util/ui/src/com/intellij/ui/MixedColorProducer.java
 // - platform/util/ui/src/com/intellij/ui/JBColor.java (GRAY)
+// - platform/platform-api/src/com/intellij/ui/Grayer.java
 
 //! Arithmetic on colors: contrast, mixing, blending and conversions (`ColorUtil`, `MixedColorProducer`).
 
@@ -21,9 +22,18 @@ pub fn blue(theme: &crate::Theme) -> Hsla {
 
 /// What the theme's gray filter makes of a color in a disabled icon (`UIUtil.getGrayFilter`).
 pub fn grayed(color: Hsla, theme: &crate::Theme) -> Hsla {
+    filtered(color, &theme.gray_filter())
+}
+
+/// The color of a text in a component that draws itself grayed (`Grayer.setTextColor`).
+pub fn grayed_text(color: Hsla, theme: &crate::Theme) -> Hsla {
+    filtered(color, &theme.text_gray_filter())
+}
+
+fn filtered(color: Hsla, filter: &jolt_icons::GrayFilter) -> Hsla {
     let own = Rgba::from(color);
     let [r, g, b, a] = [own.r, own.g, own.b, own.a].map(|part| (part * 255.).round() as u8);
-    let gray = theme.gray_filter().filter(Color::rgba(r, g, b, a));
+    let gray = filter.filter(Color::rgba(r, g, b, a));
     let [r, g, b, a] = [gray.r, gray.g, gray.b, gray.a].map(|part| f32::from(part) / 255.);
     Rgba { r, g, b, a }.into()
 }

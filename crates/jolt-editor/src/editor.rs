@@ -477,6 +477,8 @@ pub enum EditorEvent {
     FindAll(String, crate::search::SearchOptions),
     /// A page of the Settings dialog, by its id.
     OpenSettings(&'static str),
+    /// One of the values suggested ([`FieldValues`]) was chosen, by its index among them.
+    ValueChosen(usize),
     /// A live template is to be edited in its settings.
     EditLiveTemplate(std::rc::Rc<crate::live_templates::LiveTemplate>),
     /// A postfix template of a group of languages is to be edited in its settings.
@@ -821,6 +823,8 @@ pub struct Editor {
     viewer: bool,
     /// Drawn as a renderer (`setRendererMode`): see [`Editor::set_renderer_mode`].
     renderer_mode: bool,
+    /// It shows no caret (`setCaretEnabled(false)`).
+    caret_disabled: bool,
     /// `EditorSettings.isLineMarkerAreaShown` is off.
     line_markers_hidden: bool,
     /// The part of a file shown by itself, if it is one.
@@ -1431,6 +1435,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// `EditorTextField.setEnabled`: a disabled one is a gray viewer without a caret (`setCaretEnabled`).
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.caret_disabled = !enabled;
+        self.set_viewer(!enabled, cx);
+    }
+
     /// Makes this an editor that nobody sees, which has the document of a file without a tab: its changes leave the carets of the
     /// editors that follow it alone when they are undone.
     pub fn set_unseen(&mut self) {
@@ -1793,6 +1803,7 @@ impl Editor {
             mirrored: false,
             viewer: false,
             renderer_mode: false,
+            caret_disabled: false,
             line_markers_hidden: false,
             excerpt: None,
             plain_bar: None,
@@ -4363,6 +4374,10 @@ impl Editor {
         let own_gutter = scheme.color("EDITOR_GUTTER_BACKGROUND").map(hsla).filter(|own| *own != background);
         colors.own_gutter = own_gutter.filter(|_| self.embedded.is_none() && !self.is_distraction_free(cx));
         colors.gutter_background = colors.own_gutter.unwrap_or(background);
+        // `EditorComponentImpl.paint` draws through a `Grayer`.
+        if self.caret_disabled {
+            colors.text = jolt_ui::color_util::grayed_text(colors.text, theme);
+        }
         if self.excerpt.is_some() {
             (colors.caret_row, colors.separator, colors.right_margin, colors.line_number_on_caret_row) = (None, None, None, None);
         }
@@ -4414,7 +4429,7 @@ impl Editor {
                 Some(at) => projection.as_ref().map_or(at, |view| view.visual(at)),
                 None => self.shown_caret(projection.as_deref()),
             },
-            caret_visible: !self.renderer_mode && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
+            caret_visible: !self.renderer_mode && !self.caret_disabled && jolt_ui::popup_window::has_focus(&self.focus_handle, window),
             caret_animation: self.caret_animation.clone(),
             caret_places: self.caret_places(projection.as_deref()),
             caret_width: self.caret_width,
@@ -6620,6 +6635,10 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if range.is_none() && self.marked.is_none() {
+            // Tab, Enter and the like only do what an action does for them (`UIUtil.isReallyTypedEvent`).
+            if text.len() == 1 && text.chars().all(|character| character.is_ascii_control()) {
+                return;
+            }
             return self.type_text(text, window, cx);
         }
         if self.refuses_as_viewer(cx) {

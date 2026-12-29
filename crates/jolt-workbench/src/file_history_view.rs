@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, Styled as _, Window, div, px,
 };
-use jolt_git::{Commit, Repository};
+use jolt_git::{Commit, CommitHash, Repository};
 use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTORY_PREVIEW_AT_THE_BOTTOM};
 use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
@@ -36,8 +36,10 @@ use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
 use crate::contents::{Content, ContentManager, Contents};
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
+use crate::go_to_ref::{GoToRefOwner, Shown};
 use crate::log_data::{LogData, LogDataEvent, WholeLog};
 use crate::log_layout;
+use crate::log_view::CommitTarget;
 use crate::main_menu::log_message;
 use crate::table_properties::{self, PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT};
 
@@ -53,7 +55,7 @@ enum Target {
     /// The nearest one before it that the history has will do (`jumpToNearestCommit`).
     Nearest(String),
     /// None but this one (`jumpTo`).
-    Commit(String),
+    Commit(CommitTarget),
 }
 
 /// What a history asks of the workbench.
@@ -68,8 +70,11 @@ pub(crate) enum HistoryRequest {
     Perform(SharedString),
     /// A link to a commit in the details was followed (`VcsProjectLog.showRevisionInMainLog`).
     ShowInLog(String),
-    /// A link leads to a commit that the history doesn't have, by its hash (`FileHistoryUi.handleCommitNotFound`).
-    CommitNotShown(String),
+    /// The history doesn't have the commit to go to (`FileHistoryUi.handleCommitNotFound`), which with a whole hash is one of the
+    /// log's.
+    CommitNotShown(CommitTarget, Option<String>),
+    /// A text to go to is neither a reference nor a hash.
+    NotAHash(String),
 }
 
 /// The file whose history it is.
@@ -117,6 +122,7 @@ pub(crate) struct FileHistoryView {
     progress: Entity<LoadingDecorator>,
     /// The commit to go to once the history is read.
     target: Option<Target>,
+    go_to_ref: Option<Shown>,
     /// The commits whose details show.
     shown: Vec<String>,
     options_popup: Option<PopupChain>,
@@ -130,7 +136,7 @@ pub(crate) fn show_in_log_text(cx: &App) -> SharedString {
 }
 
 impl FileHistoryView {
-    fn new(of: HistoryOf, project_root: &Path, data: Entity<LogData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(of: HistoryOf, project_root: &Path, data: Entity<LogData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.weak_entity();
         let table = cx.new(|cx| {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
@@ -180,6 +186,7 @@ impl FileHistoryView {
             reading: None,
             progress: log_layout::progress(cx),
             target: None,
+            go_to_ref: None,
             shown: Vec::new(),
             options_popup: None,
             data,
@@ -262,24 +269,47 @@ impl FileHistoryView {
         let was_empty = self.table.read(cx).rows().is_empty();
         let target = self.target.as_ref().and_then(|target| match target {
             Target::Nearest(hash) => self.row_of(hash, &rows),
-            Target::Commit(hash) => rows.row_of(hash),
+            Target::Commit(target) => rows.find(&self.hash_of(target, &rows)?),
         });
+        let takes_focus = target.is_some() && matches!(self.target, Some(Target::Commit(_)));
         self.table.update(cx, |table, cx| {
             table.set_rows(rows, true, true, cx);
+            if takes_focus {
+                table.take_focus(cx);
+            }
             if let Some(row) = target {
                 table.jump_to_row(row, cx);
             } else if was_empty && !table.rows().is_empty() {
                 table.jump_to_row(0, cx);
             }
         });
+        if takes_focus {
+            self.target = None;
+        }
         if self.is_read
             && let Some(asked) = self.target.take()
             && target.is_none()
-            && let Target::Commit(hash) = asked
+            && let Target::Commit(asked) = asked
         {
-            cx.emit(HistoryRequest::CommitNotShown(hash));
+            self.tell_not_shown(asked, cx);
         }
+        self.settle_go_to_ref(cx);
         cx.notify();
+    }
+
+    /// The hash of a commit to go to, if the log has it.
+    fn hash_of(&self, target: &CommitTarget, rows: &CommitRows) -> Option<CommitHash> {
+        let graph = &self.log.graph;
+        if target.is_text {
+            let shown = rows.hash_starting_with(&target.hash);
+            return shown.or_else(|| graph.rows_starting_with(&target.hash).next().map(|row| graph.hash(row)));
+        }
+        CommitHash::parse(&target.hash).filter(|hash| rows.find(hash).is_some() || graph.find(hash).is_some())
+    }
+
+    fn tell_not_shown(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        let hash = self.hash_of(&target, self.table.read(cx).rows()).map(|hash| hash.to_string());
+        cx.emit(HistoryRequest::CommitNotShown(target, hash));
     }
 
     /// The row of a commit, or of the nearest one before it (`findVisibleAncestorRow`).
@@ -301,10 +331,7 @@ impl FileHistoryView {
 
     /// Goes to the commit that a link in a subject leads to (`jumpToHash`).
     fn follow_link(&mut self, hash: &str, cx: &mut Context<Self>) {
-        match self.table.read(cx).rows().row_of(hash) {
-            Some(row) => self.table.update(cx, |table, cx| table.jump_to_row(row, cx)),
-            None => cx.emit(HistoryRequest::CommitNotShown(hash.to_owned())),
-        }
+        self.go_to_commit(CommitTarget { hash: hash.to_owned(), path: None, is_text: true }, cx);
     }
 
     pub(crate) fn has_branch_filter(&self) -> bool {
@@ -312,8 +339,8 @@ impl FileHistoryView {
     }
 
     /// The commit among those of all branches (`FileHistoryFilterUi.clearFilters` and a jump).
-    pub(crate) fn go_to_among_all_branches(&mut self, hash: &str, cx: &mut Context<Self>) {
-        self.target = Some(Target::Commit(hash.to_owned()));
+    pub(crate) fn go_to_among_all_branches(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        self.target = Some(Target::Commit(target));
         self.filter.set.branch = None;
         self.apply_filters(cx);
     }
@@ -573,6 +600,40 @@ impl FilterOwner for FileHistoryView {
     }
 }
 
+impl GoToRefOwner for FileHistoryView {
+    fn commits(&self) -> &Entity<CommitTable> {
+        &self.table
+    }
+
+    fn go_to_ref_popup(&mut self) -> &mut Option<Shown> {
+        &mut self.go_to_ref
+    }
+
+    fn go_to_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        let rows = self.table.read(cx).rows();
+        match self.hash_of(&target, rows).and_then(|hash| rows.find(&hash)) {
+            Some(row) => self.table.update(cx, |table, cx| {
+                table.take_focus(cx);
+                table.jump_to_row(row, cx);
+            }),
+            None if self.is_read => self.tell_not_shown(target, cx),
+            None => self.target = Some(Target::Commit(target)),
+        }
+    }
+
+    fn awaits_commit(&self) -> bool {
+        matches!(self.target, Some(Target::Commit(_)))
+    }
+
+    fn forget_awaited(&mut self) {
+        self.target = None;
+    }
+
+    fn tell_no_hash(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.emit(HistoryRequest::NotAHash(text));
+    }
+}
+
 impl Focusable for FileHistoryView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.table.focus_handle(cx)
@@ -590,14 +651,16 @@ impl Render for FileHistoryView {
         }
         let (toolbar, least_toolbar, height) = self.render_toolbar(window, cx);
         let commits = div().size_full().flex().flex_col().child(toolbar).child(div().flex_1().min_h_0().child(table));
+        let with_actions = |view: AnyElement, cx: &mut Context<Self>| self.with_go_to_ref(div().size_full().child(view), cx);
         if !self.properties.is_on(HISTORY_DIFF_PREVIEW) {
-            return commits.into_any_element();
+            return with_actions(commits.into_any_element(), cx);
         }
         let at_the_bottom = self.properties.is_on(HISTORY_PREVIEW_AT_THE_BOTTOM);
         let below = log_layout::least_with_details(log_layout::TABLE_LEAST_HEIGHT, shows_details);
         let least = least_toolbar + gpui::size(0., below);
         let least = least.map(|least| least.max(log_layout::least_with_toolbar(height)));
-        log_layout::with_preview("history-preview-splitter", at_the_bottom, commits, least, &self.preview).into_any_element()
+        let view = log_layout::with_preview("history-preview-splitter", at_the_bottom, commits, least, &self.preview);
+        with_actions(view.into_any_element(), cx)
     }
 }
 

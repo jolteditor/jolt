@@ -521,6 +521,7 @@ impl Workbench {
             crate::log_view::LogRequest::CommitNotShown { target, filtered_out } => {
                 this.tell_commit_not_shown(target.clone(), *filtered_out, cx)
             }
+            crate::log_view::LogRequest::NotAHash(text) => this.tell_no_hash(text, cx),
             crate::log_view::LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&this.root) else { return };
                 let refs = crate::branches_popup::RefsState::read(&repository);
@@ -3604,9 +3605,7 @@ impl Workbench {
     /// `VcsLogUiImpl.handleCommitNotFound`.
     fn tell_commit_not_shown(&mut self, target: crate::log_view::CommitTarget, filtered_out: bool, cx: &mut Context<Self>) {
         let text = |key: &str, args: &[&str]| crate::main_menu::log_message(key, args, cx);
-        // `AbstractVcsLogUi.getCommitPresentation`.
-        let prefix = if target.is_text { "vcs.log.commit.or.reference.prefix" } else { "vcs.log.commit.prefix" };
-        let commit = text(prefix, &[crate::change_diff::short_hash(&target.hash)]);
+        let commit = target.presentation(cx);
         let message = text(if filtered_out { "vcs.log.commit.does.not.match" } else { "vcs.log.commit.not.found" }, &[&commit]);
         let log = self.log_view.downgrade();
         let links = filtered_out.then(|| {
@@ -3618,6 +3617,13 @@ impl Workbench {
         });
         let kind = jolt_ui::notification_balloon::NotificationType::Warning;
         notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.commit.not.found", "", &message, links.into_iter().collect(), cx);
+    }
+
+    /// `VcsLogNavigationUtil.jumpToHash`: a text to go to in the log or a history isn't a hash.
+    fn tell_no_hash(&mut self, text: &str, cx: &mut Context<Self>) {
+        let message = crate::main_menu::log_message("vcs.log.string.is.not.a.hash", &[text], cx);
+        let kind = jolt_ui::notification_balloon::NotificationType::Warning;
+        notify_in_tool_window(&cx.weak_entity(), kind, "vcs.log.navigation.error", "", &message, Vec::new(), cx);
     }
 
     fn show_commit_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {

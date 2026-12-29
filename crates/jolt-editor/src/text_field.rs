@@ -32,6 +32,7 @@ pub use jolt_ui::form::Outline;
 pub struct EditorTextField {
     editor: Entity<Editor>,
     outline: Option<Outline>,
+    enabled: bool,
 }
 
 /// The editor of a one-line field holding `text`, in `TextField.font` (`setFontInheritedFromLAF`), which editors lay out with
@@ -55,7 +56,7 @@ impl EditorTextField {
     pub fn new(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = field_editor(text, window, cx);
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        Self { editor, outline: None }
+        Self { editor, outline: None, enabled: true }
     }
 
     /// Shows a validation outline in place of the border (`ComponentValidator` sets
@@ -65,6 +66,13 @@ impl EditorTextField {
             self.outline = outline;
             cx.notify();
         }
+    }
+
+    /// A disabled field has no border and no caret, and its text is gray and can't be changed.
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.enabled = enabled;
+        self.editor.update(cx, |editor, cx| editor.set_enabled(enabled, cx));
+        cx.notify();
     }
 
     pub fn editor(&self) -> &Entity<Editor> {
@@ -112,9 +120,10 @@ impl Render for EditorTextField {
         } else {
             theme.color_or("Component.borderColor", 0x40434A)
         };
-        let ring = jolt_ui::form::outline_ring(self.outline, focused, cx);
+        // `DarculaEditorTextFieldBorder`: a disabled one has neither.
+        let ring = if self.enabled { jolt_ui::form::outline_ring(self.outline, focused, cx) } else { None };
         // An outline replaces the border line.
-        let border_line = self.outline.is_none();
+        let border_line = self.enabled && self.outline.is_none();
         // The border paints inside a pixel of the field; the outline the focus width in from that.
         let edge = 1.;
         let inner = edge + FOCUS_WIDTH;

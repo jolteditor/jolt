@@ -232,7 +232,8 @@ pub enum ValuesKind {
         separators: &'static [char],
         /// `getAdvertisement`: `TextCompletionProviderBase`'s is an empty one, which takes its turn with the others.
         tip: SharedString,
-        /// They stay in the order given, whatever was chosen before and however they match.
+        /// They stay in the order given, whatever was chosen before and however they match, which is anywhere as they are typed.
+        /// Without it they are matched and ordered as code is, in any case (`TextCompletionProviderBase.applyPrefixMatcher`).
         keeps_order: bool,
         /// They are suggested while typing even if the settings say that nothing is (`AutoPopupController.ALWAYS_AUTO_POPUP`).
         always_suggested: bool,
@@ -272,12 +273,9 @@ impl FieldValues {
         matches!(self.kind, ValuesKind::Several { always_suggested: true, .. })
     }
 
-    /// The comparison of two that are as good (`ValuesCompletionProvider`'s descriptor, `String.compareTo`).
-    fn compare(&self, a: &str, b: &str) -> std::cmp::Ordering {
-        match self.kind {
-            ValuesKind::Several { .. } => jolt_ui::strings::natural_compare(a, b),
-            ValuesKind::One { .. } | ValuesKind::Items => a.encode_utf16().cmp(b.encode_utf16()),
-        }
+    /// Whether they are matched by what is typed as it is (`PlainPrefixMatcher`), not as code is (`CamelHumpMatcher`).
+    fn is_plain(&self) -> bool {
+        self.is_one() || self.keeps_order()
     }
 }
 
@@ -926,7 +924,8 @@ impl Editor {
             let items = items.into_iter().enumerate().map(|(index, value)| CompletionItem {
                 before: Some(typed),
                 after: (rest, rest),
-                rank: u8::try_from(index).unwrap_or(u8::MAX),
+                any_case: !values.is_plain() && !values.is_items(),
+                rank: if values.is_items() { u8::try_from(index).unwrap_or(u8::MAX) } else { 0 },
                 icon: value.icon,
                 type_text: value.note,
                 ..CompletionItem::new(value.text)
@@ -1081,10 +1080,11 @@ impl Editor {
             arrange_choices(&session.list.items, &typed, &session.arranged, session.touched)
         } else if session.lists_templates {
             arrange_templates(&session.list.items, typed, &session.arranged, session.touched)
-        } else if let Some(values) = self.completion.values.as_ref().filter(|values| !values.is_items()) {
+        } else if let Some(values) = self.completion.values.as_ref().filter(|values| values.is_plain()) {
             let texts: Vec<SharedString> = session.list.items.iter().map(|item| item.text.clone()).collect();
             let choices = CompletionStatistics::of(PLAIN_TEXT, cx);
-            let compare = |a: &str, b: &str| values.compare(a, b);
+            // `String.compareTo`.
+            let compare = |a: &str, b: &str| a.encode_utf16().cmp(b.encode_utf16());
             let order = if values.keeps_order() { Order::Given } else { Order::Weighed(&choices, &compare) };
             let typed = session.list.items.first().and_then(typed);
             let items = typed.map(|typed| crate::text_completion::arrange(&texts, &typed, settings.sort_by_name, order));
@@ -1763,8 +1763,8 @@ impl Editor {
         let Some(typed) = self.typed_for(session, item) else { return false };
         let expanded = format!("{}{character}", self.document.text(typed.start, typed.end));
         let matcher = PrefixMatcher::new(expanded.clone(), CompletionSettings::get(cx).case);
-        let is_value = self.completes_values();
-        let matches = |text: &str| if is_value { crate::text_completion::has(text, &expanded) } else { matcher.matches(text) };
+        let is_plain = self.completion.values.as_ref().is_some_and(|values| values.is_plain());
+        let matches = |text: &str| if is_plain { crate::text_completion::has(text, &expanded) } else { matcher.matches(text) };
         let text = &item.match_text;
         let mut starts = text.match_indices(character).map(|(at, found)| &text[..at + found.len()]);
         let Some(start) = starts.find(|start| matches(start)).map(str::to_owned) else { return false };
@@ -1873,6 +1873,9 @@ impl Editor {
             return false;
         };
         let item = session.list.items[index].clone();
+        if self.completes_values() {
+            cx.emit(EditorEvent::ValueChosen(index));
+        }
         let typed = self.typed_for(&session, &item);
         let details = session.details.get(&index).cloned();
         if let Some(lookup) = session.lookup {
@@ -2146,6 +2149,12 @@ mod tests {
         assert_eq!(after(|this, window, cx| this.choose_with(false, None, false, window, cx)), shows("maintenance", ""));
         assert_eq!(after(|this, _, cx| this.set_text("", 0, cx)), shows("", ""));
         assert_eq!(after(|this, window, cx| type_each("m", this, window, cx)), shows("m", "topic/main Main maintenance main"));
+        // A Tab that nothing takes types nothing.
+        assert_eq!(after(|this, window, cx| perform("EditorEscape", this, window, cx)), shows("m", ""));
+        let tab = |this: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+            gpui::EntityInputHandler::replace_text_in_range(this, None, "\t", window, cx);
+        };
+        assert_eq!(after(tab), shows("m", ""));
     }
 
     /// A field of values suggests them for any part of theirs that is typed, and each one chosen parts from the next.
@@ -2170,6 +2179,11 @@ mod tests {
         let mut after = |step: Step| text_and_list_after(step, window, cx);
         let shows = |text: &str, list: &str| (text.to_owned(), list.to_owned());
         // What starts with it is first, numbers by their value.
+        assert_eq!(after(|this, window, cx| type_each("L", this, window, cx)), shows("L", "login-9 login-10 feature/login release-1.0"));
+        // The first letters of words find them, too.
+        assert_eq!(after(|this, _, cx| this.set_text("", 0, cx)), shows("", ""));
+        assert_eq!(after(|this, window, cx| type_each("fl", this, window, cx)), shows("fl", "feature/login"));
+        assert_eq!(after(|this, _, cx| this.set_text("", 0, cx)), shows("", ""));
         assert_eq!(after(|this, window, cx| type_each("L", this, window, cx)), shows("L", "login-9 login-10 feature/login release-1.0"));
         // Any character but a separator goes on with it, and Enter puts a line break behind.
         assert_eq!(after(|this, window, cx| type_each("ogin-1", this, window, cx)), shows("Login-1", "login-10"));

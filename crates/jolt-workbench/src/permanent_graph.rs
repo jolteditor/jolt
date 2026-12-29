@@ -210,6 +210,11 @@ impl PermanentGraph {
         if self.hashes.is_empty() { None } else { self.index.find(hash, &self.hashes).ok() }
     }
 
+    /// The rows whose hashes start so, in either case (`CommitIdByStringCondition`).
+    pub(crate) fn rows_starting_with<'a>(&'a self, start: &'a str) -> impl Iterator<Item = usize> + 'a {
+        (0..self.len()).filter(move |row| self.hashes[*row].starts_with(start))
+    }
+
     /// When a row's commit was made, in seconds since the epoch.
     pub(crate) fn time(&self, row: usize) -> i64 {
         self.times[row]

@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/MainFrame.java
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesTreeModel.kt
+// - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesDashboardTreeComponent.kt
 // - plugins/git4idea/backend/src/ui/branch/dashboard/BranchesInGitLogUiFactoryProvider.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/committed/EditSourceFromChangesBrowserAction.kt
 // - platform/vcs-impl/src/com/intellij/openapi/vcs/changes/actions/ShowDiffWithLocalAction.java
@@ -52,6 +53,7 @@ use crate::commit_files::{COPY_REVISION, CommitFiles, FilesRequest, HISTORY, LOG
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows, REWORD};
 use crate::commit_view::PreviewChange;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
+use crate::go_to_ref::{GO_TO_REF, GoToRefOwner};
 use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::log_data::{LogData, LogDataEvent, WholeLog};
 use crate::log_filterer::{AppliedText, CommitCount, Filtered, LogFilterer};
@@ -67,8 +69,14 @@ use jolt_settings::log_properties::LogProperty;
 use jolt_settings::{LogOption, LogOptions, LogProperties, LogPropertiesChanged};
 use jolt_ui::status_text::StatusLine;
 
-/// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
+/// `IdeActions.ACTION_FIND`, which has a meaning of its own in the branches and in their field.
+pub(crate) const FIND: &str = "Find";
+const BRANCHES_KEY_CONTEXT: &str = "GitLogBranches";
+/// Bound for what is in there, as the log's own shortcuts are ([`crate::go_to_ref::KEY_CONTEXT`]).
+pub(crate) const BRANCHES_SHORTCUTS_CONTEXT: &str = "GitLogBranches > !DiffPanel";
+
 const GIT: &str = "messages.GitBundle";
+/// Where the project keeps whether the commit details show (`CommonUiProperties.SHOW_DETAILS`).
 const SHOW_DETAILS: LogProperty = ("SHOW_DETAILS", true);
 /// The same of `MainVcsLogUiProperties.SHOW_ONLY_AFFECTED_CHANGES`.
 const SHOW_ONLY_AFFECTED: LogProperty = ("SHOW_ONLY_AFFECTED_CHANGES", false);
@@ -143,15 +151,26 @@ pub enum LogRequest {
         target: CommitTarget,
         filtered_out: bool,
     },
+    /// A text to go to is neither a reference nor a hash.
+    NotAHash(String),
 }
 
 /// A commit to go to, and the file to select among its changes, from the repository's root.
 #[derive(Clone, Debug)]
 pub struct CommitTarget {
+    /// Its whole hash, or what it starts with if it is a text.
     pub hash: String,
     pub path: Option<PathBuf>,
     /// It was asked for by a text, which may be a reference too (`jumpToHash`): the message about a commit that isn't shown says so.
     pub is_text: bool,
+}
+
+impl CommitTarget {
+    /// `AbstractVcsLogUi.getCommitPresentation`.
+    pub(crate) fn presentation(&self, cx: &App) -> SharedString {
+        let prefix = if self.is_text { "vcs.log.commit.or.reference.prefix" } else { "vcs.log.commit.prefix" };
+        log_message(prefix, &[crate::change_diff::short_hash(&self.hash)], cx)
+    }
 }
 
 /// The log is filtered in the background.
@@ -175,6 +194,7 @@ pub struct GitLogView {
     log: WholeLog,
     /// The commit to go to once the log is read.
     target: Option<CommitTarget>,
+    go_to_ref: Option<crate::go_to_ref::Shown>,
     path_to_select: Option<PathBuf>,
     /// The commits table.
     table: Entity<CommitTable>,
@@ -478,6 +498,7 @@ impl GitLogView {
             regex: false,
             match_case: false,
             target: None,
+            go_to_ref: None,
             path_to_select: None,
             collapsed: Collapsed::default(),
             shown: Vec::new(),
@@ -515,13 +536,15 @@ impl GitLogView {
         self.progress.update(cx, |progress, cx| progress.set_loading(loads, cx));
     }
 
-    /// Shows the strip or the dots, for the debug port.
-    pub(crate) fn show_busy(&mut self, dots: bool, on: bool, cx: &mut Context<Self>) {
-        if dots {
-            self.table.update(cx, |table, cx| table.show_more(on, cx));
-        } else {
-            self.progress.update(cx, |progress, cx| progress.set_loading(on, cx));
+    /// Shows a part that tells that the log is busy, for the debug port.
+    pub(crate) fn show_busy(&mut self, part: &str, on: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        match part {
+            "strip" => self.progress.update(cx, |progress, cx| progress.set_loading(on, cx)),
+            "dots" => self.table.update(cx, |table, cx| table.show_more(on, cx)),
+            "goto" => self.go_to_ref.as_ref().ok_or("the popup isn't open")?.show_busy(on, cx),
+            _ => return Err("expected strip, dots or goto".into()),
         }
+        Ok(())
     }
 
     fn log_read(&mut self, data: Entity<LogData>, cx: &mut Context<Self>) {
@@ -534,6 +557,7 @@ impl GitLogView {
                 self.show_commit(target, cx);
             }
         }
+        self.settle_go_to_ref(cx);
         cx.notify();
     }
 
@@ -745,28 +769,31 @@ impl GitLogView {
 
     /// Selects a commit and centers it (`VcsLogUiEx.jumpTo`), once it is read, and one of its files (`selectFilePath`).
     pub(crate) fn show_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
-        if CommitHash::parse(&target.hash).is_some_and(|hash| self.collapsed.hidden.contains(&hash)) {
+        let find = |rows: &CommitRows| if target.is_text { rows.hash_starting_with(&target.hash) } else { CommitHash::parse(&target.hash) };
+        let hash = find(self.table.read(cx).rows());
+        if hash.is_some_and(|hash| self.collapsed.hidden.contains(&hash)) {
             self.collapsed = Collapsed::default();
             self.show_commits(false, false, cx);
         }
-        if let Some(row) = self.table.read(cx).rows().row_of(&target.hash) {
-            if target.path.is_none() {
-                let (view, focus) = (cx.entity_id(), self.table.focus_handle(cx));
-                cx.defer(move |cx| {
-                    cx.with_window(view, |window, cx| window.focus(&focus, cx));
-                });
-            }
+        if let Some(row) = hash.and_then(|hash| self.table.read(cx).rows().find(&hash)) {
+            let takes_focus = target.path.is_none();
             self.path_to_select = target.path;
-            self.table.update(cx, |table, cx| table.jump_to_row(row, cx));
-            return;
+            self.table.update(cx, |table, cx| {
+                if takes_focus {
+                    table.take_focus(cx);
+                }
+                table.jump_to_row(row, cx);
+            });
+            return self.settle_go_to_ref(cx);
         }
         // It may come yet (`tryJumpTo`).
         if self.data.read(cx).loading() || self.request_more(cx) {
             self.target = Some(target);
             return;
         }
-        let filtered_out = self.log.graph.row_of(&target.hash).is_some();
+        let filtered_out = hash.is_some_and(|hash| self.log.graph.find(&hash).is_some());
         cx.emit(LogRequest::CommitNotShown { target, filtered_out });
+        self.settle_go_to_ref(cx);
     }
 
     /// Selects the file asked for once the commit's changes show (`MainFrame.myPathToSelect`).
@@ -1334,6 +1361,13 @@ impl GitLogView {
         }
     }
 
+    /// `createFocusFilterFieldAction`: from the tree to its field, and from there back to the tree.
+    fn toggle_branch_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = self.branches_tree.focus_handle(cx);
+        let next = if tree.contains_focused(window, cx) { self.branch_search.focus_handle(cx) } else { tree };
+        window.focus(&next, cx);
+    }
+
     fn render_branches(&self, cx: &mut Context<Self>) -> AnyElement {
         // `FilteringSpeedSearch.noHits`: `LightColors.RED`, the theme's `SearchField.errorBackground`.
         let theme = cx.theme();
@@ -1342,6 +1376,14 @@ impl GitLogView {
             .size_full()
             .flex()
             .flex_col()
+            .key_context(BRANCHES_KEY_CONTEXT)
+            .on_action(cx.listener(|this, action: &jolt_ui::PerformAction, window, cx| {
+                if action.id == FIND {
+                    this.toggle_branch_search(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             // The search field (`BranchesTreeSearchField`, a `SearchTextField` without history).
             .child(
                 div()
@@ -1463,7 +1505,7 @@ impl GitLogView {
             }
             let jolt_ui::popup_menu::MenuIcon::Path(path) = item.icon.clone() else { continue };
             let id = item.id.clone();
-            let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick" | PRESENTATION_SETTINGS);
+            let works = matches!(id.as_ref(), "Vcs.Log.Refresh" | "Vcs.CherryPick" | PRESENTATION_SETTINGS | GO_TO_REF);
             let button = ActionButton::new(SharedString::from(format!("log-{}", item.id)), path);
             // `VcsCherryPickAction.update`: Git's cherry-picker's title (`GitCherryPicker.getActionTitle`).
             let button = if item.id == "Vcs.CherryPick" {
@@ -1482,10 +1524,11 @@ impl GitLogView {
                     view.update(cx, |this, cx| this.show_view_options(bounds, window, cx)).ok();
                 })
             } else {
-                button.on_click(cx.listener(move |this, _, _, cx| match id.as_ref() {
+                button.on_click(cx.listener(move |this, _, window, cx| match id.as_ref() {
                     // `RefreshLogAction`.
                     "Vcs.Log.Refresh" => this.refresh(cx),
                     "Vcs.CherryPick" => cx.emit(LogRequest::CherryPick),
+                    GO_TO_REF => this.show_go_to_ref(window, cx),
                     _ => {}
                 }))
             });
@@ -1773,6 +1816,32 @@ impl GitLogView {
     }
 }
 
+impl GoToRefOwner for GitLogView {
+    fn commits(&self) -> &Entity<CommitTable> {
+        &self.table
+    }
+
+    fn go_to_ref_popup(&mut self) -> &mut Option<crate::go_to_ref::Shown> {
+        &mut self.go_to_ref
+    }
+
+    fn go_to_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
+        self.show_commit(target, cx);
+    }
+
+    fn awaits_commit(&self) -> bool {
+        self.target.is_some()
+    }
+
+    fn forget_awaited(&mut self) {
+        self.target = None;
+    }
+
+    fn tell_no_hash(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.emit(LogRequest::NotAHash(text));
+    }
+}
+
 impl Render for GitLogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -1816,7 +1885,8 @@ impl Render for GitLogView {
             None => main,
         };
         let content = div().flex_1().min_w_0().h_full().child(beside);
-        div().size_full().flex().child(strip).child(content).children(self.balloons.render(&cx.entity(), window, cx)).into_any_element()
+        let view = div().size_full().flex().child(strip).child(content).children(self.balloons.render(&cx.entity(), window, cx));
+        self.with_go_to_ref(view, cx).into_any_element()
     }
 }
 
@@ -1904,6 +1974,49 @@ mod tests {
             let of = |parent: Option<usize>| parent.map_or(".", |at| &view.shown_changes.to_parents[at].subject[..1]);
             view.shown_changes.all().map(|(parent, change)| format!("{} {}", of(parent), change.as_change().path.display())).collect()
         })
+    }
+
+    /// The Find shortcut goes from the branches to their field and back.
+    #[gpui::test]
+    fn find_goes_to_the_branches_field(cx: &mut TestAppContext) {
+        let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
+        let root = repository.root().to_owned();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| {
+            jolt_ui::init("Islands Dark", cx).expect("the theme");
+            crate::test_support::load_texts(cx);
+            for id in crate::component_keymap_actions() {
+                let actions = id.1.into_iter().filter(|action| [FIND, GO_TO_REF].contains(action));
+                cx.bind_keys(
+                    actions.map(|action| gpui::KeyBinding::new("cmd-f", jolt_ui::PerformAction { id: action.into() }, Some(id.0))),
+                );
+            }
+        });
+        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root, cx));
+        view.update(&mut cx, |view, cx| view.refresh(cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.show_branches(true, window, cx));
+        });
+        cx.run_until_parked_with_frame();
+        let mut focused_after = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked_with_frame();
+            let popups = cx.windows().len() - 1;
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                let (tree, field) = (view.branches_tree.focus_handle(cx), view.branch_search.focus_handle(cx));
+                (tree.contains_focused(window, cx), field.contains_focused(window, cx), popups)
+            })
+        };
+        assert_eq!(focused_after("cmd-f"), (false, true, 0));
+        assert_eq!(focused_after("cmd-f"), (true, false, 0));
+        assert_eq!(focused_after("cmd-f escape"), (true, false, 0));
+        // Beside them it asks where to go.
+        cx.update(|window, cx| window.focus(&view.read(cx).table.focus_handle(cx), cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
     }
 
     #[gpui::test]

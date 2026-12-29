@@ -519,9 +519,10 @@ impl State {
                     return jolt_workbench::log_selection(window, cx).ok_or_else(|| "no workbench".into());
                 }
                 "logbusy" => {
-                    // logbusy strip|dots on|off: the log's table as while it is read, or while more commits are looked for.
-                    let [part, on] = args[..] else { return Err("expected strip|dots on|off".into()) };
-                    jolt_workbench::debug_log_busy(window, part == "dots", on == "on", cx)?;
+                    // logbusy strip|dots|goto on|off: the log's table as while it is read, or while more commits are looked for,
+                    // or its open "Go to Hash/Branch/Tag" popup while that is on its way.
+                    let [part, on] = args[..] else { return Err("expected strip|dots|goto on|off".into()) };
+                    jolt_workbench::debug_log_busy(window, part, on == "on", cx)?;
                 }
                 "quit" => {
                     // quit: quits the application as its menu does, saving its state.
