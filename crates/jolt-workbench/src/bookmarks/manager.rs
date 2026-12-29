@@ -64,7 +64,7 @@ impl BookmarksManager {
         if let Some(view) = ProjectProperties::get(&root, VIEW).and_then(|view| serde_json::from_value(view).ok()) {
             model.view = view;
         }
-        let stored = ProjectProperties::get(&root, MANAGER);
+        let stored = ProjectProperties::get_own(&root, MANAGER);
         let is_older = stored.is_none() && !older.is_empty();
         match stored {
             Some(state) => model.load(&state),
@@ -83,7 +83,7 @@ impl BookmarksManager {
     }
 
     fn save(&self) {
-        ProjectProperties::set(&self.root, MANAGER, self.model.state());
+        ProjectProperties::set_own(&self.root, MANAGER, self.model.state());
     }
 
     /// Runs a change of the bookmarks, stores them and tells of it.

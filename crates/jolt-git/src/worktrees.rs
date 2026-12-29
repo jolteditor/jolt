@@ -51,6 +51,11 @@ impl LinkedWorktree {
         Some(Self { shared: is_known.then(|| real(&repository.common_dir())) })
     }
 
+    /// The own folder of the repository that the project in `folder` is another worktree of.
+    pub fn main_of(folder: &Path) -> Option<PathBuf> {
+        Self::at(folder)?.main_folder()
+    }
+
     /// The repository's own folder. A bare repository has none.
     pub fn main_folder(&self) -> Option<PathBuf> {
         Some(real(&main_folder(self.shared.as_ref()?)?))
@@ -265,7 +270,7 @@ mod tests {
         git(&app, &["worktree", "add", "-q", "../side", "-b", "side"]);
         git(&app, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", "../app", "part"]);
         assert_eq!(LinkedWorktree::at(&folder.path.join("side")), Some(LinkedWorktree { shared: Some(app.join(".git")) }));
-        assert_eq!(LinkedWorktree::at(&folder.path.join("side")).and_then(|side| side.main_folder()), Some(app));
+        assert_eq!(LinkedWorktree::main_of(&folder.path.join("side")), Some(app));
         for other in ["app", "app/part", "side/src", ""] {
             assert_eq!(LinkedWorktree::at(&folder.path.join(other)), None, "{other}");
         }

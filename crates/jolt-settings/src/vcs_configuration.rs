@@ -207,8 +207,17 @@ fn read(root: &Path) -> Value {
     ProjectProperties::get(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
-fn text(root: &Path, key: &str) -> Option<String> {
-    Some(read(root)[key].as_str()?.to_owned())
+/// A message that is being written, which every worktree has its own of.
+fn draft(root: &Path, key: &str) -> Option<String> {
+    Some(ProjectProperties::get_own(root, PROPERTY)?[key].as_str()?.to_owned())
+}
+
+fn write_draft(root: &Path, key: &str, text: &str) {
+    if draft(root, key).as_deref() != Some(text) {
+        let mut saved = ProjectProperties::get_own(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        saved[key] = text.into();
+        ProjectProperties::set_own(root, PROPERTY, saved);
+    }
 }
 
 /// Writes the project's file only for a new value.
@@ -232,7 +241,7 @@ pub fn has_recent_messages(root: &Path) -> bool {
 
 /// `saveCommitMessage`.
 pub fn save_commit_message(root: &Path, message: &str) {
-    write(root, LAST_MESSAGE, message.into());
+    write_draft(root, LAST_MESSAGE, message);
     if !message.trim().is_empty() {
         write(root, MESSAGES, json!(with(recent_messages(root), message)));
     }
@@ -266,28 +275,28 @@ fn with(mut messages: Vec<String>, message: &str) -> Vec<String> {
 }
 
 pub fn last_commit_message(root: &Path) -> Option<String> {
-    text(root, LAST_MESSAGE)
+    draft(root, LAST_MESSAGE)
 }
 
 pub fn set_last_commit_message(root: &Path, message: &str) {
-    write(root, LAST_MESSAGE, message.into());
+    write_draft(root, LAST_MESSAGE, message);
 }
 
 /// `getTempChunkCommitMessage`: the message in the popup of a change's marker.
 pub fn chunk_commit_message(root: &Path) -> String {
-    text(root, CHUNK_MESSAGE).unwrap_or_default()
+    draft(root, CHUNK_MESSAGE).unwrap_or_default()
 }
 
 pub fn set_chunk_commit_message(root: &Path, message: &str) {
-    write(root, CHUNK_MESSAGE, message.into());
+    write_draft(root, CHUNK_MESSAGE, message);
 }
 
 pub fn change_list_comment(root: &Path) -> String {
-    text(root, COMMENT).unwrap_or_default()
+    draft(root, COMMENT).unwrap_or_default()
 }
 
 pub fn set_change_list_comment(root: &Path, comment: &str) {
-    write(root, COMMENT, comment.into());
+    write_draft(root, COMMENT, comment);
 }
 
 #[cfg(test)]

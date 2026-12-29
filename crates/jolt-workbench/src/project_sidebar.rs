@@ -40,7 +40,8 @@ mod listing;
 mod worktrees;
 
 use found::{Found, Texts};
-use listing::{CLOSED, CloneRow, Item, Row, name_of};
+pub(crate) use listing::name_of;
+use listing::{CLOSED, CloneRow, Item, Row};
 
 /// How the list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

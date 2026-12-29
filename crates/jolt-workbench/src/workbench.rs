@@ -346,6 +346,7 @@ impl Workbench {
         .detach();
         let project_name: SharedString =
             root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
+        let main = jolt_git::LinkedWorktree::main_of(&root);
         let same_name = |project: &crate::OpenProject| project.root != root && project.name == project_name;
         // `PlatformFrameTitleBuilder.getProjectTitle`.
         let project_title = if frame_options::options(cx).full_path_in_title || cx.global::<crate::OpenProjects>().0.iter().any(same_name) {
@@ -692,10 +693,11 @@ impl Workbench {
             clipboard_check: Task::ready(()),
             sidebar,
             toolbar: MainToolbarModel {
-                project_name,
+                // The branch beside it tells which worktree it is.
+                project_name: main.as_deref().map_or(project_name, crate::project_sidebar::name_of),
                 branch: BranchWidget::shown(&root, trusted, cx),
                 branch_place: Default::default(),
-                stored_color: main_toolbar::stored_color_index(&root),
+                stored_color: main_toolbar::stored_color_index(main.as_deref().unwrap_or(&root)),
                 file: None,
                 gradient: true,
                 popup: None,
@@ -4614,6 +4616,14 @@ pub(super) enum ToolMenu {
 }
 
 /// The Settings page of notifications (`NotificationsConfigurable`).
+/// The project property with the tool windows' places and the window's.
+const LAYOUT: &str = "layout";
+
+/// The layout of the project's window. A worktree that is opened for the first time has that of the repository's own folder.
+pub(crate) fn kept_layout(root: &Path) -> Option<serde_json::Value> {
+    jolt_settings::ProjectProperties::get_own(root, LAYOUT).or_else(|| jolt_settings::ProjectProperties::get(root, LAYOUT))
+}
+
 const NOTIFICATIONS_PAGE: &str = "reference.settings.ide.settings.notifications";
 /// The project property listing the notifications not to show in the project again
 /// (`DoNotAskProjectManager`).
@@ -5168,14 +5178,14 @@ impl Workbench {
         if let Some(restore) = &self.layout_to_restore {
             layout["restore"] = restore.to_json();
         }
-        jolt_settings::ProjectProperties::set(&self.root, "layout", layout);
+        jolt_settings::ProjectProperties::set_own(&self.root, LAYOUT, layout);
     }
     fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |ed, cx| {
             ed.restore(window, cx);
             ed.open_readme_once(window, cx);
         });
-        let Some(data) = jolt_settings::ProjectProperties::get(&self.root, "layout") else {
+        let Some(data) = kept_layout(&self.root) else {
             // A project opened for the first time gets the active one of the named layouts.
             let layouts = jolt_settings::window_layouts::get(cx);
             return self.start_with_layout(window_layout::WindowLayout::named(layouts.active_layout()), window, cx);

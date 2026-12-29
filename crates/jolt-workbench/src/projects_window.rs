@@ -86,7 +86,7 @@ struct Project {
 
 impl Project {
     fn new(root: PathBuf, workbench: Option<Entity<Workbench>>) -> Self {
-        let main = jolt_git::LinkedWorktree::at(&root).and_then(|worktree| worktree.main_folder());
+        let main = jolt_git::LinkedWorktree::main_of(&root);
         Self { root, main, workbench, focused: None }
     }
 

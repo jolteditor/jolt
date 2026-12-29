@@ -61,7 +61,7 @@ fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
 }
 /// The bookmarked lines that earlier versions kept with the open files.
 pub(super) fn older_bookmarks(root: &Path) -> Vec<Location> {
-    let data = ProjectProperties::get(root, KEY).unwrap_or_default();
+    let data = ProjectProperties::get_own(root, KEY).unwrap_or_default();
     serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default()
 }
 
@@ -108,7 +108,7 @@ impl EditorArea {
         let kept: Vec<_> =
             self.history.recent.iter().filter(|path| self.revisions.get(path).is_none() && !super::is_diff_key(path)).collect();
         let back = self.places.back_places().filter(|place| self.revisions.get(&place.path).is_none());
-        ProjectProperties::set(
+        ProjectProperties::set_own(
             &self.root,
             KEY,
             json!({
@@ -119,7 +119,7 @@ impl EditorArea {
         );
     }
     pub(crate) fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(data) = ProjectProperties::get(&self.root, KEY) else { return };
+        let Some(data) = ProjectProperties::get_own(&self.root, KEY) else { return };
         use groups::Layout;
         // Older workspaces stored a Boolean side and a single optional twin.
         self.groups.layout = serde_json::from_value(data["layout"].clone()).unwrap_or_else(|_| Layout::Split {
@@ -198,10 +198,10 @@ impl EditorArea {
         // `runOnceForProject`'s key for "ShowReadmeOnStart".
         const LOOKED: &str = "RunOnceActivity.ShowReadmeOnStart";
         let is_empty = self.tabs.is_empty() && self.groups.floating.is_empty();
-        if !is_empty || !OPEN_README.is_on() || ProjectProperties::get(&self.root, LOOKED).is_some() {
+        if !is_empty || !OPEN_README.is_on() || ProjectProperties::get_own(&self.root, LOOKED).is_some() {
             return;
         }
-        ProjectProperties::set(&self.root, LOOKED, json!(true));
+        ProjectProperties::set_own(&self.root, LOOKED, json!(true));
         let mut names = [".github/README.md", "README.md", "docs/README.md"].map(String::from).to_vec();
         if cfg!(target_os = "linux") {
             names.extend(names.clone().iter().map(|name| name.to_lowercase()));

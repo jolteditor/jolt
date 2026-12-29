@@ -687,10 +687,20 @@ impl DoNotAsk {
 /// A project's properties (`PropertiesComponent.getInstance(project)`), which IntelliJ keeps in
 /// the project's `.idea/workspace.xml`: Jolt keeps them in its configuration directory, one JSON
 /// file a project, so as not to write the project's own files.
+///
+/// The worktrees of a repository share them with its own folder. What is of one folder alone, such as the open files, is got and set
+/// with the functions for its own.
 pub struct ProjectProperties;
 
 impl ProjectProperties {
-    fn path(root: &std::path::Path) -> Option<PathBuf> {
+    /// The file that a repository's worktrees have in common, those of a bare one too.
+    fn path(root: &Path) -> Option<PathBuf> {
+        let worktree = jolt_git::LinkedWorktree::at(root);
+        let shared = worktree.and_then(|worktree| worktree.main_folder().or(worktree.shared));
+        Self::own_path(shared.as_deref().unwrap_or(root))
+    }
+
+    fn own_path(root: &Path) -> Option<PathBuf> {
         // The folder's name and an FNV-1a hash of its path, stable from run to run.
         let text = root.to_string_lossy();
         let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3));
@@ -698,33 +708,49 @@ impl ProjectProperties {
         Some(config_dir()?.join("projects").join(format!("{name}.{hash:016x}.json")))
     }
 
-    pub fn get(root: &std::path::Path, key: &str) -> Option<Value> {
+    pub fn get(root: &Path, key: &str) -> Option<Value> {
         property(&Self::path(root)?, key)
     }
 
     /// What is set for the project isn't written to a file, for tests.
     #[doc(hidden)]
     pub fn keep_in_memory(root: &Path) {
-        if let Some(path) = Self::path(root) {
+        for path in [Self::path(root), Self::own_path(root)].into_iter().flatten() {
             IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone());
             PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).insert(path, Map::new());
         }
     }
 
     /// `getInt`.
-    pub fn get_int(root: &std::path::Path, key: &str, default: i64) -> i64 {
+    pub fn get_int(root: &Path, key: &str, default: i64) -> i64 {
         Self::get(root, key).and_then(|value| value.as_i64()).unwrap_or(default)
     }
 
-    pub fn set(root: &std::path::Path, key: &str, value: Value) {
+    pub fn set(root: &Path, key: &str, value: Value) {
         if let Some(path) = Self::path(root) {
             set_property(&path, key, value);
         }
     }
 
-    /// Forgets all whose key starts with `prefix`.
-    pub(crate) fn remove_all(root: &Path, prefix: &str) {
-        if let Some(path) = Self::path(root) {
+    /// Whether the projects in both folders have the same ones.
+    pub(crate) fn are_shared(root: &Path, other: &Path) -> bool {
+        Self::path(root) == Self::path(other)
+    }
+
+    /// What is kept for this folder, also if it is a worktree.
+    pub fn get_own(root: &Path, key: &str) -> Option<Value> {
+        property(&Self::own_path(root)?, key)
+    }
+
+    pub fn set_own(root: &Path, key: &str, value: Value) {
+        if let Some(path) = Self::own_path(root) {
+            set_property(&path, key, value);
+        }
+    }
+
+    /// Forgets all of this folder whose key starts with `prefix`.
+    pub(crate) fn remove_all_own(root: &Path, prefix: &str) {
+        if let Some(path) = Self::own_path(root) {
             change_properties(&path, |map| map.retain(|key, _| !key.starts_with(prefix)));
         }
     }
@@ -1156,5 +1182,45 @@ mod tests {
         assert_eq!((property(&file, "two"), property(&file, "three")), (Some(json!(2)), Some(json!([3]))));
         assert_eq!(Value::Object(read_properties(&file)), json!({ "one": 1, "two": 2, "three": [3] }));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn worktrees_share_settings_but_not_what_is_of_one_folder() {
+        use crate::{encodings, vcs_configuration};
+        use jolt_editor::charset::Charset;
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let folder = folder.path().canonicalize().expect("its path");
+        let write = |path: &str, text: &str| {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("it is made");
+            std::fs::write(path, text).expect("it is written");
+        };
+        write("app/.git/worktrees/side/commondir", "../..\n");
+        write("app/.git/worktrees/side/gitdir", &format!("{}\n", folder.join("side/.git").display()));
+        write("side/.git", &format!("gitdir: {}\n", folder.join("app/.git/worktrees/side").display()));
+        // It claims to be that worktree.
+        write("other/.git", &format!("gitdir: {}\n", folder.join("app/.git/worktrees/side").display()));
+        let [app, side, other] = ["app", "side", "other"].map(|name| folder.join(name));
+        for root in [&app, &side, &other] {
+            ProjectProperties::keep_in_memory(root);
+            encodings::project_opened(root);
+        }
+        let of = |root: &Path| (ProjectProperties::get(root, "a"), ProjectProperties::get_own(root, "b"));
+
+        ProjectProperties::set(&side, "a", 1.into());
+        ProjectProperties::set_own(&side, "b", 2.into());
+        assert_eq!([&app, &side, &other].map(|root| of(root)), [(Some(1.into()), None), (Some(1.into()), Some(2.into())), (None, None)]);
+
+        // The message that is being written stays, those of commits are offered in all.
+        vcs_configuration::set_last_commit_message(&app, "Draft");
+        vcs_configuration::save_commit_message(&side, "Done");
+        assert_eq!(vcs_configuration::last_commit_message(&app).as_deref(), Some("Draft"));
+        assert_eq!(vcs_configuration::recent_messages(&app), ["Done"]);
+
+        // Encodings are held for open projects, for each with its own files.
+        encodings::change(&app, |encodings| drop(encodings.files.insert(app.join("a.txt"), Charset::UTF_16LE)));
+        assert_eq!(encodings::of(&side.join("a.txt")), Charset::UTF_16LE);
+        assert_eq!(encodings::of(&other.join("a.txt")), Charset::UTF_8);
     }
 }

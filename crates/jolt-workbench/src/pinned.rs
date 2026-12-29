@@ -10,7 +10,7 @@ pub(crate) fn pinned() -> Vec<PathBuf> {
     let stored = AppProperties::get(PROPERTY);
     let roots = stored.as_ref().and_then(|stored| stored.as_array()).map(Vec::as_slice).unwrap_or_default();
     // A worktree has its place below the repository's own folder.
-    let owner = |root: PathBuf| jolt_git::LinkedWorktree::at(&root).and_then(|worktree| worktree.main_folder()).unwrap_or(root);
+    let owner = |root: PathBuf| jolt_git::LinkedWorktree::main_of(&root).unwrap_or(root);
     let mut pinned: Vec<PathBuf> = Vec::new();
     for root in roots.iter().filter_map(|root| Some(owner(PathBuf::from(root.as_str()?)))) {
         if !pinned.contains(&root) {

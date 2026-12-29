@@ -112,6 +112,6 @@ pub(super) fn tells_apart(branch: &str, name: &str) -> bool {
 pub(super) const CLOSED: usize = 3;
 
 /// The name of the project at `root`.
-pub(super) fn name_of(root: &Path) -> SharedString {
+pub(crate) fn name_of(root: &Path) -> SharedString {
     root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into()
 }

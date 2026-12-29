@@ -1845,6 +1845,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
       without a branch the name of the folder.
     - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path and Reveal. The project stays in the list while
       one is open, and Remove from List takes its worktrees out of the recent projects too.
+    - The worktrees have the settings of the repository's own folder (`ProjectProperties`), its color, and its name and icon in the
+      toolbar, beside their branch. Each has open files, bookmarks, tabs of the log, the layout of the window (at first that of the
+      repository's own folder) and a commit message that is being written for itself.
     - Pinning and moving a project takes its worktrees along. The field finds them by name, branch and folder.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
@@ -1867,7 +1870,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     kept, and in a smaller window the list takes half of it at most.
   - Without the main toolbar, or with the menus' names in it, the list has the buttons itself.
 - **Missing:** a shortcut for View | Appearance | Projects | Focus Project List, until one is set in Settings | Keymap. Making and deleting
-  worktrees, and a page with all of a project. Their settings aren't shared with the repository's own folder.
+  worktrees, and a page with all of a project.
 - **Checked:** all three ways, in the dark and light themes, compact mode, a 340 wide window, without the toolbar, and with the
   Windows header in its three menu modes; every click, drag and menu above. Left out (`sidebar none` on the debug port), the window is
   the same pixel by pixel as without the change. In Ubuntu 26.04 (GNOME) with a real mouse and keyboard, on Wayland and X11: the hint,

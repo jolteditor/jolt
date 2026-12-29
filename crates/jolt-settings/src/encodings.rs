@@ -219,6 +219,10 @@ pub fn change(root: &Path, change: impl FnOnce(&mut Encodings)) {
         ProjectProperties::set(root, PROPERTY, encodings.to_json(root));
         let projects = &mut state().projects;
         projects.retain(|(project, _)| project != root);
+        // The repository's other worktrees that are open have the same.
+        for (project, encodings) in projects.iter_mut().filter(|(project, _)| ProjectProperties::are_shared(project, root)) {
+            *encodings = Encodings::read(project);
+        }
         projects.push((root.to_owned(), encodings));
     }
 }

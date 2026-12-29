@@ -211,7 +211,7 @@ impl LanguageServers {
         .detach();
         cx.observe(&editors, |this, _, cx| this.sync(cx)).detach();
         cx.on_release(|this, _| this.running.iter().for_each(|running| running.client.stop())).detach();
-        let levels = jolt_settings::ProjectProperties::get(&root, HIGHLIGHT_LEVELS_KEY);
+        let levels = jolt_settings::ProjectProperties::get_own(&root, HIGHLIGHT_LEVELS_KEY);
         Self {
             root,
             window,
@@ -567,7 +567,7 @@ impl LanguageServers {
         } else {
             self.levels.insert(key, level.id().into());
         }
-        jolt_settings::ProjectProperties::set(&self.root, HIGHLIGHT_LEVELS_KEY, self.levels.clone().into());
+        jolt_settings::ProjectProperties::set_own(&self.root, HIGHLIGHT_LEVELS_KEY, self.levels.clone().into());
         for editor in self.editors.read(cx).editors_of(path) {
             editor.update(cx, |editor, cx| editor.set_highlight_level(level, cx));
         }

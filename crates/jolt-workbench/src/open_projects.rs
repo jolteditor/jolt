@@ -47,7 +47,7 @@ impl OpenProject {
         Self {
             window,
             name: root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into(),
-            main: jolt_git::LinkedWorktree::at(&root).and_then(|worktree| worktree.main_folder()),
+            main: jolt_git::LinkedWorktree::main_of(&root),
             root,
             in_front: false,
             is_waiting: workbench.is_none(),

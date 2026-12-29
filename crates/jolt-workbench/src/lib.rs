@@ -487,7 +487,7 @@ fn open_window(root: Option<PathBuf>, focus: bool, cx: &mut App) -> Task<anyhow:
         Some(root) => root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         None => jolt_settings::product_name().to_owned(),
     };
-    let layout = root.as_ref().and_then(|root| jolt_settings::ProjectProperties::get(root, "layout"));
+    let layout = root.as_ref().and_then(|root| workbench::kept_layout(root));
     let toolbar_height = workbench::header_height(cx);
     // Wayland has no first among its screens.
     let screen = cx.primary_display().or_else(|| cx.displays().into_iter().next()).map(|display| display.visible_bounds());

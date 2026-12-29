@@ -112,9 +112,10 @@ impl Workbench {
         // `tweakFrameFullScreen`.
         let full_screen = window.is_fullscreen();
         if enter {
-            ProjectProperties::set(&self.root, FULL_SCREEN_BEFORE, serde_json::json!(full_screen));
+            ProjectProperties::set_own(&self.root, FULL_SCREEN_BEFORE, serde_json::json!(full_screen));
         }
-        let wanted = enter || full_screen && ProjectProperties::get(&self.root, FULL_SCREEN_BEFORE).is_some_and(|before| before == true);
+        let wanted =
+            enter || full_screen && ProjectProperties::get_own(&self.root, FULL_SCREEN_BEFORE).is_some_and(|before| before == true);
         // The size of the window once it has left full screen, on the screen, as the scale changes.
         let size = area_to_screen(window.window_bounds().get_bounds()).size;
         if wanted != full_screen {

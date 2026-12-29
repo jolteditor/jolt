@@ -132,18 +132,18 @@ impl LogProperties {
 
     /// The numbers of the log's further tabs.
     pub fn open_tabs(project_root: &Path) -> Vec<u64> {
-        let kept = ProjectProperties::get(project_root, OPEN_TABS);
+        let kept = ProjectProperties::get_own(project_root, OPEN_TABS);
         kept.as_ref().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect()
     }
 
     /// Keeps which further tabs the log has.
     pub fn set_open_tabs(project_root: &Path, numbers: &[u64]) {
-        ProjectProperties::set(project_root, OPEN_TABS, numbers.into());
+        ProjectProperties::set_own(project_root, OPEN_TABS, numbers.into());
     }
 
     /// Forgets everything, as the tab was closed (`resetState`).
     pub fn forget(&self) {
-        ProjectProperties::remove_all(&self.project_root, &format!("{}.", self.prefix));
+        ProjectProperties::remove_all_own(&self.project_root, &format!("{}.", self.prefix));
     }
 
     /// Those of the histories of files (`FileHistoryUiProperties`).
@@ -154,11 +154,11 @@ impl LogProperties {
     }
 
     fn get(&self, name: &str) -> Option<Value> {
-        ProjectProperties::get(&self.project_root, &format!("{}.{name}", self.prefix))
+        ProjectProperties::get_own(&self.project_root, &format!("{}.{name}", self.prefix))
     }
 
     fn set(&self, name: &str, value: impl Into<Value>) {
-        ProjectProperties::set(&self.project_root, &format!("{}.{name}", self.prefix), value.into());
+        ProjectProperties::set_own(&self.project_root, &format!("{}.{name}", self.prefix), value.into());
     }
 
     /// A property that is a list of texts, if it is set.

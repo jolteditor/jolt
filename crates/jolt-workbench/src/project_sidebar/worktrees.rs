@@ -99,7 +99,7 @@ impl ProjectSidebar {
     /// The own folder of the repository that the project at `root` is a worktree of.
     pub(super) fn main_of(&mut self, root: &Path) -> Option<PathBuf> {
         let known = self.mains.entry(root.to_owned());
-        known.or_insert_with(|| jolt_git::LinkedWorktree::at(root)?.main_folder()).clone()
+        known.or_insert_with(|| jolt_git::LinkedWorktree::main_of(root)).clone()
     }
 
     /// The open worktrees of the repository in `main`.

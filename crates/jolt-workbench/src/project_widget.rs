@@ -100,8 +100,10 @@ pub(crate) fn open_projects(origin: Point<Pixels>, listed: Listed, window: &mut 
     PopupWindow::open_popup(popup, origin, window, chosen, cx)
 }
 
-/// The color of the project at `path`, 1 to 9, as its toolbar has it.
+/// The color of the project at `path`, 1 to 9, as its toolbar has it: a worktree has that of the repository's own folder.
 pub(crate) fn color_of(path: &Path) -> usize {
+    let main = jolt_git::LinkedWorktree::main_of(path);
+    let path = main.as_deref().unwrap_or(path);
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     crate::main_toolbar::MainToolbarModel {
         project_name: name.into(),
