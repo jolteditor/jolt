@@ -675,6 +675,19 @@ actions has the small one in its corner, the changes in the Push dialog the big 
   and those of the grayed text, for which the reference was given a picture. The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.
 
+#### Loading skeleton
+
+`jolt_ui::editor_skeleton` (`EditorSkeleton`, `EditorSkeletonNew`): blocks in place of an editor that takes long to load. Nothing in Jolt
+uses it yet.
+
+- **Works:** the blocks of the line numbers, the gutter's icons and the text, cut off where there is no room; fading in from the
+  background, then pulsing, or standing still with animations turned off to save power; its colors from the color scheme's background, or
+  another one; going on from where a skeleton is that it replaces.
+- **Missing:** when an editor shows it (`EditorSkeletonPolicy`), and the saved layout's skeletons as a window opens
+  (`EditorsSplittersStartupSkeleton`). Jolt has no editor yet that waits for its text.
+- **Checked:** the gallery's Loading skeleton page against the reference in Islands Light and Dark, two sizes: up to 3 of 255 levels off,
+  at the corners. The colors as time passes against the reference's by a test.
+
 #### Badges
 
 `jolt_ui::badge` (`Badge`): a word in a pill. The code completion settings have a "Beta" one.

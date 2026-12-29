@@ -11,6 +11,7 @@ use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogWrapper};
+use jolt_ui::editor_skeleton::EditorSkeleton;
 use jolt_ui::form::{self, BorderedField};
 use jolt_ui::form_layout::{self, Cell, Row};
 use jolt_ui::input_dialog::InputDialogOptions;
@@ -437,4 +438,24 @@ impl Render for ProgressHost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().absolute().inset_0().children(self.dialog.clone())
     }
+}
+
+/// What shows in place of an editor that takes long to load.
+pub fn skeleton(_: &mut Window, cx: &mut App) -> Content {
+    let at = |ms| EditorSkeleton::default().still_at(Duration::from_millis(ms));
+    let kinds =
+        [("Faded in", 640., 360., at(1000)), ("Fading in", 200., 120., at(500)), ("Half way through a pulse", 200., 120., at(1750))];
+    let narrow = ("Without room for the text", 60., 80., at(1000));
+    let shown = kinds.into_iter().chain([narrow]).map(|(name, width, height, skeleton)| (name, width, height, cx.new(|_| skeleton)));
+    let shown: Vec<_> = shown.collect();
+    let live = cx.new(|_| EditorSkeleton::default());
+    Content::new(move |_, _| {
+        let pane = |width: f32, height: f32| div().flex_none().w(px(width)).h(px(height));
+        let stills = shown.iter().map(|(name, width, height, skeleton)| still(*name, pane(*width, *height).child(skeleton.clone())));
+        vec![
+            section("Pictures", stills.collect()),
+            section("As it moves", vec![still("Fades in and pulses", pane(500., 200.).child(live.clone()))])
+                .note("Starting the page over shows it from the start. It doesn't pulse with Save power on."),
+        ]
+    })
 }

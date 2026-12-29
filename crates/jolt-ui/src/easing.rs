@@ -14,6 +14,7 @@ pub struct Easing {
 
 /// An animation's, unless it is given another.
 pub const EASE: Easing = Easing { first: (0.25, 0.1), second: (0.25, 1.) };
+pub const EASE_IN_OUT: Easing = Easing { first: (0.42, 0.), second: (0.58, 1.) };
 pub const EASE_OUT: Easing = Easing { first: (0., 0.), second: (0.58, 1.) };
 
 impl Easing {
@@ -35,11 +36,11 @@ mod tests {
 
     #[test]
     fn a_curve_starts_and_ends_in_time() {
-        for easing in [EASE, EASE_OUT] {
+        for easing in [EASE, EASE_IN_OUT, EASE_OUT] {
             assert!(easing.calc(0.).abs() < 0.001);
             assert!((easing.calc(1.) - 1.).abs() < 0.001);
-            assert!(easing.calc(0.5) > 0.5);
         }
+        assert!(EASE_OUT.calc(0.5) > 0.5 && (EASE_IN_OUT.calc(0.5) - 0.5).abs() < 0.001);
         // `cubic-bezier(.25, .1, .25, 1)` half way through.
         assert!((EASE.calc(0.5) - 0.8024).abs() < 0.001);
     }
