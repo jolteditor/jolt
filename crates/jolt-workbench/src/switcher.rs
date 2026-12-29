@@ -907,9 +907,8 @@ impl Switcher {
             (false, None) => theme.color_or("List.foreground", 0xD1D3D9),
         };
         let mut name = Fragment::new(file.name.clone(), color);
-        if file.has_problems {
-            // `JBColor.red`.
-            name = name.wave(gpui::rgb(if theme.is_dark() { 0xFF6464 } else { 0xFF0000 }).into());
+        if let Some(wave) = crate::problem_files::ProblemFiles::list_wave(&file.path, cx) {
+            name = name.wave(wave);
         }
         let mut cell = ColoredCell::new(height).icon_gap(FILE_ICON_GAP).icon(file.icon).append(name);
         if !file.folder.is_empty() && height > 0. {

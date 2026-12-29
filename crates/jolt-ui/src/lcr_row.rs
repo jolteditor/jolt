@@ -22,7 +22,7 @@ use gpui::{AnyElement, App, Context, Hsla, IntoElement as _, ParentElement as _,
 
 use crate::ActiveTheme as _;
 use crate::badge::AnyIcon;
-use crate::colored_text::{CellFont, ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER, fragments_width_in};
+use crate::colored_text::{CellFont, ColoredCell, Fragment, ICON_SIZE, TEXT_BORDER, WaveColor, fragments_width_in};
 use crate::jb_list::{self, JbList, ListRow, RowColors};
 use crate::list_popup::CustomRow;
 use crate::on_off_button::{self, OnOffButton};
@@ -233,14 +233,14 @@ impl LcrRow {
         list
     }
 
-    /// `calculateAttributes`.
-    fn color(&self, own: Hsla, cx: &App) -> Hsla {
+    /// `calculateAttributes`: the color that a text has in place of its `own`, which a wave under it has too then.
+    fn color_for(&self, own: Hsla, cx: &App) -> Option<Hsla> {
         let theme = cx.theme();
         if !self.state.is_enabled {
-            return theme.color_chain(&["Label.disabledForeground", "Label.disabledText"], 0x5A5D63);
+            return Some(theme.color_chain(&["Label.disabledForeground", "Label.disabledText"], 0x5A5D63));
         }
         let is_forced = self.state.is_focused && theme.bool("Component.forceFocusedSelectionForeground", false);
-        if self.state.is_selected && (is_forced || own != self.gray) { self.foreground } else { own }
+        (self.state.is_selected && (is_forced || own != self.gray)).then_some(self.foreground)
     }
 
     /// A cell's size, and how far down its text's baseline is.
@@ -332,12 +332,13 @@ impl LcrRow {
             }
             Content::Text { fragment, font, matches } => {
                 let mut fragment = fragment.clone();
-                fragment.color = self.color(fragment.color, cx);
-                let text = ColoredCell::new(place.height).ipad(0., 0.).append(fragment).highlight_matches(1, matches);
-                let text = if let Some(font) = font { text.font(font.clone()) } else { text };
-                // The cell's text has a border around it, which this one's lacks.
-                let inner = div().absolute().top_0().left(px(-TEXT_BORDER)).h_full().w(px(place.width + 2. * TEXT_BORDER));
-                at.child(inner.child(text))
+                if let Some(color) = self.color_for(fragment.color, cx) {
+                    fragment.color = color;
+                    fragment.wave = fragment.wave.map(|_| WaveColor::OfText);
+                }
+                // The cell's text has a border at its sides, which this one's lacks.
+                let text = ColoredCell::new(place.height).ipad(-TEXT_BORDER, -TEXT_BORDER).append(fragment).highlight_matches(1, matches);
+                at.child(if let Some(font) = font { text.font(font.clone()) } else { text })
             }
         }
         .into_any_element()

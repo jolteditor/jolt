@@ -189,6 +189,7 @@ impl ProjectView {
             }
         })
         .detach();
+        cx.observe_global::<crate::problem_files::ProblemFiles>(Self::update_problem_files).detach();
         cx.observe_global::<jolt_settings::TreePresentation>(|this, cx| {
             this.update_presentation(cx);
             this.rebuild(cx);
@@ -513,9 +514,10 @@ impl ProjectView {
     }
 
     /// Underlines the files with errors and the folders they are in (`ProblemListener`).
-    pub(crate) fn set_problem_files(&mut self, files: HashSet<PathBuf>, cx: &mut Context<Self>) {
-        if self.problem_files != files {
-            self.problem_files = files;
+    fn update_problem_files(&mut self, cx: &mut Context<Self>) {
+        let files = crate::problem_files::ProblemFiles::of(&self.root, cx);
+        if files.is_some_and(|files| self.problem_files != *files) {
+            self.problem_files = files.cloned().unwrap_or_default();
             self.mark_problems(&mut self.rows.borrow_mut());
             self.tree.update(cx, |tree, cx| tree.error_stripes_changed(cx));
         }

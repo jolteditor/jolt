@@ -890,6 +890,7 @@ impl EditorArea {
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
         let tab = &self.tabs[index];
         let color = status_color(tab, cx).unwrap_or_else(|| theme.color_or("Label.foreground", 0xD1D3D9));
+        let name = Fragment::new(self.tab_title(index, cx), color).italic(tab.preview);
         let path = SharedString::from(tab.path.to_string_lossy().into_owned());
         let (owner, main, id) = (cx.weak_entity(), window.window_handle(), path.clone());
         let press = move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -907,7 +908,10 @@ impl EditorArea {
         });
         let row = HiddenTab {
             id: path,
-            text: vec![Fragment::new(self.tab_title(index, cx), color).italic(tab.preview)],
+            text: vec![match ProblemFiles::tab_wave(&tab.path, cx) {
+                Some(wave) => name.wave(wave),
+                None => name,
+            }],
             icon: options.icons.then(|| tab.icon.into()),
             is_selected: self.selected(side) == Some(index),
             // `IslandsTabTheme.underlineHeight`.

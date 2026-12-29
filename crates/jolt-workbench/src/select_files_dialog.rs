@@ -68,7 +68,10 @@ pub(crate) fn files_tree(
     };
     let tree = cx.new(|cx| ChangesTree::new(options, cx));
     show_files(&tree, kind, files, root, project, cx);
-    tree.update(cx, |tree, cx| tree.reset_state(cx));
+    tree.update(cx, |tree, cx| {
+        tree.mark_problems();
+        tree.reset_state(cx);
+    });
     tree
 }
 

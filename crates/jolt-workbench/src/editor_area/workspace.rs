@@ -184,15 +184,9 @@ impl EditorArea {
         }
     }
     /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first.
-    pub(crate) fn switcher_items(
-        &self,
-        recent: bool,
-        problems: &std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Diagnostic>>,
-        cx: &App,
-    ) -> crate::switcher::Items {
-        use crate::switcher::FileItem;
+    pub(crate) fn switcher_items(&self, recent: bool, cx: &App) -> crate::switcher::Items {
         let open: Vec<&PathBuf> = self.tabs.iter().filter(|tab| !tab.is_diff()).map(|tab| &tab.path).collect();
-        let item = |path: &PathBuf| FileItem { has_problems: problems.contains_key(path), ..self.recent_file(path, cx) };
+        let item = |path: &PathBuf| self.recent_file(path, cx);
         let history = self.history.recent.iter().filter(|path| if recent { self.has_file(path) } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
@@ -219,7 +213,7 @@ impl EditorArea {
             icon: crate::project_view::file_icon_for(path),
             color: crate::file_statuses::FileStatuses::color(path, cx),
             background: (revision.is_none() && self.is_path_non_project(path)).then(|| crate::project_view::non_project_color(cx)),
-            has_problems: false,
+            has_problems: crate::problem_files::ProblemFiles::contains(path, cx),
             path: path.clone(),
         }
     }

@@ -85,8 +85,11 @@ impl HiddenTab {
                 })
             });
             let icon = icon.as_ref().map(|icon| div().absolute().left(px(icon_x)).top(icon_top).opacity(opacity).child(icon.draw(false)));
-            let name = div().absolute().left(px(text_x)).top(text_top).h(line_height).line_height(line_height);
+            // The text's component is no higher than its line, which cuts off the end of a wave under it.
+            let name = div().absolute().left_0().top(text_top - px(component_top as f32)).h(line_height).line_height(line_height);
             let name = name.child(fragments(pieces.iter().cloned(), window, cx));
+            let component = div().absolute().left(px(text_x)).top(px(component_top as f32)).w(px(text_end - text_x));
+            let name = component.h(px(metrics.height as f32)).overflow_hidden().child(name);
             let mark = mark.map(|(width, color)| {
                 let place = div().absolute().left(px(PANEL_INSET)).top(px(2.)).w(px(width)).h(px(HEIGHT - 4.));
                 place.rounded(px(2.)).bg(color)

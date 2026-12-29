@@ -110,6 +110,7 @@ mod partial_changes;
 mod permanent_graph;
 mod picked_commits;
 mod place_history;
+mod problem_files;
 mod problems_view;
 mod process_popup;
 mod progress_panel;
@@ -591,13 +592,13 @@ pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String>
     Ok(if lines.is_empty() { "none".into() } else { lines.join("\n") })
 }
 
-/// For the debug port: has the Project view show `files` of the project as ones with errors.
+/// For the debug port: takes `files` of the project as those with errors.
 pub fn debug_problem_files(window: &gpui::Window, files: &[&str], cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
-    let (view, root) = (workbench.read(cx).project_view.clone(), workbench.read(cx).root().to_owned());
+    let root = workbench.read(cx).root().to_owned();
     let files: std::collections::HashSet<_> = files.iter().map(|file| root.join(file)).collect();
     let count = files.len();
-    view.update(cx, |view, cx| view.set_problem_files(files, cx));
+    problem_files::ProblemFiles::set(&root, files, cx);
     Ok(format!("{count} files"))
 }
 

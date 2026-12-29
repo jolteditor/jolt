@@ -84,6 +84,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::file_statuses::FileStatuses;
 use crate::line_status_popup::ChunkCommitState;
+use crate::problem_files::ProblemFiles;
 use crate::project_view::file_icon_for;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
@@ -434,6 +435,8 @@ impl EditorArea {
         .detach();
         analysis_ignore_banner::init(cx);
         cx.observe_global::<analysis_ignore_banner::Dismissed>(|_, cx| cx.notify()).detach();
+        // `PsiAwareFileEditorManagerImpl.MyProblemListener`.
+        cx.observe_global::<ProblemFiles>(|_, cx| cx.notify()).detach();
         // `ProjectEditorTree.MyUISettingsListener`: a lower tab limit applies at once.
         cx.observe_global::<TabOptions>(|this: &mut Self, cx| {
             for side in this.sides() {
@@ -1858,6 +1861,7 @@ impl EditorArea {
 
         let text = if selected { editor_tabs::selected_foreground(theme, active) } else { editor_tabs::foreground(theme) };
         let text = tab.and_then(|tab| status_color(tab, cx)).unwrap_or(text);
+        let wave = tab.and_then(|tab| ProblemFiles::tab_wave(&tab.path, cx));
         let file = tab.map_or(DIFF_ICON, |tab| tab.icon);
         let pinned = tab.is_some_and(|t| t.pinned);
         let is_hovered = self.groups.hovered.as_ref().is_some_and(|(hovered, group)| *hovered == path && *group == side);
@@ -1884,7 +1888,7 @@ impl EditorArea {
                 fadeout(layout.width - editor_tabs::FADEOUT_WIDTH, false, color, top, height)
             }
         });
-        let label = geometry.content(name.clone(), file, text, (!selected).then_some(hover.clone()), cx);
+        let label = geometry.content(name.clone(), file, text, wave, (!selected).then_some(hover.clone()), cx);
         let label = div().absolute().left_0().top_0().bottom_0().w(layout.text_end).overflow_hidden().child(label);
         let pill = jolt_ui::islands_tab::pill(geometry.height, options.vertical(), active, selected, color, hover.clone(), theme);
         let pill = div().absolute().left_0().top_0().bottom_0().w(layout.pill_width).child(pill);
@@ -2295,6 +2299,8 @@ enum TabKind {
 struct TabGeometry {
     kind: TabKind,
     label: LabelGeometry,
+    /// As long as a line under the text is (`SimpleColoredComponent.drawTextAttributes`).
+    line_width: f32,
 }
 
 impl std::ops::Deref for TabGeometry {
@@ -2369,7 +2375,7 @@ impl TabGeometry {
         if matches!(kind, TabKind::Strip { preview: true, .. }) {
             font.style = gpui::FontStyle::Italic;
         }
-        let text_width = px(jolt_ui::text_metrics::java_text_width(name, &font, font_size, window).ceil());
+        let text_width = jolt_ui::text_metrics::java_text_width(name, &font, font_size, window);
 
         let trailing = if !drop && (options.close == 0 || (options.close == 2 && (pinned || dirty))) { icon_size } else { px(0.) };
         let parts = LabelParts {
@@ -2379,14 +2385,15 @@ impl TabGeometry {
             icon_gap: editor_tabs::ICON_TEXT_GAP,
             actions,
             trailing,
-            text_width,
+            text_width: px(text_width.ceil()),
             icon: options.icons.then(|| gpui::size(icon_size, icon_size)),
             icon_at_end: false,
         };
-        Self { kind, label: LabelGeometry::new(parts, &metrics) }
+        Self { kind, label: LabelGeometry::new(parts, &metrics), line_width: text_width.floor() }
     }
 
-    fn content(&self, name: SharedString, file: &'static str, text: Hsla, hover: Option<Hover>, cx: &App) -> gpui::Div {
+    /// The icon of `file` and its name, with a `wave` under it or without.
+    fn content(&self, name: SharedString, file: &'static str, text: Hsla, wave: Option<Hsla>, hover: Option<Hover>, cx: &App) -> gpui::Div {
         let theme = cx.theme();
         // EditorTabLabel.paintDimmed also applies to the temporary TabInfo.
         // It is never hovered, even when GPUI paints it under the pointer.
@@ -2420,6 +2427,15 @@ impl TabGeometry {
             // its color under the pointer is another one.
             .child(name_in(color).when_some(hover.clone(), |name, hover| hover.style(name, |s| s.invisible())))
             .children(hover.map(|hover| hover.style(name_in(text).invisible(), |s| s.visible())))
+            .children(wave.map(|color| {
+                let font_size = editor_tabs::font_size(theme);
+                let metrics = FontMetrics::new(&theme.ui_font_family, font_size, FontWeight::NORMAL, cx);
+                // `TabLabel`'s component starts with the icon.
+                let start = f32::from(self.text_x - self.icon_x);
+                let font = (&theme.ui_font_family, font_size, FontWeight::NORMAL);
+                let wave = jolt_ui::colored_text::wave(color, start, self.line_width, font, cx);
+                wave.left(self.text_x).top(self.text_top + px(metrics.exact_ascent()))
+            }))
     }
 }
 

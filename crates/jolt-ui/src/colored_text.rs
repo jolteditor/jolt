@@ -33,6 +33,14 @@ pub const TEXT_BORDER: f32 = 1.;
 /// The icons a renderer shows.
 pub const ICON_SIZE: f32 = 16.;
 
+/// The color of a wave under a text (`SimpleTextAttributes.getWaveColor`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WaveColor {
+    Own(Hsla),
+    /// The text's, also over a search match: `STYLE_WAVED` without a color.
+    OfText,
+}
+
 /// A run of text and how it is drawn (`SimpleTextAttributes`).
 #[derive(Clone, Debug)]
 pub struct Fragment {
@@ -48,8 +56,8 @@ pub struct Fragment {
     pub strikeout: bool,
     /// `STYLE_ITALIC`.
     pub italic: bool,
-    /// `STYLE_WAVED` in this color.
-    pub wave: Option<Hsla>,
+    /// `STYLE_WAVED`.
+    pub wave: Option<WaveColor>,
     /// Its tag: what a click on it in a [`ColoredCell`] does.
     pub link: Option<FragmentLink>,
 }
@@ -145,7 +153,7 @@ impl Fragment {
     }
 
     pub fn wave(mut self, color: Hsla) -> Self {
-        self.wave = Some(color);
+        self.wave = Some(WaveColor::Own(color));
         self
     }
 
@@ -219,6 +227,28 @@ pub fn fragments(texts: impl IntoIterator<Item = Fragment>, window: &Window, cx:
     fragments_in(texts, 0., &CellFont::label(cx.theme().ui_font_size, cx), window, cx)
 }
 
+/// A wave (`EffectPainter.WAVE_UNDERSCORE`) under a text `width` wide, a pixel below its baseline, which is where the caller has to put
+/// the element's top. The wave goes by the place in the component, where the text starts at `start`.
+pub fn wave(color: Hsla, start: f32, width: f32, font: (&SharedString, gpui::Pixels, FontWeight), cx: &App) -> gpui::Canvas<()> {
+    let (family, font_size, weight) = (font.0.clone(), font.1, font.2);
+    let font = FontMetrics::new(&family, font_size, weight, cx);
+    let descent = font.descent.max(2) as f32;
+    let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
+        crate::text_effect::paint(
+            crate::text_effect::Effect::WaveUnderscore,
+            f32::from(bounds.left()) - start,
+            start,
+            start + width,
+            f32::from(bounds.top()) + 1.,
+            color,
+            crate::text_effect::Metrics { family: &family, font_size, font, descent },
+            window,
+            cx,
+        );
+    };
+    gpui::canvas(|_, _, _| {}, paint).absolute().w(px(width)).h(px(1. + descent))
+}
+
 /// `fragments` in a component with a font of its own, whose texts start at `start`.
 fn fragments_in(texts: impl IntoIterator<Item = Fragment>, start: f32, cell_font: &CellFont, window: &Window, cx: &App) -> gpui::Div {
     let (family, font_size, base) = (&cell_font.font.family, cell_font.size, &cell_font.font);
@@ -246,29 +276,10 @@ fn fragments_in(texts: impl IntoIterator<Item = Fragment>, start: f32, cell_font
             let top = px(metrics.exact_ascent() - offset);
             div().absolute().left(px(line_x)).top(top).w(px(line_width)).h(px(thickness)).bg(fragment.color)
         });
-        // `EffectPainter.WAVE_UNDERSCORE` from a pixel under the baseline, which is a whole one unlike the line's top. The wave
-        // goes by its place in the component, not in the text.
         let wave = fragment.wave.map(|color| {
-            let family = family.clone();
-            let font = FontMetrics::new(&family, font_size, fragment.weight, cx);
-            let descent = font.descent.max(2) as f32;
-            let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
-                let metrics = crate::text_effect::Metrics { family: &family, font_size, font, descent };
-                let left = start + line_x;
-                crate::text_effect::paint(
-                    crate::text_effect::Effect::WaveUnderscore,
-                    f32::from(bounds.left()) - left,
-                    left,
-                    left + f32::from(bounds.size.width),
-                    f32::from(bounds.top()) + 1.,
-                    color,
-                    metrics,
-                    window,
-                    cx,
-                );
-            };
-            let canvas = gpui::canvas(|_, _, _| {}, paint).absolute().left(px(line_x)).w(px(line_width));
-            canvas.top(px(font.exact_ascent())).h(px(1. + descent))
+            let color = if let WaveColor::Own(own) = color { own } else { fragment.color };
+            let baseline = px(FontMetrics::new(family, font_size, fragment.weight, cx).exact_ascent());
+            wave(color, start + line_x, line_width, (family, font_size, fragment.weight), cx).left(px(line_x)).top(baseline)
         });
         row = row
             .child(
@@ -484,6 +495,14 @@ impl ColoredCell {
         self
     }
 
+    /// A wave under the first fragment, if there is a `color` for it.
+    pub fn wave_under_first(mut self, color: Option<Hsla>) -> Self {
+        if let Some((first, color)) = self.fragments.first_mut().zip(color) {
+            first.wave = Some(WaveColor::Own(color));
+        }
+        self
+    }
+
     /// The first `count` fragments' text (`getCharSequence(mainTextOnly)` for a renderer whose
     /// main text is those fragments).
     pub fn main_text(&self, count: usize) -> String {
@@ -576,12 +595,12 @@ impl RenderOnce for ColoredCell {
             self.fragments
                 .iter()
                 .map(|fragment| {
-                    let color = match (fragment.search_match, matches) {
-                        (true, true) => match_color,
-                        (false, false) => fragment.color,
-                        _ => transparent,
+                    let (color, wave) = match (fragment.search_match, matches) {
+                        (true, true) => (match_color, fragment.wave),
+                        (false, false) => (fragment.color, fragment.wave),
+                        _ => (transparent, None),
                     };
-                    Fragment { color, ..fragment.clone() }
+                    Fragment { color, wave, ..fragment.clone() }
                 })
                 .collect()
         };

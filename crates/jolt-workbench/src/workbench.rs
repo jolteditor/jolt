@@ -734,7 +734,7 @@ impl Workbench {
         cx.observe(&language_servers, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&language_servers, |this, servers, _: &crate::language_servers::ProblemsChanged, cx| {
             let files = servers.read(cx).project_errors().into_keys().collect();
-            this.project_view.update(cx, |view, cx| view.set_problem_files(files, cx));
+            crate::problem_files::ProblemFiles::set(&this.root, files, cx);
         })
         .detach();
         cx.subscribe_in(&problems_view, window, Self::problems_view_event).detach();
@@ -1270,8 +1270,7 @@ impl Workbench {
                 false => shown.go(forward, cx),
             });
         }
-        let problems = self.language_servers.read(cx).project_errors();
-        let mut items = self.editors.read(cx).switcher_items(id != "Switcher", &problems, cx);
+        let mut items = self.editors.read(cx).switcher_items(id != "Switcher", cx);
         let action_id = |id: &str| format!("Activate{}ToolWindow", id.replace(' ', ""));
         items.tools = self
             .tool_windows

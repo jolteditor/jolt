@@ -194,9 +194,14 @@ fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &W
     // `presentableTextFgColor`, the file status's; a selected row's text keeps the list's.
     let status_color = (!selected && !file.folder).then(|| crate::file_statuses::FileStatuses::color(&file.path, cx)).flatten();
     let name_color = status_color.unwrap_or_else(|| colors(selected, cx).0);
+    let name = Fragment::new(file.name.clone(), name_color);
     let target = Target {
         icon,
-        name: Fragment::new(file.name.clone(), name_color),
+        // `presentableTextErrorHighlight`.
+        name: match crate::problem_files::ProblemFiles::list_wave(&file.path, cx) {
+            Some(wave) => name.wave(wave),
+            None => name,
+        },
         matches: file.fragments.clone(),
         container,
         location_icon: location.as_ref().map(|_| "expui/nodes/module.svg"),

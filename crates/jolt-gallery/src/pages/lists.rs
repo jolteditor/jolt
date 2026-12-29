@@ -43,7 +43,7 @@ fn badge_row(index: usize, state: RowState, cx: &App) -> LcrRow {
     LcrRow::new(state, cx).text(format!("Item {index}")).icon(badge)
 }
 
-const ROWS_OF_CELLS: usize = 9;
+const ROWS_OF_CELLS: usize = 11;
 
 /// A row with every kind of cell, by its index.
 fn row_of_cells(index: usize, state: RowState, cx: &App) -> LcrRow {
@@ -66,6 +66,11 @@ fn row_of_cells(index: usize, state: RowState, cx: &App) -> LcrRow {
             .text("small")
             .font(CellFont::label(jolt_ui::fonts::small_font_size(theme.ui_font_size), cx)),
         7 => row.text("No").no_gap().text("Gap").icon(Badge::new_badge(cx)).no_gap().icon("expui/general/add.svg"),
+        // The second one is selected in the list for it.
+        9 | 10 => {
+            let red = theme.color_or("Label.errorForeground", 0xDB5C5C);
+            row.fragment(Fragment::new("problem.rs", color).wave(red)).matches(&[0..4]).gray("src")
+        }
         _ => row.text("Found in this text").matches(&[0..3, 9..13]).fragment(Fragment::new("struck out", color).strikeout(true)),
     }
 }
@@ -178,7 +183,7 @@ pub fn list(_: &mut Window, cx: &mut App) -> Content {
     disabled_boxes.update(cx, |list, cx| list.set_enabled(false, cx));
     let badges = rows(6, 1, true, badge_row, cx);
     let dropped = [0; 2].map(|_| dropped_branches(cx));
-    let cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
+    let cells = rows(ROWS_OF_CELLS, 10, true, row_of_cells, cx);
     let colored = [1, 2].map(|selected| rows(3, selected, true, colored_row, cx));
     let narrow_cells = rows(ROWS_OF_CELLS, 2, true, row_of_cells, cx);
     // The rows are cut off instead of scrolled.

@@ -801,7 +801,7 @@ Jolt uses it yet; in IntelliJ plugins do.
 implementations have them.
 
 - **Works:** icons, badges, texts and switches in any order, 6 apart or without a gap; each text's font, style and color, the gray that
-  stays gray in a selected row, and what a search found in it; texts of different fonts on one line; one or more cells that take the
+  stays gray in a selected row, and what a search found in it; a wave under it, in the text's color in a selected row; texts of different fonts on one line; one or more cells that take the
   room that is left, with what they show at the left, in the middle or at the right of it; rows as high as other lists' or as their
   cells need; a background and a selection color of its own; a disabled list's gray; too little room, where the aligned cells give way and the last ones lie over those before them.
 - **Differs:** a separator above a row, its tooltip and the text that is copied belong to the list (`ListItem`, `JbList::with_text`),
@@ -3710,8 +3710,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - After a move or rename the selection stays where it was, or goes to the row beside it. Empty folders have no arrow.
   - Names have their git status's color, those of ignored files and folders too, as in tabs and lists of files. Folders with changed
     files have one if Settings | Version Control | Confirmation says so.
-  - A red wave under the names of files in which the language servers found errors, and under those of the folders they are in up to
-    the project's, or of the file they are nested under. [Marks in the scroll bar](#marks-in-scroll-bars) for the same rows, but not
+  - A red wave under the names of files in which the language servers found errors, as in editor tabs and their hidden ones' list, the
+    Switcher, Recent Files, Search Everywhere, the Commit window, and the dialogs for a rollback and for adding files. Here the folders
+    they are in have it too, up to the project's, or the file they are nested under. [Marks in the scroll bar](#marks-in-scroll-bars) for the same rows, but not
     for folders that are open.
 - **Missing:**
   - The system's own icons for binary files of unknown type (`NativeIconProvider`), here and in all lists of files.
@@ -3726,7 +3727,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - The wave is under every file that a server reports. IntelliJ leaves out those that aren't open in the server.
 - **Checked** against the reference, dark: the questions before deleting folders, what Undo is called in the menu.
 - **Checked** in both Islands themes: the waves with four made-up files with errors, one of them in a closed folder; the marks for them
-  in dark, going through them by F2.
+  in dark, going through them by F2. The waves in tabs, selected and not, and in their hidden ones' list in dark, in Search Everywhere
+  in both, in the Commit window in light: their pixels are within 3 levels of the reference's.
+- **Not checked:** the waves in the staging area and the two dialogs.
 
 #### Select In and File Path
 

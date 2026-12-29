@@ -100,6 +100,7 @@ impl RollbackDialog {
         tree.update(cx, |tree, cx| {
             let shown = changes.clone();
             let build = move |place: &Place, grouping| stage_tree::local_changes(&shown, place, grouping);
+            tree.mark_problems();
             tree.set_nodes(Place::new(repository.root(), project_root), build, cx);
             tree.reset_state(cx);
         });

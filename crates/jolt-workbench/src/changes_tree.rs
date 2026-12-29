@@ -41,6 +41,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
 use crate::commit_files::COPY_REVISION;
 use crate::context_menus::diff_items;
+use crate::problem_files::ProblemFiles;
 use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
 /// The files an operation takes, shared by a tree and its owner.
@@ -218,6 +219,8 @@ pub(crate) struct ChangesTree {
     /// The view options' popup.
     popup: Option<PopupWindow>,
     options: ChangesTreeOptions,
+    /// `myHighlightProblems`: whether files with errors are underlined.
+    marks_problems: bool,
 }
 
 impl EventEmitter<ChangesTreeEvent> for ChangesTree {}
@@ -292,6 +295,12 @@ impl ChangesTree {
             _ => {}
         })
         .detach();
+        cx.observe_global::<ProblemFiles>(|this, cx| {
+            if this.marks_problems {
+                this.tree.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
         Self {
             tree,
             nodes: Vec::new(),
@@ -303,8 +312,14 @@ impl ChangesTree {
             is_showing: true,
             selection_rebuilt: false,
             popup: None,
+            marks_problems: kind != TreeKind::Browser,
             options,
         }
+    }
+
+    /// Underlines files with errors, as the Commit window's trees do without being told to (`highlightProblems`).
+    pub fn mark_problems(&mut self) {
+        self.marks_problems = true;
     }
 
     pub fn tree(&self) -> &Entity<Tree<NodeId>> {
@@ -651,6 +666,9 @@ impl ChangesTree {
 
     fn text_cell(&self, node: &Node, row_height: f32, cx: &App) -> ColoredCell {
         let cell = stage_tree::node_cell(node, |path| (self.options.icon)(&self.place.root.join(path)), row_height, cx.theme());
+        // `WolfChangesFileNameDecorator.appendFileName`.
+        let file = node.file.as_ref().filter(|file| self.marks_problems && !file.is_directory);
+        let cell = cell.wave_under_first(file.and_then(|file| ProblemFiles::list_wave(&self.place.root.join(&file.path), cx)));
         let included = self.options.inclusion.as_ref().map(|included| included.borrow());
         let count = included.zip(node.file.as_ref()).and_then(|(included, file)| included.partly.get(&file.path).copied());
         let Some((total, included)) = count else { return cell };

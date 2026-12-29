@@ -294,7 +294,7 @@ impl Render for DragLabel {
         root.font(jolt_ui::fonts::image_text_font(jolt_ui::fonts::ui_font(&theme.ui_font_family)))
             .text_size(theme.ui_font_size)
             .bg(theme.color_or("control", if theme.is_dark() { 0x3c3f41 } else { 0xdfdfdf }))
-            .child(self.geometry.content(self.name.clone(), self.file, editor_tabs::foreground(theme), None, cx))
+            .child(self.geometry.content(self.name.clone(), self.file, editor_tabs::foreground(theme), None, None, cx))
     }
 }
 
