@@ -229,11 +229,11 @@ fn cloning(cx: &mut TestAppContext) {
     assert!(shown(cx).starts_with("clone broken Failed\t"), "{}", shown(cx));
     assert_eq!(
         (open(cx), list(cx)),
-        (vec!["other".into(), "lamp".into()], ["  other", "  lamp", "* broken\tFailed"].map(String::from).into())
+        (vec!["other".into(), "lamp".into()], ["  other", "  lamp main", "* broken\tFailed"].map(String::from).into())
     );
     cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
     cx.run_until_parked_with_frame();
-    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
+    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp main", "  broken\tFailed"].map(String::from).into()));
     // The field over the list finds it, and Enter shows it.
     let mut keys = VisualTestContext::from_window(window, cx);
     keys.simulate_click(gpui::point(gpui::px(100.), gpui::px(62.)), Default::default());
@@ -245,7 +245,7 @@ fn cloning(cx: &mut TestAppContext) {
     assert!(shown(cx).starts_with("clone broken Failed\t"));
     cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
     cx.run_until_parked_with_frame();
-    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp", "  broken\tFailed"].map(String::from).into()));
+    assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp main", "  broken\tFailed"].map(String::from).into()));
     let line = gpui::point(gpui::px(100.), gpui::px(line_at(2.)));
     let click = |button: gpui::MouseButton, cx: &mut TestAppContext| {
         let mut cx = VisualTestContext::from_window(window, cx);
@@ -262,18 +262,18 @@ fn cloning(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert_eq!(
         (open(cx), list(cx)),
-        (vec!["other".into(), "lamp".into(), "BROKEN".into()], ["  other", "  lamp", "* broken"].map(String::from).into())
+        (vec!["other".into(), "lamp".into(), "BROKEN".into()], ["  other", "  lamp main", "* broken main"].map(String::from).into())
     );
 
     // Taking one off the list shows the project before it again.
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["other", "LAMP"]);
     clone(&folder.join("from"), cx);
-    assert_eq!(list(cx), ["  other", "  lamp", "* from\tFailed", "  broken (closed)"]);
+    assert_eq!(list(cx), ["  other", "  lamp main", "* from\tFailed", "  broken main (closed)"]);
     click(gpui::MouseButton::Middle, cx);
     assert_eq!(
         (open(cx), list(cx)),
-        (vec!["other".into(), "LAMP".into()], ["  other", "* lamp", "  broken (closed)"].map(String::from).into())
+        (vec!["other".into(), "LAMP".into()], ["  other", "* lamp main", "  broken main (closed)"].map(String::from).into())
     );
 }
 
@@ -784,30 +784,30 @@ fn worktrees(cx: &mut TestAppContext) {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
     };
-    // Those that Jolt hasn't opened don't make the list longer. With worktrees a project has its branch, whichever it is.
-    assert_eq!(list(cx), "  app main +4\n* lib");
+    // Those that Jolt hasn't opened don't make the list longer.
+    assert_eq!(list(cx), "  app main +4\n* lib main");
     perform("FocusProjectList", window, cx);
     press("up right", cx);
     // Those used last, one with a generated name by what was committed in it.
-    let used = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    Show 1 more", "* lib"];
+    let used = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    Show 1 more", "* lib main"];
     assert_eq!(list(cx), used.join("\n"));
     press("down down down down enter", cx);
-    let all = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    fix/one-", "    Show fewer", "* lib"];
+    let all = ["  app main", "    Skip empty lines-", "    fix/three-", "    fix/two-", "    fix/one-", "    Show fewer", "* lib main"];
     assert_eq!(list(cx), all.join("\n"));
     press("enter left left", cx);
-    assert_eq!(list(cx), "  app main +4\n* lib");
+    assert_eq!(list(cx), "  app main +4\n* lib main");
 
     // One that opens is in view, and goes first. The projects are in the order of the list.
     show(&folder.join("one"), cx);
-    let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show 1 more", "  lib"];
+    let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show 1 more", "  lib main"];
     assert_eq!((list(cx), open(cx)), (opened.join("\n"), vec!["app".into(), "ONE".into(), "lib".into()]));
     // While the project is collapsed, it is marked instead.
     perform("FocusProjectList", window, cx);
     press("left left", cx);
-    assert_eq!(list(cx), "* app main +4\n  lib");
+    assert_eq!(list(cx), "* app main +4\n  lib main");
     show(&folder.join("lib"), cx);
     show(&folder.join("one"), cx);
-    assert_eq!(list(cx), "* app main +4\n  lib");
+    assert_eq!(list(cx), "* app main +4\n  lib main");
     // The folded list has the open ones beside their project.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
     perform("FocusProjectList", window, cx);
@@ -819,12 +819,12 @@ fn worktrees(cx: &mut TestAppContext) {
     // A project whose worktree is open stays, and goes with it.
     cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
     perform("CloseProject", window, cx);
-    assert_eq!((list(cx), open(cx)), ("* app main- +4\n  lib".into(), vec!["ONE".into(), "lib".into()]));
+    assert_eq!((list(cx), open(cx)), ("* app main- +4\n  lib main".into(), vec!["ONE".into(), "lib".into()]));
     perform("FocusProjectList", window, cx);
     press("down alt-up", cx);
-    assert_eq!((list(cx), open(cx)), ("  lib\n* app main- +4".into(), vec!["lib".into(), "ONE".into()]));
+    assert_eq!((list(cx), open(cx)), ("  lib main\n* app main- +4".into(), vec!["lib".into(), "ONE".into()]));
     perform("CloseProject", window, cx);
-    assert_eq!(list(cx), "* lib\n  app main- +4");
+    assert_eq!(list(cx), "* lib main\n  app main- +4");
 
     // The field finds worktrees too, by their branch and folder, but not all of a project by its name.
     find("a074", window, cx);
@@ -836,11 +836,15 @@ fn worktrees(cx: &mut TestAppContext) {
 
     // Others make and delete them.
     show(&app, cx);
+    let is_recent = |name: &str| jolt_settings::recent_projects::recent_projects().iter().any(|recent| recent.path == folder.join(name));
+    assert!(is_recent("one"));
     git(&app, &["worktree", "remove", "../two"]);
     git(&app, &["worktree", "remove", "../three"]);
     std::fs::remove_dir_all(folder.join("one")).expect("it goes");
     show(&folder.join("lib"), cx);
-    assert_eq!(list(cx), "* lib\n  app main +1");
+    assert_eq!(list(cx), "* lib main\n  app main +1");
+    // Without its folder it can't be told whose worktree one was, and it would be in the list as a project.
+    assert!(!is_recent("one") && is_recent("lib"));
 }
 
 /// Types in the empty field over the list.

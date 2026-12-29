@@ -240,11 +240,9 @@ impl ProjectSidebar {
         self.mark_front(cx);
     }
 
-    /// The branch that shows after a project's name: another one than usual, or any if there are worktrees with others below it.
+    /// The branch that shows after a project's name.
     pub(super) fn branch_of(&self, root: &Path) -> Option<SharedString> {
-        let branch = self.row(root).and_then(|row| row.branch.clone()).or_else(|| self.read_branch(root))?;
-        let is_told = !self.all_worktrees(root).is_empty() || super::listing::tells_apart(&branch, &name_of(root));
-        is_told.then_some(branch)
+        self.row(root).and_then(|row| row.branch.clone()).or_else(|| self.read_branch(root))
     }
 
     /// The branch of a project that is closed or in safe mode, too.

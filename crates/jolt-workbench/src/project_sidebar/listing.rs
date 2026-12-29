@@ -103,7 +103,7 @@ impl CloneRow {
     }
 }
 
-/// Whether a project's branch says more than its name does: most are on the main one.
+/// Whether a project can be looked for by its branch: most are on the main one, and `ma` would find them all.
 pub(super) fn tells_apart(branch: &str, name: &str) -> bool {
     !matches!(branch, "" | "main" | "master") && branch != name
 }

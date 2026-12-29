@@ -1835,7 +1835,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - Its lines are a [tree](#trees)'s, with the same height, indents, arrow and keys as in the project view: Left goes from a project to
     its computer and collapses that, Right expands it. It differs where the lines stand for what the window can show
     (`Tree::show_opened`): one click opens, the project in front is highlighted, and the line that the keys are at has a ring.
-  - A project: its icon, name and branch (not for `main` and `master`). Click shows it; ✕, middle click and Shift+click close it;
+  - A project: its icon, name and branch. Click shows it; ✕, middle click and Shift+click close it;
     right click has Close, Close Others, Pin, Copy Path and Reveal. Resting on it shows its folder, branch and changed files, or that it
     isn't loaded or is in safe mode.
   - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
@@ -1843,14 +1843,15 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   - The [worktrees](https://git-scm.com/docs/git-worktree) of a repository are below its own folder, whoever made them and wherever they
     are (`project_sidebar/worktrees.rs`). They are read from Git's files, without running it, and again when Jolt is activated or one
     is added, removed or switched to another branch.
-    - A project with worktrees has the arrow, its branch whichever it is, and collapsed, their number. They are collapsed at first; one
+    - A project with worktrees has the arrow, and collapsed, their number. They are collapsed at first; one
       that opens expands its project. While it is collapsed, the project is highlighted for the worktree in front.
     - The open ones are first, then those used last, three in all, and the others after Show N more.
     - A line has the branch. If a program made up its name (`agent-a074cbb1`), it has the message of the last commit there instead, and
       without a branch the name of the folder.
     - Click opens a worktree, ✕ closes it, and right click has Open or Close, Copy Path, Reveal and
       [Delete Worktree…](#new-worktree-and-delete-worktree) The project stays in the list while
-      one is open, and Remove from List takes its worktrees out of the recent projects too.
+      one is open, and Remove from List takes its worktrees out of the recent projects too. One that git or an agent has deleted is
+      no recent project any more.
     - The worktrees have the settings of the repository's own folder (`ProjectProperties`), its color, and its name and icon in the
       toolbar, beside their branch. Each has open files, bookmarks, tabs of the log, the layout of the window (at first that of the
       repository's own folder) and a commit message that is being written for itself.
@@ -1859,7 +1860,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
       disabled in safe mode and without a commit.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
-  - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
+  - The field at the top finds projects by name, branch (but `main` and `master`) and path (`ProjectWidgetSpeedsearchFilter` has name
+    and path): the open ones,
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
     ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
     empty field Up and Down go to the list, and Escape to where the focus was.

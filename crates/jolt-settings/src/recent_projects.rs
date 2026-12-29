@@ -19,22 +19,32 @@ pub struct RecentProject {
     pub path: PathBuf,
     /// `activationTimestamp`, in milliseconds since the epoch.
     pub activation_timestamp: u64,
+    /// Whether it is a worktree beside the repository's own folder. Jolt's own.
+    is_worktree: bool,
 }
 
 fn file() -> Option<PathBuf> {
     crate::storage::config_dir().map(|dir| dir.join(FILE))
 }
 
-/// The recent projects, the most recently activated first (`getRecentPaths`).
+/// The recent projects, the most recently activated first (`getRecentPaths`). A worktree whose folder is gone isn't one any more: git or
+/// an agent deleted it.
 pub fn recent_projects() -> Vec<RecentProject> {
-    let Some(text) = file().and_then(|file| std::fs::read_to_string(file).ok()) else { return Vec::new() };
-    let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    let text = file().and_then(|file| std::fs::read_to_string(file).ok());
+    let mut projects = text.map_or_else(Vec::new, |text| read(&text));
+    projects.retain(|project| !project.is_worktree || project.path.exists());
+    projects
+}
+
+fn read(text: &str) -> Vec<RecentProject> {
+    let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(text) else { return Vec::new() };
     let mut projects: Vec<RecentProject> = entries
         .iter()
         .filter_map(|entry| {
             let path = entry.get("path")?.as_str()?;
             let activation_timestamp = entry.get("activationTimestamp").and_then(Value::as_u64).unwrap_or(0);
-            Some(RecentProject { path: PathBuf::from(path), activation_timestamp })
+            let is_worktree = entry.get("isWorktree").and_then(Value::as_bool).unwrap_or(false);
+            Some(RecentProject { path: PathBuf::from(path), activation_timestamp, is_worktree })
         })
         .collect();
     projects.sort_by(|a, b| b.activation_timestamp.cmp(&a.activation_timestamp));
@@ -46,7 +56,8 @@ pub fn project_opened(path: &Path) {
     let mut projects = recent_projects();
     projects.retain(|project| project.path != path);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-    projects.insert(0, RecentProject { path: path.to_path_buf(), activation_timestamp: now });
+    let is_worktree = jolt_git::LinkedWorktree::at(path).is_some();
+    projects.insert(0, RecentProject { path: path.to_path_buf(), activation_timestamp: now, is_worktree });
     // `trimRecentProjects`.
     projects.truncate(jolt_ui::advanced_settings::MAX_RECENT_PROJECTS.most());
     save(&projects);
@@ -61,14 +72,30 @@ pub fn remove(path: &Path) {
 
 fn save(projects: &[RecentProject]) {
     let Some(file) = file() else { return };
-    let entries: Vec<Value> = projects
-        .iter()
-        .map(|project| json!({ "path": project.path.to_string_lossy(), "activationTimestamp": project.activation_timestamp }))
-        .collect();
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(error) = std::fs::write(&file, serde_json::to_string_pretty(&entries).unwrap_or_default()) {
+    if let Err(error) = std::fs::write(&file, written(projects)) {
         log::error!("cannot save the recent projects to {}: {error}", file.display());
     }
+}
+
+fn written(projects: &[RecentProject]) -> String {
+    let entry = |project: &RecentProject| {
+        let mut entry = json!({ "path": project.path.to_string_lossy(), "activationTimestamp": project.activation_timestamp });
+        if project.is_worktree {
+            entry["isWorktree"] = true.into();
+        }
+        entry
+    };
+    serde_json::to_string_pretty(&projects.iter().map(entry).collect::<Vec<_>>()).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[test]
+fn projects_are_read_as_they_were_written() {
+    let project = |path: &str, activation_timestamp, is_worktree| RecentProject { path: path.into(), activation_timestamp, is_worktree };
+    let projects = [project("/b", 2, true), project("/a", 1, false)];
+    assert_eq!(read(&written(&projects)), projects);
+    assert_eq!(read(r#"[{ "path": "/a", "activationTimestamp": 1 }, { "path": "/c", "activationTimestamp": 3 }]"#)[1], projects[1]);
 }

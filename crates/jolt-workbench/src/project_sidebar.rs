@@ -577,7 +577,11 @@ impl ProjectSidebar {
         let mut items = Vec::new();
         for item in self.members().into_iter().chain(self.closed.iter().cloned().map(Item::Project)) {
             let has = match &item {
-                Item::Project(root) => found.has(&Texts { name: &name_of(root), branch: self.branch_of(root).as_deref(), root }),
+                Item::Project(root) => {
+                    let (name, branch) = (name_of(root), self.branch_of(root));
+                    let branch = branch.as_deref().filter(|branch| listing::tells_apart(branch, &name));
+                    found.has(&Texts { name: &name, branch, root })
+                }
                 Item::Clone(id) => self.clone_row(*id).is_some_and(|row| found.has(&row.texts())),
                 _ => false,
             };
