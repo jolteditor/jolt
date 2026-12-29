@@ -1829,7 +1829,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     isn't loaded.
   - A closed project stays in the list, in gray: the three used last, and the others after Show N more. Click opens it; ✕ and
     Remove from List in its menu take it out of the recent projects.
-  - Pin, a button beside ✕ and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
+  - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
   - The field at the top finds projects by name, branch and path (`ProjectWidgetSpeedsearchFilter` has name and path): the open ones,
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the

@@ -186,12 +186,14 @@ impl ProjectSidebar {
         };
         let can_close = this.can_close(&Item::Project(root.to_owned()));
         let pin_text = this.pin_text(root);
+        // As the pin in the menu of the stripes' More button (`StripeActionGroup`).
+        let pin_icon = if this.is_pinned(root) { general::PIN_SELECTED } else { general::PIN };
         let end = state.hovered.then(|| {
             let (text, close_project) = (if open.is_some() { "Close" } else { REMOVE_TEXT }, close(list, root));
             let close = ActionButton::new(("project-close", state.index), general::CLOSE).tooltip(text);
             let close = can_close.then(|| close.on_click(move |_, _, cx| close_project(cx)));
             let (list, root) = (list.downgrade(), root.to_owned());
-            let pin = ActionButton::new(("project-pin", state.index), general::PIN).tooltip(pin_text).on_click(move |_, _, cx| {
+            let pin = ActionButton::new(("project-pin", state.index), pin_icon).tooltip(pin_text).on_click(move |_, _, cx| {
                 list.update(cx, |list, cx| list.toggle_pinned(&root, cx)).ok();
             });
             buttons([Some(pin), close].into_iter().flatten())

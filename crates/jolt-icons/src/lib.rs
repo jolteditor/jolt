@@ -1,5 +1,5 @@
-//! Icons from intellij-community's `platform/icons` (and a few plugins), embedded in the binary:
-//! those listed in `icons.txt`, and those the action descriptors name (`action-icons.txt`).
+//! Icons from intellij-community, embedded in the binary: all of the New UI's, the older ones that it still uses and those of the
+//! plugins that `icons.txt` lists. `action-icons.txt` has those that the action descriptors name.
 //!
 //! Paths follow IntelliJ's layout, for example `expui/general/add.svg`. Dark themes use the
 //! `_dark` variant of an icon when there is one, and a theme's `icons.ColorPalette` can replace

@@ -148,7 +148,6 @@ AllIcons.Nodes.Plugin=expui/nodes/plugin.svg
 AllIcons.Nodes.PpWeb=expui/nodes/ppWeb.svg
 AllIcons.Nodes.Servlet=expui/nodes/servlet.svg
 AllIcons.Nodes.SortBySeverity=expui/nodes/sortBySeverity.svg
-AllIcons.Nodes.Toolbox=nodes/toolbox.svg
 AllIcons.Nodes.Undeploy=expui/actions/undeploy.svg
 AllIcons.Nodes.UpFolder=expui/nodes/upFolder.svg
 AllIcons.ObjectBrowser.AbbreviatePackageNames=expui/objectBrowser/abbreviatePackageNames.svg

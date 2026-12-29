@@ -1,7 +1,109 @@
-# Icons copied from intellij-community by scripts/sync-upstream.sh.
-# One path per line, relative to the upstream repository root and without the `_dark` suffix:
-# the `_dark` variant is copied too when it exists, and so are both for sharp screens (`@2x`). Files land in icons/ under the path that
-# follows `/icons/src/` or `/icons/` (so `expui/...`).
+# Icons copied from intellij-community by scripts/sync-upstream.sh, with their variants for dark themes (`_dark`) and sharp screens
+# (`@2x`). A line is one of these, with paths relative to the upstream repository root:
+#
+#   path/icon.svg           one icon. It lands in icons/ under the path that follows `/icons/src/` or `/icons/`.
+#   path/folder/            every icon in a folder and those below it, at the same places
+#   path/folder/ => name/   the same, in icons/name/
+#   AllIcons                every icon that IntelliJ's `AllIcons` loads in the New UI
+#   - pattern               what the folders and `AllIcons` leave out
+#
+# Folders come whole, whether Jolt uses their icons or not, so that none is missing once the two part.
+
+# The platform's: all of the New UI's, and the older ones that it still uses.
+platform/icons/src/expui/
+AllIcons
+platform/collaboration-tools/shared/resources/icons/ => plugins/collaboration-tools/
+platform/dvcs-impl/shared/resources/icons/
+platform/external-system-impl/resources/icons/
+platform/lang-impl/resources/icons/
+platform/platform-impl/resources/com/intellij/ide/ui/laf/icons/
+platform/platform-resources/src/themes/expUI/icons/
+platform/problemsView/security/resources/icons/
+platform/vcs-impl/resources/icons/
+platform/vcs-log/impl/resources/icons/
+platform/xdebugger-impl/resources/icons/
+
+# Version control
+plugins/git4idea/backend/resources/icons/
+plugins/github/github-core/resources/org/jetbrains/plugins/github/ => plugins/github/
+plugins/gitlab/shared/resources/org/jetbrains/plugins/gitlab/ => plugins/gitlab/
+plugins/svn4idea/resources/icons/ => plugins/svn/
+
+# Languages, their tools and formats
+java/openapi/resources/icons/ => plugins/java/
+plugins/ant/resources/icons/ => plugins/ant/
+plugins/editorconfig/backend/resources/icons/ => plugins/editorconfig/
+plugins/env-files-support/src/main/resources/icons/ => plugins/env-files/
+plugins/gradle/resources/icons/ => plugins/gradle/
+plugins/groovy/groovy-psi/resources/icons/
+plugins/kotlin/base/resources/resources/org/jetbrains/kotlin/idea/icons/ => plugins/kotlin/
+plugins/markdown/core/resources/icons/
+plugins/maven/src/main/resources/images/ => plugins/maven/
+plugins/mermaid/resources/icons/ => plugins/mermaid/
+plugins/properties/properties-psi-api/resources/icons/ => plugins/properties/
+plugins/xpath/xpath-lang/resources/icons/ => plugins/xpath/
+python/openapi/resources/icons/
+python/pluginResources/icons/
+python/python-parser/resources/icons/
+python/python-process-output/frontend/resources/icons/ => plugins/python/process-output/
+python/python-psi-api/resources/icons/
+python/python-pyproject/resources/icons/
+python/python-pytools/frontend/resources/images/intellij/python/pytools/frontend/ => plugins/python/pytools/
+python/python-requirements/common/resources/icons/
+python/python-sdk/frontend/resources/icons/ => plugins/python/sdk/
+xml/xml-psi-impl/resources/icons/ => plugins/xml/
+
+# Other plugins
+grid/core-impl/resources/icons/ => plugins/grid/
+images/resources/org/intellij/images/icons/ => plugins/images/
+jupyter/resources/icons/org.jetbrains.plugins.notebooks.jupyter/ => plugins/jupyter/
+notebooks/visualization/resources/icons/ => plugins/notebooks/
+platform/platform-impl/ui-inspector/resources/com/intellij/internal/inspector/icons/ => plugins/ui-inspector/
+platform/settings-sync-core/resources/icons/ => plugins/settings-sync/
+platform/statistics/devkit/resources/icons/ => plugins/devkit/statistics/
+platform/tasks-platform-impl/resources/icons/ => plugins/tasks/
+plugins/completion-ml-ranking/resources/icons/ => plugins/completion-ranking/
+plugins/devkit/api-dump/resources/com/intellij/devkit/apiDump/ => plugins/devkit/api-dump/
+plugins/devkit/devkit-core/resources/icons/ => plugins/devkit/
+plugins/devkit/intellij.devkit.compose/resources/icons/ => plugins/devkit/compose/
+plugins/devkit/intellij.devkit.threading/resources/icons/ => plugins/devkit/threading/
+plugins/devkit/updateFromSources/resources/icons/ => plugins/devkit/update/
+plugins/emojipicker/resources/org/jetbrains/plugins/emojipicker/icons/ => plugins/emojipicker/
+plugins/ide-startup/importSettings/resources/icons/ => plugins/import-settings/
+plugins/mcp-server/resources/icons/ => plugins/mcp-server/
+plugins/tasks/tasks-core/resources/icons/ => plugins/tasks/
+plugins/terminal/resources/icons/
+plugins/ui-designer/resources/com/intellij/uiDesigner/icons/ => plugins/ui-designer/
+plugins/ui-designer-core/resources/com/intellij/designer/ => plugins/ui-designer/core/
+spellchecker/resources/icons/ => plugins/spellchecker/
+
+# Left out: other companies' logos, but for those of the plugins above
+- platform/icons/src/providers/*
+- platform/settings-sync-core/resources/icons/expui/google*
+- plugins/terminal/resources/icons/agents/*
+- python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/model/preview/*
+
+# Left out: JetBrains' own logos, which nothing in Jolt may show
+- platform/icons/src/codeWithMe/cwmLogoToolbar*
+- platform/icons/src/expui/fileTypes/ideaModule*
+- platform/icons/src/expui/nodes/ideaProject*
+- platform/icons/src/expui/nodes/pluginJB*
+- platform/icons/src/idea_logo_welcome*
+- platform/icons/src/modifiers/jetbrains*
+- platform/icons/src/nodes/toolbox*
+- platform/icons/src/transferSettings/resharper*
+- platform/icons/src/ultimate/ideaUltimatePromo*
+- platform/icons/src/ultimate/pycharmPromo*
+- platform/icons/src/welcome/learnTab/jetBrainsAcademy*
+- platform/settings-sync-core/resources/icons/expui/jetBrains*
+- python/openapi/resources/icons/com/jetbrains/pythonCore/debugger/youtrack*
+- python/openapi/resources/icons/com/jetbrains/pythonCore/python/pycharm*
+- python/python-pyproject/resources/icons/com/intellij/python/pyproject/expui/logo*
+
+# The one icon of the old UI that has no newer version
+platform/icons/src/actions/suspend_stroke.svg
+
+# Each of those below is for the part of Jolt that uses it, also where a folder above has it by now.
 
 # Tool window stripe buttons (20x20)
 platform/icons/src/expui/toolwindows/project@20x20.svg
