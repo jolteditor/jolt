@@ -1065,13 +1065,17 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 
 #### Rating something
 
-`rating_field.rs`: five large stars to give (`RatingComponent`), for now only in the gallery.
+`rating_field.rs`: five large stars to give (`RatingComponent`); `rating_block.rs`: the part of a feedback dialog around them
+(`RatingBlock`). For now only in the gallery.
 
 - **Works:** a click gives as many stars as it is on, and takes them back where they are given already; the stars light up under the
   mouse; the arrows, Tab, Shift Tab and the digits 1 to 5 go from star to star, Enter gives them, and Tab leaves it from the last star.
-- **Missing:** the row of a feedback dialog around it (its label, its hint, and the error where an answer is required).
+- In a dialog: what is rated, a hint under it, and the stars. Where a rating is required, the dialog's button gives them the focus and
+  shows what is missing over them until there is one.
+- **Missing:** several ratings under one title (`RatingGroupBlock`).
 - **Checked** against the reference in Islands Light and Dark: none, three and five stars, each plain, hovered and with the focus, at most
-  5 levels off. The keys by a test.
+  5 levels off; the part of the dialog with and without a hint: only letter edges differ; how far over the stars the error is. The keys
+  and when the error shows by tests.
 
 #### Presses
 

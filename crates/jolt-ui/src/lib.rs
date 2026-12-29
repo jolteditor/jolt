@@ -144,6 +144,7 @@ pub mod progress_dialog;
 #[cfg(feature = "test-support")]
 pub mod random_input;
 pub mod rating;
+pub mod rating_block;
 pub mod rating_field;
 pub mod regex_help;
 pub mod rich_label;

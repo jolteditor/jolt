@@ -41,6 +41,9 @@ impl Focusable for RatingField {
 }
 
 impl RatingField {
+    pub const WIDTH: f32 = ICON_SIZE * STARS as f32 + ICON_GAP * (STARS as f32 - 2.) + LEFT_GAP;
+    pub const HEIGHT: f32 = ICON_SIZE;
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, _, cx| {
@@ -138,8 +141,8 @@ impl Render for RatingField {
             .track_focus(&self.focus.clone().tab_stop(true))
             .relative()
             .flex_none()
-            .w(px(ICON_SIZE * STARS as f32 + ICON_GAP * (STARS as f32 - 2.) + LEFT_GAP))
-            .h(px(ICON_SIZE))
+            .w(px(Self::WIDTH))
+            .h(px(Self::HEIGHT))
             .child(
                 canvas(move |bounds, _, cx| this.update(cx, |this, _| this.left = bounds.left()), |_, _, _, _| {}).absolute().size_full(),
             )

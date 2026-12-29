@@ -1,13 +1,19 @@
 //! What chooses from a few values.
 
-use gpui::{App, AppContext as _, Bounds, Entity, Focusable as _, ParentElement as _, Pixels, SharedString, Styled as _, Window, div, px};
+use gpui::{
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Window, div, px,
+};
+use jolt_ui::button::Button;
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{ComboBox, ItemEnd, ItemKind};
 use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::combo_box_label::ComboBoxLabel;
+use jolt_ui::form_layout::{Cell, Row};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::marked_label::{Marked, MarkedLabel};
 use jolt_ui::multi_select_combo_box::{MultiSelectComboBox, SelectionChanged};
+use jolt_ui::rating_block::RatingBlock;
 use jolt_ui::rating_field::RatingField;
 use jolt_ui::slider::Slider;
 use jolt_ui::{ActiveTheme as _, current_theme, icon};
@@ -313,6 +319,25 @@ pub fn combo_boxes(_: &mut Window, cx: &mut App) -> Content {
     })
 }
 
+/// The rating part of a feedback dialog, and the button that asks for what is missing.
+struct Feedback(Entity<RatingBlock>);
+
+impl Render for Feedback {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const TEXT: &str = "Send Feedback";
+        let mut rows = self.0.read(cx).rows(window, cx);
+        let block = self.0.clone();
+        let send = Button::new("send", TEXT).on_click(move |_, window, cx| {
+            if let Some(stars) = block.update(cx, |block, cx| block.apply(window, cx)) {
+                say(format!("{stars} stars"), cx);
+            }
+        });
+        let width = Button::width(TEXT, window, cx);
+        rows.push(Row::new(vec![Cell::button(send, TEXT, width)]));
+        jolt_ui::form_layout::layout_dialog(rows, window, cx).0
+    }
+}
+
 pub fn rating(window: &mut Window, cx: &mut App) -> Content {
     let fields = [("None yet", 0), ("Three stars", 3), ("All", 5)].map(|(name, stars)| {
         let field = cx.new(|cx| {
@@ -322,12 +347,25 @@ pub fn rating(window: &mut Window, cx: &mut App) -> Content {
         });
         (name, field)
     });
+    let label = "How satisfied are you with the search?";
+    let hint = "Think of the last week. It is fine to answer for a single project, or for the one that you work on most.";
+    let mut block = |change: &dyn Fn(RatingBlock) -> RatingBlock| {
+        let block = cx.new(|cx| change(RatingBlock::new(label, window, cx)));
+        cx.new(|_| Feedback(block))
+    };
+    let parts = [
+        ("Required", block(&|block| block.required("Choose a rating"))),
+        ("Required, with a hint", block(&|block| block.with_hint(hint).required("Choose a rating"))),
+        ("Not required", block(&|block| block.with_hint(hint))),
+    ];
     Content::new(move |_, _| {
         let fields = fields.iter().map(|(name, field)| focusable(*name, field.clone())).collect();
         vec![
             section("Rating", fields).note(
                 "A click gives as many stars as it is on. The arrows, Tab and the digits go from star to star, and Enter gives them.",
             ),
+            section("In a feedback dialog", parts.iter().map(|(name, part)| still(*name, part.clone())).collect())
+                .note("Without a required rating the button shows what is missing until it is given."),
         ]
     })
 }

@@ -553,6 +553,8 @@ pub struct Row {
     pub comment: Option<(SharedString, f32)>,
     /// The width it wants, which the panel's counts.
     pub comment_width: f32,
+    /// `verticalCommentBottomGap`, which a whole row's comment hasn't.
+    comment_gap: f32,
     /// An icon before the comment's text (`<icon src='…'>&nbsp;`).
     pub comment_icon: Option<SharedString>,
     /// What a click on the comment's link runs.
@@ -577,6 +579,7 @@ impl Row {
             own_grid: false,
             comment: None,
             comment_width: 0.,
+            comment_gap: COMMENT_BOTTOM_GAP,
             comment_icon: None,
             comment_link: None,
             independent: false,
@@ -636,6 +639,11 @@ impl Row {
         let widest = lines.iter().map(|line| f32::from(width(line))).fold(0., f32::max);
         let comment_width = if is_limited { limit.into() } else { widest };
         Self { comment_width, ..Self::comment(lines.join("\n"), under_toggle) }
+    }
+
+    /// A whole row's comment (`Row.rowComment`), with a `maxLineLength` as in [`Row::comment_wrapped`].
+    pub fn row_comment(text: &str, columns: usize, window: &Window, cx: &App) -> Self {
+        Self { comment_gap: 0., ..Self::comment_wrapped(text, columns, false, window, cx) }
     }
 
     /// A comment `offset` pixels in, such as under a labeled row's component.
@@ -786,7 +794,7 @@ fn layout_parts(rows: Vec<Row>, fill: Option<f32>, highlight: Option<Highlight>,
                 placed.push((crate::icon(icon).into_any_element(), x, y + above - f32::from(size), ICON, ICON));
             }
             placed.push((element, x + shift.0, y + shift.1, 600., height));
-            let below = if previous_bottom > 0. || previous_aligned { previous_bottom } else { COMMENT_BOTTOM_GAP };
+            let below = if previous_bottom > 0. || previous_aligned { previous_bottom } else { row.comment_gap };
             y += height + COMPONENT_GAP + below;
             previous_bottom = 0.;
             continue;
