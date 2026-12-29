@@ -2899,14 +2899,15 @@ What the language servers tell about a declaration, in a row of its own above it
     - Declarations with their comments and attributes, then with the blank lines after them.
   - In HTML and XML: lines of text, all of an element's content, its tags, the element; class names with their hyphens.
   - In prose and comments: what is in quotes or brackets, sentences, paragraphs.
-  - White space around the caret; several carets; Shrink Selection goes the same way back. The caret stays where it is.
+  - White space around the caret, unless turned off in Advanced Settings; several carets; Shrink Selection goes the same way back. The caret stays where it is.
 - **Checked:** against the reference, step by step from about 180 places in Java and every place in 72 plain texts; shrinking in 189
   cases, but for a doc comment's `/**`; 56 sequences in HTML and XML (2 differ: file paths, below).
 - **Missing:**
   - `int x, y;` as one field and a comment after a block on its line (IntelliJ's Java parser has them so).
   - Tags and signs in doc comments; the lines of an indent guide from white space beside it.
   - The parts of a file path in an attribute, such as `src`.
-- **Not checked:** other languages have no reference; their steps come from the same rules.
+- **Differs:** in JSON, Jolt also selects what is inside brackets, without them.
+- **Not checked:** languages that the reference doesn't know; their steps come from the same rules.
 
 #### Editor tabs and splits
 
@@ -4988,20 +4989,20 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 differs from the defaults is saved under `advanced` in the settings, by IntelliJ's ids.
 
 - **Works:**
-  - 30 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
-    characters, tabs drawn as a line or one of two arrows, the zoom indicator, the margin of the Distraction Free Mode, the size of line
-    numbers, the caret after a line comment, the toolbar over selected text, a double click on tabs (2), pinned tabs on the left, the
-    numbers of usages, results and recent projects, files and places (5), collapsing below a node, icons in the headers of tool windows
-    and dragging by those, shortcuts in words on macOS ("Cmd+Shift+A"), menu items on the right button's release (not on Windows), the
-    arrows from a list's end to its start, double presses of ⇧ and other modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in
-    documentation (3).
+  - 33 settings: copying, cutting and pasting without a selection (4), undoing without a stop at the caret's moves, names of special
+    characters, tabs drawn as a line or one of two arrows, the zoom indicator, blanks in Extend Selection, the margin of the Distraction
+    Free Mode, the size of line numbers, the caret after a line comment, the toolbar over selected text, a double click on tabs (2), equal
+    splits, pinned tabs on the left, a larger font in the Project view, the numbers of usages, results and recent projects, files and places
+    (5), collapsing below a node, icons in the headers of tool windows and dragging by those, shortcuts in words on macOS ("Cmd+Shift+A"),
+    menu items on the right button's release (not on Windows), the arrows from a list's end to its start, double presses of ⇧ and other
+    modifiers, a [modal](#settings-dialog) Settings dialog, and boxes and colors of code in documentation (3).
   - Its search, which starts when the typing stops: by text, by the title of a group and by parts of an id, which then shows below the
     text. What was found is marked (`marked_label.rs`). "Show modified only". The arrow that sets a single setting back.
   - The dialog's search shows what it found on the page.
 - **Missing:**
   - Settings of what Jolt has: which tab or window a file opens in (`editor.open.inactive.splitter`, `editor.reuse.not.modified.tabs`,
-    `editor.open.tabs.in.main.window`), equal splits (`editor.normalize.splits`), where a forced wrap comes
-    (`editor.soft.wrap.force.limit`), and those of Git.
+    `editor.open.tabs.in.main.window`), whether Enter in a tree moves the focus to the editor
+    (`edit.source.on.enter.key.request.focus.in.editor`), and those of Git.
   - Those of what Jolt doesn't have, which it leaves out.
 - **Differs:** without names of special characters, NUL, ESC and DEL have no width; IntelliJ shows what the font has for them, a box or
   a gap.
@@ -5009,7 +5010,8 @@ differs from the defaults is saved under `advanced` in the settings, by IntelliJ
   five searches and none found: only letter edges differ. The marks on a line copied without selecting it and the size of line numbers in the
   editor, against the reference. Special characters without names and both arrows for tabs: the long one is the same, the short one's
   slanted lines have other edges. The texts of 625 shortcuts in words: the same. Documentation without boxes, without colors and with
-  colors in inline code (JSON), over several lines, in links and lists: only letter edges differ. The rest by tests and in the app.
+  colors in inline code (JSON), over several lines, in links and lists, and the larger font in the Project view: only letter edges differ.
+  The parts that equal splits get and the group that is current after one closes, in 28 cases: the same. The rest by tests and in the app.
 - **Not checked:** Linux and Windows.
 
 #### Keymap page

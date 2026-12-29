@@ -585,7 +585,7 @@ pub(super) fn neighbor(members: &[usize], place: usize) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -629,7 +629,7 @@ mod tests {
     }
 
     /// Three tabs of files that don't exist, the last one selected.
-    fn area(cx: &mut gpui::TestAppContext) -> gpui::WindowHandle<EditorArea> {
+    pub fn area(cx: &mut gpui::TestAppContext) -> gpui::WindowHandle<EditorArea> {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let area = cx.add_window(|_, cx| EditorArea::new("/nowhere".into(), cx));
         let open = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {

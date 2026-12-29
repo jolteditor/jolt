@@ -89,6 +89,8 @@ pub(crate) fn file_size(bytes: u64) -> String {
 
 #[derive(Default)]
 pub(super) struct Presentation {
+    /// `ProjectViewPane.MyProjectViewTree.setFont`: the names are a point larger.
+    pub bigger_font: bool,
     pub exclusions: std::sync::Arc<Exclusions>,
     pub labels: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, String>,

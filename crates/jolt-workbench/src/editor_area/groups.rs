@@ -18,7 +18,7 @@
 use super::*;
 use crate::tab_navigation::TabStep;
 use gpui::Div;
-use jolt_ui::advanced_settings::{HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK, MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK};
+use jolt_ui::advanced_settings::{EQUAL_SPLITS, HIDE_TOOL_WINDOWS_ON_DOUBLE_CLICK, MAXIMIZE_IN_SPLITS_ON_DOUBLE_CLICK};
 use jolt_ui::splitter::Splitter;
 
 use serde::{Deserialize, Serialize};
@@ -181,6 +181,18 @@ impl Layout {
             }
         }
     }
+    /// `EditorWindow.normalizeProportionsIfNeed`: the groups in one row or column with `side` get equal parts of it.
+    fn equalize(&mut self, side: usize) {
+        if !EQUAL_SPLITS.is_on() {
+            return;
+        }
+        let around = self.around(side);
+        let is_down = around.first().is_some_and(|splitter| splitter.down);
+        for (index, splitter) in around.iter().take_while(|splitter| splitter.down == is_down).enumerate() {
+            let part = 1. / (2 + index) as f32;
+            self.resize(splitter.id, if splitter.in_first { 1. - part } else { part });
+        }
+    }
     fn prune(&mut self, keep: &impl Fn(usize) -> bool) -> bool {
         match self {
             Self::Leaf(n) => keep(*n),
@@ -200,6 +212,8 @@ impl Layout {
 pub(super) struct Groups {
     pub layout: Layout,
     pub next: usize,
+    /// For each group that has gone, the one that was beside it.
+    beside_gone: BTreeMap<usize, usize>,
     pub main: Option<gpui::AnyWindowHandle>,
     pub floating: BTreeMap<usize, gpui::AnyWindowHandle>,
     pub dragged: Option<tab_drag::TabDrag>,
@@ -239,7 +253,30 @@ impl Groups {
     pub fn add(&mut self, side: usize, down: bool, before: bool) -> usize {
         self.next += 1;
         self.layout.split(side, self.next, down, before);
+        self.layout.equalize(side);
         self.next
+    }
+    /// `EditorWindow.removeFromSplitter`: takes the group `side`, which has no tabs left, out of its splitter. The current group is
+    /// `current`, or the one beside it when it is that itself.
+    fn remove(&mut self, side: usize, current: Option<usize>) {
+        let around = self.layout.around(side);
+        let Some(splitter) = around.first() else { return };
+        // The one that was made first (`EditorWindow.siblings`).
+        let other = &splitter.sides[usize::from(splitter.in_first)];
+        self.beside_gone.extend(other.iter().min().map(|beside| (side, *beside)));
+        self.layout.prune(&|other| other != side);
+        if around.len() > 1 {
+            let current = current.filter(|current| *current != side && self.layout.contains(*current));
+            self.layout.equalize(current.unwrap_or_else(|| self.in_place_of(side)));
+        }
+    }
+    /// The group that is current after `side`, unless that is still there.
+    pub fn in_place_of(&self, mut side: usize) -> usize {
+        while !self.layout.contains(side) {
+            let Some(beside) = self.beside_gone.get(&side) else { return self.layout.first() };
+            side = *beside;
+        }
+        side
     }
 }
 #[derive(Clone, Copy)]
@@ -477,6 +514,12 @@ impl EditorArea {
             Layout::Leaf(side) => Some(side),
             Layout::Split { .. } => None,
         };
+        let mut sides = Vec::new();
+        self.groups.layout.leaves(&mut sides);
+        let current = self.active.and_then(|active| self.tabs.get(active)).map(|tab| tab.side);
+        for side in sides.into_iter().filter(|side| !used(*side)) {
+            self.groups.remove(side, current);
+        }
         let is_empty = !self.groups.layout.prune(&used);
         if is_empty {
             self.groups.layout = Layout::default()
@@ -520,10 +563,10 @@ impl EditorArea {
         if !self.remove_view(i, side) {
             return false;
         }
+        let was_active = self.active.take_if(|active| *active == i).is_some();
         self.normalize_groups();
-        if self.active == Some(i) {
-            self.active = None;
-            let dest = if self.groups.layout.contains(side) { side } else { self.groups.layout.first() };
+        if was_active {
+            let dest = self.groups.in_place_of(side);
             if let Some(index) = self.selected(dest) {
                 self.choose_side(index, dest);
                 self.activate(index, window, cx);
@@ -676,6 +719,7 @@ impl EditorArea {
                     }
                 }
                 *branch = Layout::Leaf(side);
+                self.groups.layout.equalize(side);
                 let selected = self.tabs[i].path.clone();
                 let (mut moved, tabs): (Vec<_>, Vec<_>) =
                     std::mem::take(&mut self.tabs).into_iter().partition(|tab| added.contains(&tab.path));
@@ -1025,6 +1069,83 @@ mod tests {
         assert!(!is_maximizing && halves.iter().all(|(_, ratio)| *ratio == 0.5) && halves.len() == 2);
         assert!(layout.maximized(0).1);
         assert!(layout.around(9).is_empty());
+    }
+
+    /// `right0.500(0, down0.500(1, 2))`: 0 beside 1 over 2.
+    fn written(layout: &Layout) -> String {
+        match layout {
+            Layout::Leaf(side) => side.to_string(),
+            Layout::Split { down, ratio, children, .. } => {
+                let way = if *down { "down" } else { "right" };
+                format!("{way}{ratio:.3}({}, {})", written(&children[0]), written(&children[1]))
+            }
+        }
+    }
+
+    /// Splits to the right or down, closed groups (`x`) and unsplit ones (`u`), with what the reference has after them.
+    #[test]
+    fn splits_are_as_in_the_reference() {
+        for (equal, steps, expected) in [
+            (false, "0r 1d 2x", "right0.500(0, 1) at 1"),
+            (false, "0r 1r 0x", "right0.500(1, 2) at 1"),
+            (false, "0r 0r 0d 0r 3x", "right0.500(right0.500(right0.500(0, 4), 2), 1) at 0"),
+            (false, "0r 1r 1u", "right0.500(0, 1) at 1"),
+            (false, "0r 0d 2x", "right0.500(0, 1) at 0"),
+            (false, "0r 1r 0r 3x", "right0.500(0, right0.500(1, 2)) at 0"),
+            (false, "0r 1r 2r 1x", "right0.500(0, right0.500(2, 3)) at 2"),
+            (true, "0r 1d 2x", "right0.500(0, 1) at 1"),
+            (true, "0r 1r 2x", "right0.500(0, 1) at 1"),
+            (true, "0r 1r 0x", "right0.500(1, 2) at 1"),
+            (true, "0r 1r 1x", "right0.500(0, 2) at 2"),
+            (true, "0r 1r 2r 3x", "right0.333(0, right0.500(1, 2)) at 2"),
+            (true, "0r 0r", "right0.667(right0.500(0, 2), 1) at 2"),
+            (true, "0r 0r 0d 0r 3x", "right0.750(right0.667(right0.500(0, 4), 2), 1) at 0"),
+            (true, "0r 1d 1r 0x", "down0.500(right0.500(1, 3), 2) at 1"),
+            (true, "0d 1r 2d 1u", "down0.500(0, 1) at 1"),
+            (true, "0r 1r 1u", "right0.500(0, 1) at 1"),
+            (true, "0r 0d 2x", "right0.500(0, 1) at 0"),
+            (true, "0r 1r 0r 3x", "right0.500(0, right0.500(1, 2)) at 0"),
+            (true, "0r 1r 2r 1x", "right0.333(0, right0.500(2, 3)) at 2"),
+            (true, "0r 0r 1d 1x", "right0.500(right0.500(0, 2), 3) at 3"),
+        ] {
+            let equal = if equal { "true" } else { "false" };
+            jolt_ui::advanced_settings::load([(EQUAL_SPLITS.id, equal)]);
+            let (mut groups, mut current) = (Groups::default(), 0);
+            for step in steps.split(' ') {
+                let (side, action) = step.split_at(1);
+                let side = side.parse().unwrap();
+                current = match action {
+                    "x" => {
+                        groups.remove(side, Some(side));
+                        groups.in_place_of(side)
+                    }
+                    "u" => {
+                        *groups.layout.parent(side).unwrap() = Layout::Leaf(side);
+                        groups.layout.equalize(side);
+                        side
+                    }
+                    _ => groups.add(side, action == "d", false),
+                };
+            }
+            assert_eq!(format!("{} at {current}", written(&groups.layout)), expected, "{equal} {steps}");
+        }
+        jolt_ui::advanced_settings::load([]);
+    }
+
+    /// The group beside a closed one becomes the current one, not that of the tab beside.
+    #[gpui::test]
+    fn closing_a_group_goes_to_the_one_beside(cx: &mut gpui::TestAppContext) {
+        let area = tab_drag::tests::area(cx);
+        let update = |area: &mut EditorArea, _: &mut Window, cx: &mut Context<EditorArea>| {
+            let right = area.groups.add(0, false, false);
+            let lower = area.groups.add(right, true, false);
+            (area.tabs[0].side, area.tabs[2].side) = (right, lower);
+            area.select_group(2);
+            area.close(2, cx);
+            assert_eq!((area.active, area.side()), (Some(0), right));
+            assert_eq!(written(&area.groups.layout), "right0.500(0, 1)");
+        };
+        area.update(cx, update).unwrap();
     }
 
     #[test]

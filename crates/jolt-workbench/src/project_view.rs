@@ -9,6 +9,7 @@
 // - platform/platform-api/src/com/intellij/util/ui/tree/TreeUtil.java
 // - platform/platform-api/src/com/intellij/ui/AutoScrollToSourceHandler.kt
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/ProjectViewImpl.java
+// - platform/lang-impl/src/com/intellij/ide/projectView/impl/ProjectViewPane.java (its font)
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/AbstractProjectViewPaneWithAsyncSupport.java (marks in the scroll bar)
 // - platform/lang-api/src/com/intellij/ide/projectView/ProjectViewNode.java (files with errors)
 // - platform/editor-ui-api/src/com/intellij/ide/util/treeView/AbstractTreeNode.java
@@ -45,7 +46,7 @@ use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use jolt_ui::ActiveTheme;
-use jolt_ui::colored_text::{ColoredCell, Fragment};
+use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree as tree_theme, window};
 use jolt_ui::error_stripe::ErrorStripe;
 use jolt_ui::icons::{file_types, nodes};
@@ -102,7 +103,8 @@ impl ProjectView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
         let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
-        let rows = std::rc::Rc::new(std::cell::RefCell::new(Presentation::default()));
+        let bigger_font = jolt_ui::advanced_settings::BIGGER_FONT_IN_PROJECT_VIEW.is_on();
+        let rows = std::rc::Rc::new(std::cell::RefCell::new(Presentation { bigger_font, ..Presentation::default() }));
         let renderer = {
             let rows = rows.clone();
             let (root, location) = (root.clone(), location.clone());
@@ -505,6 +507,7 @@ impl ProjectView {
     fn present(&self, mut rows: Presentation) {
         let mut shown = self.rows.borrow_mut();
         rows.cut = std::mem::take(&mut shown.cut);
+        rows.bigger_font = shown.bigger_font;
         self.mark_problems(&mut rows);
         *shown = rows;
     }
@@ -626,6 +629,7 @@ fn project_cell(
     } else {
         file_cell(&row.id, file, &rows.exclusions, height)
     };
+    let cell = if rows.bigger_font { cell.font(CellFont::label(theme.ui_font_size + gpui::px(1.), cx)) } else { cell };
     let color = if is_cut { gpui::rgb(CUT).into() } else { file_color(&row.id, file, cx) };
     // `NodeRenderer`: the attributes for errors are the name's, not those of what follows it.
     let with_problems = |name: Fragment| match rows.with_problems.contains(&row.id).then(|| problem_attributes(cx)?.effect_color) {

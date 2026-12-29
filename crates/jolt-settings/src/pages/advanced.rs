@@ -459,7 +459,7 @@ mod tests {
             assert!(page.groups.iter().flat_map(|group| &group.rows).filter(|row| row.shown).all(|row| row.label.has_code()));
             // A group's title brings all that is in it.
             page.apply_filter("tabs", false, cx);
-            assert_eq!(page.shown().len(), 6);
+            assert_eq!(page.shown().len(), 7);
             page.apply_filter("zzz", false, cx);
             assert!(page.shown().is_empty() && page.nothing_found);
             page.show_found("advanced", cx);

@@ -22,6 +22,7 @@
 use std::ops::Range;
 
 use jolt_syntax::{Element, ElementKind};
+use jolt_ui::advanced_settings::EXTEND_SELECTION_TO_BLANKS;
 use jolt_ui::words::{CharClass, char_class, hump_at};
 
 use crate::{Document, SmartKeysSettings};
@@ -96,7 +97,7 @@ fn ranges(doc: &Document, offset: usize, selection: &Range<usize>, settings: &Sm
     if skipped {
         // `canWhiteSpaceBeExpanded`: spaces and tabs around the caret are selected too.
         let blanks = text.blanks(offset);
-        if !blanks.is_empty() && contains(&blanks, selection) && selection != &blanks {
+        if EXTEND_SELECTION_TO_BLANKS.is_on() && !blanks.is_empty() && contains(&blanks, selection) && selection != &blanks {
             found.push(text.whole_lines_or_ends(blanks));
         }
         let Some(next) = (offset..doc.len_chars()).find(|offset| !text.is_space(*offset)) else { return found };
@@ -495,6 +496,25 @@ mod tests {
         }
         found.pop();
         found
+    }
+
+    /// The blanks around a caret, which the reference takes first, or leaves out.
+    #[test]
+    fn blanks_can_be_left_out() {
+        let mut doc = Document::from_text("{\n  \"a\":    1,\n    \"bc\": [2,   3]   \n}\n");
+        doc.set_language(std::path::Path::new("a.json"));
+        doc.parse(None);
+        for (caret, blanks) in [(2, 2..4), (3, 2..4), (10, 8..12), (11, 8..12), (15, 15..19), (17, 15..19), (29, 28..31), (34, 33..36)] {
+            let steps = |is_on| {
+                jolt_ui::advanced_settings::load([(EXTEND_SELECTION_TO_BLANKS.id, is_on)]);
+                let next = |selection: &Range<usize>| extended(&doc, caret, selection.clone(), &SmartKeysSettings::default());
+                let steps = std::iter::successors(Some(next(&(caret..caret))), |last| Some(next(last)).filter(|next| next != last));
+                steps.collect::<Vec<_>>()
+            };
+            let (with, without) = (steps("true"), steps("false"));
+            assert_eq!((&with[0], &with[1..]), (&blanks, &without[..]), "at {caret}");
+        }
+        jolt_ui::advanced_settings::load([]);
     }
 
     /// The reference's steps for a caret at `caret`, as `START-END`, in texts with empty lines and signs around the caret.

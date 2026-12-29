@@ -188,7 +188,7 @@ impl EditorArea {
     pub(super) fn dock(&mut self, side: usize, source: usize, cx: &mut Context<Self>) {
         let Some(i) = self.selected(side) else { return };
         self.groups.floating.remove(&side);
-        let dest = if self.groups.layout.contains(source) { source } else { self.groups.layout.first() };
+        let dest = self.groups.in_place_of(source);
         self.choose_side(i, side);
         self.tabs[i].mirrors.remove(&dest);
         self.tabs[i].side = dest;
@@ -321,10 +321,10 @@ impl EditorArea {
                             window.focus(&ed.focus_handle(cx), cx)
                         }
                         area.groups.floating.insert(side, window.window_handle());
+                        let was_active = area.active.take_if(|active| *active == i).is_some();
                         area.normalize_groups();
-                        if area.active == Some(i) {
-                            area.active = None;
-                            let dest = if area.groups.layout.contains(source) { source } else { area.groups.layout.first() };
+                        if was_active {
+                            let dest = area.groups.in_place_of(source);
                             if let Some(j) = area.selected(dest) {
                                 area.choose_side(j, dest);
                                 area.select_group(j)

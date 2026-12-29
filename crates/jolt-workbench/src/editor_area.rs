@@ -1253,6 +1253,7 @@ impl EditorArea {
                 cx.with_window(area.entity_id(), |window, cx| area.update(cx, |this, cx| this.release_compared(None, window, cx)));
             });
         }
+        let was_active = self.active == Some(index);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(active) if active == index && self.tabs.iter().any(|t| t.in_side(tab.side)) => {
@@ -1263,14 +1264,13 @@ impl EditorArea {
                 }
                 selected
             }
+            Some(active) if active == index => None,
             Some(active) if active > index => Some(active - 1),
-            Some(active) => Some(active.min(self.tabs.len() - 1)),
-            None => None,
+            active => active,
         };
         self.normalize_groups();
-        if self.active.is_some_and(|i| !self.groups.layout.contains(self.tabs[i].side)) {
-            self.active = None;
-            let side = self.groups.layout.first();
+        if was_active && self.active.is_none() {
+            let side = self.groups.in_place_of(tab.side);
             if let Some(i) = self.selected(side) {
                 self.choose_side(i, side);
                 self.select_group(i);
