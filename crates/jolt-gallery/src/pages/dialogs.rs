@@ -289,7 +289,13 @@ fn loaded(height: f32, over: impl IntoElement, cx: &App) -> gpui::Div {
 }
 
 pub fn loading(_: &mut Window, cx: &mut App) -> Content {
-    use LoadingPlace::{Corner, Middle, Top};
+    use LoadingPlace::{BarAtBottom, BarAtTop, Corner, Middle, Top};
+    let with_value = cx.new(|cx| {
+        let mut decorator = LoadingDecorator::new(BarAtTop, cx);
+        decorator.set_progress(Some(40), cx);
+        decorator.start(cx);
+        decorator
+    });
     let mut start = |place, change: fn(LoadingDecorator) -> LoadingDecorator| {
         cx.new(|cx| {
             let mut decorator = change(LoadingDecorator::new(place, cx));
@@ -306,7 +312,11 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         ("Too small", 40., start(Middle, |decorator| decorator)),
         ("At the end of a preview", 120., start(Corner, |decorator| decorator)),
         ("Along the top", 120., start(Top, |decorator| decorator)),
+        ("A bar along the top", 120., start(BarAtTop, |decorator| decorator)),
+        ("A bar along the bottom", 120., start(BarAtBottom, |decorator| decorator)),
+        ("A bar with a value", 120., with_value),
     ];
+    let fading_bar = cx.new(|_| ProgressBar::default().thickness(2.).flat_ends());
     let tried = cx.new(|cx| LoadingDecorator::new(Middle, cx).delay(Duration::from_millis(300)));
     Content::new(move |_, cx| {
         let mut shown: Vec<_> = overlays.iter().map(|(name, height, overlay)| still(*name, loaded(*height, overlay.clone(), cx))).collect();
@@ -314,6 +324,8 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
         shown.push(still("Fading out", fading(Middle)));
         shown.push(still("Fading out at the end", fading(Corner)));
         shown.push(still("Fading out along the top", fading(Top)));
+        let bar = LoadingLayer::new(BarAtTop, None).bar(Some(fading_bar.clone())).opacity(0.5);
+        shown.push(still("A bar fading out", loaded(120., bar, cx)));
         let hidden = LoadingLayer::new(Middle, None).opacity(0.5).covers(true);
         shown.push(still("Fading out over a grayed picture", loaded(120., hidden, cx)));
         let button = |id: &'static str, name: &'static str, act: fn(&mut LoadingDecorator, &mut Context<LoadingDecorator>)| {

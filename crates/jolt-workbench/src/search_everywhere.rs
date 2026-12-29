@@ -95,8 +95,6 @@ const FIELD_HEIGHT: f32 = 29.;
 /// The search field's wrapper border (`JBUI.Borders.empty(3, 5)`).
 const FIELD_WRAPPER_Y: f32 = 3.;
 const FIELD_WRAPPER_X: f32 = 5.;
-/// `CheckboxAction`'s check box: its empty right border.
-const CHECKBOX_RIGHT: f32 = 9.;
 /// `HintHelper`: the hint's insets, to line it up with the field's text.
 const HINT_INSET: f32 = 3.;
 /// `SeResultJBList`'s insets above and below the rows.
@@ -1569,14 +1567,13 @@ impl SearchEverywhere {
                 ("messages.ProjectConceptBundle", "checkbox.include.non.project.items")
             };
             let label = crate::main_menu::control_text(bundle, key, &[], cx);
-            let box_width = CheckBox::width(&label, window, cx) + CHECKBOX_RIGHT;
-            width += box_width;
+            let room = jolt_ui::action_toolbar::check_box_size(&label, window, cx);
+            width += room.width;
             let this = cx.weak_entity();
             let check = CheckBox::new("se-everywhere", label, everywhere)
                 .unfocusable()
                 .on_toggle(move |_, _, cx| _ = this.update(cx, |this, cx| this.toggle_everywhere(cx)));
-            // Laid out in the button height from its top (its icon as tall).
-            controls.push(div().w(px(box_width)).h(px(button_height)).child(check).into_any_element());
+            controls.push(jolt_ui::action_toolbar::in_toolbar(room, check));
         }
         if tab == TEXT {
             width += MASK_WIDTH;

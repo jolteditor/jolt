@@ -2,12 +2,14 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-api/src/com/intellij/openapi/ui/LoadingDecorator.kt
 // - platform/platform-api/src/com/intellij/ui/components/JBLoadingPanel.kt
+// - platform/platform-api/src/com/intellij/ui/components/ProgressBarLoadingDecorator.java
+// - platform/buildView/src/com/intellij/build/console/BuildProgressStripe.java (the bar's value)
 // - platform/lang-impl/src/com/intellij/codeInsight/intention/impl/preview/IntentionPreviewLoadingDecorator.kt (in the corner)
 // - platform/vcs-impl/shared/src/com/intellij/vcs/ui/ProgressStripe.java (at the top)
 // - platform/vcs-impl/shared/src/com/intellij/vcs/ui/ProgressStripeIcon.java
 
 //! What shows over something that is being loaded: a big spinner with a text under it in the middle (`JBLoadingPanel`), or a small one
-//! in the corner of what was there before, or a strip of light that moves along its top (`ProgressStripe`). It waits a moment before it shows, and fades out.
+//! in the corner of what was there before, or a strip of light that moves along its top (`ProgressStripe`), or a thin progress bar there (`ProgressBarLoadingDecorator`). It waits a moment before it shows, and fades out.
 //!
 //! A [`LoadingDecorator`] goes last into a relative element, whose content stays as it is and still gets the mouse.
 
@@ -20,6 +22,7 @@ use gpui::{
 
 use crate::animator::Animator;
 use crate::current_theme::{self, window as window_theme};
+use crate::progress_bar::ProgressBar;
 use crate::size_aware::size_aware;
 use crate::spinning_icon::{self, SpinningIcon};
 use crate::text_metrics::{clip_string, java_string_width};
@@ -57,7 +60,20 @@ pub enum LoadingPlace {
     Corner,
     /// No spinner but a strip of light along the top.
     Top,
+    /// A thin progress bar along the top, which can say how far the loading is.
+    BarAtTop,
+    /// The same along the bottom (`isOnTop`).
+    BarAtBottom,
 }
+
+impl LoadingPlace {
+    /// `ProgressBarLoadingDecorator.customizeLoadingLayer`.
+    fn bar(self) -> Option<ProgressBar> {
+        matches!(self, Self::BarAtTop | Self::BarAtBottom).then(|| ProgressBar::default().thickness(BAR_THICKNESS).flat_ends())
+    }
+}
+
+const BAR_THICKNESS: f32 = 2.;
 
 /// What a [`LoadingDecorator`] shows, over all of its parent.
 #[derive(IntoElement)]
@@ -67,6 +83,7 @@ pub struct LoadingLayer {
     covers: bool,
     grays: bool,
     icon: Option<Entity<SpinningIcon>>,
+    bar: Option<Entity<ProgressBar>>,
     moved: usize,
     opacity: f32,
 }
@@ -74,7 +91,7 @@ pub struct LoadingLayer {
 impl LoadingLayer {
     /// One with a spinner of its place's size, at rest without one.
     pub fn new(place: LoadingPlace, icon: Option<Entity<SpinningIcon>>) -> Self {
-        Self { place, text: Some(LOADING.into()), covers: false, grays: false, icon, moved: 0, opacity: 1. }
+        Self { place, text: Some(LOADING.into()), covers: false, grays: false, icon, bar: None, moved: 0, opacity: 1. }
     }
 
     pub fn text(mut self, text: Option<SharedString>) -> Self {
@@ -91,6 +108,12 @@ impl LoadingLayer {
     /// Whether what is under it is grayed (`startLoading(true)`).
     pub fn grays(mut self, grays: bool) -> Self {
         self.grays = grays;
+        self
+    }
+
+    /// The progress bar of a place with one.
+    pub fn bar(mut self, bar: Option<Entity<ProgressBar>>) -> Self {
+        self.bar = bar;
         self
     }
 
@@ -120,6 +143,10 @@ impl RenderOnce for LoadingLayer {
         let layer = div().absolute().top_0().left_0().size_full().overflow_hidden();
         if self.place == LoadingPlace::Top {
             return layer.child(div().w_full().opacity(self.opacity).child(stripe(self.moved, theme)));
+        }
+        if let LoadingPlace::BarAtTop | LoadingPlace::BarAtBottom = self.place {
+            let bar = div().absolute().left_0().w_full().opacity(self.opacity).children(self.bar);
+            return layer.child(if self.place == LoadingPlace::BarAtTop { bar.top_0() } else { bar.bottom_0() });
         }
         let icon = |size: i32| {
             let resting = self.icon.is_none().then(|| spinning_icon::resting(size == BIG_ICON));
@@ -209,6 +236,7 @@ pub struct LoadingDecorator {
     grays: bool,
     delay: Duration,
     icon: Entity<SpinningIcon>,
+    bar: Option<Entity<ProgressBar>>,
     phase: Phase,
     /// Asked to show, once a moment has passed (`startRequestJob`). What is fading out goes on doing so meanwhile.
     wait: Option<Task<()>>,
@@ -225,6 +253,7 @@ impl LoadingDecorator {
             grays: false,
             delay: Duration::ZERO,
             icon,
+            bar: place.bar().map(|bar| cx.new(|_| bar)),
             phase: Phase::Hidden,
             wait: None,
         }
@@ -257,6 +286,13 @@ impl LoadingDecorator {
     pub fn set_text(&mut self, text: Option<SharedString>, cx: &mut Context<Self>) {
         self.text = text;
         cx.notify();
+    }
+
+    /// How much of 100 is loaded, for a place with a progress bar; none while that isn't known (`BuildProgressStripe.updateProgress`).
+    pub fn set_progress(&mut self, value: Option<i32>, cx: &mut Context<Self>) {
+        if let Some(bar) = &self.bar {
+            bar.update(cx, |bar, cx| bar.set_value(value, cx));
+        }
     }
 
     /// Whether it shows, and isn't on its way out.
@@ -294,6 +330,9 @@ impl LoadingDecorator {
         self.wait = None;
         if !self.is_loading() {
             return;
+        }
+        if self.bar.as_ref().is_some_and(|bar| bar.read(cx).value().is_some()) {
+            self.set_progress(Some(100), cx);
         }
         let since = cx.background_executor().now();
         let fade = cx.spawn(async move |this, cx| {
@@ -336,7 +375,7 @@ impl Render for LoadingDecorator {
             Phase::Fading(frame, _) => (None, 1. - frame as f32 / FADING.frames() as f32),
         };
         let loads = self.is_loading();
-        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).moved(moved).opacity(opacity);
+        let layer = LoadingLayer::new(self.place, icon).text(self.text.clone()).bar(self.bar.clone()).moved(moved).opacity(opacity);
         // `snapshotBg` stays when the picture goes.
         let layer = layer.covers(self.covers || self.grays && !loads).grays(self.grays && loads);
         div().absolute().top_0().left_0().size_full().child(layer)

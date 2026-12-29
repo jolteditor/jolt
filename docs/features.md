@@ -584,11 +584,11 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
     every item the size of the largest.
   - Buttons at the end, and one with the actions that aren't on the toolbar ("more"). Separators with a text. Insets of its own, other
     sizes and distances of buttons, and the small toolbar that goes into the middle of something else.
-  - Split buttons, buttons with a text and components of the view's own.
+  - Split buttons, buttons with a text, check boxes of two or three states, and components of the view's own.
 - **Missing:** its context menu with Customize Toolbar… (no toolbar can be customized yet). The layout that makes wide items narrower
   first is the main toolbar's own (`main_toolbar.rs`).
 - **Differs:** where buttons at the end reach over others in a toolbar on one line, they are in front of them, not behind.
-- **Checked:** the gallery's Toolbars page against the reference in Islands Light and Dark, 27 kinds: only the icons' edges and letters
+- **Checked:** the gallery's Toolbars page against the reference in Islands Light and Dark, 30 kinds: only the icons' edges and letters
   up to a device pixel off. The places also by tests. Seven views of the app at two sizes before and after: the same.
 
 #### Split buttons of toolbars
@@ -648,13 +648,15 @@ actions has the small one in its corner, the changes in the Push dialog the big 
 
 - **Works:** the big spinner with a text under it, or none; over what was there, or hiding it; in places too small for it; the small one
   in the corner over a pale editor background; the wait before it shows; fading out, with the spinner at rest; graying what was there
-  (`LoadingDecorator::grays`, `startLoading(true)`), which nothing in Jolt or the platform asks for.
+  (`LoadingDecorator::grays`, `startLoading(true)`), which nothing in Jolt or the platform asks for. Instead of a spinner, a strip of
+  light along the top, or a thin progress bar along the top or the bottom, with or without a value (`ProgressBarLoadingDecorator`,
+  `BuildProgressStripe`); nothing in Jolt has that one yet.
 - **Missing:** the places where IntelliJ shows the big one and Jolt nothing yet: the log's changes and commit details. Comparing
   branches isn't ported.
 - **Differs:** what is grayed is what is there, not a picture taken at the start, so changes under it show. IntelliJ's picture shows only
   on screens without scaling, and not the first time: `LoadingLayer` compares its size in pixels with its own, and otherwise hides
   all behind the panel's background.
-- **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 20 pictures: only glyph edges differ,
+- **Checked:** the gallery's Loading overlay page against the reference in Islands Light and Dark, 28 pictures: only glyph edges differ,
   and those of the grayed text, for which the reference was given a picture. The wait and the fade by their frames.
 - **Not checked:** the preview's own, in the app, with a language server that takes that long.
 

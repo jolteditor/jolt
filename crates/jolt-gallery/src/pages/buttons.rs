@@ -11,6 +11,7 @@ use jolt_ui::action_button_with_text::TextAlignment;
 use jolt_ui::action_toolbar::{ActionToolbar, ToolbarLayout};
 use jolt_ui::browser_link::BrowserLink;
 use jolt_ui::button::{Button, HelpButton, OptionButton};
+use jolt_ui::checkbox::CheckBox;
 use jolt_ui::disclosure_button::DisclosureButton;
 use jolt_ui::drop_down_link::DropDownLink;
 use jolt_ui::form::Outline;
@@ -297,6 +298,7 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
             .with_text(|item| IGNORED[item].to_owned())
             .with_first_selected(cx)
     });
+    let checked = [[Some(false), Some(true), None], [None, Some(false), Some(true)]].map(kept);
     Content::new(move |window, cx| {
         let button = |id: &'static str, icon: &'static str| ActionButton::new(id, icon).tooltip(id).on_click(pressed(id));
         let five = |id: &'static str| {
@@ -347,6 +349,30 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
                 .button(button("Settings", "expui/general/settings.svg"))
         };
         let room = 14. + 3. * 26. + 7.;
+        let boxes = |id: &'static str, names: &[&'static str], three: bool, enabled: bool| {
+            let toolbar = ActionToolbar::new(id);
+            let refresh = || button("Refresh", "expui/general/refresh.svg");
+            let toolbar = if three || !enabled { toolbar } else { toolbar.button(refresh()) };
+            let all = names.iter().enumerate().fold(toolbar, |toolbar, (index, name)| {
+                let states = checked[usize::from(three)].clone();
+                toolbar.check_box(*name, window, cx, move |text, _, _| {
+                    let (kept, state) = (states.clone(), states.get()[index]);
+                    let change = move |state, window: &mut Window| {
+                        let mut all = kept.get();
+                        all[index] = state;
+                        set(&kept, all, window);
+                    };
+                    let id = (id, index);
+                    let check_box = if three {
+                        CheckBox::three_state(id, text, state).on_state(move |state, window, _| change(state, window))
+                    } else {
+                        CheckBox::new(id, text, state == Some(true)).on_toggle(move |on, window, _| change(Some(on), window))
+                    };
+                    check_box.enabled(enabled)
+                })
+            });
+            all.button(button("Settings", "expui/general/settings.svg"))
+        };
         let decorated = ToolbarDecorator::new("decorated", &list, cx)
             .button(DecoratorButton::Add, true, pressed("Add"))
             .button(DecoratorButton::Remove, true, pressed("Remove"))
@@ -399,6 +425,14 @@ pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {
                 ],
             )
             .note("The button with the three dots has the actions that aren't on the toolbar."),
+            section(
+                "Check boxes",
+                vec![
+                    still("Of two states", own(boxes("two", &["Amend", "Sign off"], false, true))),
+                    still("Disabled", own(boxes("two-disabled", &["Amend", "Sign off"], false, false))),
+                    still("With three states", own(boxes("three", &["All changes", "None", "Some"], true, true))),
+                ],
+            ),
             section(
                 "Separators and sizes",
                 vec![

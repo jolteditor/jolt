@@ -2,6 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionToolbarImpl.kt
 // - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionUpdater.kt (removeUnnecessarySeparators)
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/ex/CheckboxAction.java (check_box_size)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/ActionToolbar.java (DEFAULT_MINIMUM_BUTTON_SIZE)
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/AutoLayoutStrategy.kt
 // - platform/editor-ui-api/src/com/intellij/openapi/actionSystem/toolbarLayout/NoWrapLayoutStrategy.kt
@@ -24,6 +25,7 @@ use gpui::{
 
 use crate::action_button::{ActionButton, Cell};
 use crate::action_button_with_text::ActionButtonWithText;
+use crate::checkbox::CheckBox;
 use crate::{ActiveTheme, Theme};
 
 /// A horizontal toolbar's border (`JBUI.CurrentTheme.Toolbar.horizontalToolbarInsets`).
@@ -77,6 +79,8 @@ const SEPARATOR_WIDTH: f32 = 7.;
 const SEPARATOR_LENGTH: f32 = 24.;
 const SEPARATOR_GAP: f32 = 2.;
 const SEPARATOR_CENTER: f32 = 3.;
+/// The empty right border of a check box.
+const CHECK_BOX_RIGHT: f32 = 9.;
 /// The expand icon (`AllIcons.Ide.Link`, the New UI's chevron), whose room every item but the
 /// last leaves.
 pub(crate) const EXPAND_ICON: f32 = 16.;
@@ -592,6 +596,16 @@ impl gpui::Element for InToolWindow {
     }
 }
 
+/// The room of a check box in a toolbar (`CheckboxAction.createCheckboxComponent`): the box with its text and a border at the right.
+pub fn check_box_size(text: &str, window: &Window, cx: &App) -> Size<f32> {
+    size(CheckBox::width(text, window, cx) + CHECK_BOX_RIGHT, crate::checkbox::ICON_SIZE)
+}
+
+/// A check box in its room.
+pub fn in_toolbar(room: Size<f32>, check_box: CheckBox) -> AnyElement {
+    div().flex_none().w(px(room.width)).h(px(room.height)).child(check_box).into_any_element()
+}
+
 fn slots(items: &[Entry], buttons: Buttons) -> Vec<Slot> {
     items.iter().map(|item| item.slot(buttons)).collect()
 }
@@ -799,6 +813,19 @@ impl ActionToolbar {
     /// The same with its height, for a toolbar that is as high as its items.
     pub fn custom_sized(self, size: Size<f32>, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
         self.item(Item::Custom(size.width, Some(size.height), std::rc::Rc::new(render)))
+    }
+
+    /// A check box (`CheckboxAction`, `ThreeStateCheckboxAction`): `check_box` makes one with this text.
+    pub fn check_box(
+        self,
+        text: impl Into<SharedString>,
+        window: &Window,
+        cx: &App,
+        check_box: impl Fn(SharedString, &mut Window, &mut App) -> CheckBox + 'static,
+    ) -> Self {
+        let text = text.into();
+        let room = check_box_size(&text, window, cx);
+        self.custom_sized(room, move |window, cx| in_toolbar(room, check_box(text.clone(), window, cx)))
     }
 
     /// `ActionToolbarImpl.MySeparator`.
