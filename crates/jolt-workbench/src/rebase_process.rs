@@ -136,7 +136,7 @@ fn execute(repository: &Repository, step: &RebaseStep, already_saved: bool) -> (
             (Outcome::Done, false)
         }
         Err(UpdateFailure::Conflicts | UpdateFailure::Unmerged) => (Outcome::Conflicts, saved),
-        Err(UpdateFailure::Error(error)) => (Outcome::Failed(error), saved),
+        Err(UpdateFailure::Error(error) | UpdateFailure::InUse { message: error, .. }) => (Outcome::Failed(error), saved),
         Err(UpdateFailure::LocalChangesOverwritten(_)) => {
             (Outcome::Failed("Your local changes would be overwritten by the rebase.".into()), saved)
         }

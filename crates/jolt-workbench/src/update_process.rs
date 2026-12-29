@@ -349,7 +349,7 @@ fn failure_notification(failure: UpdateFailure, operation: &str, error_title: &s
             ),
             NotificationType::Error,
         ),
-        UpdateFailure::Error(error) => {
+        UpdateFailure::Error(error) | UpdateFailure::InUse { message: error, .. } => {
             let content =
                 if operation == "Rebase" { format!("Could not proceed with rebase. {}", escape_html(&error)) } else { escape_html(&error) };
             notification(IMPORTANT, display_id, error_title, content, NotificationType::Error)

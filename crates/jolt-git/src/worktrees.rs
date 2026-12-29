@@ -144,7 +144,10 @@ impl Repository {
         command.arg(&new.folder).arg(&new.from);
         let has_branch = |branch: &str| self.run(self.git().args(["show-ref", "-q", "--verify", &format!("refs/heads/{branch}")])).is_ok();
         let was_there = (new.folder.exists(), new.branch.as_deref().is_some_and(has_branch));
-        let failed = |error: Error| in_use(&error.0).unwrap_or(WorktreeFailure::Other(error));
+        let failed = |error: Error| match in_use(&error.0) {
+            Some((branch, folder)) => WorktreeFailure::InUse { branch, folder, error },
+            None => WorktreeFailure::Other(error),
+        };
         match progress.output(&mut command) {
             Ok(Some(output)) => Some(Self::checked(output).map(drop).map_err(failed)),
             Ok(None) => {
@@ -164,6 +167,25 @@ impl Repository {
     /// `git worktree remove` with the changes in it (`GitImpl.deleteWorkingTree`).
     pub fn remove_worktree(&self, folder: &Path) -> Result<(), Error> {
         self.run(self.git().args(["worktree", "remove"]).arg(folder).arg("--force")).map(drop)
+    }
+
+    /// The other worktrees that have `branch` checked out, of which there are two only if the user wanted that.
+    pub fn other_worktrees_with(&self, branch: &str) -> Vec<PathBuf> {
+        let has = |worktree: &Worktree| worktree.path != self.root() && worktree.branch.as_deref() == Some(branch);
+        self.worktrees().into_iter().filter(has).map(|worktree| worktree.path).collect()
+    }
+
+    /// `updateBranchInOtherWorktree`: fast-forwards the branch that the worktree in `folder` has checked out to the remote one, there.
+    pub fn update_worktree(&self, folder: &Path, remote: &str, remote_branch: &str, is_trusted: bool) -> Result<(), Error> {
+        let git = || {
+            let mut command = git_in(folder);
+            if !is_trusted {
+                command.args(self.without_programs());
+            }
+            command
+        };
+        self.run(git().args(["fetch", remote, remote_branch]))?;
+        self.run(git().args(["merge", "FETCH_HEAD", "--ff-only"])).map(drop)
     }
 
     /// What is gone with one of the repository's worktrees and its branch. In one that is not trusted git runs nothing of its own.
@@ -252,13 +274,13 @@ impl Repository {
     }
 }
 
-fn in_use(message: &str) -> Option<WorktreeFailure> {
+/// The branch that git says another worktree has, and that one's folder (`GitBranchAlreadyCheckedOutInOtherWorktreeDetector`).
+pub(crate) fn in_use(message: &str) -> Option<(String, PathBuf)> {
     message.lines().find_map(|line| {
         let (branch, rest) = line.split_once("fatal: '")?.1.split_once("' is already ")?;
         // Git before 2.43 has the second.
         let folder = ["used by worktree at '", "checked out at '"].iter().find_map(|text| rest.strip_prefix(text))?;
-        let folder = folder.rsplit_once('\'')?.0.into();
-        Some(WorktreeFailure::InUse { branch: branch.to_owned(), folder, error: Error(message.to_owned()) })
+        Some((branch.to_owned(), folder.rsplit_once('\'')?.0.into()))
     })
 }
 
@@ -549,6 +571,34 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_is_updated_where_it_is() {
+        let folder = repository();
+        let (app, side) = (folder.path.join("app"), folder.path.join("side"));
+        git(&app, &["worktree", "add", "-q", "-b", "side", &side.display().to_string()]);
+        git(&folder.path, &["clone", "-q", "app", "far"]);
+        git(&app, &["remote", "add", "origin", &folder.path.join("far").display().to_string()]);
+        let far = folder.path.join("far");
+        for (key, value) in [("user.name", "A"), ("user.email", "a@example.org"), ("commit.gpgsign", "false")] {
+            git(&far, &["config", key, value]);
+        }
+        let repository = Repository::locate(&app).expect("a repository");
+        let far_commit = || {
+            git(&far, &["commit", "-q", "--allow-empty", "-m", "More"]);
+            Repository::locate(&far).and_then(|far| far.head())
+        };
+        let head = || Repository::locate(&side).and_then(|side| side.head());
+        for is_trusted in [true, false] {
+            let there = far_commit();
+            assert_eq!(repository.update_worktree(&side, "origin", "main", is_trusted), Ok(()));
+            assert_eq!(head(), there);
+        }
+        // Not when it has commits of its own.
+        git(&side, &["commit", "-q", "--allow-empty", "-m", "Mine"]);
+        far_commit();
+        assert!(repository.update_worktree(&side, "origin", "main", true).is_err());
+    }
+
+    #[test]
     fn what_goes_with_a_worktree() {
         let folder = repository();
         let app = folder.path.join("app");
@@ -578,6 +628,13 @@ mod tests {
         git(&app, &["update-ref", "refs/remotes/origin/side", "side"]);
         git(&app, &["tag", "--no-sign", "kept", &repository.worktrees()[1].detached_at.clone().expect("a commit")]);
         assert_eq!((only("side"), only("loose")), ((3, 0), (0, 0)));
+
+        // Checked out here too, if the user wants to.
+        let target = crate::Checkout::Reference("side".into());
+        let Err(crate::UpdateFailure::InUse { branch, folder: used, .. }) = repository.checkout(&target, false) else { panic!("in use") };
+        assert_eq!((branch.as_str(), &used), ("side", &side));
+        assert_eq!(repository.checkout_shared(&target, false), Ok(()));
+        git(&app, &["checkout", "-q", "main"]);
 
         assert_eq!(repository.remove_worktree(&side), Ok(()));
         assert!(!side.exists());

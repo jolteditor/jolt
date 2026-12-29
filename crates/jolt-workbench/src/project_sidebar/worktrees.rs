@@ -40,22 +40,21 @@ impl Repository {
     fn read(folder: &Path) -> Option<Self> {
         let repository = jolt_git::Repository::locate(folder).filter(|repository| repository.root() == folder)?;
         let branch = repository.current_branch().map(SharedString::from);
-        let mut worktrees = Vec::new();
-        if folder.join(".git").is_dir() {
-            let linked = repository.worktrees().into_iter().filter(|worktree| !worktree.is_main);
-            // One on a drive that isn't there can't be opened.
-            worktrees.extend(linked.filter_map(|worktree| Worktree::read(worktree.path, worktree.branch)));
-        }
-        worktrees.sort_by(|(_, a), (_, b)| b.cmp(a));
-        Some(Self {
-            branch,
-            has_commits: repository.has_commits(),
-            worktrees: worktrees.into_iter().map(|(worktree, _)| worktree).collect(),
-        })
+        let worktrees = if folder.join(".git").is_dir() { Worktree::read_all(repository.worktrees()) } else { Vec::new() };
+        Some(Self { branch, has_commits: repository.has_commits(), worktrees })
     }
 }
 
 impl Worktree {
+    /// Those beside the repository's own folder, the one used last first.
+    fn read_all(all: Vec<jolt_git::Worktree>) -> Vec<Self> {
+        let linked = all.into_iter().filter(|worktree| !worktree.is_main);
+        // One on a drive that isn't there can't be opened.
+        let mut read: Vec<_> = linked.filter_map(|worktree| Self::read(worktree.path, worktree.branch)).collect();
+        read.sort_by(|(_, a), (_, b)| b.cmp(a));
+        read.into_iter().map(|(worktree, _)| worktree).collect()
+    }
+
     /// With when it was used last.
     fn read(root: PathBuf, branch: Option<String>) -> Option<(Self, Option<SystemTime>)> {
         let repository = jolt_git::Repository::locate(&root).filter(|repository| repository.root() == root)?;
@@ -63,6 +62,30 @@ impl Worktree {
         let name = if is_generated(&head) { repository.last_committed().unwrap_or(head) } else { head };
         Some((Self { root, name: name.into(), branch: branch.map(Into::into) }, repository.last_used()))
     }
+}
+
+/// A folder of a repository, for the menu of branches.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Folder {
+    pub root: PathBuf,
+    /// As in the list; the repository's own has its branch.
+    pub name: SharedString,
+    pub is_main: bool,
+}
+
+/// The folders of the repository, its own first and then the one used last first; none when it has no other.
+pub(crate) fn folders(repository: &jolt_git::Repository) -> Vec<Folder> {
+    let all = repository.worktrees();
+    let main = all.iter().find(|worktree| worktree.is_main).cloned();
+    let linked = Worktree::read_all(all);
+    if linked.is_empty() {
+        return Vec::new();
+    }
+    let main = main.map(|main| {
+        let name = main.branch.map_or_else(|| name_of(&main.path), SharedString::from);
+        Folder { root: main.path, name, is_main: true }
+    });
+    main.into_iter().chain(linked.into_iter().map(|worktree| Folder { root: worktree.root, name: worktree.name, is_main: false })).collect()
 }
 
 /// Whether a program made up the name, which says nothing then: it ends with some hexadecimal digits, as in `agent-a074cbb1`.

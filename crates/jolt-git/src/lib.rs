@@ -495,6 +495,12 @@ pub enum UpdateFailure {
     UntrackedOverwritten(Overwritten),
     /// Conflicts have to be resolved first; only a checkout and a merge tell.
     Unmerged,
+    /// Another worktree, in `folder`, has the branch checked out; only a checkout tells.
+    InUse {
+        branch: String,
+        folder: PathBuf,
+        message: String,
+    },
     Error(String),
 }
 
@@ -502,7 +508,7 @@ impl UpdateFailure {
     /// How git put it, to be shown; nothing where Jolt has words of its own.
     pub fn presentable(&self) -> String {
         match self {
-            Self::Error(message) => Error(message.clone()).presentable(),
+            Self::Error(message) | Self::InUse { message, .. } => Error(message.clone()).presentable(),
             Self::LocalChangesOverwritten(blocked) | Self::UntrackedOverwritten(blocked) => Error(blocked.message.clone()).presentable(),
             Self::Conflicts | Self::Unmerged => String::new(),
         }

@@ -23,6 +23,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
+use crate::project_sidebar::worktrees::{self, Folder};
 use crate::workbench::Workbench;
 
 /// A branch's actions (`GitSingleRefActions.getSingleRefActionGroup`).
@@ -133,7 +135,16 @@ pub(crate) enum Node {
     Folder(RefType, Vec<String>),
     /// A ref by its name (`origin/main` for a remote branch).
     Ref(RefType, String),
+    /// Jolt's own group of the repository's folders, when it has worktrees.
+    Worktrees,
+    /// The one in this folder.
+    Worktree(PathBuf),
+    /// Shows the rest of them.
+    MoreWorktrees,
 }
+
+/// How many worktrees show at first, beside the repository's own folder.
+const SHOWN_WORKTREES: usize = 5;
 
 /// A row of the popup's actions (`PopupFactoryImpl.ActionItem`).
 #[derive(Clone, Debug)]
@@ -159,11 +170,15 @@ pub(crate) struct RefsState {
     pub recent: Vec<String>,
     pub in_out: HashMap<String, (usize, usize)>,
     pub has_remotes: bool,
+    /// The branches that another worktree has checked out, with its folder.
+    pub elsewhere: HashMap<String, PathBuf>,
 }
 
 impl RefsState {
     pub fn read(repository: &Repository) -> Self {
         let mut state = Self::default();
+        let others = repository.worktrees().into_iter().filter(|worktree| worktree.path != repository.root());
+        state.elsewhere = others.filter_map(|worktree| Some((worktree.branch?, worktree.path))).collect();
         let remote_names = repository.remotes().unwrap_or_default();
         for r in repository.refs().unwrap_or_default() {
             match r.kind {
@@ -325,6 +340,11 @@ struct Built {
 struct Model {
     actions: Vec<Option<ActionRow>>,
     refs: RefsState,
+    /// The folder of the project that the popup is for.
+    here: PathBuf,
+    folders: Vec<Folder>,
+    /// Whether all of them show.
+    shows_all_folders: bool,
     /// "Show Actions in Search Results", "Group by Directory", "Show Recent Branches", "Show
     /// Tags" (`GitVcsSettings`).
     filter_actions: bool,
@@ -450,6 +470,17 @@ impl Model {
         (matched, top.map(|(name, _)| name))
     }
 
+    /// The repository's folders that show, and how many don't. All that match do.
+    fn matched_folders(&self, matcher: Option<&Matcher>) -> (Vec<&Folder>, usize) {
+        if let Some(matcher) = matcher {
+            return (self.folders.iter().filter(|folder| matcher.degree(&folder.name).is_some()).collect(), 0);
+        }
+        let (own, linked): (Vec<_>, Vec<_>) = self.folders.iter().partition(|folder| folder.is_main);
+        let shown = if self.shows_all_folders { linked.len() } else { SHOWN_WORKTREES };
+        let rest = linked.len().saturating_sub(shown);
+        (own.into_iter().chain(linked.into_iter().take(shown)).collect(), rest)
+    }
+
     /// The nodes of a group or folder (`buildBranchTreeNodes`); a folder's sorted by
     /// `getSubTreeComparator`: current and favorite refs, folders, then the other refs.
     fn nodes(&self, ty: RefType, entries: Vec<(String, Subtree)>, path: &[String], cx: &App) -> Vec<TreeNode<Node>> {
@@ -508,9 +539,15 @@ impl Model {
                 None => TreeNode::leaf(Node::Separator(*index)),
             });
         }
+        let (folders, more) = self.matched_folders(matcher);
         // `addSeparatorIfNeeded`.
-        if !groups.is_empty() && roots.last().is_some_and(|last| !matches!(last.id, Node::Separator(_))) {
+        if !(groups.is_empty() && folders.is_empty()) && roots.last().is_some_and(|last| !matches!(last.id, Node::Separator(_))) {
             roots.push(TreeNode::leaf(Node::Separator(self.actions.len())));
+        }
+        if !folders.is_empty() {
+            let mut nodes: Vec<_> = folders.iter().map(|folder| TreeNode::leaf(Node::Worktree(folder.root.clone()))).collect();
+            nodes.extend((more > 0).then(|| TreeNode::leaf(Node::MoreWorktrees)));
+            roots.push(TreeNode::branch(Node::Worktrees, nodes));
         }
         let has_recent = groups.iter().any(|(ty, _)| *ty == RefType::Recent);
         for (ty, refs) in &groups {
@@ -528,23 +565,25 @@ impl Model {
             let ty = if has_recent { RefType::Recent } else { RefType::Local };
             (ty, name.to_owned())
         };
-        let preferred = match matcher {
+        let top_ref = match matcher {
             None => self.refs.current.as_deref().map(local_node).map(|(ty, name)| Node::Ref(ty, name)),
-            Some(_) => top_action.map(Node::Action).or_else(|| {
-                recent_top
-                    .map(|name| Node::Ref(RefType::Recent, name))
-                    .or_else(|| {
-                        local_top.map(|name| {
-                            let (ty, name) = local_node(&name);
-                            Node::Ref(ty, name)
-                        })
+            Some(_) => recent_top
+                .map(|name| Node::Ref(RefType::Recent, name))
+                .or_else(|| {
+                    local_top.map(|name| {
+                        let (ty, name) = local_node(&name);
+                        Node::Ref(ty, name)
                     })
-                    .or_else(|| remote_top.map(|name| Node::Ref(RefType::Remote, name)))
-                    .or_else(|| tags_top.map(|name| Node::Ref(RefType::Tags, name)))
-            }),
+                })
+                .or_else(|| remote_top.map(|name| Node::Ref(RefType::Remote, name)))
+                .or_else(|| tags_top.map(|name| Node::Ref(RefType::Tags, name))),
         };
+        // A branch that another folder has can only be gone to.
+        let others = folders.iter().filter(|folder| folder.root != self.here);
+        let top_folder = matcher.and_then(|matcher| others.rev().max_by_key(|folder| matcher.degree(&folder.name)));
+        let preferred = top_action.map(Node::Action).or_else(|| Some(Node::Worktree(top_folder?.root.clone()))).or_else(|| top_ref.clone());
         // `traverseNodesAndExpand`: the current branch and the recent ones.
-        let mut expand = Vec::new();
+        let mut expand = vec![Node::Worktrees];
         let mut expand_to = |ty: RefType, name: &str| expand.extend(self.path_to(ty, name));
         if let Some(current) = &self.refs.current {
             let (ty, name) = local_node(current);
@@ -555,7 +594,7 @@ impl Model {
                 expand_to(RefType::Recent, name);
             }
         }
-        if let Some(Node::Ref(ty, name)) = &preferred {
+        if let Some(Node::Ref(ty, name)) = top_ref.as_ref().filter(|_| !matches!(preferred, Some(Node::Action(_)))) {
             expand.extend(self.path_to(*ty, name));
         }
         Built { roots, preferred, expand }
@@ -565,7 +604,8 @@ impl Model {
     fn visible_rows(&self, built: &Built) -> usize {
         let group = if self.show_recent { RefType::Recent } else { RefType::Local };
         let children = built.roots.iter().find(|node| node.id == Node::Group(group)).map_or(0, |node| node.children.len());
-        (built.roots.len() + children + 1).min(MAX_VISIBLE_ROWS)
+        let folders = built.roots.iter().find(|node| node.id == Node::Worktrees).map_or(0, |node| node.children.len());
+        (built.roots.len() + children + folders + 1).min(MAX_VISIBLE_ROWS)
     }
 
     fn action(&self, id: &str) -> Option<&ActionRow> {
@@ -680,6 +720,12 @@ fn action_rows(top: Vec<MenuEntry>, list: Vec<MenuEntry>) -> Vec<Option<ActionRo
     rows
 }
 
+/// The folders with the open ones before the others, as in the list of projects.
+fn open_first(mut folders: Vec<Folder>, cx: &App) -> Vec<Folder> {
+    folders.sort_by_key(|folder| !folder.is_main && crate::OpenProjects::at(&folder.root, cx).is_none());
+    folders
+}
+
 impl BranchesPopup {
     /// Reads the refs in the background, then shows the popup at `position` in `window`, or
     /// centered in it (`GitBranchesAction`: `showCenteredInCurrentWindow`).
@@ -698,13 +744,14 @@ impl BranchesPopup {
             cx.background_spawn(async move {
                 let refs = RefsState::read(&repository);
                 let context = crate::context_menus::FileContext::read(&root, false, staging);
-                (refs, context)
+                (refs, worktrees::folders(&repository), context)
             })
         };
         cx.spawn(async move |cx| {
-            let (refs, context) = read.await;
+            let (refs, folders, context) = read.await;
             cx.update(|cx| {
-                cx.update_window(owner, |_, window, cx| Self::open(repository, refs, &context, workbench, position, window, cx)).ok();
+                cx.update_window(owner, |_, window, cx| Self::open(repository, refs, folders, &context, workbench, position, window, cx))
+                    .ok();
             });
         })
         .detach();
@@ -713,6 +760,7 @@ impl BranchesPopup {
     fn open(
         repository: Repository,
         refs: RefsState,
+        folders: Vec<Folder>,
         context: &crate::context_menus::FileContext,
         workbench: WeakEntity<Workbench>,
         position: Option<gpui::Point<gpui::Pixels>>,
@@ -720,8 +768,17 @@ impl BranchesPopup {
         cx: &mut App,
     ) {
         let (top, list) = crate::context_menus::branches_popup_actions(context, cx);
-        let mut model =
-            Model { actions: action_rows(top, list), refs, filter_actions: true, grouping: true, show_recent: true, show_tags: true };
+        let mut model = Model {
+            actions: action_rows(top, list),
+            refs,
+            here: repository.root().to_owned(),
+            folders: open_first(folders, cx),
+            shows_all_folders: false,
+            filter_actions: true,
+            grouping: true,
+            show_recent: true,
+            show_tags: true,
+        };
         model.apply(PopupSettings::load(repository.root()));
         let built = model.build(None, cx);
         let rows = model.visible_rows(&built);
@@ -969,7 +1026,7 @@ impl BranchesPopup {
         self.show_built(built, cx);
         // `overrideBuiltInAction`: while the filter holds.
         let is_ref: Option<Rc<dyn Fn(&Node) -> bool>> =
-            (!pattern.is_empty()).then(|| Rc::new(|node: &Node| matches!(node, Node::Ref(..))) as _);
+            (!pattern.is_empty()).then(|| Rc::new(|node: &Node| matches!(node, Node::Ref(..) | Node::Worktree(_))) as _);
         self.tree.update(cx, |tree, _| tree.set_stops_at_leaves(is_ref));
         cx.notify();
     }
@@ -986,6 +1043,19 @@ impl BranchesPopup {
                 }
             }
             Node::Ref(ty, name) => self.open_submenu(ty, name, window, cx),
+            Node::Worktree(folder) if final_choice => {
+                self.close(cx);
+                cx.defer(move |cx| crate::open_or_activate(folder, cx));
+            }
+            Node::MoreWorktrees if final_choice => {
+                let next = {
+                    let model = &mut self.shared.borrow_mut().model;
+                    model.shows_all_folders = true;
+                    model.folders.iter().filter(|folder| !folder.is_main).nth(SHOWN_WORKTREES).map(|folder| folder.root.clone())
+                };
+                self.rebuild_keeping_state(cx);
+                self.tree.update(cx, |tree, cx| tree.select(next.map(Node::Worktree), cx));
+            }
             _ => {}
         }
     }
@@ -1375,11 +1445,15 @@ impl BranchesPopup {
     /// Reads the refs again and rebuilds the tree, keeping what is expanded and selected.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let repository = self.repository.clone();
-        let read = cx.background_spawn(async move { RefsState::read(&repository) });
+        let read = cx.background_spawn(async move { (RefsState::read(&repository), worktrees::folders(&repository)) });
         cx.spawn(async move |this, cx| {
-            let refs = read.await;
+            let (refs, folders) = read.await;
             this.update(cx, |this, cx| {
-                this.shared.borrow_mut().model.refs = refs;
+                let folders = open_first(folders, cx);
+                {
+                    let model = &mut this.shared.borrow_mut().model;
+                    (model.refs, model.folders) = (refs, folders);
+                }
                 this.rebuild_keeping_state(cx);
             })
             .ok();
@@ -1630,6 +1704,11 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
                 item.text = "Checkout".into();
                 !current
             }
+            // `GitOpenExistingWorkingTreeForLocalBranchAction`.
+            OPEN_WORKTREE => {
+                item.text = "Open Worktree\u{2026}".into();
+                local && refs.elsewhere.contains_key(name)
+            }
             "GitCheckoutAsNewBranch" => {
                 item.text = format!("New Branch from {x}\u{2026}").into();
                 branch
@@ -1722,6 +1801,9 @@ fn branch_menu(ty: RefType, name: &str, selected: (RefType, &str), refs: &RefsSt
     entries
 }
 
+/// Opens the project in the worktree that has the branch checked out.
+const OPEN_WORKTREE: &str = "GitOpenExistingWorkingTreeForLocalBranchAction";
+
 /// The tracked branch's group in a branch's actions (`Git.Branch.Tracked`).
 const TRACKED_BRANCH: &str = "Git.Branch.Tracked";
 
@@ -1776,6 +1858,17 @@ impl RowContent {
                     has_arrow: true,
                     ..plain(Some(ref_icon(kind, name, &model.refs, selected, cx)), text.to_owned())
                 }
+            }
+            Node::Worktrees => plain(None, "Worktrees".to_owned()),
+            Node::Worktree(root) => {
+                let folder = model.folders.iter().find(|folder| folder.root == *root)?;
+                let icon = if *root == model.here { "new/currentBranchLabel.svg" } else { crate::project_sidebar::BRANCH };
+                let secondary = folder.is_main.then(|| "main folder".to_owned());
+                Self { secondary, ..plain(Some(icon), folder.name.to_string()) }
+            }
+            Node::MoreWorktrees => {
+                let (_, more) = model.matched_folders(None);
+                plain(Some("expui/general/chevronDown.svg"), crate::project_sidebar::more_text(more).to_string())
             }
             Node::Separator(_) => return None,
         })
@@ -1860,7 +1953,8 @@ fn render_row(shared: &Shared, row: &TreeRow<Node>, state: CellState, window: &m
     let cell = if is_ref && fragments.len() == 1 {
         let char_width = |c: char| f32::from(java_string_width(c.encode_utf8(&mut [0; 4]), &font, theme.ui_font_size, window));
         let clipped = clipped_name(&text, text_width - ColoredCell::text_x(false), char_width);
-        ColoredCell::new(panel_height as f32).append(Fragment::new(clipped, color))
+        // It may be a match as a whole.
+        ColoredCell::new(panel_height as f32).append(Fragment { text: clipped.into(), ..fragments[0].clone() })
     } else {
         whole
     };
@@ -2065,6 +2159,40 @@ mod tests {
         assert!(truncated.contains('\u{2026}'));
     }
 
+    #[gpui::test]
+    fn worktrees_come_before_the_branches(cx: &mut gpui::TestAppContext) {
+        let folder = |name: &str| Folder { root: name.into(), name: format!("fix/{name}").into(), is_main: name == "app" };
+        let mut model = Model {
+            actions: Vec::new(),
+            refs: RefsState { current: Some("fix/app".into()), locals: vec!["fix/app".into(), "fix/d".into()], ..Default::default() },
+            here: "app".into(),
+            folders: ["app", "a", "b", "c", "d", "e", "f", "g"].map(folder).into(),
+            shows_all_folders: false,
+            filter_actions: true,
+            grouping: true,
+            show_recent: true,
+            show_tags: true,
+        };
+        let built = |model: &Model, pattern: &str| cx.read(|cx| model.build(Matcher::new(pattern).as_ref(), cx));
+        let shown = |built: &Built| built.roots[0].children.iter().map(|node| node.id.clone()).collect::<Vec<_>>();
+        let all = ["app", "a", "b", "c", "d", "e", "f", "g"].map(|name| Node::Worktree(name.into()));
+        let first = built(&model, "");
+        assert_eq!(first.roots.iter().map(|root| &root.id).collect::<Vec<_>>(), [&Node::Worktrees, &Node::Group(RefType::Local)]);
+        assert_eq!(shown(&first), [&all[..6], &[Node::MoreWorktrees]].concat());
+        assert_eq!(first.preferred, Some(Node::Ref(RefType::Local, "fix/app".into())));
+        assert!(first.expand.contains(&Node::Worktrees));
+        // The branch that is elsewhere is gone to, and shows below too.
+        let found = built(&model, "d");
+        assert_eq!((shown(&found), &found.preferred), (vec![all[4].clone()], &Some(all[4].clone())));
+        assert!(found.expand.contains(&Node::Folder(RefType::Local, vec!["fix".into()])));
+        // Not the folder that this is.
+        assert_eq!(built(&model, "app").preferred, Some(Node::Ref(RefType::Local, "fix/app".into())));
+        model.shows_all_folders = true;
+        assert_eq!(shown(&built(&model, "")), all);
+        model.folders.clear();
+        assert_eq!(built(&model, "").roots.len(), 1);
+    }
+
     #[test]
     fn builds_folders_in_order() {
         let level = ["origin/main", "origin/feature/x", "other"]
@@ -2099,6 +2227,12 @@ pub(crate) fn run_ref_action(
         "GitMergeRefAction" => Some(BranchAction::Merge { branch: name.to_owned(), current }),
         "GitDeleteRefAction" if kind == RefKind::LocalBranch => Some(BranchAction::Delete(name.to_owned())),
         "Git.Checkout.Update" => Some(BranchAction::CheckoutAndUpdate(name.to_owned())),
+        OPEN_WORKTREE => {
+            if let Some(folder) = refs.elsewhere.get(name).cloned() {
+                cx.defer(move |cx| crate::open_or_activate(folder, cx));
+            }
+            return;
+        }
         "Git.CreateNewWorkingTree" => {
             let from = Some((kind, name.to_owned()));
             let root = workbench.upgrade().map(|workbench| workbench.read(cx).root().to_owned());

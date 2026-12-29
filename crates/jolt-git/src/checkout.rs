@@ -131,8 +131,20 @@ fn reset_outcome(output: std::io::Result<Output>) -> Result<(), UpdateFailure> {
 impl Repository {
     /// `GitImpl.checkout`, over local changes if `force` is set.
     pub fn checkout(&self, target: &Checkout, force: bool) -> Result<(), UpdateFailure> {
+        self.check_out(target, force, false)
+    }
+
+    /// The same for a branch that another worktree has checked out, too.
+    pub fn checkout_shared(&self, target: &Checkout, force: bool) -> Result<(), UpdateFailure> {
+        self.check_out(target, force, true)
+    }
+
+    fn check_out(&self, target: &Checkout, force: bool, shares: bool) -> Result<(), UpdateFailure> {
         let mut command = self.git();
         command.arg("checkout");
+        if shares {
+            command.arg("--ignore-other-worktrees");
+        }
         if force {
             command.arg("--force");
         }
@@ -141,7 +153,13 @@ impl Repository {
             Checkout::Detached(reference) => command.arg(format!("{reference}^0")),
             Checkout::NewBranch { name, start, reset } => command.args([if *reset { "-B" } else { "-b" }, name, start]),
         };
-        or_unmerged(update_outcome(console::output(command.arg("--")), &[]))
+        or_unmerged(update_outcome(console::output(command.arg("--")), &[])).map_err(|failure| match failure {
+            UpdateFailure::Error(message) => match crate::worktrees::in_use(&message) {
+                Some((branch, folder)) => UpdateFailure::InUse { branch, folder, message },
+                None => UpdateFailure::Error(message),
+            },
+            failure => failure,
+        })
     }
 
     /// `GitImpl.reset`: takes the current branch to `commit`, or to where it is.

@@ -140,19 +140,23 @@ fn create(root: PathBuf, repository: Repository, chosen: Chosen, force: bool, cx
     .detach();
 }
 
+/// `GitCheckoutInOtherWorktreeDialogs.buildAndShow`: the worktree in `folder` has `branch` checked out.
+pub(crate) fn conflict(branch: &str, folder: &Path, buttons: &[&'static str]) -> AlertOptions {
+    AlertOptions {
+        title: "Worktree Conflict".into(),
+        message: format!("Branch '{branch}' is already checked out in a worktree at:\n{}", path_to_display(folder)).into(),
+        options: buttons.iter().map(|text| (*text).into()).collect(),
+        default: 0,
+        icon: AlertIcon::Question,
+        do_not_ask: None,
+        help: None,
+    }
+}
+
 /// `confirmCreateWorktreeIgnoringOtherWorktree`: another worktree has the branch, which git only gives to a second one when it is told.
 fn ask_to_share(root: PathBuf, repository: Repository, chosen: Chosen, (branch, folder): (&str, &Path), error: Error, cx: &mut App) {
-    let message = format!("Branch '{branch}' is already checked out in a worktree at:\n{}", path_to_display(folder));
+    let options = conflict(branch, folder, &["Create Anyway", "&Cancel"]);
     projects_window::with_window(cx, move |_, window, cx| {
-        let options = AlertOptions {
-            title: "Worktree Conflict".into(),
-            message: message.into(),
-            options: vec!["Create Anyway".into(), "&Cancel".into()],
-            default: 0,
-            icon: AlertIcon::Question,
-            do_not_ask: None,
-            help: None,
-        };
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
             Some(0) => create(root, repository, chosen, true, cx),
             // `createGitWorkingTree` tells of what git said then too.

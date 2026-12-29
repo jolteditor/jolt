@@ -5796,6 +5796,11 @@ Apache 2.0.
   - The popup's keys: the shortcuts of the actions at its top, also while the filter hides them; Cut, Paste, Undo and Redo for the
     filter while the tree has the focus; while it is filtered, Up, Down, Home and End go from branch to branch and open what one is in.
   - The popup remembers for each project which groups were open, and the folders right in them.
+  - A repository with worktrees has a group for them in the popup, before the branches: its own folder, then the open ones and those used
+    last, five, and the others after Show N more. A click goes there, and so does Enter after typing a part of the name. Jolt's own;
+    the names are those of the [list of projects](#the-list-of-projects).
+  - A branch that another worktree has: Open Worktree…, a question at its checkout (Checkout Anyway, Open Existing Worktree), and
+    Update fast-forwards it there.
 - **Checked** against the reference: the question about local changes, light and dark, at its first size, narrow and at its least.
   In Jolt only: each answer, and changes that don't fit any more afterward. What 110 keys do in the popup, one after another, with and
   without a filter: the rows, the selection, the filter and what is open the next time.
@@ -5805,7 +5810,8 @@ Apache 2.0.
   - A tag brought back is the one that was deleted, with its message. IntelliJ makes a new one without it.
 - **Missing:**
   - Compare With and pushing tags (disabled).
-  - A branch checked out in another worktree: Git's error, without IntelliJ's question.
+  - Open Worktree… for a branch that several worktrees have opens one of them, without the dialog to choose.
+  - Rebasing a branch that another worktree has: Git's error.
   - "Resolve…" for conflicts of changes that came back, as the conflicts dialog isn't there.
 
 #### Push, pull and update

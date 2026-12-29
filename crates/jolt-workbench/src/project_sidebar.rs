@@ -37,7 +37,7 @@ mod found;
 mod icons;
 mod lines;
 mod listing;
-mod worktrees;
+pub(crate) mod worktrees;
 
 use found::{Found, Texts};
 pub(crate) use listing::name_of;
@@ -1166,7 +1166,7 @@ const NEW_WORKTREE_TEXT: &str = "New Worktree\u{2026}";
 const FEWER_TEXT: &str = "Show fewer";
 
 /// The text of a line that shows `count` others.
-fn more_text(count: usize) -> SharedString {
+pub(crate) fn more_text(count: usize) -> SharedString {
     format!("Show {count} more").into()
 }
 

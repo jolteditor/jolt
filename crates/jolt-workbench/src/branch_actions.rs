@@ -6,6 +6,7 @@
 // - plugins/git4idea/backend/src/branch/GitMergeOperation.java
 // - plugins/git4idea/backend/src/branch/GitDeleteBranchOperation.java
 // - plugins/git4idea/backend/src/branch/GitRenameBranchOperation.java
+// - plugins/git4idea/backend/src/ui/branch/GitBranchActionsUtil.kt (updateBranches)
 // - plugins/git4idea/backend/src/ui/branch/GitRemoteBranchCheckoutUtil.kt
 // - plugins/git4idea/backend/src/rebase/GitRebaseProcess.java (notifySuccess)
 
@@ -13,8 +14,12 @@
 //! one into a local branch tracking it), rebasing, merging, deleting (with a way back) and
 //! renaming, each reported as IntelliJ reports it.
 
+use std::path::{Path, PathBuf};
+
+use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, WeakEntity};
 use jolt_git::{Checkout, DeleteFailure, RefKind, Repository, UpdateFailure};
+use jolt_ui::alert_dialog::AlertDialog;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
 use crate::main_menu::message;
@@ -82,6 +87,8 @@ const GIT: &str = "messages.GitBundle";
 /// `BRANCH_OPERATION_SUCCESS` and `BRANCH_OPERATION_ERROR`.
 const SUCCESS: &str = "git.branch.operation.success";
 const ERROR: &str = "git.branch.operation.error";
+/// `BRANCHES_UPDATE_SUCCESSFUL`.
+const UPDATED: &str = "git.branches.update.successful";
 
 fn code(text: &str) -> String {
     format!("<code>{}</code>", escape_html(text))
@@ -131,7 +138,21 @@ async fn check_out(
     });
     let name = cx.update(|cx| message(GIT, "checkout.operation.name", &[], cx));
     let operation = Operation { repository, name, force: Some("checkout.operation.force.checkout"), progress, window, workbench };
-    match operation.run(move |repository, force| repository.checkout(&target, force), cx).await {
+    let shared = target.clone();
+    let mut done_well = operation.run(move |repository, force| repository.checkout(&target, force), cx).await;
+    if let Err(Refused { failure: UpdateFailure::InUse { branch, folder, .. }, .. }) = &done_well {
+        // `checkoutIgnoringOtherWorktreeOrNotify`.
+        match ask_about_worktree(&operation, branch, folder, cx).await {
+            Some(0) => done_well = operation.run(move |repository, force| repository.checkout_shared(&shared, force), cx).await,
+            Some(1) => {
+                let folder = folder.clone();
+                cx.update(|cx| crate::open_or_activate(folder, cx));
+                return false;
+            }
+            _ => return false,
+        }
+    }
+    match done_well {
         Ok(()) => {
             operation.in_window(cx, |_, _, cx| notify_success(&cx.weak_entity(), SUCCESS, "", &done, cx));
             true
@@ -142,6 +163,16 @@ async fn check_out(
             false
         }
     }
+}
+
+/// `showCheckoutBranchInOtherWorktreeDialog`: whether to check `branch` out anyway, or to open the worktree in `folder` that has it.
+async fn ask_about_worktree(operation: &Operation, branch: &str, folder: &Path, cx: &mut AsyncApp) -> Option<usize> {
+    let options = crate::worktree_operations::conflict(branch, folder, &["Checkout Anyway", "Open Existing Worktree", "&Cancel"]);
+    let (answer, answered) = oneshot::channel();
+    operation.in_window(cx, |_, window, cx| {
+        AlertDialog::show(options, window, move |choice: Option<usize>, _: &mut App| _ = answer.send(choice), cx);
+    });
+    answered.await.ok().flatten()
 }
 
 /// `GitMergeOperation`: merges `branch` into the current one, called `current`, and tells about it.
@@ -280,6 +311,10 @@ enum Outcome {
     },
     /// The remote branch deleted, and the local ones deleted with it.
     DeletedRemote(Vec<String>),
+    /// The branch updated in this many other worktrees that have it checked out.
+    UpdatedElsewhere(usize),
+    /// The branch not updated in the worktree in this folder.
+    NotUpdatedAt(PathBuf),
     Failed(String),
 }
 
@@ -296,6 +331,19 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
         | BranchAction::Merge { .. } => done,
         BranchAction::Create { name, start, force } => repository.create_branch(name, start, *force).map_or_else(failed, |()| done),
         BranchAction::UpdateBranch { branch, remote, remote_branch } => {
+            // Git doesn't fetch into a branch that another worktree has checked out.
+            let mut updated = 0;
+            for folder in repository.other_worktrees_with(branch) {
+                let is_trusted = jolt_settings::trusted_projects::is_trusted(&folder);
+                if let Err(error) = repository.update_worktree(&folder, remote, remote_branch, is_trusted) {
+                    log::warn!("cannot update {branch} in {}: {error}", folder.display());
+                    return Outcome::NotUpdatedAt(folder);
+                }
+                updated += 1;
+            }
+            if updated > 0 {
+                return Outcome::UpdatedElsewhere(updated);
+            }
             repository.fetch_refspec(remote, &format!("{remote_branch}:{branch}")).map_or_else(failed, |()| done)
         }
         BranchAction::CheckoutAndRebase { branch, current } => repository.rebase(current, branch).map_or_else(failed, |()| done),
@@ -364,6 +412,23 @@ fn report(
         notify_success(&workbench, "git.remote.branch.deletion.success", &format!("Deleted remote branch {branch}"), &message, cx);
         return;
     }
+    if let Outcome::UpdatedElsewhere(count) = &outcome {
+        // GitBundle `branches.update.other.worktree.finished`.
+        let text = format!("Updated {count} {} checked out in other worktrees", if *count == 1 { "branch" } else { "branches" });
+        return notify_success(&workbench, UPDATED, "", &text, cx);
+    }
+    if let (Outcome::NotUpdatedAt(folder), BranchAction::UpdateBranch { branch, .. }) = (&outcome, action) {
+        // `notifyOtherWorktreeUpdateFailed`.
+        let place = crate::project_widget::path_to_display(folder);
+        let text = message(GIT, "branches.update.other.worktree.failed", &[&escape_html(branch), &escape_html(&place)], cx);
+        let mut notification = Notification::new("Vcs Important Notifications", "Update failed", text, NotificationType::Error);
+        notification.display_id = Some("git.worktree.branch.update.failed".into());
+        notification.sticky = true;
+        let (folder, open) = (folder.clone(), message(GIT, "action.open.worktree.for.a.branch.text", &[], cx));
+        let opened = move |_: &mut gpui::Window, cx: &mut App| crate::open_or_activate(folder.clone(), cx);
+        notification.actions.push(NotificationAction { expire: false, ..NotificationAction::expiring(open, opened) });
+        return notify(&workbench, notification, cx);
+    }
     let Outcome::Done { unmerged } = outcome else {
         let Outcome::Failed(error) = outcome else { return };
         let (id, title) = match action {
@@ -414,8 +479,7 @@ fn report(
             }
             notify(&workbench, notification, cx);
         }
-        // `BRANCHES_UPDATE_SUCCESSFUL`.
-        BranchAction::UpdateBranch { .. } => notify_success(&workbench, "git.branches.update.successful", "", "Fetched 1 targets", cx),
+        BranchAction::UpdateBranch { .. } => notify_success(&workbench, UPDATED, "", "Fetched 1 targets", cx),
         // `GitRenameBranchOperation.getSuccessMessage`: the names bold.
         BranchAction::Rename { old, new, .. } => {
             notify_success(&workbench, SUCCESS, "", &format!("Branch <b>{}</b> was renamed to <b>{}</b>", code(old), code(new)), cx)

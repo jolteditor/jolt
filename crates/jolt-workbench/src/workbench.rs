@@ -4832,7 +4832,7 @@ fn report_merge(
             cx,
         ),
         // `merge.action.operation.failed`.
-        Err(failure @ (UpdateFailure::Error(_) | UpdateFailure::Unmerged)) => {
+        Err(failure @ (UpdateFailure::Error(_) | UpdateFailure::InUse { .. } | UpdateFailure::Unmerged)) => {
             let content = match &failure {
                 UpdateFailure::Unmerged => "There are pending unresolved conflicts.".to_owned(),
                 _ => escape_html(&failure.presentable()),
