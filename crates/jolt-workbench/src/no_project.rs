@@ -4,6 +4,7 @@
 
 mod changes;
 mod table;
+mod usage;
 
 use std::rc::Rc;
 
@@ -33,7 +34,7 @@ use crate::workbench::{TopRow, menu, top_rows};
 use crate::{main_menu, project_widget, projects_window};
 
 /// How wide the home is at most, and the room around it.
-const WIDTH: f32 = 860.;
+const WIDTH: f32 = 960.;
 const TOP: f32 = 28.;
 const PAGE_SIDE: f32 = 24.;
 const PAGE_BOTTOM: f32 = 24.;
@@ -66,6 +67,7 @@ pub(crate) struct NoProject {
     clone: Option<(Entity<Cloning>, Subscription)>,
     table: table::Table,
     changes: changes::Changes,
+    usage: usage::Usage,
     /// What the main menu knows of the window.
     full_screen: Option<bool>,
     scroll: ScrollHandle,
@@ -97,6 +99,7 @@ impl NoProject {
             clone: None,
             table: table::Table::default(),
             changes: changes::Changes::default(),
+            usage: usage::Usage::new(cx),
             full_screen: None,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
@@ -105,11 +108,13 @@ impl NoProject {
         cx.observe_global::<ApplicationActivation>(|this, cx| {
             if ApplicationActivation::is_active(cx) {
                 this.read_changes(true, cx);
+                this.read_usage(cx);
             }
         })
         .detach();
         this.update_table(Task::ready(()), cx);
         this.read_changes(true, cx);
+        this.read_usage(cx);
         this
     }
 
@@ -318,7 +323,8 @@ impl NoProject {
             None => {
                 let room = f32::from(window.viewport_size().width - project_sidebar::width(cx)) - 2. * PAGE_SIDE;
                 let table = self.render_table(room.min(WIDTH), window, cx);
-                content.max_w(px(WIDTH)).pt(px(TOP)).child(Self::render_top(window, cx)).children(table)
+                let content = content.max_w(px(WIDTH)).pt(px(TOP));
+                content.child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table)
             }
         };
         let page = div()

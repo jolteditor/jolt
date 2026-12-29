@@ -1,10 +1,13 @@
 //! The projects on this computer's home: those of the list, which may be folded or hidden, with more about each. A Jolt that never had
 //! a project has the repositories on the computer there instead.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
 };
 use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::general;
@@ -27,6 +30,7 @@ const COLUMN_GAP: f32 = 8.;
 const BRANCH_WIDTH: f32 = 150.;
 /// Of two links.
 const CHANGES_WIDTH: f32 = 184.;
+const MEMORY_WIDTH: f32 = 90.;
 const USED_WIDTH: f32 = 110.;
 /// Of up to three buttons.
 const BUTTONS_WIDTH: f32 = 66.;
@@ -42,6 +46,8 @@ const ROW_GROUP: &str = "home-row";
 pub(super) struct Table {
     /// The row that the arrow keys are at.
     selected: Option<Item>,
+    /// Where that row is.
+    selected_place: Rc<Cell<Bounds<Pixels>>>,
     shows_all: bool,
     /// Those on the computer, while there is no project to list.
     repositories: Option<Repositories>,
@@ -57,18 +63,23 @@ struct Repositories {
 struct Columns {
     branch: bool,
     changes: bool,
+    memory: bool,
     used: bool,
 }
 
 impl Columns {
-    fn new(room: f32) -> Self {
+    fn new(room: f32, is_repositories: bool) -> Self {
         let mut room = room - 2. * PADDING - LEAST_NAME - COLUMN_GAP - BUTTONS_WIDTH;
         let mut has = |width: f32| {
             let has = room >= COLUMN_GAP + width;
             room -= if has { COLUMN_GAP + width } else { 0. };
             has
         };
-        Self { branch: has(BRANCH_WIDTH), changes: has(CHANGES_WIDTH), used: has(USED_WIDTH) }
+        let branch = has(BRANCH_WIDTH);
+        // Nothing is known of a repository that isn't a project.
+        let changes = !is_repositories && has(CHANGES_WIDTH);
+        let used = has(USED_WIDTH);
+        Self { branch, changes, used, memory: changes && used && has(MEMORY_WIDTH) }
     }
 }
 
@@ -195,9 +206,9 @@ impl NoProject {
     pub(super) fn show_selected_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let lines = self.lines(cx);
         let Some(at) = lines.iter().position(|line| Some(&line.item) == self.table.selected.as_ref()) else { return false };
-        let view = self.scroll.bounds();
-        let y = view.top() + self.line_top(lines.len() - at) + self.scroll.offset().y + px(ROW_HEIGHT - 1.);
-        let position = gpui::point(view.left() + view.size.width / 4., y.clamp(view.top(), view.bottom()));
+        let (view, row) = (self.scroll.bounds(), self.table.selected_place.get());
+        let y = row.bottom() - px(1.);
+        let position = gpui::point(row.left() + row.size.width / 4., y.clamp(view.top(), view.bottom()));
         self.show_line_menu(&lines[at].item.clone(), position, window, cx);
         true
     }
@@ -217,7 +228,8 @@ impl NoProject {
         if lines.is_empty() {
             return None;
         }
-        let columns = Columns::new(room);
+        let is_repositories = self.table.repositories.is_some();
+        let columns = Columns::new(room, is_repositories);
         // The arrows have a column if there are any.
         let indent = if lines.iter().any(|line| line.below.is_some()) { ARROW } else { 0. };
         let of_name = |name: &SharedString| lines.iter().filter(|line| line.name == *name && !line.is_worktree()).count();
@@ -230,7 +242,6 @@ impl NoProject {
                 self.render_line(index, line, is_unclear, indent, columns, window, cx)
             })
             .collect();
-        let is_repositories = self.table.repositories.is_some();
         let muted = window_theme::info_foreground(cx.theme());
         let title = |text: &'static str| div().truncate().child(text);
         let head = div()
@@ -243,6 +254,7 @@ impl NoProject {
             .child(title(if is_repositories { "Repository" } else { "Project" }).flex_1().min_w_0())
             .when(columns.branch, |head| head.child(title("Branch").flex_none().w(px(BRANCH_WIDTH))))
             .when(columns.changes, |head| head.child(title("Changes").flex_none().w(px(CHANGES_WIDTH))))
+            .when(columns.memory, |head| head.child(title("Memory").flex_none().w(px(MEMORY_WIDTH))))
             .when(columns.used, |head| {
                 head.child(title(if is_repositories { "Last changed" } else { "Last used" }).flex_none().w(px(USED_WIDTH)))
             })
@@ -328,6 +340,11 @@ impl NoProject {
             Some(apart().flex_none().child(link.on_click(move |_, _, cx| changes::show(root.clone(), commits, cx))))
         });
         let changes = cell(CHANGES_WIDTH).gap(px(12.)).overflow_hidden().children(links);
+        let memory = cell(MEMORY_WIDTH).children(line.root().and_then(|root| self.usage.of_project(root)).map(text));
+        let place = is_selected.then(|| {
+            let place = self.table.selected_place.clone();
+            canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+        });
         let buttons = apart()
             .flex_none()
             .w(px(BUTTONS_WIDTH))
@@ -362,9 +379,11 @@ impl NoProject {
                     this.show_line_menu(&shown, event.position, window, cx);
                 }),
             )
+            .children(place)
             .child(name)
             .when(columns.branch, |row| row.child(branch))
             .when(columns.changes, |row| row.child(changes))
+            .when(columns.memory, |row| row.child(memory))
             .when(columns.used, |row| row.child(used))
             .child(buttons)
             .child(Releases::closing(("home-close-clicks", index), move |_, _, cx| list.update(cx, |list, cx| list.close(&closes, cx))))
@@ -384,8 +403,9 @@ impl NoProject {
             let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| format!(" +{count}")).unwrap_or_default();
             let closed = if line.is_open || line.root().is_none() { "" } else { " (closed)" };
             let changes = changes::texts(changes::pending(&line, cx)).into_iter().flatten().collect::<Vec<_>>().join(", ");
+            let memory = line.root().and_then(|root| self.usage.of_project(root)).unwrap_or_default();
             let used = line.status.map(|(status, _)| status).or(line.used.map(used_text)).unwrap_or_default();
-            format!("{mark} {inner}{}{count}{closed}\t{}\t{changes}\t{used}", line.name, line.branch.unwrap_or_default())
+            format!("{mark} {inner}{}{count}{closed}\t{}\t{changes}\t{memory}\t{used}", line.name, line.branch.unwrap_or_default())
         };
         std::iter::once(kind.to_owned()).chain(self.lines(cx).into_iter().map(row)).collect()
     }
@@ -397,4 +417,29 @@ fn used_text(time: i64) -> SharedString {
     let is_recent = (0..=60 * 60).contains(&(now.timestamp() - time));
     let text = if is_recent { jolt_ui::date_format::pretty_date } else { jolt_ui::date_format::pretty_day };
     text(time, &now).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_that_have_room() {
+        let shown = |room: f32, is_repositories: bool| {
+            let columns = Columns::new(room, is_repositories);
+            let names = [("branch", columns.branch), ("changes", columns.changes), ("memory", columns.memory), ("used", columns.used)];
+            names.into_iter().filter(|(_, shows)| *shows).map(|(name, _)| name).collect::<Vec<_>>().join(" ")
+        };
+        for (room, names) in [
+            (960., "branch changes memory used"),
+            (800., "branch changes used"),
+            (640., "branch changes"),
+            (560., "branch used"),
+            (440., "branch"),
+            (300., ""),
+        ] {
+            assert_eq!(shown(room, false), names, "{room}");
+        }
+        assert_eq!(shown(960., true), "branch used");
+    }
 }

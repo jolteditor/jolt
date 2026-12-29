@@ -7,6 +7,8 @@
 //! The user's environment variables. macOS starts an app from the Finder or the Dock with hardly
 //! any, so `PATH` lacks the user's tools. Then their login shell is asked for them.
 
+pub mod resources;
+
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;

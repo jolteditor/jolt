@@ -3496,8 +3496,10 @@ name = "jolt-env"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "log",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

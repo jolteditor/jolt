@@ -780,9 +780,11 @@ fn changes_at_home(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     go_home(cx);
     assert_eq!(changes(cx)[2], "b (closed)|main|2 changed files, 1 to push");
-    // The link opens the project with its changes. It is where the column begins, in the third row under the toolbar, the logo and the head.
-    let left = 50. + (1280. - 50. - 860.) / 2.;
-    click(left + 860. - 8. - 66. - 8. - 110. - 8. - 184. + 10., 40. + 28. + 40. + 22. + 24. + 28. * 2.5, cx);
+    // The link opens the project with its changes. It is where the column begins, in the third row. Above that are the toolbar, the logo,
+    // the bars with their texts, and the head.
+    let right = 50. + (1280. - 50. + 960.) / 2.;
+    let x = right - (8. + 66.) - (8. + 110.) - (8. + 90.) - (8. + 184.) + 10.;
+    click(x, 40. + 28. + 40. + 22. + 32. + 22. + 24. + 28. * 2.5, cx);
     assert_eq!(open(cx), ["a", "B"]);
     let shown = window.update(cx, |_, window, cx| jolt_workbench::debug_tool_window(window, "", false, cx)).expect("it is open");
     assert!(shown.as_ref().is_ok_and(|shown| shown.contains("Commit")), "{shown:?}");

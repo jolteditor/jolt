@@ -1174,6 +1174,11 @@ impl Workbench {
         self.repository_changes
     }
 
+    /// The processes of the language servers.
+    pub(crate) fn server_processes(&self, cx: &App) -> Vec<u32> {
+        self.language_servers.read(cx).clients().filter_map(|client| client.process()).collect()
+    }
+
     /// How many files have changed in the project.
     pub(crate) fn changed_files(&self, cx: &App) -> usize {
         self.commit_view.read(cx).changed_count()

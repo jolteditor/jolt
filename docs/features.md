@@ -1927,6 +1927,9 @@ What the window shows without a project in front (`no_project.rs`), where Intell
     projects stay open, and the next start shows the one that was in front. It is also there before the first project and once all are
     closed, which the next start remembers.
   - Jolt's logo, Open Folder… and Clone Repository….
+  - Three bars (`no_project/usage.rs`): the memory of Jolt with all that it has started and how many projects are open, and how full the
+    computer's memory and disk are. They count as Activity Monitor, GNOME's System Monitor and Windows' private bytes do, and are
+    read every three seconds while Jolt is active.
   - A table (`no_project/table.rs`) of the projects in the list, with branch and when each was used last: the minutes within the last
     hour, then the day. A worktree that Jolt hasn't opened has git's time, and its branch only if that isn't its name. The eight
     closed projects used last show, and the others after Show N more. Projects of the same name have their folders beside it. In a narrow
@@ -1935,6 +1938,7 @@ What the window shows without a project in front (`no_project.rs`), where Intell
     the Commit tool window, and "2 to push", the commits that the branch's upstream lacks, with the Push dialog. A loaded project
     updates its counts by itself. Git reads the others, two at a time, when the home comes up and when Jolt is activated, and what it
     said last shows until then. It doesn't run in a project that isn't trusted.
+  - The Memory column has what a project's language servers use. The rest is Jolt's, which projects share.
   - Before the first project the table has the repositories on this computer, the last changed first. They are
     looked for down to four levels below the home folder, for five seconds at most, up to 50. Hidden folders, the system's
     (Documents, Desktop, Downloads, Library, … on macOS and Windows) and those that tools fill (`node_modules`, `target`, …) are
@@ -1946,7 +1950,7 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - Next Project and Previous Project go to the first and the last open one. What needs a project in front is disabled in the main menu.
   - A folder can be dropped on the window. The list of projects, the toolbar's update button and Settings work as with a project.
 - **Missing:**
-  - Memory and disk of the design, and its sections for scratch files and what runs.
+  - The design's sections for scratch files and what runs.
   - Speed search and dragging in the table; the list has both.
   - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.

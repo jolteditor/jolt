@@ -1,0 +1,172 @@
+//! How much memory Jolt and its projects use, and how full the computer's memory and disk are, on this computer's home.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Task, div, px};
+use jolt_env::resources::{self, Processes, Space};
+use jolt_ui::ActiveTheme as _;
+use jolt_ui::application_activation::ApplicationActivation;
+use jolt_ui::current_theme::window as window_theme;
+use jolt_ui::progress_bar::ProgressBar;
+
+use super::{NoProject, PADDING};
+use crate::OpenProjects;
+
+/// How often it is read while the home shows and Jolt is active.
+const INTERVAL: Duration = Duration::from_secs(3);
+/// Between the bars, and between each and its text.
+const GAP: f32 = 32.;
+const LINE_GAP: f32 = 7.;
+/// A bar without room for this goes below the others.
+const LEAST_WIDTH: f32 = 190.;
+
+pub(super) struct Usage {
+    shown: Shown,
+    /// Of Jolt, the memory and the disk.
+    bars: [Entity<ProgressBar>; 3],
+    reading: Option<Task<()>>,
+}
+
+/// What the page says.
+#[derive(Default, PartialEq)]
+struct Shown {
+    texts: [Option<SharedString>; 3],
+    /// Of a hundred.
+    values: [i32; 3],
+    /// The memory of the projects whose language servers run.
+    projects: HashMap<PathBuf, SharedString>,
+}
+
+impl Shown {
+    /// Reads it, with the language servers of each project.
+    fn read(projects: Vec<(PathBuf, Vec<u32>)>) -> Self {
+        let processes = Processes::now();
+        let own = processes.memory(std::process::id());
+        let memory = resources::memory();
+        let disk = std::env::home_dir().and_then(|home| resources::disk(&home));
+        let of_project = |(root, servers): (PathBuf, Vec<u32>)| {
+            let used: u64 = servers.into_iter().map(|server| processes.memory(server)).sum();
+            (used > 0).then(|| (root, amount(used).into()))
+        };
+        let share = |space: Option<Space>| space.map_or(0, |space| (space.used * 100 / space.total) as i32);
+        let jolt = memory.map(|memory| Space { used: own, ..memory });
+        Self {
+            texts: [
+                (own > 0).then(|| amount(own).into()),
+                memory.map(|memory| of_total(memory, GIB).into()),
+                disk.map(|disk| of_total(disk, DISK_UNIT).into()),
+            ],
+            values: [jolt, memory, disk].map(share),
+            projects: projects.into_iter().filter_map(of_project).collect(),
+        }
+    }
+}
+
+const GIB: f64 = 1024. * 1024. * 1024.;
+/// Of what the system calls a gigabyte of a disk.
+const DISK_UNIT: f64 = if cfg!(windows) { GIB } else { 1e9 };
+
+/// A size with one digit after the point at most, and none of three digits.
+fn digits(size: f64) -> String {
+    let text = if size < 9.95 { format!("{size:.1}") } else { format!("{size:.0}") };
+    text.trim_end_matches(".0").to_owned()
+}
+
+fn amount(bytes: u64) -> String {
+    let size = bytes as f64 / GIB;
+    if size < 0.95 { format!("{:.0} MB", size * 1024.) } else { format!("{} GB", digits(size)) }
+}
+
+fn of_total(space: Space, unit: f64) -> String {
+    format!("{} of {} GB", digits(space.used as f64 / unit), digits(space.total as f64 / unit))
+}
+
+impl Usage {
+    pub fn new(cx: &mut App) -> Self {
+        let bars = [(); 3].map(|()| {
+            cx.new(|cx| {
+                let mut bar = ProgressBar::default();
+                bar.set_value(Some(0), cx);
+                bar
+            })
+        });
+        Self { shown: Shown::default(), bars, reading: None }
+    }
+
+    /// The memory of a project's language servers.
+    pub fn of_project(&self, root: &Path) -> Option<SharedString> {
+        self.shown.projects.get(root).cloned()
+    }
+}
+
+/// The processes of the language servers that the open projects have.
+fn servers(cx: &App) -> Vec<(PathBuf, Vec<u32>)> {
+    let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
+    let servers = projects.iter().filter_map(|project| {
+        let workbench = project.workbench.upgrade()?;
+        Some((project.root.clone(), workbench.read(cx).server_processes(cx)))
+    });
+    servers.collect()
+}
+
+impl NoProject {
+    /// Reads how much is used from now on, once if Jolt isn't active.
+    pub(super) fn read_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage.reading = Some(cx.spawn(async move |this, cx| {
+            while let Ok(projects) = this.read_with(cx, |_, cx| servers(cx)) {
+                let shown = cx.background_spawn(async move { Shown::read(projects) }).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    for (bar, value) in this.usage.bars.iter().zip(shown.values) {
+                        bar.update(cx, |bar, cx| bar.set_value(Some(value), cx));
+                    }
+                    if this.usage.shown != shown {
+                        this.usage.shown = shown;
+                        cx.notify();
+                    }
+                    ApplicationActivation::is_active(cx)
+                });
+                if !goes_on.unwrap_or_default() {
+                    return;
+                }
+                cx.background_executor().timer(INTERVAL).await;
+            }
+        }));
+    }
+
+    pub(super) fn render_usage(&self, cx: &App) -> impl IntoElement + use<> {
+        let muted = window_theme::info_foreground(cx.theme());
+        let open = match cx.try_global::<OpenProjects>().map_or(0, |open| open.0.len()) {
+            0 => None,
+            1 => Some("1 open project".to_owned()),
+            count => Some(format!("{count} open projects")),
+        };
+        let names = [jolt_settings::product_name(), "Memory", "Disk"];
+        let shown = names.into_iter().zip(&self.usage.shown.texts).zip(&self.usage.bars).enumerate();
+        let parts = shown.map(|(index, ((name, text), bar))| {
+            let text = text.iter().map(|text| text.to_string());
+            let text: Vec<_> = text.chain(open.clone().filter(|_| index == 0)).collect();
+            let line = div().flex().gap(px(4.)).child(div().flex_none().child(name));
+            let line = line.when(!text.is_empty(), |line| line.child(div().min_w_0().truncate().text_color(muted).child(text.join(", "))));
+            div().flex_1().min_w(px(LEAST_WIDTH)).flex().flex_col().gap(px(LINE_GAP)).child(line).child(bar.clone())
+        });
+        div().px(px(PADDING)).flex().flex_wrap().gap_x(px(GAP)).gap_y(px(PADDING * 2.)).children(parts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        let gib = |size: f64| (size * GIB) as u64;
+        for (size, text) in [(0.31, "317 MB"), (0.96, "1 GB"), (1., "1 GB"), (4.78, "4.8 GB"), (9.97, "10 GB"), (36.2, "36 GB")] {
+            assert_eq!(amount(gib(size)), text);
+        }
+        assert_eq!(of_total(Space { used: gib(21.3), total: gib(36.) }, GIB), "21 of 36 GB");
+        assert_eq!(of_total(Space { used: 610_400_000_000, total: 994_000_000_000 }, 1e9), "610 of 994 GB");
+    }
+}

@@ -229,6 +229,19 @@ impl State {
             }
             // What the window shows without a project: the kind of its list, then the rows.
             "empty" => return jolt_workbench::describe_empty(cx).join("\n"),
+            // activated on|off: has Jolt take itself for the active application or no longer, without the focus. The windows stay as they are.
+            "activated" => {
+                use jolt_ui::application_activation::WindowActivation;
+                thread_local! {
+                    static STAND_IN: std::cell::RefCell<Option<WindowActivation>> = const { std::cell::RefCell::new(None) };
+                }
+                let stand_in = (args.first() == Some(&"on")).then(WindowActivation::default);
+                if let Some(stand_in) = &stand_in {
+                    stand_in.setter()(true);
+                }
+                STAND_IN.set(stand_in);
+                return "ok".into();
+            }
             "menubar" => {
                 // menubar NAME: the menu bar menu's items, disabled ones in brackets, those that are on with a check mark, submenus' items
                 // indented.

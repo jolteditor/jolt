@@ -252,6 +252,11 @@ impl Client {
         self.lock().state
     }
 
+    /// The server's process, while it runs.
+    pub fn process(&self) -> Option<u32> {
+        self.lock().process.as_ref().map(|process| process.id())
+    }
+
     /// What the server can do; nothing before it runs.
     pub fn capabilities(&self) -> ServerCapabilities {
         self.lock().capabilities.clone()
