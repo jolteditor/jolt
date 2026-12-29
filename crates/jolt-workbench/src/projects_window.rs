@@ -343,16 +343,27 @@ impl ProjectsWindow {
         self.arrange(cx);
     }
 
-    /// Puts the projects in the order of the list: the pinned ones first, and worktrees after the repository's own folder.
+    /// Puts the projects in the order of the list: those in groups first, then the pinned ones, and worktrees after the repository's own
+    /// folder.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let pinned = crate::pinned::pinned();
+        let mut placed = crate::groups::Groups::load().projects(None);
+        placed.extend(crate::pinned::pinned());
         let owners: Vec<PathBuf> = self.projects.iter().map(|project| project.owner().to_owned()).collect();
         self.projects.sort_by_key(|project| {
             let place = |roots: &[PathBuf]| roots.iter().position(|root| root == project.owner()).unwrap_or(usize::MAX);
-            (place(&pinned), place(&owners), project.main.is_some())
+            (place(&placed), place(&owners), project.main.is_some())
         });
         OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
         self.remember();
+    }
+
+    /// Lists the projects at `roots` as open ones. Each loads once it is selected, as after a start.
+    fn open_waiting(&mut self, mut roots: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+        roots.retain(|root| root.is_dir() && self.projects.iter().all(|project| project.root != *root));
+        OpenProjects::wait(window.window_handle().window_id(), &roots, cx);
+        self.projects.extend(roots.into_iter().map(|root| Project::new(root, None)));
+        self.arrange(cx);
+        self.read_branches(cx);
     }
 
     /// Keeps which projects are open for the next start.
@@ -607,6 +618,30 @@ pub(crate) fn open_dropped(files: &gpui::ExternalPaths, cx: &mut App) {
 pub(crate) fn set_pinned(root: PathBuf, on: bool, cx: &mut App) {
     crate::pinned::set_pinned(&root, on);
     with_window(cx, |this, _, cx| this.arrange(cx));
+}
+
+/// Puts the open projects in the order of the list after its groups have changed.
+pub(crate) fn arrange(cx: &mut App) {
+    with_window(cx, |this, _, cx| this.arrange(cx));
+}
+
+/// Neither a group nor a pin keeps the project at `root` in the list any more.
+pub(crate) fn give_up_place(root: PathBuf, cx: &mut App) {
+    let mut groups = crate::groups::Groups::load();
+    if groups.take_out(&root) {
+        groups.store();
+    }
+    set_pinned(root, false, cx);
+}
+
+/// Lists the projects at `roots` as open ones.
+pub(crate) fn open_waiting(roots: Vec<PathBuf>, cx: &mut App) {
+    with_window(cx, |this, window, cx| this.open_waiting(roots, window, cx));
+}
+
+/// Has the user name a new group of projects, in the list.
+pub fn new_group(cx: &mut App) {
+    with_window(cx, |this, window, cx| this.sidebar.update(cx, |list, cx| list.new_group(None, None, window, cx)));
 }
 
 /// Puts the project at `root` above or `below` another one in the list.

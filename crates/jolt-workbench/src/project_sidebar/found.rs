@@ -21,6 +21,8 @@ pub(super) struct Texts<'a> {
     pub name: &'a str,
     pub branch: Option<&'a str>,
     pub root: &'a Path,
+    /// The group that it is in, with those that this is in.
+    pub group: Option<&'a str>,
 }
 
 impl Found {
@@ -29,10 +31,12 @@ impl Found {
     }
 
     /// Whether a project's name or folder has the text, as in the project widget's popup (`ProjectWidgetSpeedsearchFilter`), or its
-    /// branch where that shows.
+    /// branch where that shows, or its group.
     pub fn has(&self, texts: &Texts) -> bool {
         let Texts { name, root, .. } = texts;
-        self.is_told_by_name(texts) || self.matcher.matches(&format!("{name}{HARD_SEPARATORS}{name} {}", path_to_display(root)))
+        self.is_told_by_name(texts)
+            || self.is_told_by_group(texts)
+            || self.matcher.matches(&format!("{name}{HARD_SEPARATORS}{name} {}", path_to_display(root)))
     }
 
     /// Whether a worktree has the text in its line, its branch or the name of its folder. Its path has that of the project, which would
@@ -45,6 +49,10 @@ impl Found {
     /// Whether what the line shows usually has the text: otherwise its folder shows.
     pub fn is_told_by_name(&self, texts: &Texts) -> bool {
         self.matcher.matches(texts.name) || texts.branch.is_some_and(|branch| self.matcher.matches(&format!("{} {branch}", texts.name)))
+    }
+
+    pub fn is_told_by_group(&self, texts: &Texts) -> bool {
+        texts.group.is_some_and(|group| self.matcher.matches(group))
     }
 
     /// The line that Enter opens before the keys go elsewhere: the one with this name, else the first whose name begins so, else the

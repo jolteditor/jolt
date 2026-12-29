@@ -7,12 +7,15 @@ use gpui::{App, Entity, EntityId, SharedString};
 use super::found::Texts;
 use crate::OpenProject;
 use crate::cloning::{CloneState, Cloning};
+use crate::groups::GroupId;
 
 /// A line of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
     /// This computer, which the others are in.
     Place,
+    /// A group of projects.
+    Group(GroupId),
     /// A project by its folder, open or closed.
     Project(PathBuf),
     /// A worktree beside a repository's own folder, below that.
@@ -124,7 +127,7 @@ impl CloneRow {
     }
 
     pub fn texts(&self) -> Texts<'_> {
-        Texts { name: &self.name, branch: None, root: &self.root }
+        Texts { name: &self.name, branch: None, root: &self.root, group: None }
     }
 }
 

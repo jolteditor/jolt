@@ -1867,8 +1867,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
       disabled in safe mode and without a commit.
   - Pin, a button beside ✕ (blue once it is pinned) and an entry in the menu, keeps a project at the top, open or not. A closed one has no ✕ there. Next Project
     and Previous Project go by the same order as the list.
-  - The field at the top finds projects by name, branch (but `main` and `master`) and path (`ProjectWidgetSpeedsearchFilter` has name
-    and path): the open ones,
+  - [Groups](#groups-of-projects) are folders for projects in the list only.
+  - The field at the top finds projects by name, branch (but `main` and `master`), group and path (`ProjectWidgetSpeedsearchFilter` has
+    name and path): the open ones,
     then the closed ones, with the folder of those and of what only it finds. Up and Down go through them, Enter opens the one with the
     ring around it (the name typed, else the first that starts so, else the first), and Escape or the field's x brings all back. In the
     empty field Up and Down go to the list, and Escape to where the focus was.
@@ -1876,7 +1877,7 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     first one.
   - A click on the computer's name shows [its home](#this-computers-home), and its line is highlighted then. The arrow collapses its
     projects.
-  - + opens a folder or clones a repository. The gear is there instead of at the toolbar's right end, and the project widget has no
+  - + opens a folder, clones a repository or makes a group. The gear is there instead of at the toolbar's right end, and the project widget has no
     arrow.
   - View | Appearance | Projects has the three ways as well, and Focus Project List: Up, Down, Home and End go through the list, Enter
     and Space show a project, Alt+Up and Alt+Down move it as dragging does, Delete closes it, Escape goes back to where the focus was.
@@ -1898,6 +1899,35 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   a tree with worktrees, its menus and the search field also in Windows 11 and Ubuntu (its menus on Wayland and X11), with a real mouse
   and keyboard.
 - **Not checked:** popups with real focus on the Mac's screen. The search field with an input method.
+
+#### Groups of projects
+
+`groups.rs` and `project_sidebar/grouping.rs`. IntelliJ has groups on its Welcome screen, without any in another (`ProjectGroup`).
+
+- **Works:**
+  - A group has projects and other groups, which come first. Nothing moves on the disk. A project is in one group or in none, with its
+    worktrees, and stays in the list like a pinned one, open or not; it has no pin.
+  - New Group in the menu of +, of a group and under Move to Group in a project's menu makes one, after those beside it, and its name is
+    typed in the line. Enter and a click elsewhere keep the name, Escape and an empty one leave the one before, and a dialog refuses that
+    of a group beside it. The focus goes back to where it was. In the folded or hidden list this opens the list. F2 and Rename do the
+    same later.
+  - Dragging a project onto a group puts it there, and between its projects at that place. Onto this computer's line, or among the pinned
+    projects, takes it out and pins it; among the other open ones, takes an open one out. A group goes into another one, above or below
+    it (the upper and lower quarter of its line), or on this computer's line out of all. `RowDrops::placed` has the rule, for both lists.
+  - Move to Group has all groups with those that they are in, "Clients / Harbor Lab", a check mark at the project's, and Remove from
+    Group. Alt+Up and Alt+Down go past the next one beside it.
+  - A click collapses or expands a group, which is kept. Collapsed it has the number of all projects in it, and is highlighted for the one
+    in front. Its name is gray while nothing in it is open.
+  - Right click, or ⋮ under the mouse: Open All, Close All, New Group, Rename, Delete Group. Those that Open All opens load once they are
+    selected, as after a start. Delete asks if there are projects, which go to the group around it, or are pinned; so does the Delete key.
+  - In the folded list a group is a frame around its icons with an arrow at the top, or collapsed a tile with squares in the colors of its
+    first four projects. Everything above works there too; the tooltip has the name with those of the groups around it.
+  - Next Project and Previous Project, and the open projects after a start, go by the list's order, those in groups first.
+- **Missing:** groups in [the home](#this-computers-home)'s table, which has the projects in the list's order; a tooltip for a name that
+  is cut off; a collapsed group doesn't expand while something is held over it.
+- **Checked:** on macOS, dark and light, open and folded, with groups in groups: every drag, menu, key and dialog above.
+  `several_projects` and `jolt-workbench` have tests.
+- **Not checked:** Windows and Linux.
 
 #### All worktrees of a project
 
@@ -1921,9 +1951,9 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     back to safe mode. Those with an answer keep it.
   - In a project in safe mode git doesn't run: no changes, nothing is told to be merged, and nothing can be made or deleted.
 - **Missing:** sorting by a click on a column, selecting several rows, locking and unlocking.
-- **Checked:** on macOS with 214 worktrees, dark and light, 340 to 1400 wide; the clicks, keys, menu, field and buttons above.
-  `several_projects`, `jolt-git` and `jolt-workbench` have tests.
-- **Not checked:** Windows and Linux.
+- **Checked:** on macOS with 214 worktrees, dark and light, 340 to 1400 wide; click, right click, Up and Down, the field, Delete Merged…
+  and the trust check box. `several_projects`, `jolt-git` and `jolt-workbench` have tests.
+- **Not checked:** Windows and Linux; on screen the buttons of the filter, Stop, closing by middle click and Shift+click, and Delete.
 
 #### New Worktree and Delete Worktree
 

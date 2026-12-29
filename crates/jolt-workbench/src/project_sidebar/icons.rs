@@ -1,5 +1,7 @@
 //! The folded list: the projects' icons.
 
+use std::path::PathBuf;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
@@ -19,17 +21,26 @@ use super::{
     ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer,
     toggle_text,
 };
+use crate::groups::GroupId;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
-use crate::projects_window;
 
 /// A project in the folded list.
 const CELL: (f32, f32) = (36., 34.);
 const CELL_ICON: i32 = 24;
 
+/// The line over what is in an open group, which has the arrow that collapses it.
+const HEAD: f32 = 18.;
+/// Around the frame of an open group, above and below it and to that of the one that it is in.
+const FRAME_SPACE: f32 = 2.;
+/// The frame's arc, `2 * 8`.
+const FRAME_RADIUS: f32 = 8.;
+/// The widest that the frames of groups in groups can get, so that a project's icon has room in the innermost.
+const MOST_FRAMES: usize = 4;
+
 /// A project's place. That of an open menu looks as if hovered.
-fn cell(id: (&'static str, usize), in_front: bool, has_menu: bool, theme: &Theme) -> gpui::Stateful<Div> {
+fn cell(id: (&'static str, usize), size: (f32, f32), in_front: bool, has_menu: bool, theme: &Theme) -> gpui::Stateful<Div> {
     let hover = tree::hover_background(theme);
-    let cell = div().id(ElementId::from(id)).relative().flex_none().w(px(CELL.0)).h(px(CELL.1));
+    let cell = div().id(ElementId::from(id)).relative().flex_none().w(px(size.0)).h(px(size.1));
     let cell = cell.flex().items_center().justify_center().rounded(toolbar_theme::button_radius(theme));
     if in_front {
         cell.bg(tree::selection_background(theme, true))
@@ -53,7 +64,77 @@ fn with_branch_sign(avatar: AnyElement, theme: &Theme) -> AnyElement {
     div().relative().child(avatar).child(sign).into_any_element()
 }
 
+/// The projects of a collapsed group, up to four: a square for each in its color, or gray if it isn't open.
+fn tile(squares: impl Iterator<Item = AnyElement>, theme: &Theme) -> AnyElement {
+    const PADDING: f32 = 3.;
+    let row = |squares: Vec<AnyElement>| div().flex().gap(px(SQUARE_GAP)).children(squares);
+    let mut squares = squares.take(4);
+    let (first, second) = (squares.by_ref().take(2).collect(), squares.collect());
+    let tile = div().size(px(CELL_ICON as f32)).p(px(PADDING)).rounded(px(6.)).bg(tree::selection_background(theme, false));
+    tile.flex().flex_col().gap(px(SQUARE_GAP)).child(row(first)).child(row(second)).into_any_element()
+}
+
+const SQUARE: i32 = 8;
+const SQUARE_GAP: f32 = 2.;
+
+/// The frames around a cell.
+struct Frames {
+    /// Of so many open groups, each in the one before.
+    depth: usize,
+    /// The innermost begins with this cell.
+    starts: bool,
+    /// So many end with it.
+    ends: usize,
+}
+
+impl Frames {
+    fn cell_width(&self) -> f32 {
+        CELL.0 - 2. * self.inset(self.depth.saturating_sub(1))
+    }
+
+    /// How far a frame is from the sides of the outermost.
+    fn inset(&self, level: usize) -> f32 {
+        FRAME_SPACE * level.min(MOST_FRAMES - 1) as f32
+    }
+
+    /// The cell with its part of each frame behind it. The parts of a frame are one below the other.
+    fn around(&self, cell: impl IntoElement, theme: &Theme) -> Div {
+        let first_ending = self.depth - self.ends;
+        let frame = |level: usize| {
+            let (starts, ends) = (self.starts && level + 1 == self.depth, level >= first_ending);
+            let below = if ends { FRAME_SPACE * (level - first_ending + 1) as f32 } else { 0. };
+            let part = div().absolute().left(px(self.inset(level))).right(px(self.inset(level)));
+            let part = part.top(px(if starts { FRAME_SPACE } else { 0. })).bottom(px(below)).bg(tree::hover_background(theme));
+            let part = part.when(starts, |part| part.rounded_t(px(FRAME_RADIUS)));
+            part.when(ends, |part| part.rounded_b(px(FRAME_RADIUS)))
+        };
+        let place = div().relative().flex_none().w(px(CELL.0)).flex().justify_center().children((0..self.depth).map(frame));
+        place.pt(px(if self.starts { FRAME_SPACE } else { 0. })).pb(px(FRAME_SPACE * self.ends as f32)).child(cell)
+    }
+}
+
 impl ProjectSidebar {
+    /// The open groups that a cell is in, or that it is the head of.
+    fn frames_of(&self, item: &Item) -> Vec<GroupId> {
+        let mut groups: Vec<_> =
+            self.above(item).into_iter().filter_map(|line| if let Item::Group(id) = line { Some(id) } else { None }).collect();
+        groups.extend(if let Item::Group(id) = item { Some(*id).filter(|id| self.is_group_open(*id)) } else { None });
+        groups
+    }
+
+    fn is_group_open(&self, id: GroupId) -> bool {
+        self.groups.get(id).is_some_and(|group| !group.collapsed)
+    }
+
+    fn frames(&self, item: &Item, next: Option<&Item>) -> Frames {
+        let (groups, next) = (self.frames_of(item), next.map(|next| self.frames_of(next)).unwrap_or_default());
+        Frames {
+            depth: groups.len(),
+            starts: matches!(item, Item::Group(id) if self.is_group_open(*id)),
+            ends: groups.iter().filter(|group| !next.contains(group)).count(),
+        }
+    }
+
     /// What it shows: this computer's icon and those of the projects.
     pub(super) fn cells(&self) -> Vec<Item> {
         std::iter::once(Item::Place).chain(self.icons()).collect()
@@ -61,10 +142,15 @@ impl ProjectSidebar {
 
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lead = self.focus.is_focused(window).then(|| self.lead(cx)).flatten().filter(|_| window.is_window_active());
-        let cells = self.icons().into_iter().enumerate();
-        let cells: Vec<_> = cells.filter_map(|(at, item)| self.render_cell(at, &item, lead.as_ref() == Some(&item), window, cx)).collect();
+        let icons = self.icons();
+        let cells = icons.iter().enumerate().filter_map(|(at, item)| {
+            let frames = self.frames(item, icons.get(at + 1));
+            let cell = self.render_cell(at, item, frames.cell_width(), lead.as_ref() == Some(item), window, cx)?;
+            Some(frames.around(cell, cx.theme()))
+        });
+        let cells: Vec<_> = cells.collect();
         let is_lead = lead == Some(Item::Place);
-        let place = cell(("place", 0), self.shown == Shown::Home, self.menu_item == Some(Item::Place), cx.theme())
+        let place = cell(("place", 0), CELL, self.shown == Shown::Home, self.menu_item == Some(Item::Place), cx.theme())
             .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
             .child(icon(LAPTOP).size(px(16.)))
             .children(is_lead.then(|| lead_ring(cx.theme())));
@@ -137,28 +223,51 @@ impl ProjectSidebar {
         self.show_line_menu(&cells[at], position, window, cx);
     }
 
-    fn render_cell(&self, at: usize, item: &Item, is_lead: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_cell(
+        &self,
+        at: usize,
+        item: &Item,
+        width: f32,
+        is_lead: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let theme = cx.theme();
+        let in_front = self.front_cell().as_ref() == Some(item);
+        let mut height = CELL.1;
         let open = |name: &str, color| project_avatar(name, color, CELL_ICON, theme).into_any_element();
-        let (avatar, in_front, card) = match item {
+        let (content, card) = match item {
+            Item::Group(id) => {
+                let help = HelpTooltip::new(self.groups.path(*id)).location(Alignment::Right);
+                if self.is_group_open(*id) {
+                    height = HEAD;
+                    (icon(general::CHEVRON_DOWN).size(px(16.)).into_any_element(), help)
+                } else {
+                    let square = |root: PathBuf| match self.is_active(&root) {
+                        true => project_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
+                        false => closed_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
+                    };
+                    (tile(self.groups.projects(Some(*id)).into_iter().map(square), theme), help)
+                }
+            }
             Item::Project(root) => match self.row(root) {
-                Some(row) => (open(&row.name, row.color), self.front().as_ref() == Some(item), card::card(self, row)),
+                Some(row) => (open(&row.name, row.color), card::card(self, row)),
                 None => {
                     let name = name_of(root);
                     let avatar = closed_avatar(&name, self.color_of(root), CELL_ICON, theme).into_any_element();
-                    (avatar, self.front().as_ref() == Some(item), card::closed_card(self, name, root))
+                    (avatar, card::closed_card(self, name, root))
                 }
             },
             Item::Worktree(root) => {
                 let row = self.row(root)?;
                 let main = row.owner();
                 let avatar = with_branch_sign(open(&name_of(main), self.color_of(main)), theme);
-                (avatar, row.in_front, card::worktree_card(self, root))
+                (avatar, card::worktree_card(self, root))
             }
-            Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), row.in_front, card::clone_card(row)))?,
+            Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), card::clone_card(row)))?,
             Item::Place | Item::More | Item::MoreWorktrees(_) => return None,
         };
-        let cell = cell(("project", at), in_front, self.menu_item.as_ref() == Some(item), theme).child(avatar);
+        let cell = cell(("project", at), (width, height), in_front, self.menu_item.as_ref() == Some(item), theme).child(content);
         let cell = cell.children(is_lead.then(|| lead_ring(theme)));
         let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
         let cell = cell
@@ -219,8 +328,8 @@ impl RowOwner for ProjectSidebar {
 
     fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
         let icons = self.icons();
-        if let (Some(Item::Project(moved)), Some(Item::Project(other))) = (icons.get(row), icons.get(other)) {
-            projects_window::move_project(moved.clone(), other.clone(), place == DropPlace::Below, cx);
+        if let (Some(moved), Some(other)) = (icons.get(row), icons.get(other)) {
+            self.dropped(moved, other, place, cx);
         }
     }
 }

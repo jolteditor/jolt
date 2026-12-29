@@ -25,26 +25,31 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearc
 use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{Tree, TreeDrop, TreeEvent, TreeNode};
-use jolt_ui::{ActionButton, ActiveTheme, DropPlace, Theme};
+use jolt_ui::{ActionButton, ActiveTheme, Theme};
 
 use crate::cloning::{CloneState, Cloning};
+use crate::groups::Groups;
 use crate::island::IslandCorners;
 use crate::main_toolbar::{ToolbarWidget, WidgetClick};
 use crate::{OpenProjects, WorktreesChanged, context_menus, projects_window, worktree_operations};
 
 mod card;
 mod found;
+mod grouping;
 mod icons;
 mod lines;
 mod listing;
+mod places;
 mod table;
 pub(crate) mod worktrees;
 
 pub(crate) use found::folder;
 use found::{Found, Texts};
+use grouping::Naming;
 pub(crate) use lines::found_text;
 use listing::{CLOSED, CloneRow, Row};
 pub(crate) use listing::{Changed, Item, Shown, name_of};
+use places::Places;
 pub(crate) use table::TableLine;
 
 /// How the list shows.
@@ -272,13 +277,19 @@ pub(crate) fn state_chosen(id: &str, cx: &mut App) {
 /// The ways to get another project into the list.
 pub(crate) fn add_menu() -> Vec<MenuEntry> {
     let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
-    vec![item("OpenFile", "Open Folder\u{2026}"), item("Clone", "Clone Repository\u{2026}")]
+    vec![
+        item("OpenFile", "Open Folder\u{2026}"),
+        item("Clone", "Clone Repository\u{2026}"),
+        MenuEntry::Separator,
+        item("NewGroup", grouping::NEW_GROUP_TEXT),
+    ]
 }
 
 pub(crate) fn add_chosen(id: &str, cx: &mut App) {
     match id {
         "OpenFile" => crate::open_project_with_chooser(cx),
         "Clone" => projects_window::clone_repository(cx),
+        "NewGroup" => projects_window::new_group(cx),
         _ => {}
     }
 }
@@ -321,7 +332,8 @@ pub struct ProjectSidebar {
     /// What the window shows, if not a project.
     shown: Shown,
     watched_clones: Vec<Subscription>,
-    /// Those that are always in the list, open or not.
+    /// Those that are always in the list, open or not: the ones in groups, and the pinned ones.
+    groups: Groups,
     pinned: Vec<PathBuf>,
     /// The other recent projects that aren't open, the last used first.
     closed: Vec<PathBuf>,
@@ -346,8 +358,11 @@ pub struct ProjectSidebar {
     /// Of the folded list, as is its order's change by dragging.
     scroll: ScrollHandle,
     dragging: RowDragging,
-    /// For each of its projects whether that is pinned, which those are that can change places; none for a clone.
-    kinds: Rc<RefCell<Vec<Option<bool>>>>,
+    /// Where its lines can go, for both lists.
+    places: Rc<RefCell<Places>>,
+    naming: Option<Naming>,
+    /// Whether the focus goes back to where it was before the group is named that will be.
+    returns_after_naming: bool,
     /// The place of the project there that the keys are at.
     lead_cell: usize,
     /// The tree's, and the folded list's.
@@ -377,24 +392,23 @@ impl ProjectSidebar {
             field.claim_keys(&["up", "down"]);
             field
         });
-        let tree = Self::new_tree(&field, cx);
+        let places: Rc<RefCell<Places>> = Rc::default();
+        let tree = Self::new_tree(&field, &places, cx);
         let mut dragging = RowDragging::default();
-        // They are asked about while the list is busy with the drag.
-        let kinds: Rc<RefCell<Vec<Option<bool>>>> = Rc::default();
-        let known = kinds.clone();
-        let can_move = move |moved: &usize, other: &usize, _, _: &App| {
+        let known = places.clone();
+        dragging.set_drops(RowDrops::placed(move |&moved: &usize, &other: &usize, at, _| {
             let known = known.borrow();
-            matches!((known.get(*moved), known.get(*other)), (Some(Some(moved)), Some(Some(other))) if moved == other)
-        };
-        dragging.set_drops(RowDrops::new(|_, _, _| false, can_move));
+            known.place(known.cells.get(moved)?, known.cells.get(other)?, at)
+        }));
         let subscriptions = vec![
             cx.subscribe(&field, |this, _, _, cx| this.find(cx)),
             cx.subscribe_in(&tree, window, Self::on_tree),
-            cx.subscribe(&tree, |_, _, drop: &TreeDrop<Item>, cx| {
-                if let ([Item::Project(moved)], Item::Project(other)) = (drop.sources.as_slice(), &drop.target) {
-                    projects_window::move_project(moved.clone(), other.clone(), drop.place == DropPlace::Below, cx);
+            cx.subscribe(&tree, |this, _, drop: &TreeDrop<Item>, cx| {
+                if let [moved] = drop.sources.as_slice() {
+                    this.dropped(moved, &drop.target, drop.place, cx);
                 }
             }),
+            cx.observe_in(&tree, window, Self::watch_naming),
             cx.observe_global::<OpenProjects>(Self::update),
             cx.observe_global::<WorktreesChanged>(Self::read_repositories),
             // Others may have worked on them in the meantime.
@@ -411,6 +425,7 @@ impl ProjectSidebar {
             clones: Vec::new(),
             shown: Shown::Project,
             watched_clones: Vec::new(),
+            groups: Groups::default(),
             pinned: Vec::new(),
             closed: Vec::new(),
             used: HashMap::new(),
@@ -426,7 +441,9 @@ impl ProjectSidebar {
             frame: None,
             scroll: ScrollHandle::new(),
             dragging,
-            kinds,
+            places,
+            naming: None,
+            returns_after_naming: false,
             lead_cell: 0,
             came_from: None,
             field,
@@ -438,9 +455,8 @@ impl ProjectSidebar {
             menu_item: None,
             _subscriptions: subscriptions,
         };
-        let expanded: Vec<_> = this.expanded.iter().cloned().map(Item::Project).collect();
-        this.tree.update(cx, |tree, cx| tree.expand_all_of(expanded, cx));
         this.update(cx);
+        this.expand_stored(cx);
         this.relist(cx);
         this
     }
@@ -483,7 +499,9 @@ impl ProjectSidebar {
         for workbench in projects.iter().filter_map(|project| project.workbench.upgrade()) {
             self.watched.entry(workbench.entity_id()).or_insert_with(|| cx.observe(&workbench, |this, _, cx| this.update_rows(cx)));
         }
-        let pinned = crate::pinned::pinned();
+        let groups = Groups::load();
+        let mut pinned = crate::pinned::pinned();
+        pinned.retain(|root| groups.of(root).is_none());
         // Those with an open worktree are in the list as open ones are.
         let is_open = |root: &PathBuf| projects.iter().any(|project| project.root == *root || project.main.as_ref() == Some(root));
         let mut closed: Vec<PathBuf> = Vec::new();
@@ -491,16 +509,21 @@ impl ProjectSidebar {
         for recent in jolt_settings::recent_projects::recent_projects() {
             self.used.insert(recent.path.clone(), recent.activation_timestamp);
             let root = self.main_of(&recent.path).unwrap_or(recent.path);
-            if !is_open(&root) && !pinned.contains(&root) && !closed.contains(&root) {
+            if !is_open(&root) && !pinned.contains(&root) && groups.of(&root).is_none() && !closed.contains(&root) {
                 closed.push(root);
             }
         }
-        if self.closed != closed || self.pinned != pinned {
+        if self.closed != closed || self.pinned != pinned || self.groups != groups {
             // While a project is open its color may change.
             self.colors.get_mut().retain(|root, _| !is_open(root));
             self.closed = closed;
             self.pinned = pinned;
+            // One that is new is expanded.
+            let others = std::mem::replace(&mut self.groups, groups) != self.groups;
             self.relist(cx);
+            if others {
+                self.expand_stored(cx);
+            }
         }
         self.update_rows(cx);
         self.read_repositories(cx);
@@ -535,8 +558,13 @@ impl ProjectSidebar {
             found.items = self.matching(&found);
             self.found = Some(found);
         }
-        let kind = |item: Item| if let Item::Project(root) = item { Some(self.is_pinned(&root)) } else { None };
-        *self.kinds.borrow_mut() = self.icons().into_iter().map(kind).collect();
+        *self.places.borrow_mut() = Places {
+            groups: self.groups.clone(),
+            pinned: self.pinned.clone(),
+            open: self.rows.iter().map(|row| row.owner().clone()).collect(),
+            cells: self.icons(),
+            searches: self.found.is_some(),
+        };
         let nodes = self.items().into_iter().map(|item| self.node(item)).collect();
         self.tree.update(cx, |tree, cx| tree.set_roots(vec![TreeNode::branch(Item::Place, nodes)], cx));
         self.mark_front(cx);
@@ -552,42 +580,57 @@ impl ProjectSidebar {
         self.tree.update(cx, |tree, cx| tree.show_opened(front, cx));
     }
 
-    /// The lines under this computer's own, without those of worktrees.
+    /// The lines under this computer's own, without those that are in others.
     fn items(&self) -> Vec<Item> {
         if let Some(found) = &self.found {
             return found.items.clone();
         }
         let closed = if self.shows_all { self.closed.len() } else { CLOSED.min(self.closed.len()) };
         let more = (self.closed.len() > CLOSED).then_some(Item::More);
-        self.members().into_iter().chain(self.closed[..closed].iter().cloned().map(Item::Project)).chain(more).collect()
+        let groups = self.groups.inside(None).map(|group| Item::Group(group.id));
+        let closed = self.closed[..closed].iter().cloned().map(Item::Project);
+        groups.chain(self.ungrouped()).chain(closed).chain(more).collect()
     }
 
-    /// The lines that are there whatever was used last: the pinned projects, the other open ones, and what is being cloned.
+    /// The projects that are there whatever was used last: those in groups and the others.
     fn members(&self) -> Vec<Item> {
+        self.groups.projects(None).into_iter().map(Item::Project).chain(self.ungrouped()).collect()
+    }
+
+    /// Those in no group: the pinned projects, the other open ones, and what is being cloned.
+    fn ungrouped(&self) -> Vec<Item> {
         let mut projects = self.pinned.clone();
         for row in &self.rows {
-            if !projects.contains(row.owner()) {
+            if !projects.contains(row.owner()) && !self.is_grouped(row.owner()) {
                 projects.push(row.owner().clone());
             }
         }
         projects.into_iter().map(Item::Project).chain(self.clones.iter().map(CloneRow::item)).collect()
     }
 
-    /// Those in the folded list: the same, but worktrees that are open are beside their projects, and closed projects only if they are
-    /// pinned.
+    /// Those in the folded list: the groups with what is in them unless they are collapsed, and the others. Worktrees that are open are
+    /// beside their projects, and closed projects only show if they are pinned or in a group.
     fn icons(&self) -> Vec<Item> {
+        let groups = self.groups.inside(None).map(|group| Item::Group(group.id));
         let mut icons = Vec::new();
-        for item in self.members() {
-            let Item::Project(root) = &item else {
-                icons.push(item);
-                continue;
-            };
-            let worktrees: Vec<_> = self.open_worktrees(root).map(Row::item).collect();
-            let shows = self.is_pinned(root) || self.row(root).is_some();
-            icons.extend(shows.then(|| item.clone()));
-            icons.extend(worktrees);
-        }
+        groups.chain(self.ungrouped()).for_each(|item| self.add_icons(item, &mut icons));
         icons
+    }
+
+    fn add_icons(&self, item: Item, icons: &mut Vec<Item>) {
+        match &item {
+            Item::Group(id) => {
+                icons.push(item.clone());
+                let group = self.groups.get(*id).filter(|group| !group.collapsed);
+                group.map(|group| self.lines_in(group)).into_iter().flatten().for_each(|line| self.add_icons(line, icons));
+            }
+            Item::Project(root) => {
+                let shows = self.is_pinned(root) || self.is_grouped(root) || self.row(root).is_some();
+                icons.extend(shows.then(|| item.clone()));
+                icons.extend(self.open_worktrees(root).map(Row::item));
+            }
+            _ => icons.push(item),
+        }
     }
 
     /// Those that have the text of the field.
@@ -598,7 +641,7 @@ impl ProjectSidebar {
                 Item::Project(root) => {
                     let (name, branch) = (name_of(root), self.branch_of(root));
                     let branch = branch.as_deref().filter(|branch| listing::tells_apart(branch, &name));
-                    found.has(&Texts { name: &name, branch, root })
+                    found.has(&Texts { name: &name, branch, root, group: self.group_path(root).as_deref() })
                 }
                 Item::Clone(id) => self.clone_row(*id).is_some_and(|row| found.has(&row.texts())),
                 _ => false,
@@ -656,7 +699,7 @@ impl ProjectSidebar {
         let lead = self.tree.read(cx).selected().cloned();
         let stops = self.stops(cx);
         lead.filter(|lead| stops.contains(lead))
-            .or_else(|| if self.is_open { self.front_line(cx) } else { self.front() })
+            .or_else(|| if self.is_open { self.front_line(cx) } else { self.front_cell() })
             .filter(|lead| stops.contains(lead))
             .or(stops.first().cloned())
     }
@@ -664,13 +707,15 @@ impl ProjectSidebar {
     /// The line of what the window shows, which may be in a collapsed one.
     fn front_line(&self, cx: &App) -> Option<Item> {
         let front = self.front()?;
-        let main = match &front {
-            Item::Worktree(root) => self.main_of_worktree(root),
-            Item::MoreWorktrees(main) => Some(main.as_path()),
-            _ => return Some(front),
-        };
-        let main = main.map(|main| Item::Project(main.to_owned()));
-        Some(main.filter(|main| self.found.is_none() && !self.tree.read(cx).is_expanded(main)).unwrap_or(front))
+        let above = if self.found.is_some() { Vec::new() } else { self.above(&front) };
+        Some(above.into_iter().find(|line| !self.tree.read(cx).is_expanded(line)).unwrap_or(front))
+    }
+
+    /// The same in the folded list, where only groups collapse.
+    fn front_cell(&self) -> Option<Item> {
+        let front = self.front()?;
+        let is_collapsed = |line: &Item| matches!(line, Item::Group(id) if self.groups.get(*id).is_some_and(|group| group.collapsed));
+        Some(self.above(&front).into_iter().find(is_collapsed).unwrap_or(front))
     }
 
     /// What the window shows.
@@ -697,7 +742,7 @@ impl ProjectSidebar {
     }
 
     fn go_to_front(&mut self, cx: &mut Context<Self>) {
-        let front = if self.is_open { self.front_line(cx) } else { self.front() };
+        let front = if self.is_open { self.front_line(cx) } else { self.front_cell() };
         let front = front.or_else(|| self.items().first().cloned()).filter(|_| !self.is_open || !self.is_shut(cx));
         self.go_to(front.unwrap_or(Item::Place), cx);
     }
@@ -721,6 +766,7 @@ impl ProjectSidebar {
     fn name_of(&self, item: &Item) -> SharedString {
         match item {
             Item::Place => this_computer().into(),
+            Item::Group(id) => self.groups.get(*id).map(|group| group.name.clone()).unwrap_or_default().into(),
             Item::Project(root) => name_of(root),
             Item::Worktree(root) => self.name_of_worktree(root),
             Item::MoreWorktrees(main) => worktrees::all_text(self.all_worktrees(main).len()),
@@ -741,10 +787,16 @@ impl ProjectSidebar {
         let lead = self.tree.read(cx).selected();
         let front = self.front_line(cx);
         let line = |item: Item| {
-            let is_below = matches!(item, Item::Worktree(_) | Item::MoreWorktrees(_)) && self.found.is_none();
+            let depth = if self.found.is_some() { 0 } else { self.above(&item).len() };
             let mark = if front.as_ref() == Some(&item) { "*" } else { " " };
-            let mut line = format!("{mark} {}{}", if is_below { "  " } else { "" }, self.name_of(&item));
+            let mut line = format!("{mark} {}{}", "  ".repeat(depth), self.name_of(&item));
             match &item {
+                Item::Group(id) => {
+                    let count = self.groups.projects(Some(*id)).len();
+                    line += "/";
+                    line.extend((count > 0 && !self.tree.read(cx).is_expanded(&item)).then(|| format!(" +{count}")));
+                    line += if self.is_group_active(*id) { "" } else { " (closed)" };
+                }
                 Item::Project(root) => {
                     line.extend(self.branch_of(root).map(|branch| format!(" {branch}")));
                     line += if self.is_pinned(root) { " (pinned)" } else { "" };
@@ -766,12 +818,18 @@ impl ProjectSidebar {
                 format!("{mark}{}{}", this_computer(), if self.is_shut(cx) { " (shut)" } else { "" })
             }
         };
-        let with_below = |item: Item| {
-            let is_expanded = self.tree.read(cx).is_expanded(&item);
-            let below = if is_expanded { self.below(&item).items } else { Vec::new() };
-            std::iter::once(item).chain(below)
-        };
-        std::iter::once(head).chain(self.items().into_iter().flat_map(with_below).map(line)).collect()
+        let mut items = Vec::new();
+        self.items().into_iter().for_each(|item| self.add_with_below(item, &mut items, cx));
+        std::iter::once(head).chain(items.into_iter().map(line)).collect()
+    }
+
+    fn add_with_below(&self, item: Item, items: &mut Vec<Item>, cx: &App) {
+        items.push(item.clone());
+        if self.tree.read(cx).is_expanded(&item) {
+            let group = if let Item::Group(id) = item { self.groups.get(id) } else { None };
+            let below = group.map_or_else(|| self.below(&item).items, |group| self.lines_in(group));
+            below.into_iter().for_each(|item| self.add_with_below(item, items, cx));
+        }
     }
 
     /// The focus comes to the list, at the project in front.
@@ -824,6 +882,7 @@ impl ProjectSidebar {
                 self.expansion_changed(item, cx);
                 cx.notify();
             }
+            TreeEvent::Edited { id: Item::Group(id), text } => self.rename_group(*id, text, cx),
             _ => {}
         }
     }
@@ -834,6 +893,9 @@ impl ProjectSidebar {
             self.shows_all = !self.shows_all;
             return self.relist(cx);
         }
+        if let Item::Group(id) = item {
+            return self.toggle_group(*id, cx);
+        }
         self.end_search(cx);
         if self.has_focus(window, cx) {
             self.leave(window, cx);
@@ -843,7 +905,7 @@ impl ProjectSidebar {
             Item::Clone(id) => projects_window::show_clone(*id, cx),
             Item::Place => projects_window::show_home(cx),
             Item::MoreWorktrees(main) => projects_window::show_worktrees(main.clone(), cx),
-            Item::More => {}
+            Item::More | Item::Group(_) => {}
         }
     }
 
@@ -877,11 +939,15 @@ impl ProjectSidebar {
         cx.stop_propagation();
     }
 
-    /// The keys beside those of every tree: Space opens a line, Alt+Up and Alt+Down move a project (`CommonShortcuts.MOVE_UP`,
-    /// `MOVE_DOWN`), Delete closes one, and Escape goes back to where the focus was, or first ends a search. The folded list, which isn't
-    /// a tree, has Up, Down, Home, End and Enter here too. While something is typed in it, the first four go through the projects that
-    /// have it.
+    /// The keys beside those of every tree: Space opens a line, Alt+Up and Alt+Down move a project or a group (`CommonShortcuts.MOVE_UP`,
+    /// `MOVE_DOWN`), Delete closes the one and deletes the other, and Escape goes back to where the focus was, or first ends a search. The
+    /// folded list, which isn't a tree, has Up, Down, Home, End and Enter here too. While something is typed in it, the first four go
+    /// through the projects that have it.
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // They are the name's then.
+        if self.naming.is_some() {
+            return;
+        }
         let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let searches = self.search.is_active();
         if !searches && ActionKeystrokes::matches("$Delete", &event.keystroke, cx) {
@@ -903,6 +969,11 @@ impl ProjectSidebar {
             return cx.stop_propagation();
         }
         let Some(lead) = self.lead(cx) else { return };
+        if moves {
+            let change = self.places.borrow().step(&lead, key == "down");
+            change.into_iter().for_each(|change| self.move_to(change, cx));
+            return cx.stop_propagation();
+        }
         let stops = self.stops(cx);
         let at = stops.iter().position(|item| *item == lead).unwrap_or(0);
         let to = match key {
@@ -917,33 +988,22 @@ impl ProjectSidebar {
             _ => return,
         };
         cx.stop_propagation();
-        if !moves {
-            self.go_to(stops[to].clone(), cx);
-        } else if let (Item::Project(moved), Item::Project(other)) = (&lead, &stops[to])
-            && to != at
-            && self.can_move(&lead, &stops[to])
-        {
-            projects_window::move_project(moved.clone(), other.clone(), to > at, cx);
-        }
-    }
-
-    /// Whether a project can take a place beside another one: a pinned one among the pinned ones, and an open one among the others that
-    /// are. The closed ones are in the order in which they were used, and what is found has no order of its own to change.
-    fn can_move(&self, moved: &Item, other: &Item) -> bool {
-        let (Item::Project(moved), Item::Project(other)) = (moved, other) else { return false };
-        let are_open = self.is_active(moved) && self.is_active(other);
-        self.found.is_none() && self.is_pinned(moved) == self.is_pinned(other) && (self.is_pinned(moved) || are_open)
+        self.go_to(stops[to].clone(), cx);
     }
 
     /// Closes the project that the keys are at, or takes what isn't open off the list. The keys stay in the list, where they go on to the
-    /// next line.
+    /// next line. A group is deleted.
     fn close_lead(&mut self, cx: &mut Context<Self>) {
+        if let Some(Item::Group(id)) = self.lead(cx) {
+            return self.delete_group(id, cx);
+        }
         let Some(lead) = self.lead(cx).filter(|lead| matches!(lead, Item::Project(_) | Item::Worktree(_) | Item::Clone(_))) else { return };
         let stops = self.stops(cx);
         let at = stops.iter().position(|item| *item == lead).unwrap_or(0);
-        // A pinned one keeps its place, as does one with worktrees that stay open, and a worktree stays below its project.
+        // One that is pinned or in a group keeps its place, as does one with worktrees that stay open, and a worktree stays below its
+        // project.
         let stays = match &lead {
-            Item::Project(root) => self.is_pinned(root) || self.open_worktrees(root).next().is_some(),
+            Item::Project(root) => self.is_pinned(root) || self.is_grouped(root) || self.open_worktrees(root).next().is_some(),
             Item::Worktree(_) => self.is_open,
             _ => false,
         };
@@ -958,12 +1018,13 @@ impl ProjectSidebar {
         projects_window::focus_project_list(cx);
     }
 
-    /// Whether [`Self::close`] does something: a closed project stays if it is pinned or a worktree of it is open, and a closed worktree
-    /// stays as long as there is one. A repository that is no project isn't in the list.
+    /// Whether [`Self::close`] does something: a closed project stays if it is pinned, in a group or a worktree of it is open, and a closed
+    /// worktree stays as long as there is one. A repository that is no project isn't in the list.
     fn can_close(&self, item: &Item) -> bool {
         match item {
             Item::Project(root) => self.row(root).is_some() || self.closed.contains(root),
             Item::Worktree(root) => self.row(root).is_some(),
+            Item::Group(_) => false,
             _ => true,
         }
     }
@@ -977,7 +1038,7 @@ impl ProjectSidebar {
             }
             Item::Project(root) => self.forget(root, cx),
             Item::Clone(id) => projects_window::remove_clone(*id, cx),
-            Item::Worktree(_) | Item::Place | Item::More | Item::MoreWorktrees(_) => {}
+            Item::Worktree(_) | Item::Place | Item::Group(_) | Item::More | Item::MoreWorktrees(_) => {}
         }
     }
 
@@ -1002,6 +1063,7 @@ impl ProjectSidebar {
             Item::Project(root) => self.show_closed_menu(root.clone(), position, window, cx),
             Item::Worktree(root) => self.show_worktree_menu(root.clone(), position, window, cx),
             Item::Clone(id) => self.show_clone_menu(*id, position, window, cx),
+            Item::Group(id) => self.show_group_menu(*id, position, window, cx),
             Item::Place | Item::More | Item::MoreWorktrees(_) => self.show_state_menu(position, window, cx),
         }
     }
@@ -1010,29 +1072,26 @@ impl ProjectSidebar {
         let text = |id: &str, text: &'static str| ActionTexts::text(id, None, cx).unwrap_or(text.into());
         let mut others = MenuItem::new("CloseOtherProjects", text("CloseOtherProjects", "Close Other Projects"));
         others.set_enabled(self.rows.len() > 1);
-        let mut entries = vec![
-            MenuEntry::Item(MenuItem::new("CloseProject", text("CloseProject", "Close Project"))),
-            MenuEntry::Item(others),
-            self.pin_entry(&root),
-        ];
+        let mut entries =
+            vec![MenuEntry::Item(MenuItem::new("CloseProject", text("CloseProject", "Close Project"))), MenuEntry::Item(others)];
+        entries.extend(self.place_entries(&root));
         entries.extend(self.worktree_entries(&root));
         entries.extend([
             MenuEntry::Separator,
             MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path")),
             MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
         ]);
-        let chosen = move |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+        let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "CloseProject" => projects_window::close_projects(vec![root.clone()], cx),
             "CloseOtherProjects" => {
                 let others = this.rows.iter().map(|row| row.root.clone()).filter(|other| *other != root).collect();
                 projects_window::close_projects(others, cx);
             }
-            PIN => this.toggle_pinned(&root, cx),
             NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
             SHOW_WORKTREES => projects_window::show_worktrees(root.clone(), cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
-            _ => {}
+            place => this.place_chosen(&root, place, window, cx),
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
@@ -1050,10 +1109,6 @@ impl ProjectSidebar {
 
     fn pin_text(&self, root: &Path) -> &'static str {
         if self.is_pinned(root) { "Unpin" } else { "Pin" }
-    }
-
-    fn pin_entry(&self, root: &Path) -> MenuEntry {
-        MenuEntry::Item(MenuItem::new(PIN, self.pin_text(root)))
     }
 
     fn toggle_pinned(&self, root: &Path, cx: &mut App) {
@@ -1084,7 +1139,8 @@ impl ProjectSidebar {
 
     fn show_closed_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
-        let mut entries = vec![item("open", "Open"), self.pin_entry(&root)];
+        let mut entries = vec![item("open", "Open")];
+        entries.extend(self.place_entries(&root));
         entries.extend(self.can_close(&Item::Project(root.clone())).then(|| item("remove", REMOVE_TEXT)));
         entries.extend(self.worktree_entries(&root));
         entries.extend([
@@ -1094,13 +1150,12 @@ impl ProjectSidebar {
         ]);
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "open" => this.open_item(&Item::Project(root.clone()), window, cx),
-            PIN => this.toggle_pinned(&root, cx),
             "remove" => this.forget(&root, cx),
             NEW_WORKTREE => worktree_operations::new_worktree(root.clone(), None, cx),
             SHOW_WORKTREES => projects_window::show_worktrees(root.clone(), cx),
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
-            _ => {}
+            place => this.place_chosen(&root, place, window, cx),
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }

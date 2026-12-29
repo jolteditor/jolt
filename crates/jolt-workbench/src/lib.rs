@@ -75,6 +75,7 @@ mod git_options;
 mod go_to_ref;
 mod goto_line_dialog;
 mod graph_sort;
+mod groups;
 mod hierarchy_view;
 mod inlay_hints;
 mod intention_preview;
@@ -199,10 +200,10 @@ pub use open_projects::{OpenProject, OpenProjects, open_project_folders, project
 pub(crate) use open_projects::{WorktreesChanged, front_workbench, project_window, project_windows};
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state, state as sidebar_state, width as sidebar_width};
 pub(crate) use projects_window::close_projects;
-pub use projects_window::focus_project_list;
 pub use projects_window::{
     LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open, restore_projects,
 };
+pub use projects_window::{focus_project_list, new_group as new_project_group};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::customizing::code_toolbar_name;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};
@@ -338,6 +339,7 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
                         close_projects(vec![removed.clone()], cx);
                     }
                     forget_project(&removed, cx);
+                    projects_window::give_up_place(removed, cx);
                 }
             };
             jolt_ui::alert_dialog::AlertDialog::show(options, window, chosen, cx)

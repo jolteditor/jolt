@@ -1007,6 +1007,145 @@ fn worktrees(cx: &mut TestAppContext) {
     assert!(!is_recent("one") && is_recent("lib"));
 }
 
+#[test]
+fn can_be_in_groups() {
+    run_alone("several_projects::grouped");
+}
+
+/// The lines of the list after this computer's, each with a dot for each line that it is in.
+fn lines(cx: &TestAppContext) -> String {
+    let line = |line: &String| {
+        let name = line[2..].trim_start();
+        let depth = (line.len() - 2 - name.len()) / 2;
+        format!("{}{}{name}", if line.starts_with('*') { "*" } else { "" }, ".".repeat(depth)).replace(" (closed)", "-")
+    };
+    let lines: Vec<_> = cx.read(jolt_workbench::describe_sidebar)[1..].iter().map(line).collect();
+    lines.join(" ").replace(" (pinned)", "!")
+}
+
+#[gpui::test]
+#[ignore = "can_be_in_groups runs it in a process of its own"]
+fn grouped(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["a", "b", "c", "d", "e"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+        cx.update(|cx| trusted_projects::set_trusted(root, true, cx));
+        jolt_settings::recent_projects::project_opened(root);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    cx.update(|cx| {
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx);
+        for root in &roots[..3] {
+            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        }
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let write = |text: &str, cx: &mut TestAppContext| {
+        VisualTestContext::from_window(window, cx).simulate_input(text);
+        cx.run_until_parked_with_frame();
+    };
+    let new_group = |cx: &mut TestAppContext| {
+        cx.update(jolt_workbench::new_project_group);
+        cx.run_until_parked_with_frame();
+    };
+    let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+    let drag = |from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut TestAppContext| {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        for at in [(from + to) / 2., to] {
+            cx.simulate_mouse_move(at, gpui::MouseButton::Left, Default::default());
+        }
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    // From the middle of a line to so much below that of another one.
+    let drag_line = |from: usize, to: usize, below: f32, cx: &mut TestAppContext| {
+        drag(at(110., line_at(from as f32)), at(110., line_at(to as f32) + below), cx);
+    };
+    let click = |x: f32, y: f32, cx: &mut TestAppContext| {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.simulate_mouse_move(at(x, y), None, Default::default());
+        cx.simulate_click(at(x, y), Default::default());
+        cx.run_until_parked_with_frame();
+    };
+    // A new one is named in its line, which shows then. Escape and an empty name leave the one it has.
+    new_group(cx);
+    assert_eq!(cx.read(jolt_workbench::sidebar_state), Some(SidebarState::Open));
+    write("Games", cx);
+    press("enter", cx);
+    new_group(cx);
+    write("x", cx);
+    press("escape", cx);
+    new_group(cx);
+    press("backspace enter", cx);
+    assert_eq!(lines(cx), "Games/ New Group/ New Group 2/ a b *c e- d-");
+    // Projects go into them, open or not, wherever they are dropped on the line, and beside those that are there.
+    drag_line(3, 0, -6., cx);
+    drag_line(6, 0, 10., cx);
+    assert_eq!(lines(cx), "Games/ .a .e- New Group/ New Group 2/ b *c d-");
+    drag_line(5, 1, 6., cx);
+    assert_eq!(lines(cx), "Games/ .a .b .e- New Group/ New Group 2/ *c d-");
+    assert_eq!(open(cx), ["a", "b", "C"]);
+    // A group goes into another one, or above it.
+    drag_line(5, 4, 5., cx);
+    drag_line(4, 0, -6., cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ Games/ .a .b .e- *c d-");
+    drag_line(6, 1, 5., cx);
+    // But not into what is in it.
+    drag_line(0, 1, 5., cx);
+    assert_eq!(
+        (lines(cx).as_str(), open(cx)),
+        ("New Group/ .New Group 2/ *..c Games/ .a .b .e- d-", vec!["C".into(), "a".into(), "b".into()])
+    );
+    // A collapsed one stands for what is in front, and has the number of its projects.
+    click(110., line_at(0.), cx);
+    assert_eq!(lines(cx), "*New Group/ +1 Games/ .a .b .e- d-");
+    // The folded list has them too, where the first is a tile and the second a frame with a head.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
+    cx.run_until_parked_with_frame();
+    const RAIL: f32 = 40.;
+    let head = RAIL + 34. * 2. + 2. + 9.;
+    click(24., head, cx);
+    assert_eq!(lines(cx), "*New Group/ +1 Games/ +3 d-");
+    click(24., RAIL + 34. * 1.5, cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ *..c Games/ +3 d-");
+    click(24., RAIL + 34. + 2. + 9., cx);
+    // With the tile of the second one below that of the first.
+    drag(at(24., RAIL + 34. * 2.5), at(24., RAIL + 34. * 1.5 - 12.), cx);
+    assert_eq!(lines(cx), "Games/ +3 *New Group/ +1 d-");
+    // The keys: F2 names, Alt with an arrow moves among those beside it, and Delete asks about one that has projects.
+    cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
+    perform("FocusProjectList", window, cx);
+    press("f2", cx);
+    write("Tools", cx);
+    press("enter alt-up right down", cx);
+    assert_eq!(lines(cx), "Tools/ .New Group 2/ *..c Games/ +3 d-");
+    press("delete", cx);
+    assert_eq!(cx.windows().len(), 2);
+    let question = cx.windows()[1];
+    VisualTestContext::from_window(question, cx).simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    assert_eq!((cx.windows().len(), lines(cx).as_str()), (1, "Tools/ *.c Games/ +3 d-"));
+    // The search finds what is in a collapsed one, also by its name.
+    find("games", window, cx);
+    assert_eq!(lines(cx), "a < b e-");
+    press("escape", cx);
+    assert_eq!(lines(cx), "Tools/ *.c Games/ +3 d-");
+    // Out of its group on this computer's line, where it is pinned then.
+    drag(at(110., line_at(1.)), at(110., line_at(-1.)), cx);
+    assert_eq!(lines(cx), "Tools/ Games/ +3 *c! d-");
+    // The next start has them, and the open projects in their order.
+    let kept = jolt_workbench::last_open().expect("they are open").folders;
+    assert_eq!(kept, [0, 1, 2].map(|index| roots[index].clone()));
+}
+
 /// Types in the empty field over the list.
 fn find(text: &str, window: AnyWindowHandle, cx: &mut TestAppContext) {
     let mut cx = VisualTestContext::from_window(window, cx);

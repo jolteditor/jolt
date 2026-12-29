@@ -193,6 +193,9 @@ impl ProjectSidebar {
     }
 
     pub(super) fn node(&self, item: Item) -> TreeNode<Item> {
+        if let Item::Group(id) = item {
+            return self.group_node(id);
+        }
         let below = self.below(&item).items;
         if below.is_empty() { TreeNode::leaf(item) } else { TreeNode::branch(item, below.into_iter().map(TreeNode::leaf).collect()) }
     }
@@ -227,17 +230,15 @@ impl ProjectSidebar {
 
     /// The user has expanded or collapsed a line.
     pub(super) fn expansion_changed(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let tree = self.tree.read(cx);
         // What is below a collapsed line collapses with it.
-        if self.is_shut(cx) {
+        if self.is_shut(cx) || self.above(item).iter().any(|line| !tree.is_expanded(line)) {
             return;
         }
+        let is_expanded = tree.is_expanded(item);
         match item {
-            Item::Place => {
-                let expanded: Vec<_> = self.expanded.iter().cloned().map(Item::Project).collect();
-                self.tree.update(cx, |tree, cx| tree.expand_all_of(expanded, cx));
-            }
+            &Item::Group(id) => self.set_collapsed(id, !is_expanded, cx),
             Item::Project(root) => {
-                let is_expanded = self.tree.read(cx).is_expanded(item);
                 let changed = if is_expanded { self.expanded.insert(root.clone()) } else { self.expanded.remove(root) };
                 if changed {
                     store_expanded(&self.expanded);
@@ -245,7 +246,17 @@ impl ProjectSidebar {
             }
             _ => {}
         }
+        if is_expanded {
+            self.expand_stored(cx);
+        }
         self.mark_front(cx);
+    }
+
+    /// Expands the lines that the user had expanded, which one over them had collapsed.
+    pub(super) fn expand_stored(&self, cx: &mut Context<Self>) {
+        let groups = self.groups.in_order().into_iter().filter(|group| !group.collapsed).map(|group| Item::Group(group.id));
+        let expanded: Vec<_> = groups.chain(self.expanded.iter().cloned().map(Item::Project)).collect();
+        self.tree.update(cx, |tree, cx| tree.expand_all_of(expanded, cx));
     }
 
     /// The branch that shows after a project's name.

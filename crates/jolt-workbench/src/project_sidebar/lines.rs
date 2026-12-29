@@ -1,11 +1,14 @@
 //! The open list: the field that searches it, and its lines, which are a tree's as the project view's are.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, Focusable as _, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, StyledText, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, Focusable as _, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, StyledText, WeakEntity, Window, div,
+    px,
 };
 use jolt_ui::colored_text::{Fragment, IPAD_LEFT, fragments_width, search_match};
 use jolt_ui::current_theme::{islands, tool_window, window as window_theme};
@@ -20,6 +23,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, icon};
 
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
+use super::places::Places;
 use super::{
     ADD_TEXT, ALL_WORKTREES, BRANCH, EDGE, LAPTOP, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card,
     render_header, this_computer,
@@ -40,7 +44,7 @@ const UNDER_FIELD: f32 = 6.;
 const END: f32 = 2.;
 
 /// A line's icon, name and what is at its end, up to where its highlight ends.
-fn line(state: &CellState, content: impl IntoIterator<Item = AnyElement>) -> gpui::Stateful<Div> {
+pub(super) fn line(state: &CellState, content: impl IntoIterator<Item = AnyElement>) -> gpui::Stateful<Div> {
     let line =
         div().id(("project-line", state.index)).size_full().relative().flex().items_center().gap(px(GAP)).line_height(px(state.row_height));
     line.pl(px(IPAD_LEFT)).pr(px(HORIZONTAL_SELECTION_OFFSET + END)).children(content)
@@ -52,9 +56,14 @@ fn line_icon(path: &'static str) -> AnyElement {
 }
 
 /// The buttons at a line's end. A press on them isn't one on the line.
-fn buttons(buttons: impl IntoIterator<Item = ActionButton>) -> AnyElement {
+pub(super) fn buttons(buttons: impl IntoIterator<Item = ActionButton>) -> AnyElement {
     let place = div().flex_none().flex().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     place.children(buttons).into_any_element()
+}
+
+/// What a line has at its end while it has no buttons there.
+pub(super) fn line_end(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    div().flex_none().pr(px(END)).text_color(color).child(text.into()).into_any_element()
 }
 
 /// The clicks that close things, anywhere on a line.
@@ -64,8 +73,9 @@ fn closing_clicks(state: &CellState, close: impl Fn(&mut App) + 'static) -> AnyE
 }
 
 impl ProjectSidebar {
-    pub(super) fn new_tree(field: &Entity<TextField>, cx: &mut Context<Self>) -> Entity<Tree<Item>> {
-        let (list, dragged) = (cx.weak_entity(), cx.weak_entity());
+    /// The tree asks `places` where a line can go while it is dragged, and what a group is called that is being named.
+    pub(super) fn new_tree(field: &Entity<TextField>, places: &Rc<RefCell<Places>>, cx: &mut Context<Self>) -> Entity<Tree<Item>> {
+        let (list, dragged, named) = (cx.weak_entity(), places.clone(), places.clone());
         let keys = field.read(cx).focus_handle(cx);
         cx.new(|cx| {
             let draw = move |row: &jolt_ui::tree::TreeRow<Item>, state: CellState, window: &mut Window, cx: &mut App| {
@@ -78,10 +88,12 @@ impl ProjectSidebar {
             tree.show_opened(None, cx);
             tree.led_from(keys);
             tree.expand_all_of([Item::Place], cx);
-            let can_move = move |moved: &Item, other: &Item, _, cx: &App| {
-                dragged.upgrade().is_some_and(|list| moved != other && list.read(cx).can_move(moved, other))
-            };
-            tree.set_dragging(Dragging::rows(RowDrops::new(|_, _, _| false, can_move)));
+            tree.set_dragging(Dragging::rows(RowDrops::placed(move |moved, other, at, _| dragged.borrow().place(moved, other, at))));
+            tree.set_editable(move |item, _| match item {
+                Item::Group(id) => named.borrow().groups.get(*id).map(|group| group.name.clone()),
+                _ => None,
+            });
+            tree.set_keeps_interrupted(true);
             tree
         })
     }
@@ -144,6 +156,7 @@ impl ProjectSidebar {
         let list = list.upgrade()?;
         match item {
             Item::Place => Some(Self::render_place(&list, state, cx)),
+            Item::Group(id) => Self::render_group(&list, *id, state, cx),
             Item::Project(root) => Some(Self::render_project(&list, root, state, window, cx)),
             Item::Worktree(root) => Some(Self::render_worktree(&list, root, state, window, cx)),
             Item::Clone(id) => Self::render_clone(&list, *id, state, window, cx),
@@ -185,10 +198,9 @@ impl ProjectSidebar {
         };
         let branch = this.branch_of(root);
         let note = match &open {
-            Some(_) => this.note(&Texts { name: &name, branch: branch.as_deref(), root }, branch.clone()),
-            // There may be several of a name.
-            None if this.found.is_some() => Some(folder(root).into()),
-            None => branch,
+            // There may be several closed ones of a name.
+            None if this.found.is_some() => this.note(&name, None, root, Some(folder(root).into())),
+            _ => this.note(&name, branch.as_deref(), root, branch.clone()),
         };
         let muted = window_theme::info_foreground(theme);
         let text = this.name_text(&name, note, state.row_height, window, cx).when(open.is_none(), |text| text.text_color(muted));
@@ -196,8 +208,7 @@ impl ProjectSidebar {
         let end = state.hovered.then(|| buttons(Self::line_buttons(list, &item, state.index, cx)));
         // How many lines it would have below it.
         let count = this.below(&item).count;
-        let count = (count > 0 && !state.expanded && !state.hovered)
-            .then(|| div().flex_none().pr(px(END)).text_color(muted).child(count.to_string()).into_any_element());
+        let count = (count > 0 && !state.expanded && !state.hovered).then(|| line_end(count.to_string(), muted));
         let clicks = closing_clicks(state, Self::closes(list, &item));
         let line = line(state, [avatar, text.into_any_element()].into_iter().chain(count).chain(end).chain([clicks]));
         let card = match &open {
@@ -224,7 +235,7 @@ impl ProjectSidebar {
             let (button, root) = (ActionButton::new(("project-worktree", index), general::ADD), root.clone());
             button.tooltip(NEW_WORKTREE_TEXT).on_click(move |_, _, cx| new_worktree(root.clone(), None, cx))
         });
-        let pin = is_project.then(|| {
+        let pin = (is_project && !this.is_grouped(root)).then(|| {
             // As the pin in the menu of the stripes' More button (`StripeActionGroup`).
             let icon = if this.is_pinned(root) { general::PIN_SELECTED } else { general::PIN };
             let (list, root) = (list.downgrade(), root.clone());
@@ -262,7 +273,7 @@ impl ProjectSidebar {
         let row = this.clone_row(id)?.clone();
         let theme = cx.theme();
         let avatar = project_avatar(&row.name, row.color, ICON, theme).into_any_element();
-        let text = this.name_text(&row.name, this.note(&row.texts(), None), state.row_height, window, cx).into_any_element();
+        let text = this.name_text(&row.name, this.note(&row.name, None, &row.root, None), state.row_height, window, cx).into_any_element();
         let end = if state.hovered {
             let list = list.downgrade();
             let more = ActionButton::new(("clone-more", state.index), general::MORE_VERTICAL).on_click(move |event, window, cx| {
@@ -275,17 +286,23 @@ impl ProjectSidebar {
                 CloneState::Failed(_) => theme.color_or("Label.errorForeground", 0xF0717A),
                 _ => window_theme::info_foreground(theme),
             };
-            div().flex_none().pr(px(END)).text_color(color).child(row.status.clone()).into_any_element()
+            line_end(row.status.clone(), color)
         };
         let clicks = closing_clicks(state, move |cx| crate::projects_window::remove_clone(id, cx));
         let line = line(state, [avatar, text, end, clicks]);
         Some(card::clone_card(&row).install_on(line, ("clone-card", state.index), window, cx).into_any_element())
     }
 
-    /// What follows a line's name: `usually`, or the folder that it is in if the text of the field is only there.
-    fn note(&self, texts: &Texts, usually: Option<SharedString>) -> Option<SharedString> {
-        let is_there = self.found.as_ref().is_some_and(|found| !found.is_told_by_name(texts));
-        if is_there { Some(folder(texts.root).into()) } else { usually }
+    /// What follows a line's name: `usually`, or its group or the folder that it is in if the text of the field is only there.
+    fn note(&self, name: &str, branch: Option<&str>, root: &Path, usually: Option<SharedString>) -> Option<SharedString> {
+        let group = self.found.as_ref().and_then(|_| self.group_path(root));
+        let texts = Texts { name, branch, root, group: group.as_deref() };
+        match &self.found {
+            Some(found) if !found.is_told_by_name(&texts) => {
+                Some(if found.is_told_by_group(&texts) { group.unwrap_or_default().into() } else { folder(root).into() })
+            }
+            _ => usually,
+        }
     }
 
     /// A line's text, with the matches of what is typed in the field.
