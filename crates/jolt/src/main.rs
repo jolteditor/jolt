@@ -121,8 +121,7 @@ fn main() -> ExitCode {
         cx.observe_global::<jolt_editor::CompletionSettings>(|cx| jolt_settings::save(cx)).detach();
         cx.observe_global::<jolt_editor::CodeEditingSettings>(|cx| jolt_settings::save(cx)).detach();
 
-        // Not by itself, as gpui does on Windows and Linux: between the question whether a project is trusted and the project's
-        // window there is none.
+        // Not by itself, as gpui does on Windows and Linux: a project may be about to open while there is no window.
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() && !jolt_workbench::is_opening(cx) {

@@ -131,7 +131,6 @@ pub fn init(cx: &mut App) {
         crate::menus::refresh(cx);
     }
     cx.spawn(async move |cx| {
-        // Any window will do: the first may be the question whether to trust a project.
         while cx.update(|cx| cx.windows().is_empty()) {
             cx.background_executor().timer(POLL).await;
         }

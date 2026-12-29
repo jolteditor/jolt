@@ -969,9 +969,13 @@ impl GotItTooltips {
         let windows = &mut cx.default_global::<OfWindows>().0;
         windows.retain(|_, tooltips| tooltips.upgrade().is_some());
         windows.entry(own.window_id()).or_insert_with(|| this.clone());
-        // `IdeEventQueue.addDispatcher`: before all else, and in every window.
+        // `IdeEventQueue.addDispatcher`: before all else, and in every window. Behind a dialog, a tooltip leaves the keys to that,
+        // where IntelliJ's takes the first Escape.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let is_own = window.window_handle() == own;
+            if !is_own && crate::dialog::blocker_of(own, cx).is_some() {
+                return;
+            }
             let Some(run) = this.update(cx, |this, cx| this.key(&event.keystroke, is_own, window, cx)).ok().flatten() else { return };
             cx.stop_propagation();
             if is_own {

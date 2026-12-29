@@ -247,10 +247,15 @@ pub fn has_modal(cx: &App) -> bool {
     cx.try_global::<ModalWindows>().is_some_and(|windows| !windows.0.is_empty())
 }
 
+/// The modal dialog that blocks the window of this handle, if one does.
+pub(crate) fn blocker_of(window: gpui::AnyWindowHandle, cx: &App) -> Option<gpui::AnyWindowHandle> {
+    let top = *cx.try_global::<ModalWindows>()?.0.last()?;
+    (top != window).then_some(top)
+}
+
 /// The modal dialog that blocks `window`, if one does.
 fn modal_blocker(window: &Window, cx: &App) -> Option<gpui::AnyWindowHandle> {
-    let top = *cx.try_global::<ModalWindows>()?.0.last()?;
-    (top != window.window_handle()).then_some(top)
+    blocker_of(window.window_handle(), cx)
 }
 
 /// What a window a modal dialog blocks has over its content: it takes the mouse input, and gives

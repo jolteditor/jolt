@@ -272,6 +272,47 @@ fn cloning(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn are_asked_about_in_the_window() {
+    run_alone("several_projects::trust");
+}
+
+#[gpui::test]
+#[ignore = "are_asked_about_in_the_window runs it in a process of its own"]
+fn trust(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let roots = ["a", "b"].map(|name| folder.path().join(name));
+    for root in &roots {
+        std::fs::create_dir(root).expect("a folder");
+    }
+    let ask = |root: &Path, cx: &mut TestAppContext| {
+        cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
+        cx.run_until_parked_with_frame();
+    };
+    let answer = |keys: &str, cx: &mut TestAppContext| {
+        let question = *cx.windows().last().expect("the question");
+        VisualTestContext::from_window(question, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    // The window is there before the first project, with the question over it, and stays without one.
+    ask(&roots[0], cx);
+    let window = cx.windows()[0];
+    let shows_nothing = |cx: &mut TestAppContext| !cx.read(jolt_workbench::describe_empty).is_empty();
+    assert_eq!((cx.windows().len(), shows_nothing(cx), open(cx).len()), (2, true, 0));
+    answer("escape", cx);
+    assert_eq!((cx.windows(), shows_nothing(cx), open(cx).len()), (vec![window], true, 0));
+    // The project goes into the same window.
+    ask(&roots[0], cx);
+    answer("tab enter", cx);
+    assert_eq!((cx.windows(), shows_nothing(cx), open(cx)), (vec![window], false, vec!["A".into()]));
+    // Another one is asked about over the one in front, which stays when it is declined.
+    ask(&roots[1], cx);
+    assert_eq!((cx.windows().len(), open(cx)), (2, vec!["A".into()]));
+    answer("escape", cx);
+    assert_eq!((cx.windows(), open(cx)), (vec![window], vec!["A".into()]));
+}
+
+#[test]
 fn go_on_after_a_restart() {
     run_alone("several_projects::restart");
 }

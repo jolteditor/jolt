@@ -1259,7 +1259,7 @@ a shortcut of the user's own.
 - **Works:** frames and dialogs show them, each until the user has seen it (`got.it.tooltip.ID` in the saved properties). The places so
   far are [speed search](#speed-search) after ⌘F and [the list of projects](#the-list-of-projects).
 - **Differs:** Escape, Enter and Space close the speed search's when they are pressed, IntelliJ's when they are let go. Each window has its
-  own row of waiting ones.
+  own row of waiting ones. Escape typed in a modal dialog closes the dialog; in IntelliJ it closes a tooltip behind it first.
 - **Missing:** the places that show one for what Jolt doesn't have yet: comparisons as editor tabs, silent shelving, cleaning up
   branches. Popup windows (Recent Files, Recent Locations) don't show any. Left out: the inspections widget's, which asks to take part
   in a survey.
@@ -1734,6 +1734,8 @@ the editor's bar has them for lines. The Project view uses them for files with e
   - Opening a project not seen before asks "Trust and Open Project?": trust it, trust all projects
     in its folder, preview it in safe mode, or don't open it. The answer is kept in
     `trusted-paths.json`; the nearest folder with an answer counts.
+  - Jolt's window opens before the question about the first project, which goes over it, and stays empty when it is declined.
+    IntelliJ asks before there is a window.
   - In safe mode Git doesn't run, so nothing in the repository's configuration does: no Commit or
     Git tool window, branch, change bars or file colors. The banner's "Trust project…" and the
     action of that name ask again, and trusting brings them all back at once.
