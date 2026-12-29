@@ -455,21 +455,20 @@ impl EditorArea {
             return Some(i);
         }
         let saved = self.groups.selected.get(&side);
-        self.tabs.iter().position(|t| t.in_side(side) && Some(&t.path) == saved).or_else(|| self.tabs.iter().rposition(|t| t.in_side(side)))
-    }
-    /// The places of a group's tabs in the area's list, in the order they have while they aren't sorted (`JBTabsImpl.visibleInfos`). New
-    /// tabs get their places in this one, also while it doesn't show.
-    pub(super) fn unsorted_members(&self, side: usize) -> impl Iterator<Item = usize> {
-        (0..self.tabs.len()).filter(move |&index| self.tabs[index].in_side(side))
+        self.tabs
+            .iter()
+            .position(|t| t.in_side(side) && Some(&t.path) == saved)
+            .or_else(|| tab_order::unsorted_members(&self.tabs, side).pop())
     }
     /// The places of a group's tabs in the area's list, in the order in which they show (`JBTabsImpl.getVisibleInfos`).
     pub(super) fn members(&self, side: usize, cx: &App) -> Vec<usize> {
-        let members = self.unsorted_members(side);
+        let members = tab_order::unsorted_members(&self.tabs, side);
         if !TabOptions::get(cx).sorted {
-            return members.collect();
+            return members;
         }
         // `sortTabsAlphabetically`: the pinned ones, then the others.
-        let mut named: Vec<_> = members.map(|index| (!self.tabs[index].pinned, self.tab_title(index, cx), index)).collect();
+        let mut named: Vec<_> =
+            members.into_iter().map(|index| (!self.tabs[index].pinned_in(side), self.tab_title(index, cx), index)).collect();
         named.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| jolt_ui::strings::natural_compare(&a.1, &b.1)));
         named.into_iter().map(|(_, _, index)| index).collect()
     }
@@ -530,6 +529,7 @@ impl EditorArea {
         self.groups.scroll.retain(|n, _| used(*n));
         self.groups.activity.retain(|n, _| used(*n));
         self.groups.selected.retain(|side, path| self.tabs.iter().any(|t| t.in_side(*side) && t.path == *path));
+        self.tabs.iter_mut().for_each(EditorTab::leave_others);
         self.forget_closed(last.filter(|_| is_empty));
     }
     pub(crate) fn split(&self) -> bool {
@@ -537,9 +537,6 @@ impl EditorArea {
     }
     pub(crate) fn preview(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.preview)
-    }
-    pub(crate) fn pinned(&self, i: usize) -> bool {
-        self.tabs.get(i).is_some_and(|t| t.pinned)
     }
     pub(crate) fn tab_location(&self, path: &Path) -> Option<(usize, usize)> {
         self.tabs.iter().enumerate().find(|(_, tab)| tab.path == path).map(|(i, tab)| (i, tab.side))
@@ -608,7 +605,7 @@ impl EditorArea {
         let selected = self.selected(dest);
         let before = self.before_opening(dest, &path, window, cx);
         let index = self.open_tab(dest, selected.or(self.active), path, false, window, cx);
-        self.tabs[index].mirror(dest, window, cx);
+        self.show_too(index, dest, window, cx);
         self.choose_side(index, dest);
         self.normalize_groups();
         self.activate(index, window, cx);
@@ -633,7 +630,8 @@ impl EditorArea {
             }
             "PinActiveEditorTab" => {
                 self.tabs[i].preview = false;
-                self.tabs[i].pinned ^= true;
+                let is_pinned = self.tabs[i].pinned_in(side);
+                self.tabs[i].set_pinned(side, !is_pinned);
                 self.keep_pinned_first();
             }
             "KeepTabOpen" => self.tabs[i].preview = false,
@@ -667,14 +665,21 @@ impl EditorArea {
                     return false;
                 }
                 let dest = opposite.unwrap_or_else(|| self.groups.add(side, matches!(id, "SplitHorizontally" | "MoveTabDown"), false));
+                let (was_open, was_pinned) = (self.tabs[i].in_side(dest), self.tabs[i].pinned_in(side));
                 self.tabs[i].preview = false;
                 if copy {
                     self.select_group(i);
-                    self.tabs[i].mirror(dest, window, cx);
+                    self.show_too(i, dest, window, cx);
                     self.choose_side(i, dest);
                 } else {
-                    self.tabs[i].mirrors.remove(&dest);
-                    self.tabs[i].side = dest;
+                    self.select_neighbor(i, side, cx);
+                    self.move_to_group(i, dest, cx);
+                }
+                // `EditorWindow.split`: pinned as in the group that it is from. Another group's tab is a new one.
+                if opposite.is_none() {
+                    self.tabs[i].set_pinned(dest, was_pinned);
+                } else if !was_open {
+                    self.tabs[i].set_pinned(dest, false);
                 }
                 self.normalize_groups();
                 self.activate(i, window, cx);
@@ -695,10 +700,13 @@ impl EditorArea {
                 };
                 // `EditorWindow.unsplit`: each tab the group doesn't have is added after its selected one, so that the last one
                 // comes first, and the pinned ones are put first after each.
-                let mut added: Vec<PathBuf> = Vec::new();
+                let mut added: Vec<(usize, bool)> = Vec::new();
                 for other in branch.siblings(side) {
-                    let new = self.tabs.iter().filter(|tab| tab.in_side(other) && !tab.in_side(side) && !added.contains(&tab.path));
-                    added.extend(new.map(|tab| tab.path.clone()).collect::<Vec<_>>());
+                    for index in tab_order::unsorted_members(&self.tabs, other) {
+                        if !self.tabs[index].in_side(side) && !added.iter().any(|new| new.0 == index) {
+                            added.push((index, self.tabs[index].pinned_in(other)));
+                        }
+                    }
                 }
                 for t in &mut self.tabs {
                     let mut removed = None;
@@ -720,17 +728,13 @@ impl EditorArea {
                 }
                 *branch = Layout::Leaf(side);
                 self.groups.layout.equalize(side);
-                let selected = self.tabs[i].path.clone();
-                let (mut moved, tabs): (Vec<_>, Vec<_>) =
-                    std::mem::take(&mut self.tabs).into_iter().partition(|tab| added.contains(&tab.path));
-                moved.sort_by_key(|tab| added.iter().position(|path| *path == tab.path));
-                self.tabs = tabs;
-                self.active = self.tabs.iter().position(|tab| tab.path == selected);
-                for tab in moved {
-                    self.tabs.insert(self.active.map_or(0, |active| active + 1), tab);
+                self.active = Some(i);
+                for (index, is_pinned) in added {
+                    let place = self.place_after(Some(i), side, cx);
+                    self.tabs[index].set_pinned(side, is_pinned);
+                    tab_order::put(&mut self.tabs, side, index, place);
                     self.keep_pinned_first();
                 }
-                let i = self.active.unwrap_or(0);
                 self.normalize_groups();
                 self.activate(i, window, cx);
                 self.trim_group(side, super::opening::BeforeOpening::Selected(None), cx);

@@ -25,7 +25,7 @@ impl EditorArea {
             return;
         }
         let place = self.members(side, cx).iter().position(|&member| member == index).unwrap_or_default();
-        self.closed.push(ClosedTab { path: tab.path.clone(), side, index: place, pinned: tab.pinned });
+        self.closed.push(ClosedTab { path: tab.path.clone(), side, index: place, pinned: tab.pinned_in(side) });
         if self.closed.iter().filter(|old| old.side == side).count() >= jolt_settings::view_modes::tab_limit(cx)
             && let Some(oldest) = self.closed.iter().position(|old| old.side == side)
         {
@@ -68,16 +68,12 @@ impl EditorArea {
             Some(index) => {
                 self.tabs[index].mirror(side, window, cx);
                 self.restore_view(index, cx);
+                self.put_back(index, side, (old.index, old.pinned));
                 index
             }
             None => {
                 let index = self.open_tab(side, None, old.path, false, window, cx);
-                let mut tab = self.tabs.remove(index);
-                tab.side = side;
-                tab.pinned = old.pinned;
-                let place = self.tabs.iter().enumerate().filter(|(_, tab)| tab.in_side(side)).nth(old.index);
-                let index = place.map_or(self.tabs.len(), |(index, _)| index);
-                self.tabs.insert(index, tab);
+                self.put_back(index, side, (old.index, old.pinned));
                 self.normalize_groups();
                 index
             }
@@ -86,6 +82,13 @@ impl EditorArea {
         self.activate(index, window, cx);
         self.left_tab(place);
         self.trim_group(side, before, cx);
+    }
+
+    fn put_back(&mut self, index: usize, side: usize, (place, pinned): (usize, bool)) {
+        if self.tabs[index].in_side(side) {
+            self.tabs[index].set_pinned(side, pinned);
+            tab_order::put(&mut self.tabs, side, index, Some(place));
+        }
     }
 
     /// The closed tabs of groups that are gone go with them. The last group of all stays, empty, as the first one.

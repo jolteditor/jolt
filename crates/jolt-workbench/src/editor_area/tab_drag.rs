@@ -278,11 +278,11 @@ impl EditorArea {
         };
         if let Some(target) = most_overlapping(&labels, &dragged) {
             // `JBTabsImpl.reallocate`.
-            self.move_tab(index, target);
+            let place = tab_order::unsorted_members(&self.tabs, drag.side).iter().position(|&member| member == target);
+            tab_order::put(&mut self.tabs, drag.side, index, place);
             self.keep_pinned_first();
             let strip = self.strip(drag.side, window, cx);
-            let index = self.tabs.iter().position(|tab| tab.in_side(drag.side) && tab.path == drag.path);
-            let place = strip.zip(index).and_then(|(strip, index)| {
+            let place = strip.and_then(|strip| {
                 let Place { row, along, .. } = strip.places[strip.label_of(index)?].clone()?;
                 Some((along, strip.row_y(row)))
             });
@@ -293,14 +293,15 @@ impl EditorArea {
     /// The tabs of a row whose labels the tab `dragged` can meet, itself at `place`, those on top first.
     fn met_labels(&self, strip: &Strip, dragged: usize, place: Range<f32>, cx: &App) -> Vec<MetLabel> {
         let options = TabOptions::get(cx);
-        let selected = self.selected(self.groups.dragged.as_ref().map_or_else(|| self.side(), |drag| drag.side));
+        let side = self.groups.dragged.as_ref().map_or_else(|| self.side(), |drag| drag.side);
+        let selected = self.selected(side);
         let mut labels = vec![];
         for (label, bounds) in strip.labels.iter().zip(&strip.places) {
             let (Some(tab), Some(Place { row, along: bounds, .. })) = (label.tab, bounds) else { continue };
             let bounds = if tab == dragged { place.clone() } else { bounds.clone() };
             // In a column no button is in the middle of a label.
-            let button = TabButton::of(&self.tabs[tab], &options).filter(|_| !strip.layout.vertical()).and_then(|_| {
-                let state = LabelState { pinned: self.tabs[tab].pinned, hovered: false, selected: selected == Some(tab) };
+            let button = TabButton::of(&self.tabs[tab], side, &options).filter(|_| !strip.layout.vertical()).and_then(|_| {
+                let state = LabelState { pinned: self.tabs[tab].pinned_in(side), hovered: false, selected: selected == Some(tab) };
                 let layout = label.geometry.layout(strip.given(&bounds, &label.geometry), &options, state);
                 let start = bounds.start + f32::from(layout.close_x?);
                 Some(start..start + f32::from(LabelGeometry::ICON_SIZE))
@@ -311,12 +312,13 @@ impl EditorArea {
         labels
     }
 
-    /// Moves a tab to the place of another, which makes room on the side that the tab came from.
-    fn move_tab(&mut self, from: usize, to: usize) {
-        let active = self.active.map(|active| self.tabs[active].path.clone());
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = active.and_then(|path| self.tabs.iter().position(|tab| tab.path == path));
+    /// Lays the labels of a group out without that of the tab at `index`, which is about to get another place.
+    fn settle_without(&mut self, index: usize, side: usize, window: &Window, cx: &mut Context<Self>) {
+        let (tab, active) = (self.tabs.remove(index), self.active);
+        self.active = active.filter(|&active| active != index).map(|active| active - usize::from(active > index));
+        self.settle_labels(side, window, cx);
+        self.tabs.insert(index, tab);
+        self.active = active;
     }
 
     /// `MouseDragHelper.cancelDragging`: a tab that moved along its row stays where it is.
@@ -473,10 +475,10 @@ impl EditorArea {
         }
         let stays = target.side == from;
         let was_selected = self.selected(from) == Some(index);
-        let pinned = self.tabs[index].pinned;
+        let pinned = self.tabs[index].pinned_in(from);
         let place = target.place_without(start, from);
         let others = self.members(target.side, cx).into_iter().filter(|&member| !stays || member != index);
-        let others: Vec<_> = others.map(|member| self.tabs[member].pinned).collect();
+        let others: Vec<_> = others.map(|member| self.tabs[member].pinned_in(target.side)).collect();
         let after_pinned = place.and_then(|place| others.get(place.checked_sub(1)?)) == Some(&true);
         let joins_pinned = target.in_pinned_row && after_pinned;
         // `isDroppedToOriginalPlace`.
@@ -494,33 +496,23 @@ impl EditorArea {
         if !stays {
             self.select_neighbor(index, from, cx);
         }
-        let path_of = |area: &Self, index: usize| area.tabs[index].path.clone();
-        let active = self.active.map(|active| path_of(self, active));
-        let selected = self.selected(dest).map(|index| path_of(self, index));
-        let before = super::opening::BeforeOpening::Selected(selected.clone());
-        let place_of = |area: &Self, path: Option<PathBuf>| area.tabs.iter().position(|tab| Some(&tab.path) == path.as_ref());
+        let selected = self.selected(dest);
+        let before = super::opening::BeforeOpening::Selected(selected.map(|index| self.tabs[index].path.clone()));
         self.choose_side(index, from);
-        let index = if !stays && self.tabs[index].in_side(dest) {
+        if !stays && self.tabs[index].in_side(dest) {
             // It is open there already.
             self.remove_view(index, from);
             self.choose_side(index, dest);
-            index
         } else {
-            let mut tab = self.tabs.remove(index);
-            self.active = place_of(self, active.clone());
-            self.settle_labels(from, window, cx);
-            (tab.side, tab.pinned, tab.preview, tab.order) = (dest, pin, false, added_order());
-            let members: Vec<_> = self.unsorted_members(dest).collect();
-            let after = |index: usize| index + 1;
-            let index = match place {
-                Some(place) if place < members.len() => members[place],
-                Some(_) => members.last().copied().map_or(self.tabs.len(), after),
-                None => place_of(self, selected).map_or(self.tabs.len(), after),
-            };
-            self.tabs.insert(index, tab);
-            index
-        };
-        self.active = place_of(self, active);
+            self.settle_without(index, from, window, cx);
+            let others: Vec<_> = self.members(dest, cx).into_iter().filter(|&member| member != index).collect();
+            let after = |selected| others.iter().position(|&member| Some(member) == selected).map(|place| place + 1);
+            let place = place.or_else(|| after(selected.filter(|_| !TabOptions::get(cx).open_at_end)));
+            let tab = &mut self.tabs[index];
+            (tab.side, tab.preview, tab.order) = (dest, false, added_order());
+            tab.set_pinned(dest, pin);
+            tab_order::put(&mut self.tabs, dest, index, place);
+        }
         self.normalize_groups();
         if stays && !was_selected {
             // The selected one is selected again.
@@ -710,8 +702,8 @@ pub(super) mod tests {
         let shown = area(cx).update(cx, |area, window, cx| {
             open(area, &["b10", "b9", "B1"], window, cx);
             let opened = tabs(area, cx);
-            area.tabs[5].pinned = true;
-            area.tabs[1].pinned = true;
+            area.tabs[5].set_pinned(0, true);
+            area.tabs[1].set_pinned(0, true);
             cx.set_global(TabOptions { sorted: true, ..TabOptions::default() });
             let sorted = tabs(area, cx);
             cx.set_global(TabOptions::default());

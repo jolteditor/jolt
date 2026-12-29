@@ -114,8 +114,9 @@ impl EditorTab {
 }
 
 impl TabButton {
-    pub fn of(tab: &EditorTab, options: &TabOptions) -> Option<Self> {
-        let button = Self { pinned: tab.pinned, dirty: tab.is_marked(options), closes: !tab.pinned && options.close != 2 };
+    pub fn of(tab: &EditorTab, side: usize, options: &TabOptions) -> Option<Self> {
+        let pinned = tab.pinned_in(side);
+        let button = Self { pinned, dirty: tab.is_marked(options), closes: !pinned && options.close != 2 };
         (button.closes || button.is_kept()).then_some(button)
     }
 
@@ -398,30 +399,13 @@ impl EditorArea {
         self.tabs.iter().flat_map(|tab| std::iter::once(tab.side).chain(tab.mirrors.keys().copied())).collect()
     }
 
-    /// `JBTabsImpl.groupPinnedFirst` in each group.
-    pub(super) fn keep_pinned_first(&mut self) {
-        for side in self.sides() {
-            let places: Vec<_> = (0..self.tabs.len()).filter(|&index| self.tabs[index].in_side(side)).collect();
-            let pinned: Vec<_> = places.iter().map(|&index| self.tabs[index].pinned).collect();
-            for (first, pinned) in tab_layout::pinned_first(&pinned) {
-                let (first, pinned) = (places[first], places[pinned]);
-                self.tabs.swap(first, pinned);
-                self.active = self.active.map(|active| match active {
-                    _ if active == first => pinned,
-                    _ if active == pinned => first,
-                    _ => active,
-                });
-            }
-        }
-    }
-
     /// The labels of a group.
     fn labels(&self, side: usize, window: &Window, cx: &App) -> Vec<StripLabel> {
         let (tabs, options) = (self.members(side, cx), TabOptions::get(cx));
         let geometry = |index: usize, kind| TabGeometry::new(&self.tab_title(index, cx), kind, window, cx);
         let label = |&index: &usize| {
             let tab = &self.tabs[index];
-            let kind = TabKind::Strip { preview: tab.preview, pinned: tab.pinned, dirty: tab.is_marked(&options) };
+            let kind = TabKind::Strip { preview: tab.preview, pinned: tab.pinned_in(side), dirty: tab.is_marked(&options) };
             StripLabel { tab: Some(index), geometry: geometry(index, kind) }
         };
         let mut labels: Vec<_> = tabs.iter().map(label).collect();
@@ -439,7 +423,7 @@ impl EditorArea {
     pub(super) fn strip(&self, side: usize, window: &Window, cx: &App) -> Option<Strip> {
         let activity = self.groups.activity.get(&side)?;
         let mut labels = self.labels(side, window, cx);
-        let layout = self.tabs_layout(&labels, activity.bounds.size, cx);
+        let layout = self.tabs_layout(side, &labels, activity.bounds.size, cx);
         let places = layout.places(activity.scroll.offset);
         squeeze_labels(&mut labels, &places);
         Some(Strip { layout, labels, places, bounds: activity.bounds, after: TabOptions::get(cx).after() })
@@ -499,12 +483,12 @@ impl EditorArea {
 
     /// The labels' layout in `size`, which leaves out the border on top of a column (`JBEditorTabsBorder.effectiveBorder`); it
     /// counts as in `JBTabsImpl`, from that border.
-    fn tabs_layout(&self, labels: &[StripLabel], size: gpui::Size<Pixels>, cx: &App) -> TabsLayout {
+    fn tabs_layout(&self, side: usize, labels: &[StripLabel], size: gpui::Size<Pixels>, cx: &App) -> TabsLayout {
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
         let insets = ButtonInsets::new(&options, theme).insets;
         let vertical = options.vertical();
         let border = f32::from(editor_tabs::TOP_BORDER);
-        let is_pinned = |label: &StripLabel| label.tab.is_some_and(|tab| self.tabs[tab].pinned);
+        let is_pinned = |label: &StripLabel| label.tab.is_some_and(|tab| self.tabs[tab].pinned_in(side));
         let length = |label: &StripLabel| {
             let most = if is_pinned(label) { MAX_PINNED_WIDTH } else { Pixels::MAX };
             f32::from(if vertical { label.geometry.height } else { label.geometry.width.min(most) })
@@ -592,7 +576,7 @@ impl EditorArea {
                     }
                 },
             );
-            let layout = self.tabs_layout(&labels, Default::default(), cx);
+            let layout = self.tabs_layout(side, &labels, Default::default(), cx);
             let height = height_for_width(move |width, _, _| top + row_height * layout.row_count_in(width.into()) as f32);
             (tabs.w_full().child(height), div().absolute().size_full().top_0().left_0().child(lines.size_full()), place.top(top))
         };
@@ -678,7 +662,7 @@ impl EditorArea {
     ) -> AnyElement {
         let options = TabOptions::get(cx);
         let vertical = options.vertical();
-        let layout = self.tabs_layout(&labels, bounds.size, cx);
+        let layout = self.tabs_layout(side, &labels, bounds.size, cx);
         let offset = self.scroll_tabs(side, &layout, &labels, active, cx);
         let places = layout.places(offset);
         squeeze_labels(&mut labels, &places);
@@ -829,7 +813,7 @@ impl EditorArea {
         let labels = self.labels(side, window, cx);
         let (bounds, active) =
             self.groups.activity.get(&side).map(|activity| (activity.bounds, activity.scroll.active)).unwrap_or_default();
-        let layout = self.tabs_layout(&labels, bounds.size, cx);
+        let layout = self.tabs_layout(side, &labels, bounds.size, cx);
         let Some(row) = layout.more().filter(|_| !TabOptions::hides_tabs(cx)) else { return };
         let offset = self.scroll_tabs(side, &layout, &labels, active, cx);
         let places = layout.places(offset);
@@ -902,7 +886,7 @@ impl EditorArea {
                 });
             });
         };
-        let button = TabButton::of(tab, &options).map(|button| {
+        let button = TabButton::of(tab, side, &options).map(|button| {
             let draw = move |group: SharedString, cx: &mut App| button.render(group, cx).into_any_element();
             (std::rc::Rc::new(draw) as _, std::rc::Rc::new(press) as _)
         });
@@ -917,7 +901,7 @@ impl EditorArea {
             // `IslandsTabTheme.underlineHeight`.
             mark: None,
             color: self.is_non_project(tab).then(|| crate::project_view::non_project_color(cx)),
-            has_button_room: options.close != 2 || tab.pinned || tab.is_marked(&options),
+            has_button_room: options.close != 2 || tab.pinned_in(side) || tab.is_marked(&options),
             // `closeTabButtonOnTheRight`, which stays set without buttons.
             button_at_start: options.close == 1,
             button,
@@ -947,7 +931,7 @@ impl EditorArea {
     pub(super) fn press_tab_button(&mut self, index: usize, side: usize, others: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_side(index, side);
         let Some(tab) = self.tabs.get(index) else { return };
-        if tab.pinned {
+        if tab.pinned_in(side) {
             self.tab_action("PinActiveEditorTab", index, window, cx);
         } else if TabOptions::get(cx).close == 2 {
             // `isCloseActionRestricted`: the dot of a changed file isn't a button when tabs have none.

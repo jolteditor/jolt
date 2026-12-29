@@ -98,7 +98,7 @@ impl EditorArea {
                 }
                 let mirrors: Vec<_> = t.mirrors.iter().map(|(n, c)| (n, view(c, cx))).collect();
                 json!({
-                    "path":t.path, "side":t.side, "pinned":t.pinned,
+                    "path":t.path, "side":t.side, "pinned":t.pins, "places":t.places,
                     "view":view(&t.content,cx), "mirrors":mirrors,
                 })
             })
@@ -130,6 +130,7 @@ impl EditorArea {
         });
         self.groups.next = self.groups.layout.max_id().max(data["next"].as_u64().unwrap_or_default() as usize);
         if let Some(tabs) = data["tabs"].as_array() {
+            let mut places = Vec::new();
             for row in tabs {
                 let path = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
                 let i = match path {
@@ -144,7 +145,6 @@ impl EditorArea {
                 if !self.groups.layout.contains(tab.side) {
                     tab.side = self.groups.layout.first()
                 }
-                tab.pinned = row["pinned"] == true;
                 restore_view(&tab.content, &row["view"], cx);
                 let mut mirrors = row["mirrors"].as_array().cloned().unwrap_or_default();
                 if !row["twin"].is_null() {
@@ -158,6 +158,16 @@ impl EditorArea {
                             restore_view(other, &pair[1], cx)
                         }
                     }
+                }
+                // Earlier versions had one order, and pinned a file in all groups.
+                let in_all = (row["pinned"] == true).then(|| std::iter::once(tab.side).chain(tab.mirrors.keys().copied()).collect());
+                tab.pins = in_all.or_else(|| serde_json::from_value(row["pinned"].clone()).ok()).unwrap_or_default();
+                places.push((tab.path.clone(), row["places"].clone()));
+            }
+            // Each that opened moved the others.
+            for (path, places) in places {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+                    tab.places = serde_json::from_value(places).unwrap_or_default();
                 }
             }
         }
@@ -176,7 +186,9 @@ impl EditorArea {
         self.history.views = serde_json::from_value(data["views"].clone()).unwrap_or_default();
         self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
         if !self.tabs.is_empty() {
-            let i = self.tabs.iter().position(|t| t.path.to_str() == data["active"].as_str()).unwrap_or(0);
+            let active = self.tabs.iter().position(|t| t.path.to_str() == data["active"].as_str());
+            let first = || self.members(self.tabs[0].side, cx).first().copied();
+            let i = active.or_else(first).unwrap_or(0);
             self.activate(i, window, cx);
         }
     }

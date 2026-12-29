@@ -341,10 +341,8 @@ impl EditorArea {
         let kept = self.documents.iter().position(|document| document.path == path).map(|at| self.documents.remove(at));
         // A changed file's tab isn't a preview (`FileEditorManagerImpl.fileUpdateChannel`).
         let preview = preview && !kept.as_ref().is_some_and(EditorTab::dirty);
-        // `EditorWindow.addComposite`: the place after the selected one's as they show.
-        let place = active.and_then(|active| self.members(side, cx).iter().position(|&member| member == active));
-        let active = place.and_then(|place| self.unsorted_members(side).nth(place)).or(active).filter(|_| !TabOptions::get(cx).open_at_end);
-        let index = EditorTab::open(&mut self.tabs, side, active, path, preview, |path| match kept.as_ref().map(|kept| &kept.content) {
+        let place = self.place_after(active, side, cx);
+        let index = self.add_tab(side, active, path, preview, place, |path| match kept.as_ref().map(|kept| &kept.content) {
             // An editor belongs to the window it was made in: the tab gets one of its own.
             Some(TabContent::Editor(source)) => {
                 let content = Self::build_content(Opened::Text(source.read(cx).document().clone()), window, cx);

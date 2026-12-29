@@ -59,6 +59,7 @@ mod sticky_lines;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges};
 pub(crate) mod storage;
 pub(crate) mod tab_drag;
+mod tab_order;
 mod tab_strip;
 mod workspace;
 mod zoom_indicator;
@@ -215,7 +216,9 @@ fn is_key_of_other(path: &Path) -> bool {
 
 struct EditorTab {
     side: usize,
-    pinned: bool,
+    /// The groups it is pinned in, and its place in each (`tab_order`).
+    pins: std::collections::BTreeSet<usize>,
+    places: std::collections::BTreeMap<usize, usize>,
     mirrors: std::collections::BTreeMap<usize, TabContent>,
     file: Option<storage::FileState>,
     preview: bool,
@@ -264,7 +267,8 @@ impl EditorTab {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Self {
             side,
-            pinned: false,
+            pins: Default::default(),
+            places: Default::default(),
             mirrors: Default::default(),
             file: None,
             icon: file_icon_for(&path),
@@ -784,8 +788,8 @@ impl EditorArea {
             }
             None => {
                 let side = self.side();
-                let active = self.active.filter(|_| !TabOptions::get(cx).open_at_end);
-                let index = EditorTab::open(&mut self.tabs, side, active, key, false, move |_| content);
+                let place = self.place_after(self.active, side, cx);
+                let index = self.add_tab(side, self.active, key, false, place, move |_| content);
                 self.tabs[index].name = name;
                 self.tabs[index].icon = DIFF_ICON;
                 self.normalize_groups();
@@ -1249,9 +1253,15 @@ impl EditorArea {
         }
     }
 
-    /// The open files, in their tabs' order.
+    /// The open files, in the order of the tabs of each group.
     pub(crate) fn tab_paths(&self) -> Vec<PathBuf> {
-        self.tabs.iter().map(|tab| tab.path.clone()).collect()
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for index in self.sides().into_iter().flat_map(|side| tab_order::unsorted_members(&self.tabs, side)) {
+            if !paths.contains(&self.tabs[index].path) {
+                paths.push(self.tabs[index].path.clone());
+            }
+        }
+        paths
     }
 
     /// `CloseEditorAction` on tab `index`.
@@ -1270,7 +1280,7 @@ impl EditorArea {
 
     /// Closes the tabs `close` picks by index of those that aren't pinned.
     fn close_unpinned(&mut self, side: usize, close: impl Fn(usize, &EditorTab) -> bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_where(side, |index, tab| !tab.pinned && close(index, tab), window, cx);
+        self.close_where(side, |index, tab| !tab.pinned_in(side) && close(index, tab), window, cx);
     }
 
     /// Closes the tabs `close` picks, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
@@ -1806,20 +1816,20 @@ impl EditorArea {
         let Some(index) = index else { return state };
         // `CloseEditorsActionBase.getFilesToClose`.
         let closes_in = |tabs: &[EditorTab], close: &dyn Fn(&EditorTab) -> bool| tabs.iter().any(|tab| tab.in_side(side) && close(tab));
-        let closes = |close: &dyn Fn(&EditorTab) -> bool| closes_in(&self.tabs, &|tab| !tab.pinned && close(tab));
+        let closes = |close: &dyn Fn(&EditorTab) -> bool| closes_in(&self.tabs, &|tab| !tab.pinned_in(side) && close(tab));
         state.count = self.tabs.iter().filter(|tab| tab.in_side(side)).count();
         state.unpinned = closes(&|_| true);
         let members = self.members(side, cx);
         let place = members.iter().position(|&member| member == index).unwrap_or_default();
-        let unpinned = |&member: &usize| !self.tabs[member].pinned;
+        let unpinned = |&member: &usize| !self.tabs[member].pinned_in(side);
         state.before = members[..place].iter().any(unpinned);
         state.after = members.iter().skip(place + 1).any(unpinned);
         state.unmodified = closes(&|tab| !is_changed(&tab.path, cx));
         state.read_only = closes(&EditorTab::is_read_only);
         state.preview = self.preview(index);
-        state.pinned = self.pinned(index);
+        state.pinned = self.tabs[index].pinned_in(side);
         state.is_single = self.tabs[index].is_single();
-        state.has_pins = closes_in(&self.tabs, &|tab| tab.pinned);
+        state.has_pins = closes_in(&self.tabs, &|tab| tab.pinned_in(side));
         state.vertical = TabOptions::get(cx).vertical();
         state.split = self.split() && self.groups.layout.contains(side);
         state.groups = self.groups.count();
@@ -1867,7 +1877,7 @@ impl EditorArea {
         let text = tab.and_then(|tab| status_color(tab, cx)).unwrap_or(text);
         let wave = tab.and_then(|tab| ProblemFiles::tab_wave(&tab.path, cx));
         let file = tab.map_or(DIFF_ICON, |tab| tab.icon);
-        let pinned = tab.is_some_and(|t| t.pinned);
+        let pinned = tab.is_some_and(|t| t.pinned_in(side));
         let is_hovered = self.groups.hovered.as_ref().is_some_and(|(hovered, group)| *hovered == path && *group == side);
         let hovered = matches!(hover, Hover::Shown) || matches!(hover, Hover::Of(_)) && is_hovered;
         let layout = geometry.layout(given, &options, LabelState { pinned, hovered, selected });
@@ -1899,7 +1909,7 @@ impl EditorArea {
         // CloseTab.getIcon checks the action button's hover state independently
         // of the hover that reveals the button on an unselected tab.
         let button_place = layout.close_x.map(|start| start..start + LabelGeometry::ICON_SIZE);
-        let button = tab.and_then(|tab| TabButton::of(tab, &options)).zip(layout.close_x).map(|(button, close_x)| {
+        let button = tab.and_then(|tab| TabButton::of(tab, side, &options)).zip(layout.close_x).map(|(button, close_x)| {
             let tooltip = button.tooltip(options.close, cx).map(jolt_ui::help_tooltip::HelpTooltip::new);
             // The button is as tall as the tab (`TabLabel.actionPanel`).
             let button_group = id("close-tab-group");

@@ -94,7 +94,7 @@ impl EditorArea {
     /// `openAnotherEditorLogTab`: another tab of the log, which gets the focus.
     pub(crate) fn open_log(&mut self, number: u64, filters: LogFilters, window: &mut Window, cx: &mut Context<Self>) {
         LogProperties::of_tab(&self.root, number).forget();
-        let active = self.active.filter(|_| !TabOptions::get(cx).open_at_end);
+        let active = self.active;
         let Some(index) = self.add_log(number, Some(filters), self.side(), active, cx) else { return };
         self.normalize_groups();
         self.activate(index, window, cx);
@@ -122,14 +122,15 @@ impl EditorArea {
         let name = view.read(cx).display_name().into();
         cx.emit(EditorAreaEvent::LogOpened(view.clone()));
         let content = TabContent::Log(EditorLog { number, view, was_in_front: Default::default(), _renamed: renamed });
-        let index = EditorTab::open(&mut self.tabs, side, active, log_key(number), false, move |_| content);
+        let place = self.place_after(active, side, cx);
+        let index = self.add_tab(side, active, log_key(number), false, place, move |_| content);
         (self.tabs[index].name, self.tabs[index].icon) = (name, LOG_ICON);
         Some(index)
     }
 
     /// How the tab of a log is kept for the next time that the project is opened.
     pub(super) fn kept_log(tab: &EditorTab) -> Option<Value> {
-        Some(json!({ "log": tab.log()?.number, "side": tab.side, "pinned": tab.pinned }))
+        Some(json!({ "log": tab.log()?.number, "side": tab.side, "pinned": tab.pins, "places": tab.places }))
     }
 
     /// Opens the tab of a log again, by what [`Self::kept_log`] kept, if it is one.
@@ -174,7 +175,7 @@ mod tests {
             true => format!("[{}]", area.tab_title(index, cx)),
             false => area.tab_title(index, cx).to_string(),
         };
-        (0..area.tabs.len()).map(title).collect::<Vec<_>>().join(" | ")
+        area.members(0, cx).into_iter().map(title).collect::<Vec<_>>().join(" | ")
     }
 
     /// The rows of Recent Files, and of the Switcher.
@@ -299,7 +300,7 @@ mod tests {
             area.open_log(5, LogFilters::default(), window, cx);
             area.tab_action("PinActiveEditorTab", 1, window, cx);
             assert_eq!(tabs(area, cx), "Log: main | a.txt | Log | [Log]");
-            assert!(area.tab_context(0, cx).is_some_and(|tab| tab.tabs.enabled("SplitVertically") == Some(false)));
+            assert!(area.tab_context(1, cx).is_some_and(|tab| tab.tabs.enabled("SplitVertically") == Some(false)));
             assert!(area.active_path().is_none());
             assert_eq!(recent(area, cx), ["Log | Log | Log: main | a.txt"; 2]);
             assert_eq!(area.file_title(true, cx).as_deref(), Some("Log"));
@@ -311,7 +312,7 @@ mod tests {
         cx.run_until_parked();
         let restored = again.update(cx, |area, window, cx| {
             assert_eq!(recent(area, cx), ["Log: main | Log | a.txt"; 2]);
-            let shown = (tabs(area, cx), area.log_numbers().collect::<Vec<_>>(), area.pinned(0));
+            let shown = (tabs(area, cx), area.log_numbers().collect::<Vec<_>>(), area.tabs[1].pinned_in(0));
             // A changed filter gives its tab another name, and a closed tab is forgotten.
             let log = area.logs().next().expect("the log").clone();
             log.update(cx, |log, cx| log.clear_filters(cx));

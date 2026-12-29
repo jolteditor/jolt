@@ -2935,6 +2935,7 @@ What the language servers tell about a declaration, in a row of its own above it
     pointer left. Those cut off fade out; a hovered or pinned one in a column keeps its button and fades its name.
   - Instead of scrolling, they can shrink, or go on in further rows; pinned ones can have a row of their own.
   - The arrow button and Window | Editor Tabs | Show Hidden Tabs list the hidden ones, with their close and pin buttons.
+  - Each group has an order of its own, and a file is pinned in each on its own.
   - Pinned tabs come first. Unpinning by the pin; ⌥-click on the close button closes the others.
   - Dragging a tab along its row or column: the others make room for it as it goes. Dragged out, it goes to any place in a
     row, to another group, to a side of an editor, which splits it, or into a window of its own; a label or a shaded area shows
@@ -2960,6 +2961,7 @@ What the language servers tell about a declaration, in a row of its own above it
 - **Checked** against the reference: rows and columns at each side, scrolled, hovered, cut off, pinned, split, with the
   button right, left and hidden, without icons, light and compact; the hidden tabs' list; tooltips; the tab menu's entries;
   the ⋮ menu with and without splits and closed tabs; closing and reopening in splits; the order after pinning and unsplitting;
+  the order and the pins in each group after opening, pinning, closing, reopening, moving and joining (15 steps);
   dragging along, out, between groups and into splits, with the tabs at each side,
   pinned, cut off and scrolled, in light and dark; the divider at every step. In Jolt only: ⌥-click, the names' settings row,
   detached windows, tooltips hiding on a press or a drag, and the new group taking the focus.
@@ -2980,9 +2982,9 @@ What the language servers tell about a declaration, in a row of its own above it
   - Where ⌥⇥ goes: ported from the source only, as the reference doesn't move the focus while in the background. Tab steps in Find and
     Hierarchy.
 - **Differs:**
+  - A preview tab that shows in several groups is one in all of them.
   - Tabs with unsaved changes have their dot unless turned off; IntelliJ shows none unless turned on.
   - A sorted tab dropped back on its own place: IntelliJ shows the tabs unsorted until something lays them out again.
-  - A file pinned in one group is pinned in the others too, and moving it in one group moves it in the others.
   - Unsplitting beyond the tab limit closes the least recently used tabs; IntelliJ leaves out those added last.
   - Opening a file that is open in a detached window goes to that window; IntelliJ opens it in the active group too, except from
     the Switcher, navigation and comparisons.

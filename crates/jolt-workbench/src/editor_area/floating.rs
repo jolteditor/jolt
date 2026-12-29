@@ -190,8 +190,7 @@ impl EditorArea {
         self.groups.floating.remove(&side);
         let dest = self.groups.in_place_of(source);
         self.choose_side(i, side);
-        self.tabs[i].mirrors.remove(&dest);
-        self.tabs[i].side = dest;
+        self.move_to_group(i, dest, cx);
         self.select_group(i);
         self.normalize_groups();
         cx.notify();
@@ -314,9 +313,9 @@ impl EditorArea {
                         let Some(i) = area.tabs.iter().position(|t| t.path == path && t.in_side(source)) else { return };
                         area.choose_side(i, source);
                         area.select_neighbor(i, source, cx);
+                        area.move_to_group(i, side, cx);
                         let tab = &mut area.tabs[i];
                         tab.preview = false;
-                        tab.side = side;
                         if let TabContent::Editor(ed) = &tab.content {
                             window.focus(&ed.focus_handle(cx), cx)
                         }

@@ -41,7 +41,7 @@ impl EditorArea {
         }
         let index = self.open_tab(side, self.active, path, matches!(mode, OpenMode::Preview), window, cx);
         if stays_here {
-            self.tabs[index].mirror(side, window, cx);
+            self.show_too(index, side, window, cx);
         }
         let is_here = self.tabs[index].in_side(side);
         if is_here {
@@ -68,7 +68,7 @@ impl EditorArea {
         let tab = &self.tabs[index];
         // `EditorWindow.shouldCloseSelected`.
         let has_focus = self.active == Some(index) && self.side() == side && self.focus_handle.contains_focused(window, cx);
-        if REUSE_UNCHANGED_TABS.is_on() && has_focus && !tab.pinned && !tab.dirty() && !is_changed(&tab.path, cx) {
+        if REUSE_UNCHANGED_TABS.is_on() && has_focus && !tab.pinned_in(side) && !tab.dirty() && !is_changed(&tab.path, cx) {
             return BeforeOpening::Reused(tab.path.clone());
         }
         BeforeOpening::Selected(Some(tab.path.clone()))
@@ -111,7 +111,7 @@ impl EditorArea {
                     && tab.path == path
                     && Some(&tab.path) != ignored.as_ref()
                     && Some(*index) != self.active
-                    && !tab.pinned
+                    && !tab.pinned_in(side)
                     && !tab.dirty()
             };
             let Some((i, _)) = self.tabs.iter().enumerate().find(closable) else { continue };
@@ -179,7 +179,7 @@ mod tests {
     /// `editor.open.inactive.splitter`.
     #[gpui::test]
     fn a_file_opens_in_the_split_that_has_it_or_the_current_one(cx: &mut TestAppContext) {
-        for (prefers_other, expected) in [("true", "a b! | c*"), ("false", "a b* | a b! c")] {
+        for (prefers_other, expected) in [("true", "a b! | c*"), ("false", "a b* | c a b!")] {
             advanced_settings::load([(OPEN_IN_OTHER_SPLIT.id, prefers_other)]);
             let (_folder, area) = area(cx);
             let opened = area.update(cx, |area, window, cx| {
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(
             step(&mut |area, window, cx| {
                 let active = area.active.expect("a tab");
-                area.tabs[active].pinned = true;
+                area.tabs[active].set_pinned(0, true);
                 open(area, "e", window, cx)
             }),
             "b d e! c"
