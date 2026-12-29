@@ -3523,6 +3523,7 @@ name = "jolt-git"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "jolt-env",
  "libc",
  "rand 0.9.5",
@@ -3591,6 +3592,7 @@ name = "jolt-settings"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "gpui",
  "jolt-actions",
  "jolt-editor",

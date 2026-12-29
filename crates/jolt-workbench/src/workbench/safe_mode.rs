@@ -30,6 +30,8 @@ impl Workbench {
     /// `text` in the tool window `id`, with a link that asks whether the project is trusted.
     pub(super) fn render_off(&self, id: &str, text: &'static str, cx: &Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
+        let is_worktree = jolt_git::LinkedWorktree::at(&self.root).is_some();
+        let link = if is_worktree { "Trust Worktree\u{2026}" } else { "Trust Project\u{2026}" };
         let content = jolt_ui::size_aware(move |size, window, cx| {
             let theme = cx.theme();
             let run = Run::new(text, jolt_ui::fonts::ui_font(&theme.ui_font_family), window_theme::info_foreground(theme));
@@ -42,7 +44,7 @@ impl Workbench {
             let this = this.clone();
             let ask =
                 move |window: &mut Window, cx: &mut gpui::App| _ = this.update(cx, |this, cx| this.ask_whether_trusted(false, window, cx));
-            lines.push(StatusLine::link("Trust Project\u{2026}", ask, cx));
+            lines.push(StatusLine::link(link, ask, cx));
             status_lines(lines, size.map(f32::from), true, window, cx)
         });
         let panel = div().relative().size_full().overflow_hidden().font_weight(FontWeight::NORMAL);

@@ -30,6 +30,7 @@ serde_json.workspace = true
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFPreferences", "CFString"] }
 
 [dev-dependencies]
+dunce.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 jolt-ui = { workspace = true, features = ["test-support"] }
 rand.workspace = true

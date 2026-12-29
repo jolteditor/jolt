@@ -11,6 +11,7 @@ use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Window, div, px, size,
 };
+use jolt_git::LinkedWorktree;
 use jolt_settings::trusted_projects;
 use jolt_ui::button::{self, Button};
 use jolt_ui::checkbox::{self, CheckBox};
@@ -24,12 +25,36 @@ use jolt_ui::{ActiveTheme as _, popup_window};
 
 use crate::project_widget::path_to_display;
 
-const TITLE: &str = "Trust this project?";
-const TEXT: &str = "Settings in this folder can run code, such as build scripts. Git and language servers are disabled until you \
-                    trust this project.";
-/// `untrusted.project.dialog.trust.button` and the other button.
-const TRUST: &str = "Trust Project";
+/// What the popup says of a project, and of a worktree, which can have the branch of someone else.
+struct Texts {
+    title: &'static str,
+    text: &'static str,
+    /// `untrusted.project.dialog.trust.button`.
+    trust: &'static str,
+}
+
+const PROJECT: Texts = Texts {
+    title: "Trust this project?",
+    text: "Settings in this folder can run code, such as build scripts. Git and language servers are disabled until you trust this \
+           project.",
+    trust: "Trust Project",
+};
+const WORKTREE: Texts = Texts {
+    title: "Trust this worktree?",
+    text: "Files on this branch can run code, such as build scripts. Git and language servers are disabled until you trust this \
+           worktree.",
+    trust: "Trust Worktree",
+};
 const STAY: &str = "Stay in Safe Mode";
+
+/// What else can be trusted along with the project.
+#[derive(Clone, Debug, PartialEq)]
+enum Others {
+    /// All projects in the folder it is in.
+    Projects(PathBuf),
+    /// All worktrees of the repository that it is one of, whose `folder` is here for its name, by the folder that those `share`.
+    Worktrees { folder: PathBuf, shared: PathBuf },
+}
 
 /// The popup's width in Jolt's design, without a border.
 const WIDTH: f32 = 440.;
@@ -51,8 +76,8 @@ pub(crate) struct TrustPopup {
     root: PathBuf,
     /// What there is to know about the project: what it is and the value.
     facts: Vec<(&'static str, SharedString)>,
-    /// The folder the project is in, offered to be trusted as a whole.
-    location: Option<PathBuf>,
+    texts: &'static Texts,
+    others: Option<Others>,
     trust_all: bool,
     check_box: FocusHandle,
     trust: FocusHandle,
@@ -82,19 +107,42 @@ fn short_name(path: &Path, length: usize) -> String {
     shorten_text_with_symbol(&file_name(path), length, 0, "\u{2026}")
 }
 
-/// The check box's text (`untrusted.project.warning.trust.location.checkbox`), and the part of it
-/// in bold.
-fn check_box_text(location: &Path) -> (String, Range<usize>) {
-    let name = format!("'{}'", short_name(location, LONG_NAME));
-    let before = "Trust all projects in ";
-    (format!("{before}{name} folder"), before.len()..before.len() + name.len())
-}
+impl Others {
+    fn new(root: &Path) -> Option<Self> {
+        match LinkedWorktree::at(root) {
+            Some(worktree) => {
+                let folder = worktree.main_folder();
+                let shared = worktree.shared?;
+                // Those of a bare repository are often in the same folder as a hidden one with it.
+                let is_hidden = shared.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+                let bare = if is_hidden { shared.parent().unwrap_or(&shared) } else { &shared };
+                Some(Self::Worktrees { folder: folder.unwrap_or_else(|| bare.to_owned()), shared })
+            }
+            None => trusted_projects::offered_location(root).map(|location| Self::Projects(location.to_owned())),
+        }
+    }
 
-/// The button's text for `trusted`, the folder whose projects are to be trusted, if any.
-fn trust_text(trusted: Option<&Path>) -> SharedString {
-    match trusted {
-        Some(location) => format!("Trust '{}' Folder", short_name(location, BUTTON_NAME)).into(),
-        None => TRUST.into(),
+    fn folder(&self) -> &Path {
+        let (Self::Projects(folder) | Self::Worktrees { folder, .. }) = self;
+        folder
+    }
+
+    /// The check box's text (`untrusted.project.warning.trust.location.checkbox`), and the part of it in bold.
+    fn check_box_text(&self) -> (String, Range<usize>) {
+        let name = format!("'{}'", short_name(self.folder(), LONG_NAME));
+        let (before, after) = match self {
+            Self::Projects(_) => ("Trust all projects in ", " folder"),
+            Self::Worktrees { .. } => ("Trust all worktrees of ", ", including new ones"),
+        };
+        (format!("{before}{name}{after}"), before.len()..before.len() + name.len())
+    }
+
+    /// The button's text once they are to be trusted too.
+    fn trust_text(&self) -> SharedString {
+        match self {
+            Self::Projects(location) => format!("Trust '{}' Folder", short_name(location, BUTTON_NAME)).into(),
+            Self::Worktrees { .. } => "Trust All Worktrees".into(),
+        }
     }
 }
 
@@ -147,12 +195,17 @@ impl Focusable for TrustPopup {
 
 impl TrustPopup {
     pub fn new(root: PathBuf, by_itself: bool, cx: &mut Context<Self>) -> Self {
-        let mut facts = vec![("Folder", path_to_display(&root).into())];
+        let is_worktree = LinkedWorktree::at(&root).is_some();
+        let repository = jolt_git::Repository::locate(&root);
+        let branch = repository.as_ref().filter(|_| is_worktree).and_then(|repository| repository.current_branch());
         // The folder's own settings say so: nobody has looked whether it is true.
-        let remote = jolt_git::Repository::locate(&root).and_then(|repository| shown_remote(&repository.written_remote()?));
+        let remote = repository.as_ref().and_then(|repository| shown_remote(&repository.written_remote()?));
+        let mut facts: Vec<(_, SharedString)> = branch.map(|branch| ("Branch", branch.into())).into_iter().collect();
+        facts.push(("Folder", path_to_display(&root).into()));
         facts.extend(remote.map(|remote| ("Git remote", remote.into())));
         Self {
-            location: trusted_projects::offered_location(&root).map(Path::to_owned),
+            texts: if is_worktree { &WORKTREE } else { &PROJECT },
+            others: Others::new(&root),
             root,
             facts,
             trust_all: false,
@@ -200,7 +253,7 @@ impl TrustPopup {
         let names = self.facts.iter().map(|(name, _)| f32::from(java_advances_width(name, &font, font_size, window)));
         let values = PADDING + names.fold(0., f32::max).ceil() + PADDING;
         let title = PADDING;
-        let mut next = title + height(TITLE.into(), FontWeight::BOLD, WIDTH - 2. * PADDING) + GAP;
+        let mut next = title + height(self.texts.title.into(), FontWeight::BOLD, WIDTH - 2. * PADDING) + GAP;
         let facts = self.facts.iter().map(|(_, value)| {
             let top = next;
             next += height(value.clone(), FontWeight::NORMAL, WIDTH - PADDING - values) + VERTICAL_GAP;
@@ -208,10 +261,10 @@ impl TrustPopup {
         });
         let facts = facts.collect();
         let text = next + GAP - VERTICAL_GAP;
-        let mut bottom = text + height(TEXT.into(), FontWeight::NORMAL, WIDTH - 2. * PADDING);
+        let mut bottom = text + height(self.texts.text.into(), FontWeight::NORMAL, WIDTH - 2. * PADDING);
         // The check box and the buttons are placed by what shows of them, without their insets (`visualPaddings`).
         let check_box = bottom + GAP - checkbox::INSETS.0;
-        if self.location.is_some() {
+        if self.others.is_some() {
             bottom = check_box + checkbox::HEIGHT - checkbox::INSETS.2;
         }
         let buttons = bottom + GAP - button::INSETS;
@@ -221,8 +274,10 @@ impl TrustPopup {
     /// Says whether the project is trusted.
     fn answer(&mut self, trusted: bool, cx: &mut Context<Self>) {
         trusted_projects::set_trusted(&self.root, trusted, cx);
-        if let Some(folder) = self.location.as_ref().filter(|_| trusted && self.trust_all) {
-            trusted_projects::add_location(folder, cx);
+        match self.others.as_ref().filter(|_| trusted && self.trust_all) {
+            Some(Others::Projects(folder)) => trusted_projects::add_location(folder, cx),
+            Some(Others::Worktrees { shared, .. }) => trusted_projects::set_worktrees_trusted(shared, true, cx),
+            None => {}
         }
         cx.emit(Closed);
     }
@@ -249,8 +304,8 @@ impl TrustPopup {
     }
 
     /// The check box with the tooltip over the folder's name.
-    fn render_check_box(&self, location: &Path, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (text, name) = check_box_text(location);
+    fn render_check_box(&self, others: &Others, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (text, name) = others.check_box_text();
         let width = CheckBox::width_with_bold(&text, name.clone(), window, cx);
         let font = jolt_ui::fonts::ui_font(&cx.theme().ui_font_family);
         let plain = java_text_width(&text, &font, cx.theme().ui_font_size, window);
@@ -266,7 +321,7 @@ impl TrustPopup {
             },
         );
         let area = div().id("trust-location-name").absolute().top_0().left(px(over.start)).w(px(over.end - over.start)).h_full();
-        let path = SharedString::from(location.display().to_string());
+        let path = SharedString::from(others.folder().display().to_string());
         div().relative().child(check_box).child(HelpTooltip::new(path).install_on(area, "trust-location-name", window, cx))
     }
 }
@@ -274,11 +329,12 @@ impl TrustPopup {
 impl Render for TrustPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout(window, cx);
-        let check_box = self.location.clone().map(|location| {
-            let check_box = self.render_check_box(&location, window, cx);
+        let check_box = self.others.clone().map(|others| {
+            let check_box = self.render_check_box(&others, window, cx);
             div().absolute().left(px(PADDING - checkbox::INSETS.1)).top(px(layout.check_box)).child(check_box)
         });
-        let trust = Button::new("trust", trust_text(self.location.as_deref().filter(|_| self.trust_all)));
+        let with_others = self.others.as_ref().filter(|_| self.trust_all).map(Others::trust_text);
+        let trust = Button::new("trust", with_others.unwrap_or(self.texts.trust.into()));
         let trust =
             trust.default_button(true).focus_handle(self.trust.clone()).on_click(cx.listener(|this, _, _, cx| this.answer(true, cx)));
         let stay = Button::new("stay", STAY).focus_handle(self.stay.clone()).on_click(cx.listener(|this, _, _, cx| this.answer(false, cx)));
@@ -302,9 +358,9 @@ impl Render for TrustPopup {
             .bg(popup::background(cx.theme()))
             .font(jolt_ui::fonts::ui_font(&cx.theme().ui_font_family))
             .capture_key_down(cx.listener(Self::key_pressed))
-            .child(text(TITLE.into(), FontWeight::BOLD, foreground, PADDING, layout.title))
+            .child(text(self.texts.title.into(), FontWeight::BOLD, foreground, PADDING, layout.title))
             .children(facts)
-            .child(text(TEXT.into(), FontWeight::NORMAL, foreground, PADDING, layout.text))
+            .child(text(self.texts.text.into(), FontWeight::NORMAL, foreground, PADDING, layout.text))
             .children(check_box)
             .child(buttons);
         popup_window::bordered(popup_window::default_content_border(cx), content)
@@ -317,21 +373,44 @@ mod tests {
 
     #[test]
     fn long_folder_names_are_shortened() {
-        let long = Path::new("/home/a-folder-with-a-name-well-past-forty-characters-long");
-        let (text, name) = check_box_text(long);
+        let long = Others::Projects("/home/a-folder-with-a-name-well-past-forty-characters-long".into());
+        let (text, name) = long.check_box_text();
         assert_eq!(&text[name], "'a-folder-with-a-name-well-past-forty-ch\u{2026}'");
-        assert_eq!(trust_text(Some(long)), "Trust 'a-folder-with-a-n\u{2026}' Folder");
+        assert_eq!(long.trust_text(), "Trust 'a-folder-with-a-n\u{2026}' Folder");
+    }
+
+    #[test]
+    fn a_worktree_offers_the_others_of_its_repository() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let folder = dunce::canonicalize(folder.path()).expect("its path");
+        for (bare, side, name) in [(false, "app", "app"), (true, "store/.bare", "store"), (true, "lib.git", "lib.git")] {
+            let repository = folder.join(side);
+            let shared = if bare { repository } else { repository.join(".git") };
+            let own = shared.join("worktrees/side");
+            std::fs::create_dir_all(&own).expect("a folder");
+            let worktree = folder.join(format!("{name}-side"));
+            std::fs::create_dir(&worktree).expect("a folder");
+            let write = |path: PathBuf, text: String| std::fs::write(path, text).expect("it is written");
+            write(shared.join("config"), format!("[core]\n\tbare = {bare}\n"));
+            write(own.join("commondir"), "../..\n".into());
+            write(own.join("gitdir"), format!("{}\n", worktree.join(".git").display()));
+            write(worktree.join(".git"), format!("gitdir: {}\n", own.display()));
+            let others = Others::new(&worktree).expect("its repository");
+            assert_eq!(others.check_box_text().0, format!("Trust all worktrees of '{name}', including new ones"));
+            assert!(matches!(others, Others::Worktrees { shared: known, .. } if known == shared));
+        }
+        assert_eq!(Others::new(&folder.join("app")), Some(Others::Projects(folder)));
     }
 
     #[test]
     fn the_root_folder_is_named_by_its_path() {
-        assert_eq!(check_box_text(Path::new("/")).0, "Trust all projects in '/' folder");
+        assert_eq!(Others::Projects("/".into()).check_box_text().0, "Trust all projects in '/' folder");
     }
 
     #[test]
     fn the_tooltip_shows_over_the_quoted_name() {
         // Ten pixels a character, 28 before the text and none lost to bold.
-        let (text, name) = check_box_text(Path::new("/x/ab"));
+        let (text, name) = Others::Projects("/x/ab".into()).check_box_text();
         let text_width = text.len() as f32 * 10.;
         let range = tooltip_range(&text, name.clone(), 28. + text_width, text_width);
         assert_eq!(range, 24. + (name.start as f32 - 1.) * 10. ..24. + (name.end as f32 - 1.) * 10.);

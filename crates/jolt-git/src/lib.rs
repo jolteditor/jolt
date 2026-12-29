@@ -50,6 +50,7 @@ mod remote_commits;
 mod rewriting;
 mod signatures;
 mod tags;
+mod worktrees;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -66,6 +67,7 @@ pub use progress::{Progress, transferred};
 pub use rewriting::{MovedBranch, RebaseAction, RebaseEntry, Rewritten};
 pub use signatures::{Signature, Unverified};
 pub use tags::RemoteTagDeletion;
+pub use worktrees::{LinkedWorktree, Worktree};
 
 /// The git executable Settings names (`GitExecutableManager.getPathToGit`); `None` runs `git`
 /// from the `PATH`, as the detected default does.
@@ -814,7 +816,7 @@ impl Repository {
 
     /// Whether the repository has remotes (`GitConfig.parseRemotes`: `[remote "name"]` sections).
     pub fn has_remotes(&self) -> bool {
-        std::fs::read_to_string(self.git_dir.join("config"))
+        std::fs::read_to_string(self.common_dir().join("config"))
             .is_ok_and(|config| config.lines().any(|line| line.trim_start().starts_with("[remote ")))
     }
 
@@ -825,13 +827,13 @@ impl Repository {
         // Nobody writes one as long by hand.
         const LONGEST: u64 = 1 << 20;
         let mut text = Vec::new();
-        std::fs::File::open(self.git_dir.join("config")).ok()?.take(LONGEST).read_to_end(&mut text).ok()?;
+        std::fs::File::open(self.common_dir().join("config")).ok()?.take(LONGEST).read_to_end(&mut text).ok()?;
         remote_in(&String::from_utf8_lossy(&text))
     }
 
     /// Whether anything is stashed (`refs/stash`).
     pub fn has_stashes(&self) -> bool {
-        self.git_dir.join("refs/stash").exists() || self.git_dir.join("logs/refs/stash").exists()
+        ["refs/stash", "logs/refs/stash"].into_iter().any(|name| self.common_dir().join(name).exists())
     }
 
     /// The status of the files at `path` (a file or a folder, from the root), as `status_records`

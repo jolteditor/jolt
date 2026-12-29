@@ -414,10 +414,7 @@ pub fn open_project(
     cx: &mut App,
 ) {
     let on_its_way = Opening::one(cx);
-    // One in a trusted folder stays trusted without it (`confirmOpeningOrLinkingUntrustedProject`).
-    if jolt_settings::trusted_projects::is_trusted(&root) {
-        jolt_settings::trusted_projects::set_trusted(&root, true, cx);
-    }
+    jolt_settings::trusted_projects::opened(&root, cx);
     let placed = place(root, showing, cx);
     cx.spawn(async move |cx| {
         let result =

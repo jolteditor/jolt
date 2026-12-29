@@ -187,11 +187,7 @@ fn cloning(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = folder.path();
-    let git = |args: &[&str]| {
-        let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
-        let output = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().expect("git runs");
-        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    };
+    let git = |args: &[&str]| git(folder, args);
     git(&["init", "-q", "-b", "main", "from/lamp"]);
     std::fs::write(folder.join("from/lamp/text.txt"), "text\n").expect("a file");
     git(&["-C", "from/lamp", "add", "."]);
@@ -336,6 +332,63 @@ fn trust(cx: &mut TestAppContext) {
     show(&roots[2], cx);
     answer("shift-tab shift-tab space tab enter", cx);
     assert_eq!((cx.windows(), states()), (vec![window], [TrustedState::Yes; 3]));
+}
+
+#[test]
+fn ask_about_each_worktree() {
+    run_alone("several_projects::trust_of_worktrees");
+}
+
+/// Runs git in `folder`.
+fn git(folder: &Path, args: &[&str]) {
+    let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
+    let output = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().expect("git runs");
+    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[gpui::test]
+#[ignore = "ask_about_each_worktree runs it in a process of its own"]
+fn trust_of_worktrees(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let folder = dunce::canonicalize(folder.path()).expect("its path");
+    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    let app = folder.join("app");
+    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    for (path, branch) in [(".claude/worktrees/one", "one"), ("../two", "two"), ("../three", "three")] {
+        git(&app, &["worktree", "add", "-q", path, "-b", branch]);
+    }
+    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
+    let show = |root: &Path, cx: &mut TestAppContext| {
+        cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
+        cx.run_until_parked_with_frame();
+        cx.windows()[0].update(cx, |_, window, _| window.activate_window()).expect("it is open");
+        for _ in 0..4 {
+            cx.run_until_parked_with_frame();
+        }
+        cx.windows().len()
+    };
+    let answer = |keys: &str, cx: &mut TestAppContext| {
+        let question = *cx.windows().last().expect("the question");
+        VisualTestContext::from_window(question, cx).simulate_keystrokes(keys);
+        cx.run_until_parked_with_frame();
+    };
+    let roots = [folder.join("app/.claude/worktrees/one"), folder.join("two"), folder.join("three")];
+    let states = || roots.each_ref().map(|root| trusted_projects::state(root));
+    use TrustedState::{No, Unsure, Yes};
+    // One in the project's folder isn't trusted with the project.
+    assert_eq!((show(&app, cx), show(&roots[0], cx), states()), (1, 2, [Unsure; 3]));
+    answer("enter", cx);
+    assert_eq!(states(), [No, Unsure, Unsure]);
+    // With the box ticked all are, new ones too, but for those with an answer.
+    assert_eq!(show(&roots[1], cx), 2);
+    answer("shift-tab shift-tab space tab enter", cx);
+    assert_eq!((show(&roots[2], cx), states()), (1, [No, Yes, Yes]));
+    // That can be taken back, also for one that has been open.
+    let shared = app.join(".git");
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, false, cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(states(), [No, Yes, Unsure]);
 }
 
 #[test]

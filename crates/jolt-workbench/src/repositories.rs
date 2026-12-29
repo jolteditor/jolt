@@ -68,11 +68,7 @@ fn repository(folder: PathBuf) -> Result<Found, PathBuf> {
         return Err(folder);
     }
     let Some(repository) = jolt_git::Repository::locate(&folder) else { return Err(folder) };
-    let modified = |name: &str| {
-        let time = std::fs::metadata(repository.git_dir().join(name)).and_then(|file| file.modified()).ok()?;
-        Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
-    };
-    let changed = ["index", "HEAD", "logs/HEAD"].into_iter().filter_map(modified).max().unwrap_or(0);
+    let changed = repository.last_used().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs() as i64);
     Ok(Found { branch: repository.current_branch(), changed, path: folder })
 }
 

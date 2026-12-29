@@ -1767,6 +1767,10 @@ is off (`trusted_projects.rs` and `workbench/safe_mode.rs` in `jolt-workbench`).
   - A project not seen before opens in safe mode. "Safe Mode" is in the toolbar, where the branch will be, and in its popup are the
     folder, the address of the Git remote, Trust Project, Stay in Safe Mode and a check box to trust all projects beside it. The
     answer is kept in `trusted-paths.json`; the nearest folder with an answer counts.
+  - A [worktree](https://git-scm.com/docs/git-worktree) that isn't the repository's own folder has a question of its own, as it can have
+    anyone's branch: trusting the project doesn't include it, also when it is in the project's folder. IntelliJ goes by the folder there,
+    and trusts every worktree that it creates. The popup has the branch, and its check box trusts all worktrees of the repository, new
+    ones too. In a trusted folder nothing is asked.
   - The popup opens by itself once, when the project is first looked at. Escape or a click elsewhere closes it and leaves the
     question open. The focus is on Stay in Safe Mode then, so that what is being typed can't trust the project, and on Trust Project
     after a click on "Safe Mode".
@@ -1778,6 +1782,8 @@ is off (`trusted_projects.rs` and `workbench/safe_mode.rs` in `jolt-workbench`).
   - Run and Debug don't open the popup, as they do nothing yet.
   - The Trusted Locations settings page, and forgetting an answer.
   - Trust of single files.
+  - No longer trusting all worktrees of a repository, but by editing `trusted-paths.json`. How many commits of a worktree aren't in the
+    main branch, in its question.
   - On Windows, the check box that adds the project and the program to Microsoft Defender's exclusions. Left out for now, maybe
     added later: Jolt isn't signed, and Defender could take an unsigned program that asks for this for malware.
   - Selecting the popup's texts.
