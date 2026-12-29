@@ -123,6 +123,23 @@ impl Repository {
         main.into_iter().chain(linked).collect()
     }
 
+    /// The folders of other worktrees that are inside `folder`, where agents make them.
+    pub fn worktrees_inside(&self, folder: &Path) -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(self.common_dir().join("worktrees")).into_iter().flatten().flatten();
+        let made = folders.filter_map(|made| checked_out_at(&made.path())).filter(|path| path.join(".git").exists());
+        made.map(|path| real(&path)).filter(|path| path != folder && path.starts_with(folder)).collect()
+    }
+
+    /// Takes out what stands for another worktree in the folder `root`: git tells of it as of any repository that isn't tracked.
+    pub(crate) fn without_worktrees<T>(&self, mut listed: Vec<T>, root: &Path, path: impl Fn(&T) -> &Path) -> Vec<T> {
+        let is_folder = |one: &T| path(one).as_os_str().as_encoded_bytes().ends_with(b"/");
+        if listed.iter().any(is_folder) {
+            let inside = self.worktrees_inside(root);
+            listed.retain(|one| !is_folder(one) || !inside.contains(&root.join(path(one))));
+        }
+        listed
+    }
+
     /// When files were last checked out, added or committed.
     pub fn last_used(&self) -> Option<SystemTime> {
         let modified = |name| std::fs::metadata(self.git_dir.join(name)).and_then(|file| file.modified()).ok();
@@ -194,8 +211,9 @@ impl Repository {
         if !is_trusted {
             status.args(self.without_programs());
         }
-        status.args(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"]);
-        let files = self.run(&mut status).map_or(0, |output| String::from_utf8_lossy(&output.stdout).lines().count());
+        status.args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+        let records = self.run(&mut status).and_then(|output| crate::parse_status(&String::from_utf8_lossy(&output.stdout)));
+        let files = self.without_worktrees(records.unwrap_or_default(), &worktree.path, |record| &record.path).len();
         let tip = match (&worktree.branch, &worktree.detached_at) {
             (Some(branch), _) => format!("refs/heads/{branch}"),
             (None, Some(hash)) => hash.clone(),
@@ -568,6 +586,30 @@ mod tests {
         };
         assert_eq!(add("review", false), "");
         assert_eq!(add("own", true), "filter\nhook\n");
+    }
+
+    #[test]
+    fn a_worktree_inside_is_no_file_of_its_repository() {
+        let folder = repository();
+        let app = folder.path.join("app");
+        for name in ["agents/one", "agents/two"] {
+            git(&app, &["worktree", "add", "-q", "--detach", name]);
+        }
+        git(&app, &["init", "-q", "other"]);
+        std::fs::write(app.join("other/file.txt"), "text").expect("it is written");
+        std::fs::write(app.join("new.txt"), "text").expect("it is written");
+        let repository = Repository::locate(&app).expect("a repository");
+        let mut inside = repository.worktrees_inside(&app);
+        inside.sort();
+        assert_eq!(inside, [app.join("agents/one"), app.join("agents/two")]);
+        assert_eq!(repository.worktrees_inside(&app.join("agents/two")), Vec::<PathBuf>::new());
+        // Another repository is told of as before.
+        let status = repository.status(false).expect("the status");
+        assert_eq!(status.unversioned, [PathBuf::from("new.txt"), "other/".into()]);
+        assert_eq!(repository.status_of(Path::new("agents")), Ok(Vec::new()));
+        assert_eq!(repository.untracked_files(&["agents".into(), "new.txt".into()]), Ok([PathBuf::from("new.txt")].into()));
+        let main = &repository.worktrees()[0];
+        assert_eq!(repository.only_in_worktree(main, true).files, 2);
     }
 
     #[test]

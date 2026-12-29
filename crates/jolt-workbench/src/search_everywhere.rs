@@ -1880,7 +1880,8 @@ pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
     if let Ok(output) = jolt_env::without_console(&mut command).output()
         && output.status.success()
     {
-        return String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+        // A repository in the project, such as another worktree, is told of as a folder.
+        return String::from_utf8_lossy(&output.stdout).lines().filter(|path| !path.ends_with('/')).map(str::to_owned).collect();
     }
     folder_files(root)
 }

@@ -2110,6 +2110,9 @@ impl Workbench {
         if changes.worktrees || changes.repository {
             cx.default_global::<crate::WorktreesChanged>();
         }
+        if changes.worktrees {
+            self.exclusions_changed(cx);
+        }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
         self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.add_external_files(&changes, cx);

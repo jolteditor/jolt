@@ -11,7 +11,7 @@
 //! manner of `.gitignore`, or built-in defaults for a project without one, and the modules'
 //! `excludeFolder`s.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -184,7 +184,7 @@ impl Rules<'_> {
     /// Whether they exclude `path` itself, whatever its folder.
     pub fn exclude(&self, path: &Path, directory: bool) -> bool {
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
-        self.exclusions.modules.iter().any(|excluded| excluded == path)
+        self.exclusions.modules.iter().chain(&self.exclusions.worktrees).any(|excluded| excluded == path)
             || self
                 .patterns
                 .iter()
@@ -218,6 +218,10 @@ pub(crate) struct Exclusions {
     root: PathBuf,
     /// The modules' `excludeFolder`s.
     modules: Vec<PathBuf>,
+    /// The other worktrees of the repository that are inside the project's folder. IntelliJ takes them for the project's own files.
+    worktrees: Vec<PathBuf>,
+    /// They, and the folders with nothing else in them.
+    hidden: HashSet<PathBuf>,
     /// The default lines in effect (`AnalysisIgnoreDefaults.lines`).
     defaults: Arc<Vec<String>>,
     /// The patterns of the folders looked at, and whether the folders looked at are excluded.
@@ -227,7 +231,15 @@ pub(crate) struct Exclusions {
 
 impl Exclusions {
     pub fn new(root: &Path, modules: Vec<PathBuf>) -> Self {
-        Self { root: root.to_owned(), modules, defaults: default_exclusions::lines(), ..Self::default() }
+        let repository = jolt_git::Repository::locate(root);
+        let worktrees = repository.map(|repository| repository.worktrees_inside(root)).unwrap_or_default();
+        let hidden = with_emptied(root, &worktrees);
+        Self { root: root.to_owned(), modules, worktrees, hidden, defaults: default_exclusions::lines(), ..Self::default() }
+    }
+
+    /// Whether the path isn't the project's, but of another worktree.
+    pub fn is_in_worktree(&self, path: &Path) -> bool {
+        !self.hidden.is_empty() && path.ancestors().take_while(|path| *path != self.root).any(|path| self.hidden.contains(path))
     }
 
     /// The patterns of the folder's own file; the project's folder without one has the defaults.
@@ -332,6 +344,25 @@ impl Exclusions {
     }
 }
 
+/// The worktrees and the folders that they are alone in.
+fn with_emptied(root: &Path, worktrees: &[PathBuf]) -> HashSet<PathBuf> {
+    let mut hidden: HashSet<_> = worktrees.iter().cloned().collect();
+    let mut shown = HashSet::new();
+    for worktree in worktrees {
+        for folder in worktree.ancestors().skip(1).take_while(|folder| *folder != root) {
+            if hidden.contains(folder) || shown.contains(folder) {
+                break;
+            }
+            if crate::project_view::list_dir(folder).iter().any(|(path, _)| !hidden.contains(path)) {
+                shown.insert(folder);
+                break;
+            }
+            hidden.insert(folder.to_owned());
+        }
+    }
+    hidden
+}
+
 /// `lineIndexOf`: the byte offset of the line whose pattern is `source`.
 pub(crate) fn line_offset(text: &str, source: &str) -> Option<usize> {
     let mut offset = 0;
@@ -394,6 +425,45 @@ mod tests {
         ] {
             assert_eq!(excludes(lines, path, directory), expected, "{lines} {path}");
         }
+    }
+
+    #[test]
+    fn other_worktrees_are_not_the_projects() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = dunce::canonicalize(folder.path()).expect("it is there");
+        let git = |args: &[&str]| {
+            let config = ["-c", "user.name=A", "-c", "user.email=a@example.org", "-c", "commit.gpgsign=false"];
+            let output = std::process::Command::new("git").current_dir(&root).args(config).args(args).output().expect("git runs");
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "One"]);
+        for path in [".agents/trees/one", ".agents/trees/two", "docs/side"] {
+            git(&["worktree", "add", "-q", "--detach", path]);
+        }
+        std::fs::write(root.join("docs/text.txt"), "").expect("it is written");
+        let of = |exclusions: &Exclusions, path: &str| {
+            let path = root.join(path);
+            (exclusions.is_in_worktree(&path), exclusions.is_excluded(&path, path.is_dir()))
+        };
+        let exclusions = Exclusions::new(&root, Vec::new());
+        for (path, expected) in [
+            (".agents", (true, false)),
+            (".agents/trees/two", (true, true)),
+            ("docs", (false, false)),
+            ("docs/text.txt", (false, false)),
+            ("docs/side", (true, true)),
+            ("docs/side/src/file.rs", (true, true)),
+        ] {
+            assert_eq!(of(&exclusions, path), expected, "{path}");
+        }
+        assert_eq!(exclusions.cancel(&root.join("docs/side"), true), None);
+        // Another file in the folder, and it is the project's.
+        std::fs::write(root.join(".agents/settings.json"), "").expect("it is written");
+        let exclusions = Exclusions::new(&root, Vec::new());
+        assert_eq!((of(&exclusions, ".agents"), of(&exclusions, ".agents/trees")), ((false, false), (true, false)));
+        // For the project in the worktree the files are its own.
+        assert!(!Exclusions::new(&root.join("docs/side"), Vec::new()).is_in_worktree(&root.join("docs/side/src")));
     }
 
     #[test]

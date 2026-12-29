@@ -136,6 +136,9 @@ impl Model {
         }
     }
     pub fn accepts(&self, path: &Path, dir: bool) -> bool {
+        if self.exclusions.is_in_worktree(path) {
+            return false;
+        }
         if (self.hide_excluded || !matches!(self.pane, Pane::Project | Pane::Open | Pane::Changed | Pane::Scratches))
             && self.exclusions.is_excluded(path, dir)
         {

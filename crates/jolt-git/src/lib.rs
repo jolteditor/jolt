@@ -847,7 +847,8 @@ impl Repository {
     pub fn status_of(&self, path: &Path) -> Result<Vec<StatusRecord>> {
         let output =
             self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=no", "--"]).arg(literal(path)))?;
-        parse_status(&String::from_utf8_lossy(&output.stdout))
+        let records = parse_status(&String::from_utf8_lossy(&output.stdout))?;
+        Ok(self.without_worktrees(records, &self.root, |record| &record.path))
     }
 
     /// Whether git ignores `path` (`git check-ignore`), as `ChangeListManager.isIgnoredFile` reports.
@@ -932,7 +933,8 @@ impl Repository {
     pub fn status_records(&self, with_ignored: bool) -> Result<Vec<StatusRecord>> {
         let ignored = if with_ignored { "--ignored=matching" } else { "--ignored=no" };
         let output = self.run(self.git().args(["status", "--porcelain", "-z", "--untracked-files=all", ignored]))?;
-        parse_status(&String::from_utf8_lossy(&output.stdout))
+        let records = parse_status(&String::from_utf8_lossy(&output.stdout))?;
+        Ok(self.without_worktrees(records, &self.root, |record| &record.path))
     }
 
     /// Adds files to the index (`GitFileUtils.addPaths`): their work tree state, deletions
@@ -975,7 +977,8 @@ impl Repository {
     pub fn untracked_files(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>> {
         let outputs = self.run_for(paths, || self.command(&["ls-files", "--exclude-standard", "--others", "-z", "--"]))?;
         let listed: Vec<_> = outputs.iter().map(|output| String::from_utf8_lossy(&output.stdout)).collect();
-        Ok(listed.iter().flat_map(|listed| listed.split('\0')).filter(|line| !line.is_empty()).map(PathBuf::from).collect())
+        let files = listed.iter().flat_map(|listed| listed.split('\0')).filter(|line| !line.is_empty()).map(PathBuf::from).collect();
+        Ok(self.without_worktrees(files, &self.root, |file: &PathBuf| file).into_iter().collect())
     }
 
     /// Adds files to the index as empty ones, which leaves their texts to be staged (`GitFileUtils.addPathsToIndex`).

@@ -156,6 +156,9 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - What a `.analysisignore` file names, in any folder, or IntelliJ's default lines (`target`,
     `node_modules`, `.venv`...) in a project without one, and the modules' `excludeFolder`s.
   - No search looks in them, All Places included. The Directory scope does, for a folder in one.
+  - Other [worktrees](#the-list-of-projects) of the repository inside the project's folder, as agents make them in `.claude/worktrees`.
+    The Project view leaves them out, with the folders that have nothing else in them, and the Commit window doesn't list them as
+    unversioned. Jolt's own: IntelliJ takes them for files of the project.
   - Mark Directory As, Mark File As: Excluded adds a line, and a new file gets the defaults first,
     with the balloon. Cancel Exclusion selects the line, or takes out the `excludeFolder`.
   - The Project view: the folder's icon, the mark on a file's, the rows' color, Excluded Files in
@@ -166,6 +169,7 @@ More on each part: [Syntax highlighting](#syntax-highlighting), [Errors in the e
   - The banner over a `.analysisignore`, until it is closed once.
 - **Missing:**
   - Excluded for the project's own folder (it goes in the module's file).
+  - Worktrees of a repository that isn't the project's folder itself, but one below it.
   - Highlighting a `.analysisignore`, and the defaults for one made empty.
   - The color of Non-Project Files in the Commit tree and lists such as Recent Files.
   - Edits to an open `.analysisignore` count only once it is saved.
