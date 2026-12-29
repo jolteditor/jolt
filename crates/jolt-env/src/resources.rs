@@ -193,14 +193,14 @@ mod system {
     use std::os::windows::ffi::OsStrExt as _;
     use std::path::Path;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, STILL_ACTIVE};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
     use super::Space;
 
@@ -222,6 +222,7 @@ mod system {
     pub fn process_memory(process: u32) -> Option<u64> {
         let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         let mut counters = PROCESS_MEMORY_COUNTERS_EX { cb: size, ..Default::default() };
+        let mut exit_code = 0;
         // SAFETY: the handle is open until it is closed here, and the structure is as large as the call is told.
         let read = unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
@@ -229,10 +230,12 @@ mod system {
                 return None;
             }
             let read = K32GetProcessMemoryInfo(handle, (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(), size);
+            // One that has ended is there for as long as anybody has a handle to it, with some memory.
+            let runs = GetExitCodeProcess(handle, &mut exit_code) != 0 && exit_code == STILL_ACTIVE as u32;
             CloseHandle(handle);
-            read
+            read != 0 && runs
         };
-        (read != 0).then_some(counters.PrivateUsage as u64)
+        read.then_some(counters.PrivateUsage as u64)
     }
 
     pub struct Processes(HashMap<u32, Vec<u32>>);
