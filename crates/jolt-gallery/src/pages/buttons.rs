@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Div, ParentElement as _, Pixels, Point, SharedString, Styled as _, Window, canvas, div, px,
+    App, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    Styled as _, Window, canvas, div, px,
 };
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::browser_link::BrowserLink;
@@ -21,6 +22,7 @@ use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::mnemonic::without_marker;
 use jolt_ui::on_off_button::OnOffButton;
 use jolt_ui::pill_button::PillButton;
+use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::segmented_button::{Segment, SegmentedButton, SegmentedChoice};
 use jolt_ui::toolbar_combo::ToolbarCombo;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
@@ -145,8 +147,44 @@ fn disclosure_buttons(cx: &App) -> Vec<Specimen> {
     ]
 }
 
-pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
+/// A toolbar with a split button, whose menu changes what its icon does.
+struct SplitButtons {
+    menu: ContextMenu,
+    chosen: usize,
+}
+
+/// What a split button can do: its name and icon.
+const RUNS: [(&str, &str); 2] = [("Run", "expui/run/run.svg"), ("Debug", "expui/run/debug.svg")];
+
+impl SplitButtons {
+    fn toolbar(id: &'static str, button: ActionButton) -> Div {
+        let beside = |name: &'static str, icon: &'static str| ActionButton::new(name, icon).on_click(pressed(name));
+        let toolbar = ActionToolbar::new(id).button(beside("Before", "expui/general/add.svg")).button(button);
+        div().w(px(160.)).child(toolbar.button(beside("After", "expui/general/remove.svg")))
+    }
+
+    fn open(host: &Entity<Self>, bounds: &Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let entries = RUNS.map(|(name, icon)| MenuEntry::Item(MenuItem { icon: MenuIcon::Path(icon.into()), ..MenuItem::new(name, name) }));
+        host.update(cx, |host, cx| {
+            let choose = |host: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+                host.chosen = RUNS.iter().position(|(name, _)| id == *name).unwrap_or_default();
+                say(format!("Pressed {id}"), cx);
+            };
+            ContextMenu::show(host, |host| &mut host.menu, entries.into(), bounds.bottom_left(), choose, window, cx);
+        });
+    }
+}
+
+impl Render for SplitButtons {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().children(self.menu.render(window))
+    }
+}
+
+pub fn action_buttons(_: &mut Window, cx: &mut App) -> Content {
     let toggled = kept(true);
+    let split_host = cx.new(|_| SplitButtons { menu: Default::default(), chosen: 0 });
+    let host = split_host.clone();
     Content::new(move |_, cx| {
         let theme = cx.theme();
         let selected = current_theme::action_button::pressed_background(theme);
@@ -157,6 +195,15 @@ pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
                 .selected(toggled.get(), selected, None)
                 .on_click(move |_, window, _| set(&toggled, !toggled.get(), window))
         };
+        let split = |id: &'static str, icon: &'static str, name: &'static str| {
+            let host = host.clone();
+            let button = ActionButton::new(id, icon).on_click(pressed(name));
+            button.split(move |bounds, window, cx| SplitButtons::open(&host, bounds, window, cx))
+        };
+        let (name, icon) = RUNS[host.read(cx).chosen];
+        let run = |id: &'static str| SplitButtons::toolbar(id, split(id, icon, name).tooltip(name));
+        let wrap = split("split-selected", "expui/general/softWrap.svg", "Wrap").selected(true, selected, None);
+        let off = split("split-off", RUNS[0].1, "Run").disabled(true);
         let help = HelpTooltip::new("Refresh").shortcut(Some("⌘R".into())).description("Reads the changes from the disk again.");
         vec![
             section(
@@ -170,6 +217,16 @@ pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
                     control("Disabled", button("disabled", "expui/general/add.svg").disabled(true)),
                 ],
             ),
+            section(
+                "Split buttons",
+                vec![
+                    control("The icon", run("split-icon")).mouse_at(43., 17.),
+                    control("The arrow", run("split-arrow")).mouse_at(67., 17.),
+                    control("Selected", SplitButtons::toolbar("split-selected-bar", wrap)).mouse_at(43., 17.),
+                    control("Disabled", SplitButtons::toolbar("split-off-bar", off)).mouse_at(43., 17.),
+                ],
+            )
+            .note("The arrow's menu changes what the icon does."),
             section(
                 "Tooltips",
                 vec![
@@ -186,6 +243,7 @@ pub fn action_buttons(_: &mut Window, _: &mut App) -> Content {
             ),
         ]
     })
+    .over(split_host)
 }
 
 pub fn toolbars(_: &mut Window, cx: &mut App) -> Content {

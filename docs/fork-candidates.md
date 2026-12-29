@@ -3201,6 +3201,13 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **Jolt:** `moved` in `segmented_button.rs` does the same.
 - **Fork:** pass over disabled segments.
 
+### A text in a progress bar can't be read
+
+- **IntelliJ:** a progress bar can have a text (`setStringPainted`), black over what is done and in the pale color of selections over the
+  rest, which can't be read in the Islands themes. An upright one is drawn over itself. Nothing in IntelliJ uses it.
+- **Jolt:** not ported (`progress_bar.rs`).
+- **Fork:** if a bar needs a text, draw it in the colors of labels and of default buttons.
+
 ### A press doesn't focus a segmented button
 
 - **IntelliJ:** its segments are toolbar buttons (`ActionButton`), which don't take the focus, so only Tab gets it to the segmented

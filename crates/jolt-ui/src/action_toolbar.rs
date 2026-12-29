@@ -91,7 +91,7 @@ impl Item {
     /// The item's size along the toolbar.
     fn length(&self) -> f32 {
         match self {
-            Item::Button(_) => BUTTON_WIDTH,
+            Item::Button(button) => BUTTON_WIDTH + button.arrow_width(),
             Item::Custom(width, _) => *width,
             Item::Separator => SEPARATOR_WIDTH,
             Item::Spacer => 0.,
@@ -116,7 +116,7 @@ impl Item {
         match self {
             Item::Button(button) => div()
                 .flex_none()
-                .w(px(width))
+                .w(px(width + button.arrow_width()))
                 .h(px(height))
                 .flex()
                 .items_center()

@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, size,
+    App, AppContext as _, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, rgb,
+    size,
 };
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::Button;
@@ -16,7 +17,7 @@ use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::input_popup::{self, InputMessage, InputPopup, InputPopupEvent, ItemKind, Suggestion};
 use jolt_ui::loading_decorator::{LoadingDecorator, LoadingLayer, LoadingPlace};
 use jolt_ui::mnemonic::MNEMONIC;
-use jolt_ui::progress_bar::{self, ProgressBar};
+use jolt_ui::progress_bar::{self, ProgressBar, ProgressStatus};
 use jolt_ui::progress_dialog::ProgressDialog;
 use jolt_ui::shimmer_label::ShimmerLabel;
 use jolt_ui::spinning_icon::SpinningIcon;
@@ -331,22 +332,60 @@ pub fn loading(_: &mut Window, cx: &mut App) -> Content {
 }
 
 pub fn progress(_: &mut Window, cx: &mut App) -> Content {
-    let mut bar = |value: Option<i32>| {
-        cx.new(|cx| {
-            let mut bar = ProgressBar::default();
+    let mut bars = Vec::new();
+    let mut bar = |name: &'static str, value: Option<i32>, bar: ProgressBar, set: &dyn Fn(&mut ProgressBar, &mut Context<ProgressBar>)| {
+        let bar = cx.new(|cx| {
+            let mut bar = bar;
             bar.set_value(value, cx);
+            set(&mut bar, cx);
             bar
-        })
+        });
+        bars.push((name, bar));
     };
-    let bars = [("At the start", Some(0)), ("Under way", Some(40)), ("Done", Some(100)), ("Unknown", None)]
-        .map(|(name, value)| (name, bar(value)));
+    let still_bar = || ProgressBar::default().still_at(5);
+    for (name, value) in [("At the start", Some(0)), ("Under way", Some(40)), ("Done", Some(100)), ("Unknown", None)] {
+        bar(name, value, ProgressBar::default(), &|_, _| ());
+    }
+    for (name, value) in [("At 1%", Some(1)), ("At 2%", Some(2)), ("At 3%", Some(3)), ("Unknown, standing still", None)] {
+        bar(name, value, still_bar(), &|_, _| ());
+    }
+    for (name, unknown, status) in [
+        ("Passed", "Passed, unknown", ProgressStatus::Passed),
+        ("Warning", "Warning, unknown", ProgressStatus::Warning),
+        ("Failed", "Failed, unknown", ProgressStatus::Failed),
+    ] {
+        bar(name, Some(70), still_bar(), &|bar, cx| bar.set_status(Some(status), cx));
+        bar(unknown, None, still_bar(), &|bar, cx| bar.set_status(Some(status), cx));
+    }
+    let [green, yellow, red] = [0x55A76A, 0xF0A732, 0xE55765].map(|color| Hsla::from(rgb(color)));
+    let parts = |bar: &mut ProgressBar, cx: &mut Context<ProgressBar>| bar.set_parts(vec![(3, green), (1, yellow), (1, red)], cx);
+    bar("In parts", Some(60), still_bar(), &parts);
+    bar("In parts, done", Some(100), still_bar(), &parts);
+    bar("Thin, with flat ends", Some(40), still_bar().thickness(2.).flat_ends(), &|_, _| ());
+    bar("Thin, with flat ends, unknown", None, still_bar().thickness(2.).flat_ends(), &|_, _| ());
+    bar("Thick", Some(40), still_bar().thickness(10.), &|_, _| ());
+    bar("Own colors", None, still_bar().colors([green, yellow]), &|_, _| ());
+    let level = std::mem::take(&mut bars);
+    let mut bar = |name: &'static str, value: Option<i32>, status: Option<ProgressStatus>| {
+        let upright = cx.new(|cx| {
+            let mut bar = ProgressBar::default().still_at(5).upright();
+            bar.set_value(value, cx);
+            bar.set_status(status, cx);
+            bar
+        });
+        bars.push((name, upright));
+    };
+    bar("Upright", Some(40), None);
+    bar("Upright, failed", Some(2), Some(ProgressStatus::Failed));
+    bar("Upright, unknown", None, None);
     let spinning = cx.new(|_| SpinningIcon::default());
     let working = |id: &'static str| ShimmerLabel::new(id, "Analyzing the project\u{2026}");
     // As on Windows and Linux.
     let with_letter = |id: &'static str| ShimmerLabel::new(id, format!("A{MNEMONIC}nalyzing the project…")).with_letter_shown();
     let command = |id: &'static str| ShimmerLabel::new(id, "cargo build --release --locked").icon(icon("expui/fileTypes/shell.svg"));
     Content::new(move |_, _| {
-        let bars = bars.iter().map(|(name, bar)| still(*name, div().w(px(progress_bar::PREFERRED_WIDTH)).child(bar.clone()))).collect();
+        let level = level.iter().map(|(name, bar)| still(*name, div().w(px(progress_bar::PREFERRED_WIDTH)).child(bar.clone())));
+        let bars = level.chain(bars.iter().map(|(name, bar)| still(*name, div().h(px(100.)).child(bar.clone())))).collect();
         vec![
             section("Progress bars", bars),
             section(

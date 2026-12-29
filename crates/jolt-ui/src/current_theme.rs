@@ -339,6 +339,11 @@ pub mod action_button {
         t.color_or("ActionButton.focusedBorderColor", 0x5EACD0)
     }
 
+    /// The line in a split button that is hovered or pressed.
+    pub fn hover_separator(t: &Theme) -> Hsla {
+        t.color_or("ActionButton.hoverSeparatorColor", if t.is_dark() { 0x6B6B6B } else { 0xB3B3B3 })
+    }
+
     /// The square size of a toolbar action button (`ActionToolbar.experimentalToolbarMinimumButtonSize`).
     pub fn size(t: &Theme) -> Pixels {
         t.size("ActionToolbar.experimentalToolbarMinimumButtonSize", Size::new(26, 26)).height

@@ -1,5 +1,7 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
-// Modified by the Jolt authors: ported to Rust from platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionButton.java.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/impl/ActionButton.java
+// - platform/platform-impl/src/com/intellij/openapi/actionSystem/SplitButtonAction.java
 
 //! An icon-only toolbar button. Until the action system is ported it takes a click handler
 //! directly instead of an `AnAction`.
@@ -108,8 +110,16 @@ pub struct ActionButton {
     on_click: Option<ClickHandler>,
     /// A click that opens a popup underneath the button, given the button's bounds.
     on_click_bounds: Option<BoundsHandler>,
+    /// What a press on the arrow of a split button does, given where a menu opens under.
+    split: Option<BoundsHandler>,
     vertical: bool,
 }
+
+/// `ARROW_DOWN` of a split button.
+const SPLIT_ARROW: gpui::Size<f32> = gpui::Size { width: 8., height: 4. };
+/// The room beside the arrow, and the part of it after the arrow.
+const SPLIT_ARROW_GAPS: f32 = 7.;
+const AFTER_SPLIT_ARROW: f32 = 3.;
 
 impl ActionButton {
     /// Lets the press reach the parent, so that it can drag the button, as stripe buttons are
@@ -168,6 +178,7 @@ impl ActionButton {
             dropdown: None,
             on_click: None,
             on_click_bounds: None,
+            split: None,
             vertical: false,
         }
     }
@@ -311,12 +322,14 @@ impl ActionButton {
                 cx.defer(move |cx| _ = owner.update(cx, |_, window, cx| handler(&event, window, cx)));
             })
         });
-        self.on_click_bounds = self.on_click_bounds.map(|handler| -> BoundsHandler {
+        let shifted = |handler: BoundsHandler| -> BoundsHandler {
             std::rc::Rc::new(move |bounds, _, cx| {
                 let (handler, bounds) = (handler.clone(), gpui::Bounds::new(bounds.origin + shift, bounds.size));
                 cx.defer(move |cx| _ = owner.update(cx, |_, window, cx| handler(&bounds, window, cx)));
             })
-        });
+        };
+        self.on_click_bounds = self.on_click_bounds.map(shifted);
+        self.split = self.split.map(shifted);
         self
     }
 
@@ -335,6 +348,123 @@ impl ActionButton {
 }
 
 impl ActionButton {
+    /// A split button (`SplitButtonAction`): the icon acts as the others do, and an arrow after it opens a menu, such as one of
+    /// the actions that the button can have. `menu` gets the bounds under which that opens.
+    pub fn split(mut self, menu: impl Fn(&gpui::Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.split = Some(std::rc::Rc::new(menu));
+        self
+    }
+
+    /// How much wider a split button is.
+    pub(crate) fn arrow_width(&self) -> f32 {
+        if self.split.is_some() { SPLIT_ARROW.width + SPLIT_ARROW_GAPS } else { 0. }
+    }
+
+    /// `SplitButton.paintComponent` and `actionPerformed`.
+    fn render_split(self, menu: BoundsHandler, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+        use crate::action_toolbar::{BUTTON_HEIGHT, BUTTON_INSET_X, BUTTON_INSET_Y, BUTTON_WIDTH, MINIMUM_BUTTON_SIZE};
+        let (width, height, inset_x, inset_y) = match self.vertical {
+            true => (BUTTON_HEIGHT, BUTTON_WIDTH, BUTTON_INSET_Y, BUTTON_INSET_X),
+            false => (BUTTON_WIDTH, BUTTON_HEIGHT, BUTTON_INSET_X, BUTTON_INSET_Y),
+        };
+        let arrow_part = SPLIT_ARROW.width + SPLIT_ARROW_GAPS;
+        let width = width + arrow_part;
+        let (inner_width, inner_height) = (width - 2. * inset_x, height - 2. * inset_y);
+        let theme = cx.theme();
+        let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
+        let hover = self.hover_background.unwrap_or_else(|| action_button::hover_background(theme));
+        let pushed = self.pressed_background.unwrap_or_else(|| action_button::pressed_background(theme));
+        let separator = action_button::hover_separator(theme);
+        let group = SharedString::from(format!("action-button-{}", self.id));
+        let help = self.help.or_else(|| {
+            let (id, place) = self.action.as_ref()?;
+            crate::popup_menu::ActionTexts::text(id, *place, cx)?;
+            Some(crate::help_tooltip::HelpTooltip::for_action(id, *place, cx))
+        });
+        let mut button = div().id(self.id.clone()).group(group.clone()).relative().flex_none().w(px(width)).h(px(height));
+        if let Some(help) = help {
+            button = help.install_on(button, self.id.clone(), window, cx);
+        }
+        // Where it is, and whether the arrow was pressed (`mousePressType`).
+        let key = ElementId::Name(format!("{}-half", self.id).into());
+        let press = window.use_keyed_state(key, cx, |_, _| std::rc::Rc::new(std::cell::Cell::new(false))).read(cx).clone();
+        let mut state = PopState::Free;
+        if !self.disabled {
+            (button, state) = action_press(button, &self.id, window, cx);
+        }
+        let is_selected = self.selected.is_some();
+        let mut look = div().id(SharedString::from(format!("{group}-look"))).absolute().rounded(radius);
+        look = look.left(px(inset_x)).top(px(inset_y)).w(px(inner_width)).h(px(inner_height));
+        // A part that is pushed, with the corners it has of the whole.
+        let split_at = inner_width - arrow_part;
+        let half = |arrow: bool| {
+            let half = div().absolute().top_0().h_full().bg(pushed);
+            match arrow {
+                true => half.left(px(split_at)).w(px(arrow_part)).rounded_r(radius),
+                false => half.left_0().w(px(split_at)).rounded_l(radius),
+            }
+        };
+        let is_lit = is_selected || state == PopState::Pushed;
+        if is_lit {
+            look = look.bg(hover).child(half(!is_selected && press.get()));
+        } else if !self.disabled {
+            look = state.paint(look, group.clone(), hover, hover);
+        }
+        let line_at = inner_width - AFTER_SPLIT_ARROW - SPLIT_ARROW.width - (SPLIT_ARROW_GAPS - AFTER_SPLIT_ARROW);
+        let line = div().absolute().left(px(line_at)).top_0().w(px(1.)).h_full();
+        if is_lit {
+            look = look.child(line.bg(separator));
+        } else if state == PopState::Free && !self.disabled {
+            look = look.child(line.group_hover(group, move |style| style.bg(separator)));
+        }
+        let arrow = icon("general/buttonDropTriangle.svg").area(px(SPLIT_ARROW.width), px(SPLIT_ARROW.height));
+        let arrow_top = ((inner_height - SPLIT_ARROW.height) / 2.).floor() + 1.;
+        let arrow = div().absolute().left(px(inner_width - AFTER_SPLIT_ARROW - SPLIT_ARROW.width)).top(px(arrow_top)).child(arrow);
+        let mut own = icon(self.icon).size(self.icon_size).disabled(self.disabled);
+        if let Some(color) = self.stroke {
+            own = own.stroke(color);
+        }
+        if let Some(color) = self.badge {
+            own = own.badge(color);
+        }
+        let size = f32::from(self.icon_size);
+        let place = |room: f32| px(((room - size) / 2.).floor());
+        let own = div().absolute().left(place(line_at)).top(place(inner_height)).child(own);
+        button = button.child(look.child(arrow).child(own)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if self.disabled {
+            return button.into_any_element();
+        }
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<Pixels>::default()));
+        let painted = bounds.clone();
+        // `popupZone`, which goes to the button's end.
+        let zone = px(width - arrow_part - inset_x);
+        let is_arrow = move |bounds: gpui::Bounds<Pixels>, at: gpui::Point<Pixels>| at.x - bounds.left() >= zone;
+        let (pressed, at) = (press.clone(), bounds.clone());
+        button = button.capture_any_mouse_down(move |event, _, _| pressed.set(is_arrow(at.get(), event.position)));
+        let area = gpui::canvas(move |area, _, _| painted.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+        let (act, act_bounds) = (self.on_click, self.on_click_bounds);
+        button = button.child(area).on_click(move |event, window, cx| {
+            if crate::press::skips(event) {
+                return;
+            }
+            let bounds = bounds.get();
+            if press.get() && !event.is_keyboard() {
+                // `menu.show(this, DEFAULT_MINIMUM_BUTTON_SIZE.width + getInsets().left, getHeight())`.
+                let left = px(MINIMUM_BUTTON_SIZE + inset_x);
+                let under =
+                    gpui::Bounds::new(bounds.origin + gpui::point(left, px(0.)), gpui::size(bounds.size.width - left, bounds.size.height));
+                return menu(&under, window, cx);
+            }
+            if let Some(act) = &act {
+                act(event, window, cx);
+            }
+            if let Some(act) = &act_bounds {
+                act(&bounds, window, cx);
+            }
+        });
+        crate::popup_window::opens_popup(button).into_any_element()
+    }
+
     fn render_inner(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let radius = self.radius.unwrap_or_else(|| action_button::radius(theme));
@@ -716,9 +846,12 @@ impl RenderOnce for ActionButtonWithText {
 }
 
 impl RenderOnce for ActionButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let unported = self.unported;
-        let element = self.render_inner(window, cx).into_any_element();
+        let element = match self.split.take() {
+            Some(menu) => self.render_split(menu, window, cx),
+            None => self.render_inner(window, cx).into_any_element(),
+        };
         crate::unported::wrap(element, unported)
     }
 }
@@ -752,5 +885,51 @@ mod tests {
             let focus = shown.read_with(cx, |shown, _| shown.0.clone());
             assert_eq!(cx.update(|window, _| focus.is_focused(window)), first_mouse);
         }
+    }
+
+    /// What a split button did last.
+    #[derive(Default)]
+    struct Split {
+        done: Option<Option<gpui::Bounds<Pixels>>>,
+        disabled: bool,
+    }
+
+    impl Render for Split {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (act, menu) = (cx.entity(), cx.entity());
+            let button = ActionButton::new("split", "expui/run/run.svg").disabled(self.disabled);
+            let button = button
+                .on_click(move |_, _, cx| act.update(cx, |split, _| split.done = Some(None)))
+                .split(move |bounds, _, cx| menu.update(cx, |split, _| split.done = Some(Some(*bounds))));
+            let toolbar = crate::action_toolbar::ActionToolbar::new("toolbar").button(button.clone()).button(ActionButton::new("next", ""));
+            // `SplitButton.getPreferredSize`: 41 beside another button's 26, and the toolbar's insets.
+            assert_eq!(toolbar.preferred_width(cx.theme()), 14. + 41. + 26.);
+            div().size_full().child(button)
+        }
+    }
+
+    #[gpui::test]
+    fn the_arrow_of_a_split_button_opens_its_menu(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
+        let (split, mut cx) = cx.add_window_view(|_, _| Split::default());
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let done = |x: f32, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(point(px(x), px(12.)), gpui::Modifiers::none());
+            split.update(cx, |split, _| split.done.take())
+        };
+        // `actionZone` and `popupZone`, as the reference has them; the menu opens at the button's 24th point.
+        let under = gpui::Bounds::new(point(px(24.), px(0.)), gpui::size(px(17.), px(24.)));
+        assert_eq!([1., 23., 24., 40.].map(|x| done(x, cx)), [Some(None), Some(None), Some(Some(under)), Some(Some(under))]);
+        split.update(cx, |split, cx| {
+            split.disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        let mut done = |x: f32| {
+            cx.simulate_click(point(px(x), px(12.)), gpui::Modifiers::none());
+            split.update(cx, |split, _| split.done.take())
+        };
+        assert_eq!([10., 30.].map(&mut done), [None, None]);
     }
 }

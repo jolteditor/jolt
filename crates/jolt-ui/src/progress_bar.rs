@@ -1,19 +1,20 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/ide/ui/laf/darcula/ui/DarculaProgressBarUI.java
+// - platform/platform-impl/src/com/intellij/openapi/progress/util/ProgressBarUtil.kt
 // - platform/util/ui/src/com/intellij/util/ui/JBUI.java (CurrentTheme.ProgressBar)
 
-//! A horizontal progress bar (`DarculaProgressBarUI`), as wide as its parent. Without a value, a
-//! gradient moves along it.
+//! A progress bar (`DarculaProgressBarUI`), as wide as its parent, or as high if it is upright. Without a value, a gradient moves
+//! along it. It can tell how the work went by its color ([`ProgressStatus`]), or have parts of several colors.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, Hsla, IntoElement, Pixels, Render, Rgba, Styled as _, Task, Window, canvas, fill, linear_color_stop, linear_gradient,
-    point, px, size,
+    Background, Bounds, ContentMask, Context, Corners, Hsla, IntoElement, Pixels, Render, Rgba, Styled as _, Task, Window, canvas, fill,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 
-use crate::{ActiveTheme, Theme};
+use crate::{ActiveTheme, Theme, java2d};
 
 /// `DEFAULT_WIDTH`: how thick it is.
 pub const HEIGHT: f32 = 4.;
@@ -26,20 +27,97 @@ const FRAMES: u32 = 16;
 /// How far the gradient goes for each frame, and moves in it.
 const STEP: f32 = 6.;
 
+/// How the work went so far (`ProgressBarUtil.STATUS_KEY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressStatus {
+    Passed,
+    Warning,
+    Failed,
+}
+
+impl ProgressStatus {
+    /// The color of a bar with a value, and the one that the gradient goes to without a value.
+    fn colors(self, theme: &Theme) -> [Hsla; 2] {
+        match self {
+            Self::Passed => [
+                color(theme, "ProgressBar.passedColor", 0x55A76A, 0x4E8052),
+                color(theme, "ProgressBar.passedEndColor", 0x7EE8A5, 0x5DC48F),
+            ],
+            Self::Warning => [
+                color(theme, "ProgressBar.warningColor", 0xF0A732, 0xD9A343),
+                color(theme, "ProgressBar.warningEndColor", 0xEAD2A1, 0xEAD2A1),
+            ],
+            Self::Failed => [
+                color(theme, "ProgressBar.failedColor", 0xE55765, 0x9C4E4E),
+                color(theme, "ProgressBar.failedEndColor", 0xFB8F89, 0xF4A2A0),
+            ],
+        }
+    }
+}
+
 pub struct ProgressBar {
     /// Of 100; none while only work going on is known.
     value: Option<i32>,
+    status: Option<ProgressStatus>,
+    parts: Vec<(u32, Hsla)>,
+    colors: Option<[Hsla; 2]>,
+    thickness: f32,
+    flat: bool,
+    upright: bool,
     start: Instant,
+    /// The frame it stands still at.
+    still: Option<u32>,
     next: Option<Task<()>>,
 }
 
 impl Default for ProgressBar {
     fn default() -> Self {
-        Self { value: None, start: Instant::now(), next: None }
+        Self {
+            value: None,
+            status: None,
+            parts: Vec::new(),
+            colors: None,
+            thickness: HEIGHT,
+            flat: false,
+            upright: false,
+            start: Instant::now(),
+            still: None,
+            next: None,
+        }
     }
 }
 
 impl ProgressBar {
+    /// Without a value, a gradient between these moves along it (`ProgressBar.indeterminateStartColor` and `…EndColor` of one bar).
+    pub fn colors(mut self, colors: [Hsla; 2]) -> Self {
+        self.colors = Some(colors);
+        self
+    }
+
+    /// `ProgressBar.stripeWidth`.
+    pub fn thickness(mut self, thickness: f32) -> Self {
+        self.thickness = thickness;
+        self
+    }
+
+    /// Its ends aren't round (`ProgressBar.flatEnds`).
+    pub fn flat_ends(mut self) -> Self {
+        self.flat = true;
+        self
+    }
+
+    /// It goes down, as high as its parent (`SwingConstants.VERTICAL`).
+    pub fn upright(mut self) -> Self {
+        self.upright = true;
+        self
+    }
+
+    /// For a picture of it, the gradient stands still at this frame.
+    pub fn still_at(mut self, frame: u32) -> Self {
+        self.still = Some(frame);
+        self
+    }
+
     pub fn set_value(&mut self, value: Option<i32>, cx: &mut Context<Self>) {
         if self.value != value {
             if self.value.is_some() && value.is_none() {
@@ -53,11 +131,26 @@ impl ProgressBar {
     pub fn value(&self) -> Option<i32> {
         self.value
     }
+
+    pub fn set_status(&mut self, status: Option<ProgressStatus>, cx: &mut Context<Self>) {
+        if self.status != status {
+            self.status = status;
+            cx.notify();
+        }
+    }
+
+    /// The colors of what is done, each with how many things it stands for (`createMultiProgressPaint`). None for a single color.
+    pub fn set_parts(&mut self, parts: Vec<(u32, Hsla)>, cx: &mut Context<Self>) {
+        if self.parts != parts {
+            self.parts = parts;
+            cx.notify();
+        }
+    }
 }
 
 impl Render for ProgressBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.value.is_none() && self.next.is_none() {
+        if self.value.is_none() && self.still.is_none() && self.next.is_none() {
             self.next = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(REPAINT_INTERVAL).await;
                 this.update(cx, |this, cx| {
@@ -68,44 +161,103 @@ impl Render for ProgressBar {
             }));
         }
         let theme = cx.theme();
-        let (value, frame) = (self.value, frame(self.start.elapsed()));
-        let (track, progress) = (track(theme), color(theme, "ProgressBar.progressColor", 0x808080, 0xA0A0A0));
-        let [start, end]: [Rgba; 2] = indeterminate_colors(theme).map(Into::into);
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let bar = |width: Pixels| {
-                    fill(Bounds::new(bounds.origin, size(width, bounds.size.height)), track).corner_radii(bounds.size.height / 2.)
-                };
-                if let Some(value) = value {
-                    // `getAmountFull`.
-                    let full = (f32::from(bounds.size.width) * value as f32 / 100.).round();
-                    window.paint_quad(bar(bounds.size.width));
-                    window.paint_quad(gpui::PaintQuad { background: progress.into(), ..bar(px(full)) });
-                    return;
+        let (value, frame) = (self.value, self.still.unwrap_or_else(|| frame(self.start.elapsed())));
+        let status = self.status.map(|status| status.colors(theme));
+        let track = track(theme);
+        let progress = status.map_or_else(|| color(theme, "ProgressBar.progressColor", 0x808080, 0xA0A0A0), |[color, _]| color);
+        let gradient = status.or(self.colors).unwrap_or_else(|| indeterminate_colors(theme)).map(Into::into);
+        let (shape, parts) = (Shape { upright: self.upright, flat: self.flat }, shares(&self.parts));
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut gpui::App| match value {
+            Some(value) => {
+                let length = shape.length(bounds);
+                // `getAmountFull`.
+                let full = (length * value as f32 / 100.).round();
+                shape.paint(bounds, 0., length, true, true, track.into(), window);
+                if parts.is_empty() {
+                    shape.paint_done(bounds, full, progress, window, cx);
                 }
-                let width = f32::from(bounds.size.width);
-                for segment in segments(width, frame) {
-                    let at = Bounds::new(
-                        bounds.origin + point(px(segment.from), px(0.)),
-                        size(px(segment.to - segment.from), bounds.size.height),
-                    );
-                    let stops = segment.shares.map(|share| mix(start, end, share));
-                    let gradient = linear_gradient(90., linear_color_stop(stops[0], 0.), linear_color_stop(stops[1], 1.));
-                    let round = |ends: bool| if ends { bounds.size.height / 2. } else { px(0.) };
-                    let (left, right) = (round(segment.from == 0.), round(segment.to == width));
-                    window.paint_quad(fill(at, gradient).corner_radii(gpui::Corners {
-                        top_left: left,
-                        bottom_left: left,
-                        top_right: right,
-                        bottom_right: right,
-                    }));
+                // `LinearGradientPaint` has one color for each device pixel, that of its left edge.
+                let scale = window.scale_factor();
+                let edge = |share: f32| (share * full * scale).ceil() / scale;
+                for &([from, to], color) in &parts {
+                    let mask = ContentMask { bounds: shape.part(bounds, edge(from), edge(to)) };
+                    window.with_content_mask(Some(mask), |window| shape.paint_done(bounds, full, color, window, cx));
                 }
-            },
-        )
-        .w_full()
-        .h(px(HEIGHT))
+            }
+            None => shape.paint_gradient(bounds, frame, gradient, window),
+        };
+        let bar = canvas(|_, _, _| (), paint);
+        if self.upright { bar.h_full().w(px(self.thickness)) } else { bar.w_full().h(px(self.thickness)) }
     }
+}
+
+/// `getShapedRect`: which way the bar goes, and its ends.
+#[derive(Clone, Copy)]
+struct Shape {
+    upright: bool,
+    flat: bool,
+}
+
+impl Shape {
+    fn length(self, bounds: Bounds<Pixels>) -> f32 {
+        f32::from(if self.upright { bounds.size.height } else { bounds.size.width })
+    }
+
+    /// What lies between two places along the bar.
+    fn part(self, bounds: Bounds<Pixels>, from: f32, to: f32) -> Bounds<Pixels> {
+        let (from, length) = (px(from), px(to - from));
+        match self.upright {
+            true => Bounds::new(bounds.origin + point(px(0.), from), size(bounds.size.width, length)),
+            false => Bounds::new(bounds.origin + point(from, px(0.)), size(length, bounds.size.height)),
+        }
+    }
+
+    /// Paints what is done, in one color.
+    fn paint_done(self, bounds: Bounds<Pixels>, full: f32, color: Hsla, window: &mut Window, cx: &mut gpui::App) {
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let thickness = if self.upright { width } else { height };
+        if self.flat || full >= thickness {
+            return self.paint(bounds, 0., full, true, true, color.into(), window);
+        }
+        // `RoundRectangle2D` has corners as short as the rectangle, but still as high as it.
+        let (width, height) = if self.upright { (width, full) } else { (full, height) };
+        let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        java2d::fill_even_odd(&java2d::round_rectangle(x, y, width, height, thickness, thickness), color, bounds, window, cx);
+    }
+
+    /// Paints a part, whose first and last end can be round.
+    #[allow(clippy::too_many_arguments)]
+    fn paint(self, bounds: Bounds<Pixels>, from: f32, to: f32, first: bool, last: bool, color: Background, window: &mut Window) {
+        let thickness = if self.upright { bounds.size.width } else { bounds.size.height };
+        let round = |end: bool| if end && !self.flat { thickness / 2. } else { px(0.) };
+        let (first, last) = (round(first), round(last));
+        let (top_right, bottom_left) = if self.upright { (first, last) } else { (last, first) };
+        let corners = Corners { top_left: first, top_right, bottom_right: last, bottom_left };
+        window.paint_quad(fill(self.part(bounds, from, to), color).corner_radii(corners));
+    }
+
+    /// `paintIndeterminate`.
+    fn paint_gradient(self, bounds: Bounds<Pixels>, frame: u32, [start, end]: [Rgba; 2], window: &mut Window) {
+        let length = self.length(bounds);
+        for segment in segments(length, frame) {
+            let [first, last] = segment.shares.map(|share| mix(start, end, share));
+            let angle = if self.upright { 180. } else { 90. };
+            let gradient = linear_gradient(angle, linear_color_stop(first, 0.), linear_color_stop(last, 1.));
+            self.paint(bounds, segment.from, segment.to, segment.from == 0., segment.to == length, gradient, window);
+        }
+    }
+}
+
+/// Where each of the parts starts and ends, of 1 (`createMultiProgressPaint`).
+fn shares(parts: &[(u32, Hsla)]) -> Vec<([f32; 2], Hsla)> {
+    let all = parts.iter().map(|(count, _)| count).sum::<u32>() as f32;
+    let mut done = 0;
+    let shares = parts.iter().filter(|(count, _)| *count > 0).map(|(count, color)| {
+        let from = done;
+        done += count;
+        ([from as f32 / all, done as f32 / all], *color)
+    });
+    shares.collect()
 }
 
 /// `JBUI.CurrentTheme.ProgressBar.TRACK`.
@@ -174,6 +326,13 @@ mod tests {
         };
         assert_eq!(rounded(0), [(0, 96, [0, 100]), (96, 104, [100, 92])]);
         assert_eq!(rounded(2), [(0, 24, [25, 0]), (24, 104, [0, 83])]);
+    }
+
+    #[test]
+    fn parts_share_the_bar_by_their_counts() {
+        let color = Hsla::default();
+        assert_eq!(shares(&[(3, color), (0, color), (1, color)]), [([0., 0.75], color), ([0.75, 1.], color)]);
+        assert_eq!(shares(&[(0, color)]), []);
     }
 
     #[test]

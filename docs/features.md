@@ -572,6 +572,27 @@ layout, scrolling, dragging and list of hidden ones, but aren't one yet.
   differ. The app's toolbar before and after: the same pixels in six states; the button's empty border is now part of it under the
   mouse, as in IntelliJ.
 
+#### Split buttons of toolbars
+
+`ActionButton::split` (`SplitButtonAction`): an icon that acts, and an arrow after it that opens a menu. Nothing in Jolt has one yet.
+
+- **Works:** both parts light up under the mouse with a line between them, and only the pressed one looks pressed; selected ones, whose
+  icon part stays pressed; disabled ones, whose arrow keeps its color and does nothing; the menu under the arrow; tooltips; in toolbars
+  and in the popup of one that is too narrow. What the icon does after a choice in the menu is up to the owner.
+- **Differs:** with the focus, a key always does what the icon does. IntelliJ repeats the part that was pressed last.
+- **Checked:** the gallery's Action buttons page against the reference in Islands Light and Dark, in 12 states: only the icons' edges
+  differ. The parts' limits and the menu's place against the reference by a test.
+
+#### Progress bars
+
+`jolt_ui::progress_bar` (`ProgressBar`): how far something is, or only that it goes on.
+
+- **Works:** with a value and without one; passed, warning and failed ones in their colors; parts of several colors, by their counts;
+  colors of its own; another thickness, flat ends; upright.
+- **Missing:** a text in the bar, see [fork candidates](fork-candidates.md).
+- **Checked:** the gallery's Progress page against the reference in Islands Light and Dark, 42 pictures: only the smoothing of the round
+  ends differs.
+
 #### Loading overlays
 
 `jolt_ui::loading_decorator` (`LoadingDecorator`, `JBLoadingPanel`): a spinner over what is being loaded. The preview of the context
