@@ -35,6 +35,7 @@ use jolt_ui::scrollbar::TabsScrollBar;
 use jolt_ui::text_metrics::java_text_width;
 use jolt_ui::{ActiveTheme as _, FontMetrics, Insets, icon};
 
+use crate::context_menus::FileInfo;
 use crate::language_servers::LanguageServers;
 use crate::status_bar::{font, text_at_baseline};
 
@@ -146,9 +147,9 @@ pub(crate) struct Target {
     pub caret: Option<usize>,
 }
 
-/// The popup menu of an item in a popup: its entries, and what runs the chosen one.
+/// The popup menu of an item in a popup: its entries, given what git has of its file, and what runs the chosen one.
 pub(crate) type ItemMenu =
-    (Rc<dyn Fn(&Item, &mut gpui::App) -> Vec<jolt_ui::popup_menu::MenuEntry>>, Rc<dyn Fn(Item, SharedString, &mut gpui::App)>);
+    (Rc<dyn Fn(&Item, &FileInfo, &mut gpui::App) -> Vec<jolt_ui::popup_menu::MenuEntry>>, Rc<dyn Fn(Item, SharedString, &mut gpui::App)>);
 
 /// The list of what is in an item, once the item is laid out (`NavBarPopupVm`).
 struct Pending {
@@ -477,19 +478,27 @@ impl NavBar {
     fn show_menu(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.select(index, window, cx);
         let Some(item) = self.items.get(index).cloned() else { return };
+        let info = FileInfo::read(item.path(), None, cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_menu_with(item, info, position, window, cx);
+        };
+        ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_menu_with(&mut self, item: Item, info: FileInfo, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (entries, choose) = self.menu.clone();
         // The workbench may be the one that is being updated.
         let handle = window.window_handle();
         let bar = cx.weak_entity();
         cx.defer(move |cx| {
-            let shown = entries(&item, cx);
+            let shown = entries(&item, &info, cx);
             let of = item.clone();
             let toggles = jolt_ui::keep_popup::Toggles::new(
                 {
                     let (choose, item) = (choose.clone(), item.clone());
                     move |id, cx| choose(item.clone(), id, cx)
                 },
-                move |cx| Some(entries(&of, cx)),
+                move |cx| Some(entries(&of, &info, cx)),
             );
             let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let choose = move |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
@@ -602,7 +611,14 @@ impl NavBar {
         let (listed, chosen) = (children.to_vec(), children.to_vec());
         let item = |items: &[Item], id: &SharedString| id.parse::<usize>().ok().and_then(|at| items.get(at).cloned());
         RowMenu {
-            entries: Rc::new(move |id, cx| item(&listed, id).map(|item| entries(&item, cx)).unwrap_or_default()),
+            entries: Rc::new(move |id, cx| {
+                let Some(item) = item(&listed, id) else { return Task::ready(Vec::new()) };
+                let (entries, info) = (entries.clone(), FileInfo::read(item.path(), None, cx));
+                cx.spawn(async move |cx| {
+                    let info = info.await;
+                    cx.update(|cx| entries(&item, &info, cx))
+                })
+            }),
             choose: Rc::new(move |id, action, cx| {
                 if let Some(item) = item(&chosen, &id) {
                     choose(item, action, cx)

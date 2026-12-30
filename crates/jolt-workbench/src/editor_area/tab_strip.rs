@@ -29,6 +29,7 @@ use jolt_ui::size_aware::{height_for_width, with_allocation};
 use super::tab_layout::{self, RowButtons, SingleRow, TabsLayout};
 use super::tab_rows::{Arrangement, Place, RowLabel, Rows};
 use super::*;
+use crate::context_menus::{FileInfo, TabContext};
 
 /// `EDITOR_TABS_ENTRY_POINT_ACTION_GROUP_ID`.
 const ENTRY_POINT: &str = "EditorTabsEntryPoint";
@@ -775,16 +776,33 @@ impl EditorArea {
 
     /// The popup of the button at `button` (`ActionButton.showActionGroupPopup`).
     fn show_entry_point(&mut self, side: usize, button: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(context) = self.selected(side).and_then(|index| self.tab_context(index, cx)) else { return };
+        let Some(index) = self.selected(side) else { return };
+        let info = self.info_at(index, cx);
+        let position = gpui::point(button.left() + px(2.), button.bottom());
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(context) = this.tab_context(index, info, cx) {
+                this.show_entry_point_with(side, &context, position, window, cx);
+            }
+        };
+        ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_entry_point_with(
+        &mut self,
+        side: usize,
+        context: &TabContext,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let floats = self.floating_side(window).is_some();
-        let entries = present(crate::context_menus::entry_point_menu(ENTRY_POINT, &context, cx), &|item| {
+        let entries = present(crate::context_menus::entry_point_menu(ENTRY_POINT, context, cx), &|item| {
             // Those of the main window don't work in a detached one yet.
             item.unported |= floats && matches!(item.id.as_ref(), "RecentFiles" | "RecentLocations" | "GotoFile");
             true
         });
         let entries = jolt_ui::list_popup::from_menu(entries);
         let popup = cx.new(|cx| ListPopup::new(None, entries, cx));
-        let position = gpui::point(button.left() + px(2.), button.bottom());
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(index) = this.selected(side) {
                 if !floats {

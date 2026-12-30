@@ -39,16 +39,20 @@ impl Workbench {
                 }
             }
             BookmarksViewEvent::ContextMenu(position) => {
-                let (entries, context) = self.bookmarks_menu(view, cx);
-                let view = view.clone();
-                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
-                    if !view.update(cx, |view, cx| view.perform(&id, window, cx))
-                        && let Some(context) = &context
-                    {
-                        this.perform_on_file(&id, context, window, cx);
-                    }
+                let (view, position) = (view.clone(), *position);
+                let info = Self::bookmarked_info(&view, cx);
+                let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+                    let (entries, context) = this.bookmarks_menu(&view, info, cx);
+                    let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                        if !view.update(cx, |view, cx| view.perform(&id, window, cx))
+                            && let Some(context) = &context
+                        {
+                            this.perform_on_file(&id, context, window, cx);
+                        }
+                    };
+                    ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
                 };
-                ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
+                ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
             }
             BookmarksViewEvent::SelectInProject(path) => self.select_in(select_in::PROJECT_VIEW, path, window, cx),
             BookmarksViewEvent::EditSource => {}
@@ -56,11 +60,23 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Has it read what git has of the first of the selected files.
+    fn bookmarked_info(view: &Entity<BookmarksView>, cx: &mut App) -> impl Future<Output = FileInfo> + use<> {
+        let file = view.read(cx).selected_files(cx).into_iter().next();
+        let info = file.map(|file| FileInfo::read(&file, None, cx));
+        async move {
+            match info {
+                Some(info) => info.await,
+                None => FileInfo::default(),
+            }
+        }
+    }
+
     /// The popup menu (`ContextMenuActionGroup`), and the selected files that its other actions are on.
-    fn bookmarks_menu(&self, view: &Entity<BookmarksView>, cx: &App) -> (Vec<MenuEntry>, Option<FileContext>) {
+    fn bookmarks_menu(&self, view: &Entity<BookmarksView>, info: FileInfo, cx: &App) -> (Vec<MenuEntry>, Option<FileContext>) {
         let view = view.read(cx);
         let files = view.selected_files(cx);
-        let context = files.first().map(|path| self.selection_context(path.clone(), files.clone(), cx));
+        let context = files.first().map(|path| self.selection_context(path.clone(), info, files.clone(), cx));
         let mut entries = context_menus::bookmarks_menu(view, context.as_ref(), cx);
         self.present_fetch(&mut entries, cx);
         (entries, context)
@@ -113,12 +129,18 @@ impl Workbench {
                 this.editors.update(cx, |editors, cx| editors.go_to_bookmark(bookmark, window, cx));
             }
             BookmarksPopupEvent::ContextMenu(position) => {
-                let (entries, _) = this.bookmarks_menu(popup.read(cx).view(), cx);
+                let view = popup.read(cx).view().clone();
+                let info = Self::bookmarked_info(&view, cx);
+                let entries = cx.spawn(async move |this, cx| {
+                    let info = info.await;
+                    this.update(cx, |this, cx| this.bookmarks_menu(&view, info, cx).0).unwrap_or_default()
+                });
                 popup.update(cx, |popup, cx| popup.show_menu(entries, *position, cx));
             }
             BookmarksPopupEvent::Chosen(id) => {
-                if let (_, Some(context)) = this.bookmarks_menu(popup.read(cx).view(), cx) {
-                    this.perform_on_file(id, &context, window, cx);
+                let files = popup.read(cx).view().read(cx).selected_files(cx);
+                if let Some(path) = files.first().cloned() {
+                    this.perform_with_info(id, path, files, window, cx);
                 }
             }
         })

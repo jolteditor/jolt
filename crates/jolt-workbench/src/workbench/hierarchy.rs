@@ -47,17 +47,20 @@ impl Workbench {
             HierarchyViewsEvent::View(view, HierarchyEvent::ContextMenu(position)) => {
                 let shown = view.read(cx);
                 let Some((path, kind, other)) = shown.selected(cx) else { return };
-                let annotated = self.editors.read(cx).is_annotated(&path, cx);
-                let context = FileContext::read(&path, annotated, crate::VcsSettings::get(cx).staging_area);
-                let mut entries = context_menus::hierarchy_menu(&context, shown.relation(), &kind, other, cx);
-                self.present_fetch(&mut entries, cx);
-                let view = view.clone();
-                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
-                    if !view.update(cx, |view, cx| view.perform(&id, window, cx)) {
-                        this.perform_on_file(&id, &context, window, cx);
-                    }
+                let (view, position) = (view.clone(), *position);
+                let info = FileInfo::read(&path, None, cx);
+                let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+                    let context = FileContext::new(&path, info, this.editors.read(cx).is_annotated(&path, cx));
+                    let mut entries = context_menus::hierarchy_menu(&context, view.read(cx).relation(), &kind, other, cx);
+                    this.present_fetch(&mut entries, cx);
+                    let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                        if !view.update(cx, |view, cx| view.perform(&id, window, cx)) {
+                            this.perform_on_file(&id, &context, window, cx);
+                        }
+                    };
+                    jolt_ui::popup_menu::ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
                 };
-                jolt_ui::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
+                jolt_ui::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
             }
             HierarchyViewsEvent::View(..) => {}
         }

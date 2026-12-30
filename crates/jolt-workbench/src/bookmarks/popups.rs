@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, Pixels, Point,
-    Render, Size, Window, div, prelude::*, px, size,
+    Render, Size, Task, Window, div, prelude::*, px, size,
 };
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry};
@@ -170,17 +170,20 @@ impl LineBookmarks {
     }
 
     /// Shows the popup menu in the popup.
-    pub(crate) fn show_menu(&mut self, entries: Vec<MenuEntry>, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(crate) fn show_menu(&mut self, entries: Task<Vec<MenuEntry>>, position: Point<Pixels>, cx: &mut Context<Self>) {
         let (Some(own), this) = (self.window, cx.weak_entity()) else { return };
         let choose = |this: &mut Self, id: gpui::SharedString, window: &mut Window, cx: &mut Context<Self>| {
             if !this.view.update(cx, |view, cx| view.perform(&id, window, cx)) {
                 cx.emit(BookmarksPopupEvent::Chosen(id));
             }
         };
+        let show = move |this: &mut Self, entries, window: &mut Window, cx: &mut Context<Self>| {
+            ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
+        };
         cx.defer(move |cx| {
             own.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
+                    ContextMenu::fill(this, |this| &mut this.context_menu, entries, position, show, window, cx);
                 })
                 .ok()
             })

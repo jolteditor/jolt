@@ -69,6 +69,7 @@ use tab_strip::TabButton;
 
 use std::path::{Path, PathBuf};
 
+use futures::future::BoxFuture;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
@@ -87,6 +88,7 @@ use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuIcon, present};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
+use crate::context_menus::{FileContext, FileInfo};
 use crate::file_statuses::FileStatuses;
 use crate::line_status_popup::ChunkCommitState;
 use crate::problem_files::ProblemFiles;
@@ -444,7 +446,7 @@ pub enum EditorAreaEvent {
     /// A tab of the log was opened, whose requests are to be heard.
     LogOpened(Entity<crate::log_view::GitLogView>),
     /// A file action was chosen in an editor's popup menu, for its file.
-    FileAction { id: gpui::SharedString, path: PathBuf },
+    FileAction { id: gpui::SharedString, path: PathBuf, info: FileInfo },
 }
 
 impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
@@ -1423,7 +1425,29 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = self.path_of(&editor) else { return };
-        let entries = self.gutter_entries(&editor, &path, line, cx);
+        // `AnnotateVcsVirtualFileAction` for a file's revision.
+        if self.revisions.get(&path).is_some() {
+            return self.show_gutter_popup_with(editor, path, true, line, position, window, cx);
+        }
+        let info = FileInfo::read(&path, None, cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_gutter_popup_with(editor, path, info.has_history(), line, position, window, cx);
+        };
+        ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_gutter_popup_with(
+        &mut self,
+        editor: Entity<Editor>,
+        path: PathBuf,
+        has_history: bool,
+        line: usize,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.gutter_entries(&editor, &path, has_history, line, cx);
         let (file, marked) = (path.clone(), editor.clone());
         ContextMenu::show(
             self,
@@ -1438,16 +1462,22 @@ impl EditorArea {
             window,
             cx,
         );
-        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.gutter_entries(&editor, &file, line, cx);
+        let entries =
+            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.gutter_entries(&editor, &file, has_history, line, cx);
         ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 
-    fn gutter_entries(&self, editor: &Entity<Editor>, path: &Path, line: usize, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+    /// `has_history` is whether there is something to annotate.
+    fn gutter_entries(
+        &self,
+        editor: &Entity<Editor>,
+        path: &Path,
+        has_history: bool,
+        line: usize,
+        cx: &App,
+    ) -> Vec<jolt_ui::popup_menu::MenuEntry> {
         let bookmark = self.line_bookmark_state(path, line, cx);
-        // `AnnotateVcsVirtualFileAction` for a file's revision.
         let is_revision = self.revisions.get(path).is_some();
-        let vcs = || crate::context_menus::FileContext::read(path, false, false).vcs;
-        let has_history = is_revision || vcs().is_some_and(|vcs| vcs.has_history());
         let annotated = editor.read(cx).has_annotation();
         let line_numbers = jolt_editor::EditorSettings::get(cx).line_numbers;
         let has_breadcrumbs = breadcrumbs::has_breadcrumbs(editor.read(cx), cx);
@@ -1493,14 +1523,32 @@ impl EditorArea {
     /// The editor's popup menu: its file actions (the Git group's) go to the workbench with the
     /// editor's file, the others to the editor, which takes them or leaves them to the IDE.
     fn show_editor_popup(&mut self, editor: Entity<Editor>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (entries, file_actions, path) = self.editor_popup(&editor, cx);
+        let info = self.tab_info(self.tab_of(&editor), cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_editor_popup_with(editor, info, position, window, cx);
+        };
+        ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_editor_popup_with(
+        &mut self,
+        editor: Entity<Editor>,
+        info: FileInfo,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (entries, file_actions, path) = self.editor_popup(&editor, info.clone(), cx);
+        let of_file = info.clone();
         ContextMenu::show(
             self,
             |this| &mut this.context_menu,
             entries,
             position,
             move |this, id, window, cx| match &path {
-                Some(path) if file_actions.contains(&id) => cx.emit(EditorAreaEvent::FileAction { id, path: path.clone() }),
+                Some(path) if file_actions.contains(&id) => {
+                    cx.emit(EditorAreaEvent::FileAction { id, path: path.clone(), info: of_file.clone() })
+                }
                 _ => {
                     this.shows_actions_from_menu = id == "ShowIntentionActions";
                     window.dispatch_action(Box::new(jolt_ui::PerformAction { id }), cx)
@@ -1509,7 +1557,8 @@ impl EditorArea {
             window,
             cx,
         );
-        ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, move |this, _, cx| this.editor_popup(&editor, cx).0, window, cx);
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.editor_popup(&editor, info.clone(), cx).0;
+        ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
     }
 
     /// The entries of the editor's popup menu, the file actions among them, and the editor's file
@@ -1517,11 +1566,10 @@ impl EditorArea {
     fn editor_popup(
         &self,
         editor: &Entity<Editor>,
+        info: FileInfo,
         cx: &App,
     ) -> (Vec<jolt_ui::popup_menu::MenuEntry>, std::collections::HashSet<gpui::SharedString>, Option<PathBuf>) {
-        let shows = |content: &TabContent| matches!(content, TabContent::Editor(shown) if shown == editor);
-        let tab = self.tabs.iter().find(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()).any(shows));
-        let file = tab.map(|tab| self.file_context(tab, cx));
+        let file = self.tab_of(editor).map(|tab| self.file_context(tab, info, cx));
         let editor = editor.read(cx);
         let (entries, file_actions) = crate::context_menus::editor_menu(
             editor.can_fold_selection(),
@@ -1532,6 +1580,12 @@ impl EditorArea {
             cx,
         );
         (entries, file_actions, file.map(|file| file.path))
+    }
+
+    /// The tab that shows the editor.
+    fn tab_of(&self, editor: &Entity<Editor>) -> Option<&EditorTab> {
+        let shows = |content: &TabContent| matches!(content, TabContent::Editor(shown) if shown == editor);
+        self.tabs.iter().find(|tab| std::iter::once(&tab.content).chain(tab.mirrors.values()).any(shows))
     }
 
     fn close_label(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1779,21 +1833,34 @@ impl EditorArea {
         }
     }
 
+    /// Has it read what git has of the tab's file. Nothing is known of a tab that shows something else.
+    fn tab_info(&self, tab: Option<&EditorTab>, cx: &mut App) -> BoxFuture<'static, FileInfo> {
+        match tab.filter(|tab| tab.revision.is_none() && !tab.is_diff() && tab.has_file()) {
+            Some(tab) => FileInfo::read(&tab.path, None, cx),
+            None => Box::pin(std::future::ready(FileInfo::default())),
+        }
+    }
+
+    /// The same for the tab at `index`.
+    pub(crate) fn info_at(&self, index: usize, cx: &mut App) -> BoxFuture<'static, FileInfo> {
+        self.tab_info(self.tabs.get(index), cx)
+    }
+
     /// What the actions see of a tab's file: of a revision no more than where it is.
-    fn file_context(&self, tab: &EditorTab, cx: &App) -> crate::context_menus::FileContext {
-        use crate::context_menus::FileContext;
+    fn file_context(&self, tab: &EditorTab, info: FileInfo, cx: &App) -> FileContext {
         match &tab.revision {
             Some(revision) => FileContext::of_revision(revision.path()),
             // `DiffVirtualFileBase`'s name, DiffBundle `label.default.diff.editor.tab.name`.
             None if tab.is_diff() => FileContext::of_tab(&tab.path, "Diff".into()),
             None if !tab.has_file() => FileContext::of_tab(&tab.path, tab.name.clone()),
-            None => FileContext::read(&tab.path, self.is_annotated(&tab.path, cx), crate::VcsSettings::get(cx).staging_area),
+            None => FileContext::new(&tab.path, info, self.is_annotated(&tab.path, cx)),
         }
     }
 
-    pub(crate) fn tab_context(&self, index: usize, cx: &App) -> Option<crate::context_menus::TabContext> {
+    /// What the actions on tab `index` go by, with what [`Self::info_at`] had of its file.
+    pub(crate) fn tab_context(&self, index: usize, info: FileInfo, cx: &App) -> Option<crate::context_menus::TabContext> {
         let tab = self.tabs.get(index)?;
-        let mut file = self.file_context(tab, cx);
+        let mut file = self.file_context(tab, info, cx);
         let bookmark = tab.is_file().then(|| BookmarkContext::One(Bookmark::File(tab.path.clone())));
         file.bookmark = BookmarkState::new(bookmark, self.bookmarks.read(cx));
         let mut tabs = self.tabs_state(Some(index), cx);

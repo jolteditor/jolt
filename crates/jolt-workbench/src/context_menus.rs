@@ -42,8 +42,11 @@ use crate::changes_comparator::system_independent;
 use crate::log_filters::Filters;
 use crate::opened_files;
 use crate::scratches::CHANGE_LANGUAGE;
-use gpui::App;
+use crate::workers;
+use futures::future::BoxFuture;
+use gpui::{App, Context, Window};
 use jolt_git::{FileStatus, Repository, RepositoryState};
+use jolt_protocol::{FileState, FindRoots, ReadFileState, RepositoryStatus, WorkerPath};
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
@@ -83,9 +86,11 @@ pub(crate) struct Exclusion {
 }
 
 /// The file's repository and its state there.
+#[derive(Clone)]
 pub(crate) struct VcsContext {
-    pub repository: Repository,
-    /// The file's path from the repository root.
+    /// The repository's folder.
+    pub root: PathBuf,
+    /// The file's path from there.
     pub relative: PathBuf,
     /// Whether it is the project's repository, whose log there is.
     pub has_log: bool,
@@ -94,18 +99,19 @@ pub(crate) struct VcsContext {
     /// The changes git reports for the file, or for any file under a folder.
     pub statuses: Vec<FileStatus>,
     pub conflicted: bool,
-    pub state: RepositoryState,
     /// "Enable staging area" (`GitVcsApplicationSettings.isStagingAreaEnabled`).
     pub staging: bool,
     /// Whether git ignores the file (`ChangeListManager.isIgnoredFile`).
     pub ignored: bool,
-    /// Whether the repository has changes anywhere (`ChangeListManager.getAllChanges`).
-    pub has_changes: bool,
-    /// Whether anything is stashed (`GitStashTracker.isNotEmpty`).
-    pub has_stashes: bool,
+    pub repository: RepositoryStatus,
 }
 
 impl VcsContext {
+    /// For what the worker doesn't do.
+    pub fn repository(&self) -> Option<Repository> {
+        Repository::discover(&self.root)
+    }
+
     /// Whether there is something to annotate (`AnnotateLocalFileAction.isEnabled`): neither an unversioned file nor one that
     /// was added or is ignored.
     pub fn has_history(&self) -> bool {
@@ -117,22 +123,70 @@ impl VcsContext {
 #[derive(Clone)]
 pub(crate) struct KnownRepository {
     root: PathBuf,
-    state: RepositoryState,
-    has_changes: bool,
-    has_stashes: bool,
+    status: RepositoryStatus,
+}
+
+/// What a file or folder is, and what git has of it: the part of a [`FileContext`] that is read where the project is.
+#[derive(Clone, Default)]
+pub(crate) struct FileInfo {
+    is_directory: bool,
+    vcs: Option<VcsContext>,
+}
+
+impl FileInfo {
+    /// Has it read. Nothing is known of the file if there is no answer.
+    pub fn read(path: &Path, known: Option<KnownRepository>, cx: &mut App) -> BoxFuture<'static, Self> {
+        let staging = crate::VcsSettings::get(cx).staging_area;
+        let root = known.as_ref().map(|known| workers::folder(&known.root));
+        let answer = workers::ask(path, |path| ReadFileState { path, known: root }, cx);
+        Box::pin(async move { Self::of(answer.await.unwrap_or_default(), known, staging) })
+    }
+
+    fn of(state: FileState, known: Option<KnownRepository>, staging: bool) -> Self {
+        let vcs = state.in_repository.and_then(|file| {
+            let root = file.root.to_path_buf()?;
+            let (has_log, known) = known.map_or((true, None), |known| (known.root == root, Some(known.status)));
+            Some(VcsContext {
+                has_log,
+                tracked: file.is_tracked,
+                untracked: file.is_untracked,
+                statuses: file.statuses,
+                conflicted: file.is_conflicted,
+                staging,
+                ignored: file.is_ignored,
+                repository: file.repository.or(known)?,
+                relative: file.path,
+                root,
+            })
+        });
+        Self { is_directory: state.is_folder, vcs }
+    }
+
+    /// For what goes by the file alone.
+    pub fn without_git(is_directory: bool) -> Self {
+        Self { is_directory, vcs: None }
+    }
+
+    pub fn is_in_repository(&self) -> bool {
+        self.vcs.is_some()
+    }
+
+    /// `AnnotateLocalFileAction.isEnabled`
+    pub fn has_history(&self) -> bool {
+        self.vcs.as_ref().is_some_and(VcsContext::has_history)
+    }
 }
 
 impl FileContext {
     /// What it says about its repository as a whole.
     pub fn known(&self) -> Option<KnownRepository> {
         let vcs = self.vcs.as_ref()?;
-        let root = vcs.repository.root().to_owned();
-        Some(KnownRepository { root, state: vcs.state, has_changes: vcs.has_changes, has_stashes: vcs.has_stashes })
+        Some(KnownRepository { root: vcs.root.clone(), status: vcs.repository })
     }
 
-    /// Reads what the menu needs about `path`: its repository and status there.
-    pub fn read(path: &Path, annotated: bool, staging: bool) -> Self {
-        Self::read_in(path, annotated, staging, None)
+    pub fn new(path: &Path, info: FileInfo, annotated: bool) -> Self {
+        let FileInfo { is_directory, vcs } = info;
+        Self { is_directory, vcs, annotated, ..Self::of(path) }
     }
 
     /// A file as a commit has it: it isn't under version control itself.
@@ -143,48 +197,6 @@ impl FileContext {
     /// A tab that has no file.
     pub fn of_tab(path: &Path, name: gpui::SharedString) -> Self {
         Self { is_revision: true, tab_name: Some(name), ..Self::of(path) }
-    }
-
-    /// The same where `known` may be its repository.
-    pub fn read_in(path: &Path, annotated: bool, staging: bool, known: Option<&KnownRepository>) -> Self {
-        let is_directory = path.is_dir();
-        let vcs = Repository::discover(path).map(|repository| {
-            let relative = path.strip_prefix(repository.root()).map(Path::to_path_buf).unwrap_or_default();
-            let root = Path::new(".");
-            let mut records = repository.status_of(if relative.as_os_str().is_empty() { root } else { &relative }).unwrap_or_default();
-            // Asked for a renamed file alone, git takes it for an added one.
-            if let [record] = records.as_mut_slice()
-                && !is_directory
-                && record.staged_status() == Some(FileStatus::Added)
-                && let Ok(all) = repository.status_of(root)
-                && let Some(renamed) = all.into_iter().find(|other| other.orig_path.is_some() && other.path == record.path)
-            {
-                *record = renamed;
-            }
-            let untracked = !is_directory && records.iter().any(|record| record.is_untracked());
-            let statuses = records.iter().filter_map(|record| record.unstaged_status().or(record.staged_status())).collect();
-            let known_root = known.map(|known| known.root.as_path());
-            let known = known.filter(|known| known.root == repository.root());
-            let has_changes = known.map(|known| known.has_changes).unwrap_or_else(|| {
-                let records = repository.status_of(root);
-                records.is_ok_and(|records| records.iter().any(|record| !record.is_untracked() && !record.is_ignored()))
-            });
-            VcsContext {
-                has_log: known_root.is_none_or(|root| root == repository.root()),
-                tracked: is_directory || repository.is_tracked(&relative),
-                untracked,
-                statuses,
-                conflicted: records.iter().any(|record| record.is_conflicted()),
-                state: known.map_or_else(|| repository.state(), |known| known.state),
-                staging,
-                ignored: !relative.as_os_str().is_empty() && repository.is_ignored(&relative),
-                has_changes,
-                has_stashes: known.map_or_else(|| repository.has_stashes(), |known| known.has_stashes),
-                repository,
-                relative,
-            }
-        });
-        Self { is_directory, vcs, annotated, ..Self::of(path) }
     }
 
     /// A file of which no more is known.
@@ -216,7 +228,7 @@ impl FileContext {
     pub fn can_show_history(&self, paths: &[PathBuf]) -> bool {
         self.vcs.as_ref().is_some_and(|vcs| match paths {
             [_] if self.is_file() => vcs.has_history(),
-            _ => vcs.has_log && !vcs.ignored && Filters::of_folders(vcs.repository.root(), paths).is_some(),
+            _ => vcs.has_log && !vcs.ignored && Filters::of_folders(&vcs.root, paths).is_some(),
         })
     }
 
@@ -864,7 +876,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `GitIgnoreFileActionGroup` (`IgnoreFileActionGroup.createActionsFor`).
         "Git.Ignore.File" => {
             let unversioned = vcs.untracked || (context.is_directory && !vcs.ignored);
-            return unversioned && present_ignore_group(item, context.paths(), vcs.repository.root());
+            return unversioned && present_ignore_group(item, context.paths(), &vcs.root);
         }
         id if is_ignore_action(id) => {}
         "Git.RemoveFromVcs" => {
@@ -892,7 +904,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // all.
         "ChangesView.Revert" => {
             item.text = "Rollback\u{2026}".into();
-            item.set_enabled(vcs.has_changes);
+            item.set_enabled(vcs.repository.has_changes);
         }
         // `GitStageShowVersionAction` and the staging comparisons, with the staging area.
         "Git.Stage.Show.Staged" | "Git.Stage.Compare.Local.Staged" | "Git.Stage.Compare.Three.Versions" => {
@@ -900,7 +912,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         }
         "Git.ResolveConflicts" | "Git.RevertResolved" => return vcs.conflicted,
         // `GitCreateNewBranchAction`: not in a repository without commits.
-        "Git.CreateNewBranch" => item.set_enabled(vcs.repository.head().is_some()),
+        "Git.CreateNewBranch" => item.set_enabled(vcs.repository.has_commits),
         // `GitStash`: any repository.
         "Git.Stash" => item.set_enabled(true),
         // `VcsPushAction` and `CommonUpdateProjectAction`: any repository.
@@ -910,15 +922,15 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Pull" => item.set_enabled(true),
         // `GitMerge.update`: hidden while merging, enabled on a branch or a detached head.
         "Git.Merge" => {
-            item.set_enabled(matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached));
-            return vcs.state != RepositoryState::Merging;
+            item.set_enabled(matches!(vcs.repository.state, RepositoryState::Normal | RepositoryState::Detached));
+            return vcs.repository.state != RepositoryState::Merging;
         }
         // `GitBranchesAction`: any repository.
         "Git.Branches" => item.set_enabled(true),
         // `GitRebase`: hidden while rebasing, enabled on a branch or a detached head.
         "Git.Rebase" => {
-            item.set_enabled(matches!(vcs.state, RepositoryState::Normal | RepositoryState::Detached));
-            return vcs.state != RepositoryState::Rebasing;
+            item.set_enabled(matches!(vcs.repository.state, RepositoryState::Normal | RepositoryState::Detached));
+            return vcs.repository.state != RepositoryState::Rebasing;
         }
         // `GitTag` (`GitRepositoryAction`): any repository.
         "Git.Tag" => item.set_enabled(true),
@@ -930,32 +942,32 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.Fetch" => {}
         // `GitUnstash.update`: disabled while the Stashes tab is hidden, which it is without
         // stashes (`GitStashUIHandler.isStashTabVisible`).
-        "Git.Unstash" => item.set_enabled(vcs.has_stashes),
+        "Git.Unstash" => item.set_enabled(vcs.repository.has_stashes),
         // `GitMergeCommitAction`: merging, with no conflicts left (else Resolve Conflicts shows).
         "Git.Merge.Commit" => {
             item.set_enabled(true);
-            return vcs.state == RepositoryState::Merging && !vcs.repository.has_conflicts();
+            return vcs.repository.state == RepositoryState::Merging && !vcs.repository.has_conflicts;
         }
         // `GitAbortOperationAction`: enabled in its operation's state.
         "Git.Merge.Abort" => {
             item.set_enabled(true);
-            return vcs.state == RepositoryState::Merging;
+            return vcs.repository.state == RepositoryState::Merging;
         }
         "Git.MainMenu.RebaseActions" | "Git.Rebase.Abort" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
-            if vcs.state != RepositoryState::Rebasing {
+            if vcs.repository.state != RepositoryState::Rebasing {
                 return false;
             }
             item.set_enabled(true);
         }
         "Git.Revert.Abort" => {
             item.set_enabled(true);
-            return vcs.state == RepositoryState::Reverting;
+            return vcs.repository.state == RepositoryState::Reverting;
         }
         "Git.CherryPick.Abort" => {
             item.set_enabled(true);
-            return vcs.state == RepositoryState::Grafting;
+            return vcs.repository.state == RepositoryState::Grafting;
         }
-        "Git.CherryPick.Continue" => return vcs.state == RepositoryState::Grafting,
+        "Git.CherryPick.Continue" => return vcs.repository.state == RepositoryState::Grafting,
         _ => return false,
     }
     true
@@ -1165,7 +1177,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         // `ScheduleForAdditionAction.getUnversionedFiles`.
         "Git.Ignore.File" => {
             let Some(vcs) = context.file.vcs.as_ref().filter(|_| !unversioned.is_empty()) else { return false };
-            return present_ignore_group(item, context.selection.to_ignore(), vcs.repository.root());
+            return present_ignore_group(item, context.selection.to_ignore(), &vcs.root);
         }
         "Git.RemoveFromVcs" => {
             item.set_enabled(true);
@@ -1334,12 +1346,12 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         }
         // `GitCreateWorkingTreeAction`: `isFresh`.
         "Git.CreateNewWorkingTree" => {
-            item.set_enabled(vcs.repository.head().is_some());
+            item.set_enabled(vcs.repository.has_commits);
             true
         }
         // `GitFetch`: with a remote.
         "Git.Fetch" => {
-            item.set_enabled(vcs.repository.has_remotes());
+            item.set_enabled(vcs.repository.has_remotes);
             true
         }
         "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
@@ -1390,13 +1402,13 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
         "Git.CreateNewWorkingTree" => {
             item.icon = action_icon("com.intellij.vcs.git.icons.GitIcons.Worktree");
             // `isFresh`.
-            item.set_enabled(vcs.repository.head().is_some());
+            item.set_enabled(vcs.repository.has_commits);
         }
         // `GitCheckoutFromInputAction`.
         "GitCheckoutFromInputAction" => {
             item.text = "Checkout Tag or Revision\u{2026}".into();
             // `disableActionIfAnyRepositoryIsFresh`.
-            item.set_enabled(vcs.repository.head().is_some());
+            item.set_enabled(vcs.repository.has_commits);
         }
         _ => return present_git(item, context),
     }
@@ -1605,14 +1617,36 @@ pub(crate) fn show_copy_reference<V: 'static>(
     window: &mut gpui::Window,
     cx: &mut gpui::Context<V>,
 ) {
-    use jolt_ui::list_popup::{ListEntry, ListItem};
     if files.is_empty() {
         let title = crate::main_menu::message("messages.ActionsBundle", "group.CopyReferencePopupGroup.text", &[], cx);
         let (entries, style) = (jolt_ui::list_popup::empty_menu(), Default::default());
         let title = Some(title.into());
         return jolt_ui::popup_menu::ContextMenu::show_list_with(view, menu, title, entries, position, style, |_, _, _, _| {}, window, cx);
     }
-    let repositories: Vec<_> = files.iter().map(|path| Repository::discover(path).map(|repository| repository.root().to_owned())).collect();
+    let files = files.to_vec();
+    let roots = workers::ask(&root, |_| FindRoots { paths: workers::folders(&files) }, cx);
+    let show = move |view: &mut V, roots: Option<Vec<Option<WorkerPath>>>, window: &mut Window, cx: &mut Context<V>| {
+        let mut roots = roots.unwrap_or_default().into_iter();
+        let in_repository = |path| (path, roots.next().flatten().and_then(|root| root.to_path_buf()));
+        let files = files.into_iter().map(in_repository).collect();
+        show_references(view, menu, files, &root, line, position, window, cx);
+    };
+    jolt_ui::popup_menu::ContextMenu::fill(view, menu, roots, position, show, window, cx);
+}
+
+/// `files` have the folder of the repository that each is in.
+#[allow(clippy::too_many_arguments)]
+fn show_references<V: 'static>(
+    view: &mut V,
+    menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
+    files: Vec<(PathBuf, Option<PathBuf>)>,
+    root: &Path,
+    line: Option<usize>,
+    position: gpui::Point<gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    use jolt_ui::list_popup::{ListEntry, ListItem};
     let mut texts: std::collections::HashMap<gpui::SharedString, String> = Default::default();
     let entries = ActionGroups::entries("CopyReferencePopupGroup", cx)
         .into_iter()
@@ -1622,8 +1656,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
             MenuEntry::Item(item) => {
                 let paths: Vec<_> = files
                     .iter()
-                    .zip(&repositories)
-                    .filter_map(|(path, repository)| copy_reference(&item.id, path, &root, repository.as_deref(), line))
+                    .filter_map(|(path, repository)| copy_reference(&item.id, path, root, repository.as_deref(), line))
                     .filter(|path| !path.trim().is_empty())
                     .collect();
                 if paths.is_empty() {

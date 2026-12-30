@@ -1,9 +1,10 @@
 //! The requests and their answers. A request says what is wanted, such as the changes of a project, and leaves how to the
 //! worker. There is none to run any program or to read any file.
 
+use std::path::PathBuf;
 use std::time::SystemTime;
 
-use jolt_git::{CheckedOut, Error, Pending, Progress, Status, StatusRecord};
+use jolt_git::{CheckedOut, Error, FileStatus, Pending, Progress, RepositoryState, Status, StatusRecord};
 
 use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
@@ -151,6 +152,8 @@ requests! {
     ReadWorktreeLoss = "read_worktree_loss" -> Option<WorktreeLoss>;
     DeleteWorktree = "delete_worktree" -> Result<(), Error>, changes;
     DeleteUnchangedWorktree = "delete_unchanged_worktree" -> Deletion, changes;
+    ReadFileState = "read_file_state" -> FileState;
+    FindRoots = "find_roots" -> Vec<Option<WorkerPath>>;
 }
 
 /// What the project's repository has checked out. `None` without a repository, or in a project that isn't trusted.
@@ -325,6 +328,56 @@ pub struct Deletion {
     /// It can be gone though there is an error, if its branch is still there.
     pub is_gone: bool,
     pub error: Option<Error>,
+}
+
+/// What a file or folder is, and what git has of it, for the actions on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadFileState {
+    pub path: WorkerPath,
+    /// A repository whose own state is known. It is left out for what is in it.
+    pub known: Option<WorkerPath>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileState {
+    pub is_folder: bool,
+    /// `None` as for [`ReadCheckedOut`].
+    pub in_repository: Option<FileInRepository>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileInRepository {
+    pub root: WorkerPath,
+    /// From the root. Empty for the root.
+    pub path: PathBuf,
+    /// A folder always is.
+    pub is_tracked: bool,
+    pub is_untracked: bool,
+    pub is_ignored: bool,
+    pub is_conflicted: bool,
+    /// What has changed about the file, or about any file in the folder.
+    pub statuses: Vec<FileStatus>,
+    /// `None` if it is known.
+    pub repository: Option<RepositoryStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepositoryStatus {
+    pub state: RepositoryState,
+    /// Whether any file has changed (`ChangeListManager.getAllChanges`).
+    pub has_changes: bool,
+    pub has_conflicts: bool,
+    /// `GitStashTracker.isNotEmpty`
+    pub has_stashes: bool,
+    pub has_commits: bool,
+    pub has_remotes: bool,
+}
+
+/// The folders of the repositories that files or folders are in: for each path, in the same order. `None` as for
+/// [`ReadCheckedOut`]. No git runs for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindRoots {
+    pub paths: Vec<WorkerPath>,
 }
 
 /// The branches and tags of the project's repository. `None` as for [`ReadCheckedOut`].

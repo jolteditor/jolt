@@ -94,7 +94,7 @@ impl Workbench {
     pub(super) fn edit_commit_selection(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let files = match crate::VcsSettings::get(cx).staging_area {
             true => self.stage_context(&self.commit_view.read(cx).stage_selection(cx), cx).on_disk,
-            false => self.changes_context(cx).selection.on_disk,
+            false => self.commit_view.read(cx).changes_selection(cx).on_disk,
         };
         if focus {
             return self.edit_files(&files, window, cx);
@@ -111,21 +111,36 @@ impl Workbench {
             let context = self.stage_context(&files, cx);
             self.perform_on_stage(id, &files, &context, window, cx);
         } else {
-            let context = self.changes_context(cx);
-            self.perform_on_changes(id, &context, window, cx);
+            let needs_git = file_actions::needs_git(id);
+            let id = id.to_owned();
+            let perform = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+                let context = this.changes_context(info, cx);
+                this.perform_on_changes(&id, &context, window, cx);
+            };
+            if !needs_git {
+                return perform(self, FileInfo::default(), window, cx);
+            }
+            let info = FileInfo::read(&self.changes_subject(cx), None, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let info = info.await;
+                this.update_in(cx, |this, window, cx| perform(this, info, window, cx)).ok();
+            })
+            .detach();
         }
     }
 
-    fn changes_context(&self, cx: &App) -> ChangesContext {
+    /// Whose state in git the selected changes' actions go by: one file's own, that of the project's folder for more.
+    fn changes_subject(&self, cx: &App) -> PathBuf {
+        let view = self.commit_view.read(cx);
+        <[PathBuf; 1]>::try_from(view.changes_selection(cx).files()).map_or_else(|_| view.root().to_path_buf(), |[file]| file)
+    }
+
+    /// `info` is about [`Self::changes_subject`].
+    fn changes_context(&self, info: FileInfo, cx: &App) -> ChangesContext {
         let selection = self.commit_view.read(cx).changes_selection(cx);
-        // One file's own state for its Git actions, more as the project's folder.
         let files = selection.files();
-        let path = match files.as_slice() {
-            [file] => file.clone(),
-            _ => self.commit_view.read(cx).root().to_path_buf(),
-        };
-        let annotated = self.editors.read(cx).is_annotated(&path, cx);
-        let mut file = FileContext::read(&path, annotated, crate::VcsSettings::get(cx).staging_area);
+        let path = self.changes_subject(cx);
+        let mut file = FileContext::new(&path, info, self.editors.read(cx).is_annotated(&path, cx));
         if files.len() > 1
             && selection.changes.is_empty()
             && let Some(vcs) = &mut file.vcs
@@ -140,7 +155,15 @@ impl Workbench {
 
     /// The changes tree's popup menu (`ChangesViewPopupMenu`) for its selection.
     pub(super) fn show_changes_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let context = self.changes_context(cx);
+        let info = FileInfo::read(&self.changes_subject(cx), None, cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_changes_menu_with(info, position, window, cx);
+        };
+        jolt_ui::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_changes_menu_with(&mut self, info: FileInfo, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let context = self.changes_context(info, cx);
         let entries = context_menus::changes_view_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -154,9 +177,11 @@ impl Workbench {
     }
 
     fn perform_on_changes(&mut self, id: &str, context: &ChangesContext, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(vcs) = &context.file.vcs {
+        if super::ignoring::is_action(id)
+            && let Some(repository) = context.file.vcs.as_ref().and_then(|vcs| vcs.repository())
+        {
             let files = if id == "Git.RemoveFromVcs" { &context.selection.on_disk } else { context.selection.to_ignore() };
-            if self.perform_ignoring(id, &vcs.repository, files, window, cx) {
+            if self.perform_ignoring(id, &repository, files, window, cx) {
                 return;
             }
         }

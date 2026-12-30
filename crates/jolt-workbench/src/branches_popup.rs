@@ -48,6 +48,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 
 use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
+use crate::context_menus::{FileContext, FileInfo};
 use crate::project_sidebar::worktrees::{self, Folder};
 use crate::workbench::Workbench;
 use crate::workers;
@@ -731,12 +732,11 @@ impl BranchesPopup {
         cx: &mut App,
     ) {
         let owner = window.window_handle();
-        let staging = crate::VcsSettings::get(cx).staging_area;
-        let read = { cx.background_spawn(async move { crate::context_menus::FileContext::read(&root, false, staging) }) };
+        let read = FileInfo::read(&root, None, cx);
         let refs = workers::ask(repository.root(), |folder| ReadRefs { folder }, cx);
         let known = workers::repository(repository.root(), false, cx);
         cx.spawn(async move |cx| {
-            let context = read.await;
+            let context = FileContext::new(&root, read.await, false);
             let refs = RefsState::of(refs.await.flatten().unwrap_or_default());
             let folders = known.await.map(worktrees::folders).unwrap_or_default();
             cx.update(|cx| {
@@ -751,7 +751,7 @@ impl BranchesPopup {
         repository: Repository,
         refs: RefsState,
         folders: Vec<Folder>,
-        context: &crate::context_menus::FileContext,
+        context: &FileContext,
         workbench: WeakEntity<Workbench>,
         position: Option<gpui::Point<gpui::Pixels>>,
         window: &mut Window,

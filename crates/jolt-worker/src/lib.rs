@@ -2,6 +2,7 @@
 //! `jolt-protocol`. For a local project it runs in Jolt.
 
 mod disk_usage;
+mod file_state;
 mod git;
 mod repositories;
 mod unsaved;
@@ -12,9 +13,9 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use jolt_git::{CheckedOut, Error, Pending, Progress};
 use jolt_protocol::{
-    AddWorktree, AddedWorktree, Answers, Changes, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FindRepositories, MeasureWorktree,
-    Origin, Pipe, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss,
-    ReadWorktreePending, Refs, Repository, RepositoryAtHome, WorktreeLoss,
+    AddWorktree, AddedWorktree, Answers, Changes, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FileState, FindRepositories,
+    FindRoots, MeasureWorktree, Origin, Pipe, ReadBranches, ReadChanges, ReadCheckedOut, ReadFileState, ReadOrigin, ReadPending, ReadRefs,
+    ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository, RepositoryAtHome, WorkerPath, WorktreeLoss,
 };
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
@@ -81,6 +82,15 @@ impl Answers for Worker {
     fn DeleteUnchangedWorktree(&self, request: DeleteUnchangedWorktree, _: &Progress) -> Deletion {
         worktrees::delete_unchanged(&request)
     }
+
+    fn ReadFileState(&self, request: ReadFileState, _: &Progress) -> FileState {
+        file_state::read(&request)
+    }
+
+    fn FindRoots(&self, request: FindRoots, _: &Progress) -> Vec<Option<WorkerPath>> {
+        let root = |path| Some(WorkerPath::of_this_computer(git::repository(path)?.root()));
+        request.paths.iter().map(root).collect()
+    }
 }
 
 #[cfg(test)]
@@ -89,8 +99,8 @@ mod tests {
     use std::process::Command;
 
     use futures::executor::block_on;
-    use jolt_git::RepositoryState;
-    use jolt_protocol::{ChangesByKind, Client, MachinePath, WorkerPath, WorktreeOf, pipe};
+    use jolt_git::{FileStatus, RepositoryState};
+    use jolt_protocol::{ChangesByKind, Client, MachinePath, RepositoryStatus, WorktreeOf, pipe};
 
     use super::*;
 
@@ -177,6 +187,58 @@ mod tests {
             assert_eq!(origin(root), Origin { branch: Some("main".into()), ..Origin::default() });
             let worktree_of = WorktreeOf { shared: Some(on_worker(&root.join(".git"))), main: Some(on_worker(root)) };
             assert_eq!(origin(&side).worktree_of, Some(worktree_of));
+        });
+    }
+
+    #[test]
+    fn reads_what_git_has_of_a_file() {
+        with_worker(|client, root| {
+            let read = |path: &str, known: bool| {
+                let known = known.then(|| on_worker(root));
+                block_on(client.ask(ReadFileState { path: on_worker(&root.join(path)), known })).unwrap()
+            };
+            let in_repository = |path: &str| read(path, false).in_repository.unwrap();
+            let edited = in_repository("edited");
+            assert_eq!((edited.root.clone(), edited.path.clone()), (on_worker(root), "edited".into()));
+            assert!(edited.is_tracked && !edited.is_untracked && !edited.is_ignored && edited.statuses.is_empty());
+            let state = RepositoryStatus {
+                state: RepositoryState::Normal,
+                has_changes: false,
+                has_conflicts: false,
+                has_stashes: false,
+                has_commits: true,
+                has_remotes: false,
+            };
+            assert_eq!(edited.repository, Some(state));
+
+            std::fs::create_dir(root.join("folder")).unwrap();
+            std::fs::write(root.join("folder/new"), "text").unwrap();
+            std::fs::write(root.join("folder/left out"), "text").unwrap();
+            std::fs::write(root.join(".git/info/exclude"), "left out").unwrap();
+            std::fs::write(root.join("edited"), "other text").unwrap();
+            assert_eq!(in_repository("edited").statuses, [FileStatus::Modified]);
+            assert_eq!(in_repository("typed").repository, Some(RepositoryStatus { has_changes: true, ..state }));
+            // What is known isn't read again.
+            assert_eq!(read("typed", true).in_repository.unwrap().repository, None);
+            let new = in_repository("folder/new");
+            assert!(new.is_untracked && !new.is_tracked && new.path == Path::new("folder/new"));
+            let left_out = in_repository("folder/left out");
+            assert!(left_out.is_ignored && !left_out.is_untracked);
+            let (folder, all) = (read("folder", false), read("", false));
+            assert!(folder.is_folder && folder.in_repository.unwrap().is_tracked);
+            assert!(
+                all.is_folder && all.in_repository.is_some_and(|all| all.path == Path::new("") && all.statuses == [FileStatus::Modified])
+            );
+
+            // Asked for a renamed file alone, git has it as added.
+            let git = |args: &[&str]| assert!(Command::new("git").current_dir(root).args(args).status().unwrap().success());
+            git(&["mv", "typed", "renamed"]);
+            for known in [false, true] {
+                assert_eq!(read("renamed", known).in_repository.unwrap().statuses, [FileStatus::Modified]);
+            }
+            assert_eq!(block_on(client.ask(ReadFileState { path: on_worker(Path::new("/")), known: None })).unwrap().in_repository, None);
+            let paths = vec![on_worker(&root.join("folder/new")), on_worker(Path::new("/"))];
+            assert_eq!(block_on(client.ask(FindRoots { paths })), Ok(vec![Some(on_worker(root)), None]));
         });
     }
 

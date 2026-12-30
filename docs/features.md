@@ -1165,6 +1165,19 @@ What a page of plugins needs beside its texts, for now only in the gallery. The 
 - **Checked** against the reference: about 60 presses, moves and releases, as tests.
 - **Not checked:** with a real mouse; on Windows and Linux.
 
+#### Menus that wait for Git
+
+`popup_menu/filling.rs` (`ContextMenu::fill`): the menus of files, editors, tabs, the navigation bar, bookmarks and changes, and the
+Copy popup. What they show depends on what git has of the file.
+
+- **Works:**
+  - The window goes on while git is asked.
+  - After 300 ms the large progress icon shows where the menu will be.
+  - A key, a press of the mouse, another menu and leaving the window give the menu up.
+- **Missing:** IntelliJ shows no progress icon on an icon in the gutter.
+- **Checked:** nine menus have the same pixels as before they waited, and open as quickly. The icon and giving up with answers that take
+  two seconds. Not against the reference.
+
 #### Context menus from the keyboard
 
 Show Context Menu (`ShowPopupMenuAction`, `SHOW_CONTEXT_MENU`): the context menu key on Windows and Linux, on macOS from Find Action or with

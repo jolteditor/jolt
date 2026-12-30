@@ -24,6 +24,7 @@ use gpui::{
     Point, Render, SharedString, Styled, Window, div, point, px,
 };
 
+mod filling;
 mod mouse;
 
 pub(crate) use mouse::owner_mouse;
@@ -1629,6 +1630,8 @@ pub fn shown_icons(mut entries: Vec<MenuEntry>, cx: &App) -> Vec<MenuEntry> {
 #[derive(Default)]
 pub struct ContextMenu {
     open: Option<OpenPopup>,
+    /// One that shows once what it goes by is read.
+    filling: Option<filling::Filling>,
     /// The button whose popup closed last, and when.
     closed: Option<(SharedString, std::time::Instant)>,
 }
@@ -1978,6 +1981,7 @@ impl ContextMenu {
 
     /// One that is still open closes without a choice.
     fn set_open(&mut self, open: OpenPopup, cx: &mut App) {
+        self.filling = None;
         if let Some(before) = self.open.replace(open) {
             cx.defer(move |cx| {
                 (before.dismiss)(cx);
@@ -2049,6 +2053,12 @@ impl ContextMenu {
 
     /// What an open menu needs in the window that it belongs to. The menu itself is in windows of its own.
     pub fn render(&self, window: &Window) -> Option<AnyElement> {
+        let filling = self.filling.as_ref().and_then(|filling| filling.render(window));
+        let open = self.render_open(window);
+        (filling.is_some() || open.is_some()).then(|| div().absolute().size_0().children(filling).children(open).into_any_element())
+    }
+
+    fn render_open(&self, window: &Window) -> Option<AnyElement> {
         let open = self.open.as_ref().filter(|open| open.window == window.window_handle())?;
         let menu = open.menu.clone()?;
         let dismiss = open.dismiss.clone();

@@ -50,7 +50,7 @@ use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 
 use crate::bar_focus::{BarFocus, FocusEditor, PassesTo};
 use crate::commit_view::{AfterCommit, CommitView, ShowChangesMenu, ShowStageMenu};
-use crate::context_menus::{self, FileContext, StageContext};
+use crate::context_menus::{self, FileContext, FileInfo, StageContext};
 use crate::editor_area::{DiffSource, EditorArea};
 use crate::island::{IslandCorners, editor_island, island};
 use crate::log_view::GitLogView;
@@ -623,9 +623,8 @@ impl Workbench {
             crate::editor_area::EditorAreaEvent::LogOpened(log) => {
                 Self::listen_to_log(log, window, cx).into_iter().for_each(Subscription::detach)
             }
-            crate::editor_area::EditorAreaEvent::FileAction { id, path } => {
-                let annotated = this.editors.read(cx).is_annotated(path, cx);
-                let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
+            crate::editor_area::EditorAreaEvent::FileAction { id, path, info } => {
+                let context = FileContext::new(path, info.clone(), this.editors.read(cx).is_annotated(path, cx));
                 this.perform_on_file(id, &context, window, cx);
             }
         });
@@ -2534,12 +2533,10 @@ impl Workbench {
     }
 
     /// What a file or folder's popup menu goes by.
-    fn file_context(&self, path: PathBuf, cx: &App) -> FileContext {
-        let annotated = self.editors.read(cx).is_annotated(&path, cx);
-        let staging = crate::VcsSettings::get(cx).staging_area;
-        let mut context = FileContext::read(&path, annotated, staging);
+    fn file_context(&self, path: PathBuf, info: FileInfo, cx: &App) -> FileContext {
+        let mut context = FileContext::new(&path, info, self.editors.read(cx).is_annotated(&path, cx));
         if let Some(vcs) = &mut context.vcs {
-            vcs.has_log = self.log_view.read(cx).data().read(cx).repository().is_some_and(|log| log.root() == vcs.repository.root());
+            vcs.has_log = self.log_view.read(cx).data().read(cx).repository().is_some_and(|log| log.root() == vcs.root);
         }
         context.is_project_root = path == self.root;
         let exclusions = crate::project_view::exclusions(&self.root);
@@ -2555,8 +2552,8 @@ impl Workbench {
     }
 
     /// [`Self::file_context`] of a file that is selected with others.
-    fn selection_context(&self, path: PathBuf, selection: Vec<PathBuf>, cx: &App) -> FileContext {
-        let mut context = self.file_context(path, cx);
+    fn selection_context(&self, path: PathBuf, info: FileInfo, selection: Vec<PathBuf>, cx: &App) -> FileContext {
+        let mut context = self.file_context(path, info, cx);
         if selection.len() > 1 && selection.contains(&context.path) {
             context.bookmark = self.bookmark_state(&selection, cx);
             context.layout_actions = self.layout_actions(&selection, selection.iter().filter(|path| path.is_dir()).count(), cx);
@@ -2568,8 +2565,26 @@ impl Workbench {
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let in_view = |this: &Self, path: PathBuf, cx: &App| this.selection_context(path, this.project_view.read(cx).selection(cx), cx);
-        let context = in_view(self, path.clone(), cx);
+        let info = FileInfo::read(&path, None, cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_file_menu_with(path, info, position, window, cx);
+        };
+        jolt_ui::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_file_menu_with(
+        &mut self,
+        path: PathBuf,
+        info: FileInfo,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_view = move |this: &Self, cx: &App| {
+            let selection = this.project_view.read(cx).selection(cx);
+            this.selection_context(path.clone(), info.clone(), selection, cx)
+        };
+        let context = in_view(self, cx);
         let entries_for = |this: &Self, context: &FileContext, cx: &App| {
             let mut entries = context_menus::project_view_menu(context, &this.root, cx);
             if !this.project_view.read(cx).opened_among(context.paths()).is_empty() {
@@ -2589,7 +2604,7 @@ impl Workbench {
             cx,
         );
         let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            let context = in_view(this, path.clone(), cx);
+            let context = in_view(this, cx);
             entries_for(this, &context, cx)
         };
         jolt_ui::popup_menu::ContextMenu::keep_for_toggles(self, |this| &mut this.context_menu, entries, window, cx);
@@ -2628,24 +2643,42 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.navigate_to(path.clone(), *offset, *focus, window, cx))
             }
             StructureViewEvent::ContextMenu { path, position } => {
-                let annotated = self.editors.read(cx).is_annotated(path, cx);
-                let context = FileContext::read(path, annotated, crate::VcsSettings::get(cx).staging_area);
-                let mut entries = context_menus::structure_view_menu(&context, view.read(cx).has_selection(cx), cx);
-                self.present_fetch(&mut entries, cx);
-                let view = view.clone();
-                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
-                    if !view.update(cx, |view, cx| view.perform(&id, window, cx)) {
-                        this.perform_on_file(&id, &context, window, cx);
-                    }
+                let (view, path, position) = (view.clone(), path.clone(), *position);
+                let info = FileInfo::read(&path, None, cx);
+                let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+                    let context = FileContext::new(&path, info, this.editors.read(cx).is_annotated(&path, cx));
+                    let mut entries = context_menus::structure_view_menu(&context, view.read(cx).has_selection(cx), cx);
+                    this.present_fetch(&mut entries, cx);
+                    let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                        if !view.update(cx, |view, cx| view.perform(&id, window, cx)) {
+                            this.perform_on_file(&id, &context, window, cx);
+                        }
+                    };
+                    jolt_ui::popup_menu::ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
                 };
-                jolt_ui::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
+                jolt_ui::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
             }
         }
     }
 
     /// An editor tab's popup menu (`EditorTabPopupMenu`) for tab `index`.
     fn show_tab_menu(&mut self, index: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(context) = self.editors.read(cx).tab_context(index, cx) else { return };
+        let info = self.editors.update(cx, |editors, cx| editors.info_at(index, cx));
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(context) = this.editors.read(cx).tab_context(index, info, cx) {
+                this.show_tab_menu_with(context, position, window, cx);
+            }
+        };
+        jolt_ui::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_tab_menu_with(
+        &mut self,
+        context: context_menus::TabContext,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let entries = context_menus::editor_tab_menu(&context, cx);
         jolt_ui::popup_menu::ContextMenu::show(
             self,
@@ -2870,8 +2903,9 @@ impl Workbench {
         if self.file_operation(id, selection, window, cx) || self.perform_vcs_action(id, window, cx) {
             return;
         }
-        if let Some(vcs) = &context.vcs
-            && self.perform_ignoring(id, &vcs.repository, selection, window, cx)
+        if ignoring::is_action(id)
+            && let Some(repository) = context.vcs.as_ref().and_then(|vcs| vcs.repository())
+            && self.perform_ignoring(id, &repository, selection, window, cx)
         {
             return;
         }
@@ -2893,9 +2927,11 @@ impl Workbench {
             "UnmarkRoot" => self.cancel_exclusion(context, window, cx),
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
-                if let Some(vcs) = &context.vcs {
+                if let Some(vcs) = &context.vcs
+                    && let Some(repository) = vcs.repository()
+                {
                     let paths = if context.is_directory { Vec::new() } else { vec![vcs.relative.clone()] };
-                    self.show_rollback(vcs.repository.clone(), paths, window, cx);
+                    self.show_rollback(repository, paths, window, cx);
                 }
             }
             // `CreateFileAction` and `CreateDirectoryOrPackageAction`: a name, then the new file
@@ -2980,9 +3016,11 @@ impl Workbench {
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path, cx),
             // `CompareWithTheSameVersionAction`: the file against its last committed revision.
             "Compare.SameVersion" => {
-                if let Some(vcs) = &context.vcs {
+                if let Some(vcs) = &context.vcs
+                    && let Some(repository) = vcs.repository()
+                {
                     let changed = !vcs.statuses.is_empty() || vcs.conflicted;
-                    let request = crate::change_diff::ChangeRequest::same_version(&vcs.repository, &vcs.relative, changed);
+                    let request = crate::change_diff::ChangeRequest::same_version(&repository, &vcs.relative, changed);
                     if let Some(request) = request {
                         self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
                     }

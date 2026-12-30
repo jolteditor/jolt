@@ -207,7 +207,8 @@ mod tests {
             area.open_at_path(root.join("a.txt"), OpenMode::Focus, window, cx);
             area.open_log(1, LogFilters::default(), window, cx);
             let menu = |index: usize, cx: &App| {
-                let entries = crate::context_menus::editor_tab_menu(&area.tab_context(index, cx).expect("the tab"), cx);
+                let entries =
+                    crate::context_menus::editor_tab_menu(&area.tab_context(index, FileInfo::default(), cx).expect("the tab"), cx);
                 let items = entries.into_iter().filter_map(|entry| match entry {
                     jolt_ui::popup_menu::MenuEntry::Item(item) => Some(item.id.to_string()),
                     _ => None,
@@ -300,7 +301,7 @@ mod tests {
             area.open_log(5, LogFilters::default(), window, cx);
             area.tab_action("PinActiveEditorTab", 1, window, cx);
             assert_eq!(tabs(area, cx), "Log: main | a.txt | Log | [Log]");
-            assert!(area.tab_context(1, cx).is_some_and(|tab| tab.tabs.enabled("SplitVertically") == Some(false)));
+            assert!(area.tab_context(1, FileInfo::default(), cx).is_some_and(|tab| tab.tabs.enabled("SplitVertically") == Some(false)));
             assert!(area.active_path().is_none());
             assert_eq!(recent(area, cx), ["Log | Log | Log: main | a.txt"; 2]);
             assert_eq!(area.file_title(true, cx).as_deref(), Some("Log"));

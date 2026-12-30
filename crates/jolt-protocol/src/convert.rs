@@ -7,10 +7,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use jolt_git::{Change, CheckedOut, Error, FileStatus, Pending, RepositoryState, Status, StatusRecord};
 
 use crate::messages::{
-    AddWorktree, AddedWorktree, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FindRepositories,
-    Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending, ReadRefs,
-    ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository, RepositoryAtHome, Worktree, WorktreeLoss, WorktreeOf,
+    AddWorktree, AddedWorktree, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FileInRepository,
+    FileState, FindRepositories, FindRoots, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut,
+    ReadFileState, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository,
+    RepositoryAtHome, RepositoryStatus, Worktree, WorktreeLoss, WorktreeOf,
 };
+use crate::path::WorkerPath;
 use crate::wire;
 
 /// The field that a message lacks, or whose value this version doesn't know.
@@ -261,6 +263,11 @@ messages! {
     DeleteWorktree = DeleteWorktree { folder, worktree, files_first }
     DeleteUnchangedWorktree = DeleteUnchangedWorktree { folder, worktree, commit, with_branch }
     Deletion = Deletion { is_gone, error }
+    ReadFileState = ReadFileState { path, known }
+    FindRoots = FindRoots { paths }
+    FileState = FileState { is_folder, in_repository }
+    FileInRepository = FileInRepository { root, path, is_tracked, is_untracked, is_ignored, is_conflicted, statuses, repository }
+    RepositoryStatus = RepositoryStatus { state, has_changes, has_conflicts, has_stashes, has_commits, has_remotes }
     ReadOrigin = ReadOrigin { folder }
     Origin = Origin { branch, remote, worktree_of }
     WorktreeOf = WorktreeOf { shared, main }
@@ -287,6 +294,9 @@ wrapped! {
     Option<WorktreeLoss> = ReadWorktreeLossAnswer { loss }
     Result<(), Error> = DeleteWorktreeAnswer { error }
     Deletion = DeleteUnchangedWorktreeAnswer { deletion }
+    FileState = ReadFileStateAnswer { state }
+    Vec<Option<WorkerPath>> = FindRootsAnswer { roots }
+    Option<WorkerPath> = FoundRoot { root }
     Origin = ReadOriginAnswer { origin }
     Vec<RepositoryAtHome> = FindRepositoriesAnswer { repositories }
     Option<Changes> = ReadChangesAnswer { changes }

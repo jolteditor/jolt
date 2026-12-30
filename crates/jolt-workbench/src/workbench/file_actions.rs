@@ -23,6 +23,14 @@ use jolt_ui::tree::{Tree, TreeId};
 const FILE_ACTIONS: [&str; 8] =
     ["RenameFile", "NewFile", "NewDir", "OpenInRightSplit", "Git.Add", "Annotate", "Compare.SameVersion", "ChangesView.Revert"];
 
+/// Those of them that go by what git has of the file.
+const NEED_GIT: [&str; 2] = ["Compare.SameVersion", "ChangesView.Revert"];
+
+/// Whether what an action does goes by what git has of the file.
+pub(super) fn needs_git(id: &str) -> bool {
+    super::ignoring::is_action(id) || NEED_GIT.contains(&id)
+}
+
 /// The bookmarks of files selected in the Project view.
 pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
     match files {
@@ -209,7 +217,7 @@ impl Workbench {
             }
             select_in::ACTION | crate::file_path_popup::ACTION => {
                 let Some(path) = self.current_file(&paths, window, cx) else { return false };
-                let (context, place) = (self.file_context(path, cx), self.file_popup_place(window, cx));
+                let (context, place) = (FileContext::of(&path), self.file_popup_place(window, cx));
                 self.show_file_popup(id, &context, place, window, cx);
             }
             SELECT_IN_PROJECT_VIEW => {
@@ -256,18 +264,43 @@ impl Workbench {
             }
             id if FILE_ACTIONS.contains(&id) => {
                 let path = paths.into_iter().next().unwrap_or_else(|| self.root.clone());
-                let context = self.file_context(path, cx);
-                self.perform_on_file(id, &context, window, cx);
+                self.perform_with_info(id, path, Vec::new(), window, cx);
             }
             id if super::ignoring::is_action(id) => {
                 let path = paths.first().cloned().unwrap_or_else(|| self.root.clone());
-                let mut context = self.file_context(path, cx);
-                context.selection = paths;
-                self.perform_on_file(id, &context, window, cx);
+                self.perform_with_info(id, path, paths, window, cx);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Performs an action on `path`, or on the selection that it is the first of. One that needs what git has of it has that read.
+    pub(super) fn perform_with_info(
+        &mut self,
+        id: &str,
+        path: PathBuf,
+        selection: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_git = needs_git(id);
+        let id = id.to_owned();
+        let perform = move |this: &mut Self, path: PathBuf, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            let context = FileContext { selection, ..this.file_context(path, info, cx) };
+            this.perform_on_file(&id, &context, window, cx);
+        };
+        if !needs_git {
+            // At once, as the next keys may be for its dialog.
+            let info = FileInfo::without_git(path.is_dir());
+            return perform(self, path, info, window, cx);
+        }
+        let info = FileInfo::read(&path, None, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let info = info.await;
+            this.update_in(cx, |this, window, cx| perform(this, path, info, window, cx)).ok();
+        })
+        .detach();
     }
 
     /// `AbstractConvertLineSeparatorsAction` and `AddBomAction`: the files, and those in the folders, with another format.

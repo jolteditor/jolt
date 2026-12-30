@@ -650,7 +650,7 @@ impl ListStyle {
 /// The popup menu of a row, given its id (`PopupHandler` on the list): its entries, and what runs the one chosen.
 #[derive(Clone)]
 pub struct RowMenu {
-    pub entries: std::rc::Rc<dyn Fn(&SharedString, &mut App) -> Vec<crate::popup_menu::MenuEntry>>,
+    pub entries: std::rc::Rc<dyn Fn(&SharedString, &mut App) -> gpui::Task<Vec<crate::popup_menu::MenuEntry>>>,
     pub choose: std::rc::Rc<dyn Fn(SharedString, SharedString, &mut App)>,
 }
 
@@ -1173,12 +1173,15 @@ impl ListPopup {
     fn show_row_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((menu, id)) = self.row_menu.clone().zip(self.selected_id()) else { return };
         let entries = (menu.entries)(&id, cx);
-        let choose = move |_: &mut Self, action: SharedString, _: &mut Window, cx: &mut Context<Self>| {
-            cx.emit(ListPopupEvent::Dismissed);
-            let (menu, id) = (menu.clone(), id.clone());
-            cx.defer(move |cx| (menu.choose)(id, action, cx));
+        let show = move |this: &mut Self, entries, window: &mut Window, cx: &mut Context<Self>| {
+            let choose = move |_: &mut Self, action: SharedString, _: &mut Window, cx: &mut Context<Self>| {
+                cx.emit(ListPopupEvent::Dismissed);
+                let (menu, id) = (menu.clone(), id.clone());
+                cx.defer(move |cx| (menu.choose)(id, action, cx));
+            };
+            crate::popup_menu::ContextMenu::show(this, |this| &mut this.context_menu, entries, position, choose, window, cx);
         };
-        crate::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, position, choose, window, cx);
+        crate::popup_menu::ContextMenu::fill(self, |this| &mut this.context_menu, entries, position, show, window, cx);
     }
 
     pub fn selected_id(&self) -> Option<SharedString> {

@@ -72,17 +72,12 @@ impl Workbench {
         let (owner, handle) = (cx.weak_entity(), window.window_handle());
         let entries = {
             let owner = owner.clone();
-            move |item: &Item, cx: &mut App| owner.update(cx, |this, cx| this.nav_bar_menu(item, cx).1).unwrap_or_default()
+            move |item: &Item, info: &FileInfo, cx: &mut App| {
+                owner.update(cx, |this, cx| this.nav_bar_menu(item, info.clone(), cx)).unwrap_or_default()
+            }
         };
         let choose = move |item: Item, id: SharedString, cx: &mut App| {
-            handle
-                .update(cx, |_, window, cx| {
-                    owner.update(cx, |this, cx| {
-                        let context = this.nav_bar_menu(&item, cx).0;
-                        this.perform_on_nav_bar_item(&id, &item, &context, window, cx)
-                    })
-                })
-                .ok();
+            handle.update(cx, |_, window, cx| owner.update(cx, |this, cx| this.perform_on_nav_bar_item(&id, item, window, cx))).ok();
         };
         let menu: ItemMenu = (Rc::new(entries), Rc::new(choose));
         let nav_bar = cx.new(|cx| NavBar::new(root.to_owned(), servers.clone(), menu, cx));
@@ -193,24 +188,25 @@ impl Workbench {
         }
     }
 
-    fn nav_bar_menu(&self, item: &Item, cx: &App) -> (FileContext, Vec<jolt_ui::popup_menu::MenuEntry>) {
-        let context = self.file_context(item.path().to_owned(), cx);
+    fn nav_bar_menu(&self, item: &Item, info: FileInfo, cx: &App) -> Vec<jolt_ui::popup_menu::MenuEntry> {
+        let context = self.file_context(item.path().to_owned(), info, cx);
         let mut entries = context_menus::nav_bar_menu(&context, item.symbol().is_some(), cx);
         self.present_fetch(&mut entries, cx);
-        (context, entries)
+        entries
     }
 
-    fn perform_on_nav_bar_item(&mut self, id: &str, item: &Item, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
+    fn perform_on_nav_bar_item(&mut self, id: &str, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let path = item.path().to_owned();
         match id {
             // `EditSourceAction`.
-            "EditSource" => self.go_to_nav_bar_item(item, window, cx),
+            "EditSource" => self.go_to_nav_bar_item(&item, window, cx),
             // The item alone, whatever the Project view's selection is.
-            "$Delete" => self.confirm_delete(vec![context.path.clone()], window, cx),
+            "$Delete" => self.confirm_delete(vec![path], window, cx),
             "CopyReferencePopupGroup" | crate::file_path_popup::ACTION => {
                 let place = PopupPlace::at(self.nav_bar.read(cx).popup_location().unwrap_or_default());
-                self.show_file_popup(id, context, place, window, cx);
+                self.show_file_popup(id, &FileContext::of(&path), place, window, cx);
             }
-            _ => self.perform_on_file(id, context, window, cx),
+            _ => self.perform_with_info(id, path, Vec::new(), window, cx),
         }
     }
 

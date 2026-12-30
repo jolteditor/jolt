@@ -35,12 +35,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Global, SharedString};
+use gpui::{App, Global, SharedString};
 use jolt_ui::menu_bar::BarMenu;
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
 
-use crate::context_menus::FileContext;
+use crate::context_menus::{FileContext, FileInfo};
 use crate::editor_area::breadcrumbs;
 use crate::project_sidebar::SidebarState;
 use crate::tab_navigation::TabStep;
@@ -388,8 +388,8 @@ pub fn shows_group(id: &str, cx: &App) -> bool {
         // Git has a menu of its own (`VcsPresentation.isWithCustomMenu`).
         "Vcs.MainMenu" => vcs.is_none(),
         "Git.MainMenu" => vcs.is_some(),
-        "Git.MainMenu.MergeActions" => vcs.is_some_and(|vcs| vcs.state == jolt_git::RepositoryState::Merging),
-        "Git.MainMenu.RebaseActions" => vcs.is_some_and(|vcs| vcs.state == jolt_git::RepositoryState::Rebasing),
+        "Git.MainMenu.MergeActions" => vcs.is_some_and(|vcs| vcs.repository.state == jolt_git::RepositoryState::Merging),
+        "Git.MainMenu.RebaseActions" => vcs.is_some_and(|vcs| vcs.repository.state == jolt_git::RepositoryState::Rebasing),
         _ => true,
     }
 }
@@ -915,18 +915,14 @@ pub(crate) fn forget_files(cx: &mut App) {
 
 /// Reads the state of the first of the current files in its repository, in the background.
 fn read_file(cx: &mut App) {
-    let staging = crate::VcsSettings::get(cx).staging_area;
     let state = cx.default_global::<MainMenuContext>();
     let Some(path) = state.window.files.subject().cloned() else { return };
     // Its repository is read first.
     let Some(known) = state.context.as_ref().and_then(|context| context.known()) else { return };
     let annotated = state.window.files.annotated;
-    let read = {
-        let path = path.clone();
-        cx.background_spawn(async move { FileContext::read_in(&path, annotated, staging, Some(&known)) })
-    };
+    let read = FileInfo::read(&path, Some(known), cx);
     cx.spawn(async move |cx| {
-        let file = read.await;
+        let file = FileContext::new(&path, read.await, annotated);
         cx.update(|cx| {
             let state = cx.default_global::<MainMenuContext>();
             if state.window.files.subject() == Some(&path) {
@@ -1069,15 +1065,11 @@ pub fn catch_up(cx: &mut App) {
 /// Reads the project's repository state in the background, then has the menu bar rebuilt, the current file and the recent projects
 /// read too.
 pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
-    let staging = crate::VcsSettings::get(cx).staging_area;
     forget_files(cx);
     cx.default_global::<MainMenuContext>().asked = Some(root.clone());
-    let read = {
-        let root = root.clone();
-        cx.background_spawn(async move { FileContext::read(&root, false, staging) })
-    };
+    let read = FileInfo::read(&root, None, cx);
     cx.spawn(async move |cx| {
-        let context = read.await;
+        let context = FileContext::new(&root, read.await, false);
         cx.update(|cx| {
             let state = cx.default_global::<MainMenuContext>();
             if state.asked.as_ref() != Some(&root) {

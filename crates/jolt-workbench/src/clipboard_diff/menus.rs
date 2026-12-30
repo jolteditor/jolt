@@ -18,7 +18,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, ContextMen
 
 use super::{ClipboardDiff, CompareWithClipboard, SideText};
 use crate::change_diff::Revision;
-use crate::context_menus::FileContext;
+use crate::context_menus::FileInfo;
 use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, SimpleDiffViewer};
 
 pub(super) const DIFF_BUNDLE: &str = "messages.DiffBundle";
@@ -87,17 +87,35 @@ impl ClipboardDiff {
     }
 
     fn show_menu(&mut self, side: usize, place: Place, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.menu_entries(side, place, cx);
+        let has_history = self.has_history(side, cx);
+        let show = move |this: &mut Self, has_history: bool, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_menu_with(side, place, has_history, position, window, cx);
+        };
+        ContextMenu::fill(self, |this| &mut this.menu, has_history, position, show, window, cx);
+    }
+
+    fn show_menu_with(
+        &mut self,
+        side: usize,
+        place: Place,
+        has_history: bool,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = self.menu_entries(side, place, has_history, cx);
         let chosen =
             move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| this.choose(side, &id, window, cx);
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
-        ContextMenu::keep_for_toggles(self, |this| &mut this.menu, move |this, _, cx| this.menu_entries(side, place, cx), window, cx);
+        let entries = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.menu_entries(side, place, has_history, cx);
+        ContextMenu::keep_for_toggles(self, |this| &mut this.menu, entries, window, cx);
     }
 
-    fn menu_entries(&self, side: usize, place: Place, cx: &App) -> Vec<MenuEntry> {
+    /// `has_history` is whether the side's text can be annotated.
+    fn menu_entries(&self, side: usize, place: Place, has_history: bool, cx: &App) -> Vec<MenuEntry> {
         let viewer = self.viewer.read(cx);
         let settings = viewer.shown_settings(cx);
-        let own_group = |group: &str| self.group_entries(group, side, cx);
+        let own_group = |group: &str| self.group_entries(group, side, has_history, cx);
         match (place, viewer.is_one_sided()) {
             (Place::Text, true) => own_group("Diff.EditorPopupMenu"),
             (Place::Text, false) => {
@@ -119,7 +137,7 @@ impl ClipboardDiff {
     }
 
     /// What plugins and the VCS add (`IdeActions.GROUP_DIFF_EDITOR_POPUP`, `GROUP_DIFF_EDITOR_GUTTER_POPUP`).
-    fn group_entries(&self, group: &str, side: usize, cx: &App) -> Vec<MenuEntry> {
+    fn group_entries(&self, group: &str, side: usize, has_history: bool, cx: &App) -> Vec<MenuEntry> {
         present(ActionGroups::entries_at(group, "EditorPopup", cx), &|item| match item.id.as_ref() {
             "CompareClipboardWithSelection" => {
                 item.set_enabled(true);
@@ -132,7 +150,7 @@ impl ClipboardDiff {
                 item.text = "Annotate with Git Blame".into();
                 item.set_enabled(true);
                 item.icon = if annotated { MenuIcon::Checked } else { MenuIcon::Unchecked };
-                annotated || self.has_history(side)
+                annotated || has_history
             }
             _ => false,
         })
@@ -182,12 +200,22 @@ impl ClipboardDiff {
     }
 
     /// Whether a side's text can be annotated (`AnnotateDiffViewerAction.createTwosideAnnotationsLoader`).
-    fn has_history(&self, side: usize) -> bool {
-        match &self.revisions[side] {
-            Some((Revision::Commit(_), path)) => jolt_git::Repository::discover(path).is_some(),
-            // `doCreateAnnotationsLoader`.
-            Some((Revision::Local, path)) => FileContext::read(path, false, false).vcs.is_some_and(|vcs| vcs.has_history()),
-            Some((Revision::Staged, _)) | None => false,
+    fn has_history(&self, side: usize, cx: &mut App) -> impl Future<Output = bool> + use<> {
+        let info = match &self.revisions[side] {
+            Some((revision @ (Revision::Commit(_) | Revision::Local), path)) => {
+                Some((matches!(revision, Revision::Commit(_)), FileInfo::read(path, None, cx)))
+            }
+            Some((Revision::Staged, _)) | None => None,
+        };
+        async move {
+            match info {
+                Some((is_commit, info)) => {
+                    let info = info.await;
+                    // `doCreateAnnotationsLoader`.
+                    if is_commit { info.is_in_repository() } else { info.has_history() }
+                }
+                None => false,
+            }
         }
     }
 

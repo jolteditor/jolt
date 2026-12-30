@@ -14,9 +14,9 @@ mod server;
 pub use client::{Asked, Client, NoAnswer};
 pub use messages::{
     AddWorktree, AddedWorktree, Answers, Ask, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion,
-    FindRepositories, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending,
-    ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository, RepositoryAtHome, Request, Worktree, WorktreeLoss,
-    WorktreeOf,
+    FileInRepository, FileState, FindRepositories, FindRoots, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges,
+    ReadCheckedOut, ReadFileState, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs,
+    Repository, RepositoryAtHome, RepositoryStatus, Request, Worktree, WorktreeLoss, WorktreeOf,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};

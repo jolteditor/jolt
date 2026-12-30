@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext};
+use crate::context_menus::FileInfo;
 use gpui::{AsyncWindowContext, TitlebarOptions, WeakEntity, WindowBounds, WindowOptions};
 
 /// A satellite is a view on the project's file state. Saving, conflict
@@ -208,7 +209,23 @@ impl EditorArea {
             cx.emit(EditorAreaEvent::TabContextMenu { index, position });
             return;
         };
-        let Some(context) = self.tab_context(index, cx) else { return };
+        let info = self.info_at(index, cx);
+        let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_floating_tab_menu(side, index, info, position, window, cx);
+        };
+        ContextMenu::fill(self, |this| &mut this.context_menu, info, position, show, window, cx);
+    }
+
+    fn show_floating_tab_menu(
+        &mut self,
+        side: usize,
+        index: usize,
+        info: FileInfo,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(context) = self.tab_context(index, info, cx) else { return };
         let entries = present(crate::context_menus::editor_tab_menu(&context, cx), &|item| {
             match item.id.as_ref() {
                 "CloseContent"
