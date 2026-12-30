@@ -527,13 +527,21 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 | Which servers come first? | Linux x64 and arm64 |
 | Is the SSH agent passed on? | Not by default. A setting for each server |
 
-To measure or try:
+Measured with a trial of the worker as a program for Linux, before step 4:
 
-- The size of the worker with the plugins' runtime and the grammars that search uses, before step 4. If the two for Linux make Jolt much larger, they are
-  downloaded when needed, as those for macOS.
-- How a Mac builds the worker for Linux during development. Rust alone can do it for code without C, as Hangar does, but
-  the grammars are C, and `wasmtime`, which runs the plugins, has a small C file on Linux.
-- Whether two builds of the same code give the same worker, so that a push that changes only the UI sends nothing.
+| | x64 | arm64 |
+|---|---|---|
+| Size | 35 MB | 36 MB |
+| Compressed with gzip | 7.4 MB | 7.1 MB |
+| Compressed with xz | 4.9 MB | Not measured |
+
+- **Both add about 10 MB to each package of Jolt**, which has 27 to 63 MB now. 20 MB of a worker are the tables of the grammars that
+  search uses, which compress well. The plugins' runtime takes less than 1 MB.
+- **A Mac builds both** in 60 to 90 seconds, with Zig as the C compiler for the grammars and `wasmtime`, and Rust's own linker. Which
+  compiler is used for the packages is to be decided.
+- **Two builds in the same folder give the same file.** In another folder it differs, as the path of the generated messages is in it.
+  So the packages have to be built in the same folder each time, or the path has to be left out.
+- **Not tried:** running it on a server.
 
 ## Sources
 
