@@ -8,6 +8,7 @@
 //! actions, then the open projects and the recent ones, each a row of its icon, name, path and
 //! branch (`ProjectWidgetRenderer`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
@@ -119,10 +120,10 @@ pub(crate) fn color_of(path: &Path) -> usize {
 }
 
 impl Project {
-    fn at(path: PathBuf, open: &[PathBuf]) -> Self {
+    fn at(path: PathBuf, open: &[PathBuf], branches: &HashMap<PathBuf, String>) -> Self {
         Self {
             name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-            branch: jolt_git::Repository::locate(&path).and_then(|repository| repository.current_branch()),
+            branch: branches.get(&path).cloned(),
             opened: open.contains(&path),
             path,
         }
@@ -131,7 +132,7 @@ impl Project {
 
 /// The popup's entries: `ProjectWidget.Actions` (Open), then the open projects and the recent
 /// ones under their captions (`addProjectSwitchingActions`). `open` are the open projects' roots.
-fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+fn entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
     let mut actions = ActionGroups::entries("ProjectWidget.Actions", cx);
     for entry in &mut actions {
         if let MenuEntry::Item(item) = entry {
@@ -146,7 +147,7 @@ fn entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
 }
 
 /// The open projects and the recent ones under their captions.
-fn project_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry> {
+fn project_entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
     let mut entries = Vec::new();
     // `RecentProjectListActionProvider.getActions`: the recent paths, the open projects among them.
     let mut paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
@@ -155,7 +156,9 @@ fn project_entries(open: &[PathBuf], window: &Window, cx: &App) -> Vec<ListEntry
             paths.insert(0, root.clone());
         }
     }
-    let projects: Vec<Project> = paths.into_iter().take(MAX_RECENT_COUNT).map(|path| Project::at(path, open)).collect();
+    paths.truncate(MAX_RECENT_COUNT);
+    let branches = crate::project_branches::for_popup(paths.clone(), cx);
+    let projects: Vec<Project> = paths.into_iter().map(|path| Project::at(path, open, &branches)).collect();
     for (opened, caption) in [(true, "Open Projects"), (false, "Recent Projects")] {
         let group: Vec<&Project> = projects.iter().filter(|project| project.opened == opened).collect();
         if group.is_empty() {

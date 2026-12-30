@@ -3,14 +3,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use gpui::{App, AppContext as _, Context, Global, SharedString, Window};
-use jolt_git::{Pending, Repository};
+use gpui::{App, Context, Global, SharedString, Window};
+use jolt_git::Pending;
+use jolt_protocol::ReadPending;
 use jolt_settings::trusted_projects::is_trusted;
 use jolt_ui::link_label::LinkLabel;
 
 use super::NoProject;
 use crate::project_sidebar::{Changed, TableLine};
-use crate::{Showing, Workbench};
+use crate::{Showing, Workbench, workers};
 
 /// How many repositories git reads at the same time.
 const AT_ONCE: usize = 2;
@@ -62,10 +63,9 @@ impl NoProject {
             && let Some((root, state)) = self.changes.waiting.pop_front()
         {
             self.changes.running.insert(root.clone());
-            let folder = root.clone();
-            let read = cx.background_spawn(async move { Repository::locate(&folder)?.pending().ok() });
+            let answer = workers::ask(&root, |folder| ReadPending { folder }, cx);
             cx.spawn(async move |this, cx| {
-                let pending = read.await.unwrap_or_default();
+                let pending = answer.await.flatten().unwrap_or_default();
                 this.update(cx, |this, cx| {
                     this.changes.running.remove(&root);
                     cx.default_global::<Known>().0.insert(root, (state, pending));

@@ -942,21 +942,16 @@ fn read_file(cx: &mut App) {
 /// (`RecentProjectListActionProvider.getActionsWithoutGroups`).
 pub(crate) fn refresh_recent_projects(cx: &mut App) {
     let root = cx.default_global::<MainMenuContext>().root.clone();
-    let read = cx.background_spawn(async move {
-        let paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
-        let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let is_distinct = |project: &PathBuf| paths.iter().filter(|path| name(path) == name(project)).count() == 1;
-        let others = paths.iter().filter(|path| Some(*path) != root.as_ref());
-        others
-            .map(|path| {
-                let branch = jolt_git::Repository::locate(path).and_then(|repository| repository.current_branch());
-                let shown = if is_distinct(path) { name(path) } else { crate::project_widget::path_to_display(path) };
-                (shown, branch, path.clone())
-            })
-            .collect::<Vec<_>>()
-    });
+    let paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+    let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_distinct = |project: &PathBuf| paths.iter().filter(|path| name(path) == name(project)).count() == 1;
+    let others = paths.iter().filter(|path| Some(*path) != root.as_ref());
+    let shown = |path: &PathBuf| if is_distinct(path) { name(path) } else { crate::project_widget::path_to_display(path) };
+    let others: Vec<_> = others.map(|path| (shown(path), path.clone())).collect();
+    let read = crate::project_branches::read(others.iter().map(|(_, path)| path.clone()).collect(), cx);
     cx.spawn(async move |cx| {
-        let projects = read.await;
+        let mut branches = read.await.unwrap_or_default();
+        let projects = others.into_iter().map(|(name, path)| (name, branches.remove(&path), path));
         cx.update(|cx| {
             let named = |(name, branch, path): (String, Option<String>, PathBuf)| match branch {
                 Some(branch) => {
@@ -964,7 +959,7 @@ pub(crate) fn refresh_recent_projects(cx: &mut App) {
                 }
                 None => (name, path),
             };
-            let projects: Vec<_> = projects.into_iter().map(named).collect();
+            let projects: Vec<_> = projects.map(named).collect();
             let state = cx.default_global::<MainMenuContext>();
             if state.recent_projects != projects {
                 state.recent_projects = projects;

@@ -12,6 +12,11 @@ pub(crate) fn repository(folder: &WorkerPath) -> Option<Repository> {
     Repository::discover(&folder.to_path_buf()?)
 }
 
+/// The branch that the repository in a folder has checked out. This only reads files.
+pub(crate) fn branch(folder: &WorkerPath) -> Option<String> {
+    Repository::locate(&folder.to_path_buf()?)?.current_branch()
+}
+
 pub(crate) fn changes(request: ReadChanges) -> Option<Changes> {
     let repository = repository(&request.folder)?;
     let paths = |paths: Vec<WorkerPath>| paths.iter().filter_map(WorkerPath::to_path_buf).collect::<Vec<PathBuf>>();

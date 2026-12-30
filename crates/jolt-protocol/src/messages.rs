@@ -1,7 +1,7 @@
 //! The requests and their answers. A request says what is wanted, such as the changes of a project, and leaves how to the
 //! worker. There is none to run any program or to read any file.
 
-use jolt_git::{CheckedOut, Status, StatusRecord};
+use jolt_git::{CheckedOut, Pending, Status, StatusRecord};
 
 use crate::WorkerPath;
 use crate::convert::Unknown;
@@ -16,6 +16,11 @@ pub trait Ask: Into<Request> + 'static {
     /// Its answer in a response. `None` for the answer to another request.
     #[doc(hidden)]
     fn answer(response: Response) -> Option<Self::Answer>;
+}
+
+/// Some messages have nothing that could be unknown.
+fn known<T, E: Into<Unknown>>(converted: Result<T, E>) -> Result<T, Unknown> {
+    converted.map_err(Into::into)
 }
 
 macro_rules! requests {
@@ -45,7 +50,7 @@ macro_rules! requests {
 
             pub(crate) fn decoded(kind: wire::request::Kind) -> Result<Self, Unknown> {
                 Ok(match kind {
-                    $(wire::request::Kind::$name(request) => Self::$name(request.try_into()?),)*
+                    $(wire::request::Kind::$name(request) => Self::$name(known(request.try_into())?),)*
                 })
             }
         }
@@ -60,7 +65,7 @@ macro_rules! requests {
             /// `None` for what is no answer.
             pub(crate) fn decoded(kind: wire::response::Kind) -> Result<Option<Self>, Unknown> {
                 Ok(match kind {
-                    $(wire::response::Kind::$name(answer) => Some(Self::$name(answer.try_into()?)),)*
+                    $(wire::response::Kind::$name(answer) => Some(Self::$name(known(answer.try_into())?)),)*
                     wire::response::Kind::NotSupported(_) | wire::response::Kind::Invalid(_) => None,
                 })
             }
@@ -105,6 +110,8 @@ macro_rules! requests {
 requests! {
     ReadCheckedOut = "read_checked_out" -> Option<CheckedOut>;
     ReadChanges = "read_changes" -> Option<Changes>;
+    ReadBranches = "read_branches" -> Branches;
+    ReadPending = "read_pending" -> Option<Pending>;
 }
 
 /// What the project's repository has checked out. `None` without a repository, or in a project that isn't trusted.
@@ -123,6 +130,22 @@ pub struct ReadChanges {
     pub unsaved: Vec<WorkerPath>,
     /// The same for texts of the staging area.
     pub unsaved_staged: Vec<WorkerPath>,
+}
+
+/// The branches that projects have checked out. No git runs for it, so projects that aren't trusted have one, too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadBranches {
+    pub folders: Vec<WorkerPath>,
+}
+
+/// For each folder, in the same order. `None` without a repository or without a branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branches(pub Vec<Option<String>>);
+
+/// How much there is to commit and to push in a project. `None` as for [`ReadCheckedOut`], or if git has an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadPending {
+    pub folder: WorkerPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

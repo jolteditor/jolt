@@ -365,6 +365,7 @@ The nine compiled plugins are about 2 MB. What running them adds to the worker i
 - **Large projects:** ignored folders are listed only when they are expanded.
 - **Features that belong to the user's computer:** Open In, Reveal in Finder, dropping files from Finder, and the clipboard.
   Each needs an answer for remote projects: copy the files, or leave the item out.
+- **The window waits up to 20 ms for a branch that it is about to draw** (`workers::in_time`). It must not wait for a server.
 - **Clocks differ** between machines, so times of files are compared only on the server.
 - **Sleep** looks like a long drop.
 - **Other work goes on in `master`.** The path type touches most of `jolt-workbench`, so it is merged in small parts.

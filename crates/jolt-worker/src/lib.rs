@@ -7,7 +7,7 @@ mod unsaved;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use jolt_protocol::{Answers, Changes, Pipe, ReadChanges, ReadCheckedOut};
+use jolt_protocol::{Answers, Branches, Changes, Pipe, ReadBranches, ReadChanges, ReadCheckedOut, ReadPending};
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
 pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
@@ -24,6 +24,14 @@ impl Answers for Worker {
 
     fn ReadChanges(&self, request: ReadChanges) -> Option<Changes> {
         git::changes(request)
+    }
+
+    fn ReadBranches(&self, request: ReadBranches) -> Branches {
+        Branches(request.folders.iter().map(git::branch).collect())
+    }
+
+    fn ReadPending(&self, request: ReadPending) -> Option<jolt_git::Pending> {
+        git::repository(&request.folder)?.pending().ok()
     }
 }
 
@@ -71,6 +79,17 @@ mod tests {
             assert_eq!((checked_out.state, checked_out.branch.as_deref()), (RepositoryState::Normal, Some("main")));
             assert!(client.supports::<ReadCheckedOut>());
             assert_eq!(block_on(client.ask(ReadCheckedOut { folder: on_worker(Path::new("/")) })), Ok(None));
+        });
+    }
+
+    #[test]
+    fn reads_what_lists_of_projects_show() {
+        with_worker(|client, root| {
+            let folders = vec![on_worker(Path::new("/")), on_worker(root)];
+            assert_eq!(block_on(client.ask(ReadBranches { folders })), Ok(Branches(vec![None, Some("main".into())])));
+            std::fs::write(root.join("edited"), "other text").unwrap();
+            let pending = block_on(client.ask(ReadPending { folder: on_worker(root) })).unwrap();
+            assert_eq!(pending, Some(jolt_git::Pending { changed: 1, to_push: 0 }));
         });
     }
 

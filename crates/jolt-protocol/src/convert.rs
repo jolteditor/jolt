@@ -3,14 +3,20 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use jolt_git::{Change, CheckedOut, FileStatus, RepositoryState, Status, StatusRecord};
+use jolt_git::{Change, CheckedOut, FileStatus, Pending, RepositoryState, Status, StatusRecord};
 
-use crate::messages::{Changes, ChangesByKind, Greeting, ReadChanges, ReadCheckedOut};
+use crate::messages::{Branches, Changes, ChangesByKind, Greeting, ReadBranches, ReadChanges, ReadCheckedOut, ReadPending};
 use crate::{WorkerPath, wire};
 
 /// What a message lacks, or has that this version doesn't know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unknown(pub &'static str);
+
+impl From<std::convert::Infallible> for Unknown {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
 
 impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -37,6 +43,14 @@ fn known_path(bytes: Vec<u8>) -> Result<PathBuf, Unknown> {
 
 fn paths(paths: Vec<Vec<u8>>) -> Result<Vec<PathBuf>, Unknown> {
     paths.into_iter().map(known_path).collect()
+}
+
+fn worker_paths(paths: Vec<wire::Path>) -> Result<Vec<WorkerPath>, Unknown> {
+    paths.into_iter().map(TryInto::try_into).collect()
+}
+
+fn wire_paths(paths: Vec<WorkerPath>) -> Vec<wire::Path> {
+    paths.into_iter().map(Into::into).collect()
 }
 
 fn folder(path: Option<wire::Path>) -> Result<WorkerPath, Unknown> {
@@ -132,10 +146,63 @@ impl TryFrom<wire::ReadCheckedOutAnswer> for Option<CheckedOut> {
     }
 }
 
+impl From<ReadBranches> for wire::ReadBranches {
+    fn from(ReadBranches { folders }: ReadBranches) -> Self {
+        Self { folders: wire_paths(folders) }
+    }
+}
+
+impl TryFrom<wire::ReadBranches> for ReadBranches {
+    type Error = Unknown;
+
+    fn try_from(request: wire::ReadBranches) -> Result<Self, Unknown> {
+        Ok(Self { folders: worker_paths(request.folders)? })
+    }
+}
+
+impl From<Branches> for wire::ReadBranchesAnswer {
+    fn from(Branches(branches): Branches) -> Self {
+        Self { branches: branches.into_iter().map(|name| wire::Branch { name }).collect() }
+    }
+}
+
+impl From<wire::ReadBranchesAnswer> for Branches {
+    fn from(answer: wire::ReadBranchesAnswer) -> Self {
+        Self(answer.branches.into_iter().map(|branch| branch.name).collect())
+    }
+}
+
+impl From<ReadPending> for wire::ReadPending {
+    fn from(ReadPending { folder }: ReadPending) -> Self {
+        Self { folder: Some(folder.into()) }
+    }
+}
+
+impl TryFrom<wire::ReadPending> for ReadPending {
+    type Error = Unknown;
+
+    fn try_from(request: wire::ReadPending) -> Result<Self, Unknown> {
+        Ok(Self { folder: folder(request.folder)? })
+    }
+}
+
+impl From<Option<Pending>> for wire::ReadPendingAnswer {
+    fn from(answer: Option<Pending>) -> Self {
+        let pending = |Pending { changed, to_push }| wire::Pending { changed: changed as u64, to_push: to_push as u64 };
+        Self { pending: answer.map(pending) }
+    }
+}
+
+impl From<wire::ReadPendingAnswer> for Option<Pending> {
+    fn from(answer: wire::ReadPendingAnswer) -> Self {
+        let count = |count| usize::try_from(count).unwrap_or(usize::MAX);
+        answer.pending.map(|wire::Pending { changed, to_push }| Pending { changed: count(changed), to_push: count(to_push) })
+    }
+}
+
 impl From<ReadChanges> for wire::ReadChanges {
     fn from(ReadChanges { folder, by_stage, unsaved, unsaved_staged }: ReadChanges) -> Self {
-        let paths = |paths: Vec<WorkerPath>| paths.into_iter().map(Into::into).collect();
-        Self { folder: Some(folder.into()), by_stage, unsaved: paths(unsaved), unsaved_staged: paths(unsaved_staged) }
+        Self { folder: Some(folder.into()), by_stage, unsaved: wire_paths(unsaved), unsaved_staged: wire_paths(unsaved_staged) }
     }
 }
 
@@ -143,12 +210,11 @@ impl TryFrom<wire::ReadChanges> for ReadChanges {
     type Error = Unknown;
 
     fn try_from(request: wire::ReadChanges) -> Result<Self, Unknown> {
-        let paths = |paths: Vec<wire::Path>| paths.into_iter().map(TryInto::try_into).collect::<Result<Vec<_>, _>>();
         Ok(Self {
             folder: folder(request.folder)?,
             by_stage: request.by_stage,
-            unsaved: paths(request.unsaved)?,
-            unsaved_staged: paths(request.unsaved_staged)?,
+            unsaved: worker_paths(request.unsaved)?,
+            unsaved_staged: worker_paths(request.unsaved_staged)?,
         })
     }
 }
@@ -201,7 +267,7 @@ impl TryFrom<wire::Status> for Status {
     type Error = Unknown;
 
     fn try_from(status: wire::Status) -> Result<Self, Unknown> {
-        let change = |change: wire::Change| {
+        let change = |change: wire::Change| -> Result<Change, Unknown> {
             let status = change.status().try_into()?;
             Ok(Change { path: known_path(change.path)?, status, old_path: change.old_path.map(known_path).transpose()? })
         };
@@ -261,6 +327,16 @@ mod tests {
             let Some(Response::ReadChanges(arrived)) = received(Response::ReadChanges(changes.clone())) else { panic!("another answer") };
             assert_eq!(arrived, changes);
         }
+    }
+
+    #[test]
+    fn lists_keep_what_is_missing() {
+        let branches = Branches(vec![Some("main".into()), None, Some(String::new())]);
+        let Some(Response::ReadBranches(arrived)) = received(Response::ReadBranches(branches.clone())) else { panic!("another answer") };
+        assert_eq!(arrived, branches);
+        let pending = Some(Pending { changed: 0, to_push: 2 });
+        let Some(Response::ReadPending(arrived)) = received(Response::ReadPending(pending)) else { panic!("another answer") };
+        assert_eq!(arrived, pending);
     }
 
     #[test]

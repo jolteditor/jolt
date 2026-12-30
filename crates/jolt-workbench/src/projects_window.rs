@@ -172,12 +172,11 @@ impl ProjectsWindow {
         if waiting.is_empty() {
             return;
         }
-        let read = cx.background_spawn(async move {
-            let branch = |root: &Path| jolt_git::Repository::locate(root)?.current_branch().map(SharedString::from);
-            waiting.into_iter().map(|root| (branch(&root), root)).map(|(branch, root)| (root, branch)).collect()
-        });
+        let read = crate::project_branches::read(waiting.clone(), cx);
         self.branches = cx.spawn(async move |_, cx| {
-            let branches = read.await;
+            let Some(mut branches) = read.await else { return };
+            let branches = waiting.into_iter().map(|root| (branches.remove(&root).map(SharedString::from), root));
+            let branches = branches.map(|(branch, root)| (root, branch)).collect();
             cx.update(|cx| OpenProjects::have_branches(branches, cx));
         });
     }

@@ -31,7 +31,6 @@ use crate::file_path_popup::PopupPlace;
 use crate::tab_navigation::TabStep;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
@@ -801,8 +800,7 @@ impl Workbench {
             ],
         };
         workbench.restore_layout(window, cx);
-        // For the first frame, unless the project is far away.
-        workbench.read_branch(Duration::from_millis(20), cx);
+        workbench.read_branch(cx);
         workbench
     }
 
@@ -882,7 +880,7 @@ impl Workbench {
         });
         let telling = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
                 // GitBundle `git.fetch.progress` over git's last line (`withIndicator`, `doFetch`).
                 let (text, details) = ("Fetching\u{2026}".into(), told.line().into());
                 let status = crate::background_processes::Status { text, details, fraction: None };
@@ -2174,13 +2172,13 @@ impl Workbench {
 
     /// After a branch operation: the toolbar's branch, the log and the changes.
     pub(crate) fn refresh_branch(&mut self, cx: &mut Context<Self>) {
-        self.read_branch(Duration::ZERO, cx);
+        self.read_branch(cx);
         self.refresh_vcs(cx);
         cx.notify();
     }
 
-    /// Reads for the toolbar what is checked out. It waits as long as `patience` for the answer, and shows it later if it takes longer.
-    fn read_branch(&mut self, patience: Duration, cx: &mut Context<Self>) {
+    /// Reads for the toolbar what is checked out.
+    fn read_branch(&mut self, cx: &mut Context<Self>) {
         let number = self.branch_reads.next();
         if !self.trusted {
             self.branch_reads.is_current(number);
@@ -2188,7 +2186,7 @@ impl Workbench {
             return;
         }
         let answer = crate::workers::ask(&self.root, |folder| jolt_protocol::ReadCheckedOut { folder }, cx);
-        let answer = match cx.foreground_executor().block_with_timeout(patience, answer) {
+        let answer = match crate::workers::in_time(answer, cx) {
             Ok(checked_out) => return self.show_branch(number, checked_out, cx),
             Err(answer) => answer,
         };

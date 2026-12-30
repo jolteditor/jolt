@@ -122,6 +122,7 @@ mod problem_files;
 mod problems_view;
 mod process_popup;
 mod progress_panel;
+mod project_branches;
 mod project_sidebar;
 mod project_view;
 mod project_widget;

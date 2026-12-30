@@ -31,6 +31,8 @@ message Request {
   oneof kind {
     ReadCheckedOut read_checked_out = 10;
     ReadChanges read_changes = 11;
+    ReadBranches read_branches = 12;
+    ReadPending read_pending = 13;
   }
 }
 
@@ -43,6 +45,8 @@ message Response {
     // The answers have the numbers of their requests.
     ReadCheckedOutAnswer read_checked_out = 10;
     ReadChangesAnswer read_changes = 11;
+    ReadBranchesAnswer read_branches = 12;
+    ReadPendingAnswer read_pending = 13;
   }
 }
 
@@ -93,6 +97,38 @@ enum RepositoryState {
   REPOSITORY_STATE_DETACHED = 4;
   REPOSITORY_STATE_CHERRY_PICKING = 5;
   REPOSITORY_STATE_REVERTING = 6;
+}
+
+// The branches that projects have checked out. No git runs for it, so projects that aren't trusted have one, too.
+message ReadBranches {
+  repeated Path folders = 1;
+}
+
+message ReadBranchesAnswer {
+  // For each folder, in the same order.
+  repeated Branch branches = 1;
+}
+
+message Branch {
+  // None without a repository or without a branch.
+  optional string name = 1;
+}
+
+// How much there is to commit and to push in a project.
+message ReadPending {
+  Path folder = 1;
+}
+
+message ReadPendingAnswer {
+  // None as in `ReadCheckedOutAnswer`, or if git has an error.
+  Pending pending = 1;
+}
+
+message Pending {
+  // How many files git knows to have changed.
+  uint64 changed = 1;
+  // How many commits the branch has that its upstream lacks.
+  uint64 to_push = 2;
 }
 
 // The changes in the project's repository, and what a commit's message starts with.

@@ -254,6 +254,14 @@ mod tests {
             fn ReadChanges(&self, _: ReadChanges) -> Option<crate::Changes> {
                 None
             }
+
+            fn ReadBranches(&self, _: crate::ReadBranches) -> crate::Branches {
+                crate::Branches(Vec::new())
+            }
+
+            fn ReadPending(&self, _: crate::ReadPending) -> Option<jolt_git::Pending> {
+                None
+            }
         }
         let (here, there) = pipe();
         // A kind of message and a kind of request that are unknown, the latter with the number 7.

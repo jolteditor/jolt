@@ -15,15 +15,28 @@ struct Workers {
 
 impl Global for Workers {}
 
+/// How long the window may wait for an answer that is part of what it draws next. A worker on this computer takes less than a
+/// millisecond for something small. What is far away is shown later.
+const IN_TIME: Duration = Duration::from_millis(20);
+
 /// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
 /// answer if the connection ends.
 pub(crate) fn ask<R: Ask>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
-    let folder = MachinePath::local(root);
+    ask_local(request(MachinePath::local(root).on_machine().clone()), cx)
+}
+
+/// Asks the worker for this computer's projects.
+pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
     if !cx.has_global::<Workers>() {
         cx.set_global(Workers { local: local(cx.background_executor()) });
     }
-    let answer = cx.global::<Workers>().local.ask(request(folder.on_machine().clone()));
+    let answer = cx.global::<Workers>().local.ask(request);
     Box::pin(async move { answer.await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok() })
+}
+
+/// The answer if it comes in time for what is drawn next, or else what waits for it.
+pub(crate) fn in_time<T: 'static>(answer: BoxFuture<'static, T>, cx: &App) -> Result<T, impl Future<Output = T> + 'static> {
+    cx.foreground_executor().block_with_timeout(IN_TIME, answer)
 }
 
 /// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.

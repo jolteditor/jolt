@@ -12,7 +12,9 @@ mod pipe;
 mod server;
 
 pub use client::{Client, NoAnswer};
-pub use messages::{Answers, Ask, Changes, ChangesByKind, Greeting, ReadChanges, ReadCheckedOut, Request};
+pub use messages::{
+    Answers, Ask, Branches, Changes, ChangesByKind, Greeting, ReadBranches, ReadChanges, ReadCheckedOut, ReadPending, Request,
+};
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};
 pub use server::serve;
