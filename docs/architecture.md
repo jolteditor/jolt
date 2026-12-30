@@ -82,6 +82,8 @@ and end what they were doing.
   project once git is done.
 - What is told after a wait goes to the project it is about (`NotificationTarget`), not to the window.
 
+Projects on other computers are planned in [`remote.md`](remote.md).
+
 ## Plugins
 
 Language support that LSP doesn't cover (finding a language server, its settings, requests of its

@@ -1,0 +1,328 @@
+# Remote projects
+
+How Jolt will work on projects that are on another computer, starting with servers reached over SSH. Nothing of this is
+built yet: this is the plan.
+
+- [Goals](#goals)
+- [Decisions](#decisions)
+- [Parts](#parts)
+- [Paths](#paths)
+- [Protocol](#protocol)
+- [Local projects](#local-projects)
+- [Connections that drop](#connections-that-drop)
+- [SSH](#ssh)
+- [Terminals and runs](#terminals-and-runs)
+- [Language servers](#language-servers)
+- [Plugins](#plugins)
+- [Security](#security)
+- [What to watch out for](#what-to-watch-out-for)
+- [Steps](#steps)
+- [To confirm](#to-confirm)
+- [Sources](#sources)
+
+## Goals
+
+- A folder on a server opens like a local project: the same list, windows, shortcuts and Git support.
+- Typing never waits for the network.
+- What runs on the server goes on when Jolt disconnects or quits. This matters most for terminals and runs.
+- A connection that is lost for a moment is taken up again, without a restart or a reload.
+
+Left for later: Hangar, WSL and Docker, which can use the same worker over another connection, servers with Windows, and
+several people in one project.
+
+## Decisions
+
+- **The UI is local, the work is where the project is.** A program on the server, the worker, has the files, Git, search,
+  language servers, terminals and runs.
+- **Local projects use the same worker and the same messages.** Only what carries the messages differs.
+- **Messages say what is wanted, such as "commit these files".** There is no message to run any program or to read any
+  file for a feature that has none for its purpose.
+- **Every path of a project names its machine.** The standard library's functions for files don't take such a path.
+- **Files are not synced.** The server has the only copy. Jolt has the text of open files, unsaved text and the list of
+  files.
+- **A plugin has a file that describes it and a part that runs in the worker.** A part for the UI comes when a plugin
+  needs one.
+
+## Parts
+
+```text
+your computer                  server
+┌──────────────────────┐       ┌──────────────────────────────────────────────┐
+│ Jolt                 ├─ ssh ─┤ connection ── worker ──┬── git               │
+│ windows, editors     │       │                        ├── language server   │
+│ worker for local     │       │                        ├── holder: shell     │
+│ projects             │       │                        └── holder: run       │
+└──────────────────────┘       └──────────────────────────────────────────────┘
+```
+
+The remote side is one program with three roles:
+
+| Role | How many | Ends |
+|---|---|---|
+| Connection | One for each SSH connection | With the connection |
+| Worker | One for each version of Jolt in use | Some time after the last connection |
+| Holder | One for each terminal and run | With its program |
+
+The worker has to match the Jolt that connects, and each push to `master` makes a new canary, so workers are replaced
+often. Terminals and runs have to outlive that, which is why each has a holder.
+[Hangar](https://github.com/jolteditor/hangar) does the same.
+
+| Local | On the server |
+|---|---|
+| Windows, editors, undo, selection | Files, their list, watching them |
+| Syntax highlighting (tree-sitter) | Git |
+| Unsaved text and its recovery | Search in files |
+| Open tabs and layout | Language servers and the plugins that find them |
+| Settings of the UI, keymap, themes | Terminals, runs, their environment |
+| Which folders are trusted | Settings about programs, such as the path of `git` |
+
+## Paths
+
+A path such as `/Users/me/project` can exist on both computers. If one place in the code forgot that a project is remote,
+it would change the local file, without an error. So the compiler has to find these places:
+
+- **A type for the paths of projects** has the machine and the path on it. It is used for local projects too. It has
+  `join`, `parent`, `file_name` and so on, and can't be turned into a `Path` outside the worker.
+- **It follows the rules of its machine:** separators, whether case matters, and names that aren't valid Unicode, which
+  Linux allows. `PathBuf` follows those of the computer it runs on, so it would be wrong for a Linux project in Jolt on
+  Windows.
+- **Files are reached through the machine**, by messages to its worker.
+- **Copying between machines names both.**
+- **Jolt's settings, logs, updates and recovery files** are always local and keep `PathBuf`. What is stored for a project
+  (recent projects, trust, tabs, recovery) has the machine in its key.
+- **CI rejects `std::fs`, `Path::exists` and `Command::new`** in the crates that are for the UI, but for a list of
+  exceptions.
+
+This is the largest part of the work. In `jolt-workbench` about 340 lines use the disk directly and about 1,950 mention a
+path.
+
+## Protocol
+
+Three kinds of messages:
+
+| Kind | Examples |
+|---|---|
+| Request with an answer | Save a file, commit, rebase, list a folder, blame |
+| Stream | Search results, output of a terminal, messages of a language server, progress |
+| State that the worker keeps up to date | List of files, branch, references, changes, a rebase in progress |
+
+**State is what saves the most.** Opening Jolt's own repository now runs 26 `git` commands, 8 of which ask for the
+current commit, and one changed file runs 6. Each would be a round trip. Instead, the worker watches the project and sends
+what changed, and the UI reads the copy that it has.
+
+- **A request is completed by the worker.** The steps of a rebase or a commit don't come back to Jolt in between, so a
+  lost connection can't leave one half done.
+- **What changes something says what it expects.** Saving has the content last seen. If the file has other content by now,
+  nothing is written and Jolt asks, as it does for local files. Saving the same text twice does no harm.
+- **Long work can be cancelled**, and has progress.
+- **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
+  file or a noisy terminal doesn't hold up completion.
+- **Messages are compressed** above a small size.
+- **No versions.** Jolt talks only to a worker of the same build. The exception is a holder: what is said to one may only
+  gain optional fields.
+- **Search leaves out files with unsaved text.** Jolt searches those itself.
+- **A language server hears of a save** after the worker has answered it.
+
+`jolt-git` and `jolt-lsp` don't depend on gpui, and the UI already calls operations such as `commit` and `blame`, about 150
+of them, so they can move into the worker as they are. The settings that they have for the whole process, the path of
+`git` and the check for trust, become the worker's. Search and the detection of encodings are in `jolt-editor`, which
+depends on gpui, and have to move to a crate that doesn't.
+
+## Local projects
+
+The worker for local projects runs inside Jolt. Messages go through a pipe in memory, and are encoded, numbered and decoded
+as on any other connection.
+
+| | Carried by | Worker |
+|---|---|---|
+| Local project | Memory | In Jolt |
+| Tests | Memory, with delay and drops | In the test |
+| SSH | `ssh` | On the server |
+
+A separate process would also survive a crash of Jolt. It takes more time to start and more memory, and macOS may ask for
+access to folders again. As only the pipe would change, this can be decided later. Holders are processes for local projects
+too, so terminals outlive a restart of Jolt.
+
+Local projects show neither delays nor mixed-up machines, so:
+
+- **A setting for development adds delay and drops.** CI also runs the tests with 100 ms of delay.
+- **A test setup has a worker whose paths don't exist for the UI.** Anything that reaches the disk directly fails there.
+- **Times are compared before and after** for opening a project, opening a file, saving, and the status of Jolt's
+  repository. Local projects must not get slower.
+
+Code that reads the disk and goes on in the same step has to ask and go on when the answer is there. Until then the UI
+keeps what it shows, so that nothing flickers.
+
+## Connections that drop
+
+Each side numbers its messages and keeps them until the other has confirmed them. When a new connection takes up the
+session, each sends what the other is missing. VS Code does this too, and its times are a good start:
+
+| | Time |
+|---|---|
+| Messages are confirmed after | 2 s |
+| A sign of life is sent every | 5 s |
+| The connection counts as lost after silence of | 20 s, and at once if `ssh` ends |
+| Jolt tries again after | 0, 5, 5, 10, 10 s and so on, up to 30 s |
+| The worker keeps the session for | 3 hours |
+
+- **After sleep, Jolt checks the connection at once** instead of waiting for the silence to be noticed.
+- **What is kept has a limit.** Beyond it, the worker drops output and state and sends the present state after the
+  reconnect: the screen of a terminal, the list of files.
+- **Any part of Jolt can start from nothing.** If the session is gone, as after a restart of the server, Jolt asks for the
+  whole state again. Sending missed messages only makes this quicker.
+- **Nothing is repeated without knowing.** If the session is gone, Jolt doesn't know whether a request was carried out.
+  It shows the present state, and repeats only what is safe.
+
+| | Terminals and runs | Language servers | Open files |
+|---|---|---|---|
+| Short drop | Go on | Go on | Can be edited; saving waits |
+| Longer drop | Go on | Go on until the session ends | Read-only; unsaved text is kept locally |
+| Jolt quits | Go on | End | Open again at the next start |
+| Jolt updates | Go on | Start again | Open again |
+| The server restarts | End, and Jolt says so | Start again | Are read again |
+
+While disconnected, open files can be read. Other files can't be opened, and search is disabled.
+
+## SSH
+
+- **Jolt runs the `ssh` of the computer.** The user's configuration, keys, agents, jump hosts and known hosts apply.
+- **One `ssh` process for each server carries everything**, including forwarded ports. So one login is enough, servers may
+  forbid port forwarding, and connection sharing (`ControlMaster`), which OpenSSH for Windows lacks, isn't needed.
+- **Jolt shows the questions of `ssh` in dialogs:** unknown hosts, passphrases, passwords, codes. It passes itself as
+  `SSH_ASKPASS`.
+
+Connecting:
+
+1. `ssh` starts `sh` on the server, with a short script.
+2. The script reports the system and the processor, and whether the worker with this hash is there.
+3. If it isn't, Jolt sends it over the same connection. The server needs no internet access.
+4. The script starts it. It finds the worker that is running, or starts one, and passes messages on.
+
+The worker is a static Linux program, so the version of the system's C library doesn't matter. Hangar's comparable program
+is 3.8 MB. Its files go to a folder in the user's home that
+only the user can read. Workers of versions that nobody used for 30 days are deleted.
+
+**Reconnecting is a new login.** With a key or an agent nobody notices. Jolt keeps a password in memory until it quits. A
+code from a second factor has to be entered each time.
+
+## Terminals and runs
+
+- **A holder has the terminal's shell**, follows what is on the screen, and draws it for a client that attaches. Sending
+  old output again would make the terminal answer questions in it a second time.
+- **Output is passed on untouched**, so that images, links and keyboard protocols work.
+- **Several windows can show one terminal.** It has the size of the one last typed in.
+- **A run is started by its settings:** command, folder, environment. It belongs to the server, and has output, an exit code
+  and can be stopped. If it ends while Jolt is away, Jolt says so at the next connection.
+- **Some servers end all programs of a user who logs out** (`KillUserProcesses` of systemd). Where systemd is available,
+  holders run as a service of the user. Where programs would still end, Jolt says so when the first terminal opens.
+- **Local terminals and runs use holders too.**
+
+Jolt has no Terminal tool window yet. It is built for this from the start.
+
+## Language servers
+
+The worker starts the server that a plugin found, and passes the messages of the Language Server Protocol on. `jolt-lsp`
+stays on the UI's side at first.
+
+A language server can be initialized only once, so a Jolt that was started again can't use one that is still running. For
+that the worker has to keep the answer to `initialize`, the open files and the diagnostics, as
+[lspmux](https://codeberg.org/p2502/lspmux) does. This comes later. Until then, language servers end when Jolt quits.
+
+## Plugins
+
+A plugin gets a `plugin.toml`, with what Jolt has to know before it runs any of the plugin:
+
+```toml
+id = "rust"
+name = "Rust"
+description = "Rust support through rust-analyzer."
+permissions = ["run-programs", "download"]
+
+[parts]
+worker = "worker.wasm"
+```
+
+- **The worker part runs in the project's worker.** It has the four functions of today. `servers` is called when a project
+  opens, the others only in trusted projects. Language servers stay out of the file, as finding them needs code.
+- **It is sent to a server like the worker**, by its hash. Jolt's build already compiles plugins for other processors, so
+  the server needs no compiler.
+- **A UI part (`ui`) is planned for, but not built.** It would run in Jolt, have no access to files or programs, and talk to
+  the worker part by messages. It can't wait for an answer, and has to work while disconnected. Lists, tables and forms
+  need none: the worker part sends the data and Jolt draws it.
+- **Plugins still keep nothing between calls.** One that has to remember something gives it to Jolt to store.
+- **Settings and file types may join the file** when there is a use for them.
+
+The nine compiled plugins are about 2 MB. What running them adds to the worker is to be measured.
+
+## Security
+
+- **What the server sends is not trusted.** A server that was broken into must not get at the user's computer. The worker
+  can't make Jolt start programs, open links, read files or read the clipboard. Sizes and paths are checked.
+- **A remote folder has the same question of trust as a local one.** The worker runs neither Git nor language servers nor
+  plugins that start programs before the answer, whatever Jolt asks for.
+- **The worker listens on a socket that only the user can open**, never on a port.
+- **Forwarded ports are opened by the user**, on `localhost`.
+- **The SSH agent is passed on only if the user turns it on for a server.** Git needs it there to push with the user's keys
+  and to sign commits. Whoever administers the server could use the keys while Jolt is connected. The worker gives programs
+  one address for the agent that stays the same over reconnects.
+
+## What to watch out for
+
+- **File watching on Linux** needs a watch for each folder, and the system limits them. Ignored folders such as `target` are
+  left out. If the limit is reached, or the folder is on a network drive, which reports no changes, the worker looks for
+  changes at intervals.
+- **Large projects:** ignored folders are listed only when they are expanded.
+- **Features that belong to the user's computer:** Open In, Reveal in Finder, dropping files from Finder, and the clipboard.
+  Each needs an answer for remote projects: copy the files, or leave the item out.
+- **Clocks differ** between machines, so times of files are compared only on the server.
+- **Two Jolts of different versions on one server** have two workers, and so two sets of language servers.
+- **Sleep** looks like a long drop.
+- **Other work goes on in `master`.** The path type touches most of `jolt-workbench`, so it is merged in small parts.
+
+## Steps
+
+Each step, and each feature in the second, is merged once it works.
+
+1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
+   project going through them. Done when the tests also pass with delay.
+2. **Features, one at a time:** the rest of Git, files and saving, the list of files and watching, search, language servers
+   and plugins. Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
+3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
+4. **SSH.** The worker for Linux, connecting, questions in dialogs, Add Server, choosing a folder, and the states of a
+   server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed, and sleep
+   and a change of network go unnoticed.
+5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.
+6. **Runs and forwarded ports.**
+
+Afterwards: macOS as a server, language servers that outlive Jolt, Hangar, WSL and Docker, Windows as a server.
+
+## To confirm
+
+| Question | Proposed |
+|---|---|
+| How long can files be edited during a drop? | 30 seconds, then they are read-only |
+| What goes on after Jolt quits? | Terminals and runs, until they are closed. Later also language servers, for 30 minutes |
+| What if a remote project with a running terminal is closed? | Jolt asks whether to keep it running or stop it |
+| Which servers come first? | Linux x64 and arm64 |
+| Is the SSH agent passed on? | Not by default. A setting for each server |
+
+To measure or try:
+
+- The size of the worker with the plugins' runtime. It decides whether Jolt contains the workers for Linux or downloads
+  them.
+- How a Mac builds the worker for Linux during development. Rust alone can do it for code without C, as Hangar does, but
+  `wasmtime`, which runs the plugins, has a small C file on Linux.
+- Whether a push that changes only the UI leaves the worker's hash as it was, so that nothing has to be sent.
+
+## Sources
+
+- VS Code: [numbering and confirming messages](https://github.com/microsoft/vscode/blob/main/src/vs/base/parts/ipc/common/ipc.net.ts),
+  [reconnecting](https://github.com/microsoft/vscode/blob/main/src/vs/platform/remote/common/remoteAgentConnection.ts),
+  [terminals](https://github.com/microsoft/vscode/blob/main/src/vs/platform/terminal/node/ptyService.ts),
+  [where extensions run](https://code.visualstudio.com/api/advanced-topics/remote-extensions)
+- IntelliJ: `platform/eel/docs` in `intellij-community`, about its agent for other machines, and
+  [plugins in two parts](https://plugins.jetbrains.com/docs/intellij/split-mode-feature-development.html)
+- Zed: [how its remote development works](https://zed.dev/blog/remote-development) and
+  [its documentation](https://zed.dev/docs/remote-development). Only these pages, as the code is under the GPL.
+- Hangar: [its agent](https://github.com/jolteditor/hangar/blob/main/docs/architecture.md)
