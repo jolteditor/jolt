@@ -615,6 +615,13 @@ pub fn describe_sidebar(cx: &App) -> Vec<String> {
     sidebar.map(|sidebar| sidebar.read(cx).describe(cx)).unwrap_or_default()
 }
 
+/// The rows of the Project view of the project in front, for the debug port.
+pub fn describe_project_view(cx: &App) -> Vec<String> {
+    let project = cx.try_global::<OpenProjects>().and_then(|projects| projects.0.iter().find(|project| project.in_front));
+    let workbench = project.and_then(|project| project.workbench.upgrade());
+    workbench.map(|workbench| workbench.read(cx).project_view.read(cx).describe(cx)).unwrap_or_default()
+}
+
 /// What the window shows without a project in front, for the debug port; nothing with one.
 pub fn describe_empty(cx: &App) -> Vec<String> {
     let empty = ProjectsWindow::find(cx).and_then(|window| window.read(cx).ok()?.empty.clone());

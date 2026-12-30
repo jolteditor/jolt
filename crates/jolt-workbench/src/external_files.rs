@@ -6,7 +6,8 @@
 // - platform/platform-impl/src/com/intellij/platform/PlatformProjectOpenProcessor.kt
 
 //! Opens the folders and files that come from outside Jolt: the command line, another start of the program, or the system's
-//! file manager.
+//! file manager. Unlike in IntelliJ, a file that is in no open project doesn't go to the one last used, but to the scratch files
+//! ([`crate::opened_files`]).
 
 use std::path::{Path, PathBuf};
 
@@ -29,12 +30,12 @@ impl From<PathBuf> for ExternalPath {
     }
 }
 
-/// Where the paths come from, which decides the project that a file opens in.
+/// Where the paths come from, which decides what several of them open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Origin {
-    /// `CommandLineProcessor`: the project that has the file, or else the one last used.
+    /// `CommandLineProcessor`: all of them.
     CommandLine,
-    /// `ProjectUtil.openOrImportFilesAsync`: the project last used.
+    /// `ProjectUtil.openOrImportFilesAsync`: the first folder, or else the files.
     FileManager,
 }
 
@@ -64,15 +65,8 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// `PlatformProjectOpenProcessor.doOpenProject`: the project of a file that is in none of the open ones is the nearest folder
-/// above it that was one before, or the folder it is in.
-fn project_of(file: &Path) -> PathBuf {
-    let folder = file.parent().unwrap_or(file);
-    folder.ancestors().find(|folder| folder.join(".idea").is_dir()).unwrap_or(folder).to_owned()
-}
-
-/// What to open where, given the open projects, the one last used being the first.
-fn plan(paths: Vec<ExternalPath>, open: &[PathBuf], origin: Origin) -> Vec<Step> {
+/// What to open where, given the open projects and the folder of the scratch files.
+fn plan(paths: Vec<ExternalPath>, open: &[PathBuf], scratches: &Path, origin: Origin) -> Vec<Step> {
     // `openOrImportFilesAsync` ends with the first project that it opens.
     if origin == Origin::FileManager
         && let Some(folder) = paths.iter().find(|path| path.path.is_dir())
@@ -87,11 +81,10 @@ fn plan(paths: Vec<ExternalPath>, open: &[PathBuf], origin: Origin) -> Vec<Step>
             }
             continue;
         }
-        // Those that are about to open count as open, the newest as the one last used.
-        let known = || steps.iter().rev().map(|step| &step.root).chain(open);
-        // `findBestProject`.
-        let containing = known().find(|root| origin == Origin::CommandLine && path.path.starts_with(root));
-        let root = containing.or_else(|| known().next()).cloned().unwrap_or_else(|| project_of(&path.path));
+        // Those that are about to open count as open. A worktree can be in the folder of its repository, and has its files.
+        let known = steps.iter().map(|step| step.root.as_path()).chain(open.iter().map(PathBuf::as_path));
+        let containing = known.filter(|root| path.path.starts_with(root)).max_by_key(|root| root.components().count());
+        let root = containing.unwrap_or(scratches).to_owned();
         match steps.iter_mut().find(|step| step.root == root) {
             Some(step) => step.files.push(path),
             None => steps.push(Step { root, files: vec![path] }),
@@ -105,15 +98,17 @@ fn plan(paths: Vec<ExternalPath>, open: &[PathBuf], origin: Origin) -> Vec<Step>
 pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: &mut App) -> Result<(), String> {
     let (paths, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.path.exists());
     let paths = paths.into_iter().map(|path| ExternalPath { path: dunce::canonicalize(&path.path).unwrap_or(path.path), ..path });
-    let last = cx.try_global::<LastFocused>().map(|last| last.0);
-    let mut open = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
-    open.sort_by_key(|project| (Some(project.window) != last, !project.in_front, project.is_waiting));
+    let open = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
     let mut open: Vec<PathBuf> = open.into_iter().map(|project| project.root).collect();
     if open.is_empty() {
         open = crate::projects_window::restored(cx);
     }
 
-    let steps = plan(paths.collect(), &open, origin);
+    let paths: Vec<_> = paths.collect();
+    // Without a folder for the settings there are no scratch files.
+    let folder = || paths.iter().find_map(|path| path.path.parent()).map(Path::to_owned).unwrap_or_default();
+    let scratches = crate::scratches::place().unwrap_or_else(folder);
+    let steps = plan(paths, &open, &scratches, origin);
     let count = steps.len();
     for (index, Step { root, files }) in steps.into_iter().enumerate() {
         let is_last = index + 1 == count;
@@ -198,19 +193,19 @@ mod tests {
         let [one, two, inner] = ["one", "two", "one/inner"].map(|name| folder.join(name));
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::create_dir_all(two.join("src")).unwrap();
-        std::fs::create_dir_all(two.join(".idea")).unwrap();
         let [in_one, in_two] = [inner.join("a.txt"), two.join("src/b.txt")];
         let paths = |paths: &[&Path]| paths.iter().map(|path| ExternalPath::from(path.to_path_buf())).collect::<Vec<_>>();
-        let plan = |given: &[&Path], open: &[PathBuf], origin| plan(paths(given), open, origin);
+        let scratches = folder.join("scratches");
+        let plan = |given: &[&Path], open: &[PathBuf], origin| plan(paths(given), open, &scratches, origin);
 
-        // Without an open project: where there was one before, or else the file's folder.
-        assert_eq!(plan(&[&in_two], &[], Origin::CommandLine), [step(&two, &[&in_two])]);
-        assert_eq!(plan(&[&in_one], &[], Origin::CommandLine), [step(&inner, &[&in_one])]);
-        // The open project that has it, or the one last used.
-        let open = [two.clone(), one.clone()];
-        assert_eq!(plan(&[&in_one], &open, Origin::CommandLine), [step(&one, &[&in_one])]);
-        assert_eq!(plan(&[&in_one], &open[..1], Origin::CommandLine), [step(&two, &[&in_one])]);
-        assert_eq!(plan(&[&in_one], &open, Origin::FileManager), [step(&two, &[&in_one])]);
+        // The open project that has it, the innermost of several, or else the scratch files.
+        let open = [two.clone(), one.clone(), inner.clone()];
+        for origin in [Origin::CommandLine, Origin::FileManager] {
+            assert_eq!(plan(&[&in_one], &open[..2], origin), [step(&one, &[&in_one])]);
+            assert_eq!(plan(&[&in_one], &open, origin), [step(&inner, &[&in_one])]);
+            assert_eq!(plan(&[&in_one, &in_two], &open[..1], origin), [step(&scratches, &[&in_one]), step(&two, &[&in_two])]);
+            assert_eq!(plan(&[&in_two], &[], origin), [step(&scratches, &[&in_two])]);
+        }
         // A folder is a project, and the files after it open in it.
         assert_eq!(plan(&[&one, &in_one], &[], Origin::CommandLine), [step(&one, &[&in_one])]);
         assert_eq!(plan(&[&one, &two, &one, &in_one], &[], Origin::CommandLine), [step(&one, &[&in_one]), step(&two, &[])]);

@@ -558,6 +558,9 @@ impl EditorArea {
     pub(crate) fn is_path_non_project(&self, path: &Path) -> bool {
         if path.starts_with(&self.root) {
             self.exclusions.is_excluded(path, false)
+        } else if crate::scratches::is_place(&self.root) {
+            // That window is for them.
+            false
         } else {
             !crate::project_view::scratch_dir().is_some_and(|scratches| path.starts_with(scratches))
         }
@@ -1262,6 +1265,19 @@ impl EditorArea {
             }
         }
         paths
+    }
+
+    /// The files in the tabs.
+    pub(crate) fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.tabs.iter().filter(|tab| tab.is_file()).map(|tab| self.root.join(&tab.path))
+    }
+
+    /// Closes the tabs of `files`, except where one can't be saved.
+    pub(crate) fn close_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        for side in self.sides() {
+            self.close_where(side, |_, tab| tab.is_file() && files.contains(&root.join(&tab.path)), window, cx);
+        }
     }
 
     /// `CloseEditorAction` on tab `index`.

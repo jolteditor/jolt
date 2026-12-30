@@ -40,6 +40,7 @@ use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
 use crate::log_filters::Filters;
+use crate::opened_files;
 use crate::scratches::CHANGE_LANGUAGE;
 use gpui::App;
 use jolt_git::{FileStatus, Repository, RepositoryState};
@@ -244,6 +245,13 @@ pub(crate) fn project_view_menu(context: &FileContext, root: &Path, cx: &App) ->
         CHANGE_LANGUAGE => present_change_language(item, context, cx),
         _ => present_project_view(item, context, &new_group, &git_group),
     })
+}
+
+/// Adds the action that takes files opened alone off their list, after the one that deletes them.
+pub(crate) fn add_remove_opened(entries: &mut Vec<MenuEntry>) {
+    let is_delete = |entry: &MenuEntry| matches!(entry, MenuEntry::Item(item) if item.id == "$Delete");
+    let place = entries.iter().position(is_delete).map_or(entries.len(), |place| place + 1);
+    entries.insert(place, MenuEntry::Item(MenuItem::new(opened_files::REMOVE, opened_files::REMOVE_TEXT)));
 }
 
 /// `ScratchChangeLanguageAction.update`: for scratch files.

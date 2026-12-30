@@ -3790,8 +3790,9 @@ crisp at 1x, 2x and fractional scales (Windows 125% and 150%, Linux) as the scre
 - **IntelliJ:** of folders dropped on its icon in the Dock, or opened with it in the Finder, only the first opens, and files among them
   are left out (`ProjectUtil.openOrImportFilesAsync` ends with the first project). Files go to the project last used, not to the one
   they are in, which is where the command line opens them.
-- **Jolt:** the same (`plan` in `crates/jolt-workbench/src/external_files.rs`).
-- **Fork:** every folder opens, and files go where they belong.
+- **Jolt:** the same for folders (`plan` in `crates/jolt-workbench/src/external_files.rs`). Files go to the project they are in, or to
+  the scratch files.
+- **Fork:** every folder opens, and the files among them too.
 
 ### Rows with a next step look as if they had none
 

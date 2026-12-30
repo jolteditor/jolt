@@ -2535,6 +2535,9 @@ impl Workbench {
         let context = in_view(self, path.clone(), cx);
         let entries_for = |this: &Self, context: &FileContext, cx: &App| {
             let mut entries = context_menus::project_view_menu(context, &this.root, cx);
+            if !this.project_view.read(cx).opened_among(context.paths()).is_empty() {
+                context_menus::add_remove_opened(&mut entries);
+            }
             this.present_fetch(&mut entries, cx);
             entries
         };
@@ -2862,9 +2865,17 @@ impl Workbench {
             // (opened) or folder, in the selected folder or the selected file's.
             "NewScratchFile" => self.new_scratch_file(Some(context.path.clone()), false, window, cx),
             crate::scratches::CHANGE_LANGUAGE => self.change_language(context.paths().to_vec(), window, cx),
+            crate::opened_files::REMOVE => {
+                let files = self.project_view.read(cx).opened_among(context.paths());
+                self.editors.update(cx, |editors, cx| editors.close_files(&files, window, cx));
+                self.project_view.update(cx, |view, cx| view.remove_opened(&files, cx));
+            }
             "NewFile" | "NewDir" => {
                 let directory = if context.is_directory {
                     context.path.clone()
+                } else if crate::scratches::is_place(&self.root) && !context.path.starts_with(&self.root) {
+                    // Beside a file opened alone, the new one wouldn't be in the tree.
+                    self.root.clone()
                 } else {
                     context.path.parent().map(Path::to_path_buf).unwrap_or_default()
                 };

@@ -17,6 +17,7 @@
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `update`: updates Jolt from the feed at `JOLT_UPDATE_FEED`, signed with `JOLT_UPDATE_KEY`, and restarts it.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
+//! - `projectview`: the rows of the Project view of the project in front, a star before the selected ones.
 //! - `open PATH`: opens a file in the window's editor area.
 //! - `mainmenu PATH`: writes the menu bar's menus in the same form as `menu`; where the system has no menu bar, those of the
 //!   window's own.
@@ -586,6 +587,8 @@ impl State {
                         files.iter().map(|f| format!(" | {}", f.display())).collect::<String>()
                     ));
                 }
+                // projectview: the rows of the Project view, indented as in the tree.
+                "projectview" => return Ok(jolt_workbench::describe_project_view(cx).join("\n")),
                 // headermenu: the main menu's names in the window's header, and which menu is open; then those of the bar in full screen.
                 "headermenu" => return jolt_workbench::debug_menu_bar(window, cx),
                 // menuplaces: where the popup menus that show were asked for, in their windows, oldest first.

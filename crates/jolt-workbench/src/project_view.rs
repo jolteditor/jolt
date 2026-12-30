@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis_ignore::Exclusions;
 use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
+use crate::opened_files;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use jolt_ui::ActiveTheme;
 use jolt_ui::advanced_settings::{self, SHOW_SCRATCHES};
@@ -84,6 +85,8 @@ pub struct ProjectView {
     tree: Entity<Tree<PathBuf>>,
     navigation: Option<gpui::Task<()>>,
     expansion: Option<gpui::Task<()>>,
+    /// Looks for the files opened alone.
+    look: Option<gpui::Task<()>>,
 }
 
 impl EventEmitter<jolt_ui::tree::TreeDrop<PathBuf>> for ProjectView {}
@@ -104,8 +107,7 @@ pub(crate) fn exclusions(root: &Path) -> std::sync::Arc<Exclusions> {
 
 impl ProjectView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
-        let location: gpui::SharedString = format!(" \u{2009}{}", display_location(&root)).into();
+        let location = location(&root);
         let bigger_font = jolt_ui::advanced_settings::BIGGER_FONT_IN_PROJECT_VIEW.is_on();
         let rows = std::rc::Rc::new(std::cell::RefCell::new(Presentation { bigger_font, ..Presentation::default() }));
         let renderer = {
@@ -214,6 +216,7 @@ impl ProjectView {
             tree,
             navigation: None,
             expansion: None,
+            look: None,
             model: Model::read(&root),
             states: HashMap::new(),
             follow: false,
@@ -228,6 +231,11 @@ impl ProjectView {
         });
         let mut view = view;
         view.update_presentation(cx);
+        if view.is_of_scratches() {
+            view.model.opened = opened_files::listed();
+            view.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            view.look_for_opened(cx);
+        }
         view.rebuild(cx);
         view
     }
@@ -260,7 +268,59 @@ impl ProjectView {
 
     /// Whether the scratch files have no node beside the project's. They are what it shows in their own window.
     fn hides_scratches(&self) -> bool {
-        !(self.shows_scratches && SHOW_SCRATCHES.is_on()) || crate::scratches::is_place(&self.root)
+        !(self.shows_scratches && SHOW_SCRATCHES.is_on()) || self.is_of_scratches()
+    }
+
+    /// Whether it is that of the scratch files' own window.
+    fn is_of_scratches(&self) -> bool {
+        crate::scratches::is_place(&self.root)
+    }
+
+    /// Lists those of the files opened alone that are there. On a network drive that can take a while to tell.
+    fn look_for_opened(&mut self, cx: &mut Context<Self>) {
+        let look = cx.background_spawn(async { opened_files::listed().into_iter().filter(|file| !file.is_file()).collect::<Vec<_>>() });
+        self.look = Some(cx.spawn(async move |this, cx| {
+            let gone = look.await;
+            this.update(cx, |this, cx| {
+                let mut files = opened_files::listed();
+                files.retain(|file| !gone.contains(file));
+                this.show_opened(files, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn show_opened(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.model.opened != files {
+            self.model.opened = files;
+            self.rebuild(cx);
+        }
+    }
+
+    /// Adds those of the files in the editors that aren't scratch files to the list of files opened alone.
+    fn add_opened(&mut self, mut files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        files.retain(|file| !file.starts_with(&self.root) && !self.model.opened.contains(file));
+        if files.is_empty() {
+            return;
+        }
+        opened_files::add(files.iter().cloned());
+        let mut shown = opened_files::listed();
+        shown.retain(|file| files.contains(file) || self.model.opened.contains(file));
+        self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+        self.show_opened(shown, cx);
+    }
+
+    /// Those of `files` that are in the list of files opened alone.
+    pub(crate) fn opened_among(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+        files.iter().filter(|file| self.model.opened.contains(file)).cloned().collect()
+    }
+
+    /// Takes files off that list.
+    pub(crate) fn remove_opened(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        opened_files::remove(files);
+        let mut left = self.model.opened.clone();
+        left.retain(|file| !files.contains(file));
+        self.show_opened(left, cx);
     }
 
     fn update_presentation(&mut self, cx: &App) {
@@ -357,6 +417,7 @@ impl ProjectView {
         let is_scratch = scratch_dir().is_some_and(|folder| path.starts_with(folder));
         let mut model = self.model.clone();
         let mut accepts = |pane| match pane {
+            Pane::Project if self.model.opened.iter().any(|file| file == path) => true,
             Pane::Project if is_scratch => !model.hide_scratches,
             Pane::Scratches => is_scratch && !is_dir,
             Pane::Open => tabs.iter().any(|tab| self.root.join(tab) == path),
@@ -403,6 +464,10 @@ impl ProjectView {
         cx.notify();
     }
     pub fn editors_changed(&mut self, editors: &Entity<crate::editor_area::EditorArea>, cx: &mut Context<Self>) {
+        if self.is_of_scratches() {
+            let files = editors.read(cx).files().collect();
+            self.add_opened(files, cx);
+        }
         if self.pane() == Pane::Open {
             let old = std::mem::take(&mut self.model.paths);
             self.model.set_paths(&self.root, editors.read(cx).tab_paths());
@@ -446,6 +511,9 @@ impl ProjectView {
         if anchor.as_os_str().is_empty() {
             let Some(dir) = scratch_dir() else { return };
             self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            if self.is_of_scratches() {
+                return self.rebuild(cx);
+            }
             anchor = dir;
         }
         if !anchor.is_dir() && !self.rows.borrow().files_with_children.contains(&anchor) {
@@ -488,7 +556,10 @@ impl ProjectView {
     /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
     pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
         let mut root = self.tree_root();
-        if self.pane() == Pane::Project
+        let is_opened = self.pane() == Pane::Project && self.model.opened.iter().any(|file| file == path);
+        if is_opened {
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+        } else if self.pane() == Pane::Project
             && !self.model.hide_scratches
             && let Some(s) = scratch_dir()
             && path.starts_with(&s)
@@ -496,7 +567,7 @@ impl ProjectView {
             root = s;
             self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
         }
-        if !path.starts_with(&root) || !self.model.accepts(path, path.is_dir()) {
+        if !is_opened && (!path.starts_with(&root) || !self.model.accepts(path, path.is_dir())) {
             return;
         }
         let folders: Vec<PathBuf> =
@@ -520,6 +591,9 @@ impl ProjectView {
 
     /// Reads the folders again (`ProjectView.refresh`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.is_of_scratches() {
+            self.look_for_opened(cx);
+        }
         self.rebuild(cx);
     }
 
@@ -532,6 +606,10 @@ impl ProjectView {
                 Some(if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) })
             });
         });
+        if self.is_of_scratches() {
+            opened_files::relocated(moves);
+            self.model.opened = opened_files::listed();
+        }
         self.rebuild(cx);
     }
 
@@ -627,6 +705,20 @@ impl ProjectView {
     }
 }
 
+impl ProjectView {
+    /// The tree's rows, for the debug port.
+    pub fn describe(&self, cx: &App) -> Vec<String> {
+        let tree = self.tree.read(cx);
+        let rows = self.rows.borrow();
+        let row = |row: &jolt_ui::tree::TreeRow<PathBuf>| {
+            let mark = if tree.is_selected(&row.id) { "* " } else { "" };
+            let location = rows.locations.get(&row.id).map(|text| format!("\t{}", text.trim())).unwrap_or_default();
+            format!("{}{mark}{}{location}", "  ".repeat(row.depth), rows.name(&row.id))
+        };
+        tree.rows().iter().map(row).collect()
+    }
+}
+
 /// The Project view's key context, for the plain keys of actions on its selection.
 pub(crate) const KEY_CONTEXT: &str = "ProjectView";
 
@@ -654,7 +746,9 @@ fn project_cell(
     let is_root = row.id == root;
     let is_cut = rows.cut.contains(&row.id);
     let file = row.leaf && !rows.empty_folders.contains(&row.id) || rows.files_with_children.contains(&row.id);
-    let cell = if row.id.as_os_str().is_empty() {
+    let cell = if row.id.as_os_str().is_empty() && crate::scratches::is_place(root) {
+        ColoredCell::new(height).icon(opened_files::ICON)
+    } else if row.id.as_os_str().is_empty() {
         ColoredCell::new(height).icon("expui/fileTypes/scratches.svg")
     } else if is_root {
         ColoredCell::new(height).icon(nodes::MODULE)
@@ -676,6 +770,10 @@ fn project_cell(
     } else {
         let name = rows.name(&row.id);
         let cell = cell.append(with_problems(Fragment::new(name, color)));
+        let cell = match rows.locations.get(&row.id) {
+            Some(location) => cell.append(Fragment::new(location.clone(), window::info_foreground(theme))),
+            None => cell,
+        };
         if let Some(details) = rows.details.get(&row.id) {
             let muted = theme.color_chain(&["Component.infoForeground"], if theme.is_dark() { 0x787878 } else { 0x999999 });
             cell.append(Fragment::new("  ", foreground)).append(Fragment::new(details.clone(), muted).smaller())
@@ -758,6 +856,12 @@ fn entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) || entry.path().is_dir();
         (entry.path(), is_dir)
     })
+}
+
+/// The text after a node's name that tells where it is.
+fn location(path: &Path) -> gpui::SharedString {
+    // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
+    format!(" \u{2009}{}", display_location(path)).into()
 }
 
 /// `~/Projects/jolt` style location for the root node.

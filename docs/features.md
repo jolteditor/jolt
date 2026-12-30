@@ -1754,18 +1754,19 @@ menu and the menu of the toolbar over selected text open it.
 #### Opening from outside
 
 - **Works:**
-  - `jolt [--line N] [--column N] PATH…` in a terminal opens folders as projects, and files in the project that has them, else in
-    the one last used, else in the project they are in on disk (`CommandLineProcessor`). A path that isn't there is told in a
-    dialog and in the terminal. `jolt` alone opens the folder it is started in, or shows Jolt.
+  - `jolt [--line N] [--column N] PATH…` in a terminal opens folders as projects, and files in the open project whose folder they are
+    in, the innermost of several, else in [Scratch](#scratch). A path that isn't there is told in a dialog and in the terminal. `jolt`
+    alone opens the folder it is started in, or shows Jolt.
   - Only one Jolt runs. Another start hands its command line to it (`DirectoryLock`, `crates/jolt/src/instance.rs`). If it doesn't
     answer within 5 seconds, a dialog tells so. Stable and canary run beside each other.
   - An installed Jolt doesn't keep the terminal: the command ends once Jolt has the paths or goes on by itself.
   - macOS: Open With in the Finder, and folders and files dropped on the icon, also as what Jolt starts with. Of several folders the
-    first opens, as in IntelliJ.
+    first opens, as in IntelliJ, and files go where the command line opens them.
   - Tools | Create Command-Line Launcher tells which folder to add to the `PATH`, or that the command is there.
 - **Missing:** the options `--wait` (for `EDITOR`), `--edit`, `--temp-project`, and the commands `diff` and `merge`. On Wayland the running Jolt may only
   ask for attention instead of coming to the front, as the other one's activation token isn't handed over.
-- **Differs:** a file after a folder may also be named from that folder: `jolt project src/main.rs`.
+- **Differs:** a file after a folder may also be named from that folder: `jolt project src/main.rs`. A file in no open project
+  goes to the one last used in IntelliJ, and from the file manager every file does.
 
 #### Trusted projects
 
@@ -1944,15 +1945,24 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
   - It isn't a project: it is always trusted, never asks, has no Git, so neither Commit nor Git among the tool windows, and isn't
     among the recent projects, in the home's table or its number of open ones. Next Project, Previous Project, Close Other Projects
     and Close All Projects leave it out. When the last project closes the home shows, not Scratch.
+  - Opened Files, below the scratch files in the Project view, has the files that are open there but are elsewhere on the disk: those
+    from the file manager or a terminal that are in no open project (`opened_files.rs`). The newest is at the top, with its folder in
+    gray. They stay there once their tab is closed, 50 at most, until Remove from Opened Files in their menu, which closes the tab and
+    leaves the file. One that is gone isn't shown. Renamed, they stay; moved among the scratch files, they are such a file.
+  - New makes a file among the scratch files, also with one of Opened Files selected. Language servers don't get the opened files, and Git
+    only those in a trusted folder.
   - The home has the three files changed last, with their folder and when that was. A click opens one in Scratch, Show All opens Scratch.
     New Scratch File is a button there, and its shortcut works.
 - **Missing:**
-  - The design's "Opened Files": files opened alone, from the file manager or a terminal. They open in the project used last, or else
-    their folder opens as a project.
+  - The home doesn't have the opened files.
+  - Find in Files and Go to File don't look in the opened files.
+  - Opening the folder of an opened file as a project from its menu.
   - The scratch files on the home aren't reached by the arrow keys.
 - **Differs from the design:** Scratches and Consoles stays in each project's Project view.
 - **Checked:** on macOS, dark and light, the list open and folded, a narrow window; every click above. `several_projects` has a test.
-  In Windows 11 and Ubuntu the line, its window, a new file, the folded list and the home's section.
+  In Windows 11 and Ubuntu the line, its window, a new file, the folded list and the home's section. Opened Files on macOS: from a
+  terminal, also as what Jolt starts with, dropped on the list and on an editor, its menu, renaming, dragging into Scratch, a restart.
+- **Not checked:** Opened Files in Windows and Linux, and from the Finder itself.
 
 #### All worktrees of a project
 

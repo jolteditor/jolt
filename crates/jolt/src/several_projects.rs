@@ -1489,3 +1489,107 @@ fn scratch(cx: &mut TestAppContext) {
     perform("CloseProject", window, cx);
     assert_eq!((home(cx)[0].as_str(), open(cx)), ("home", vec!["Scratch".into()]));
 }
+
+#[test]
+fn leave_files_opened_alone_to_scratch() {
+    run_alone("several_projects::opened_alone");
+}
+
+#[gpui::test]
+#[ignore = "leave_files_opened_alone_to_scratch runs it in a process of its own"]
+fn opened_alone(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let root = folder.path().join("a");
+    let away = folder.path().join("downloads");
+    for folder in [&root, &away] {
+        std::fs::create_dir(folder).expect("a folder");
+    }
+    let [inside, first, second] = [root.join("in.txt"), away.join("first.txt"), away.join("second.json")];
+    for file in [&inside, &first, &second] {
+        std::fs::write(file, "text").expect("a file");
+    }
+    cx.update(|cx| {
+        trusted_projects::set_trusted(&root, true, cx);
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let open_files = |files: &[&PathBuf], origin, cx: &mut TestAppContext| {
+        let files = files.iter().map(|file| file.to_path_buf().into()).collect();
+        cx.update(|cx| jolt_workbench::open_external(files, origin, false, cx)).expect("they are there");
+        cx.run_until_parked_with_frame();
+    };
+    // Without the folders.
+    let tree = |cx: &TestAppContext| -> Vec<String> {
+        let rows = cx.read(jolt_workbench::describe_project_view);
+        rows.iter().map(|row| row.trim().split('\t').next().unwrap_or_default().to_owned()).collect()
+    };
+    // Chooses `action` in the menu of the row with this name; without one it only tells the menu's actions on files.
+    let choose = |name: &str, action: &str, cx: &mut TestAppContext| {
+        let row = tree(cx).iter().position(|row| row.trim_start_matches("* ") == name).expect("it is in the tree");
+        // The rows are 24 high, the first one's middle is at 100.
+        let place = gpui::point(gpui::px(420.), gpui::px(100. + 24. * row as f32));
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.simulate_mouse_down(place, gpui::MouseButton::Right, Default::default());
+        window.simulate_mouse_up(place, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked_with_frame();
+        let chosen = cx.update(|cx| jolt_ui::popup_menu::choose_open(action, cx));
+        cx.run_until_parked_with_frame();
+        chosen
+    };
+    const REMOVE: &str = "Scratch.RemoveFromOpenedFiles";
+    let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
+
+    // Nothing is listed before.
+    cx.update(|cx| jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder"), Showing::InFront, |_, _, _| {}, cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(tree(cx), rows(&["* Scratch"]));
+    // One in an open project goes there, from wherever it is opened, and any other one to the scratch files.
+    use jolt_workbench::Origin::{CommandLine, FileManager};
+    for origin in [FileManager, CommandLine] {
+        open_files(&[&inside], origin, cx);
+        assert_eq!(open(cx), ["Scratch", "A"]);
+        open_files(&[&first], origin, cx);
+        assert_eq!((open(cx), tree(cx)), (rows(&["SCRATCH", "a"]), rows(&["* Scratch", "Opened Files", "first.txt"])));
+    }
+    // The newest is at the top, and one opened again stays where it is.
+    open_files(&[&second], FileManager, cx);
+    open_files(&[&first], FileManager, cx);
+    assert_eq!(tree(cx), rows(&["* Scratch", "Opened Files", "second.json", "first.txt"]));
+    // It is the real file. A tab that closes leaves it in the list.
+    VisualTestContext::from_window(window, cx).simulate_input("more ");
+    perform("SaveAll", window, cx);
+    assert_eq!(std::fs::read_to_string(&first).expect("the file").trim_end(), "more text");
+    perform("CloseContent", window, cx);
+    assert_eq!(tree(cx).len(), 4);
+
+    // Taken off the list, the file closes and stays on the disk. A scratch file has no such action.
+    let own = jolt_settings::scratch_folder().expect("a folder").join("own.txt");
+    std::fs::write(&own, "").expect("a file");
+    open_files(&[&own, &second], CommandLine, cx);
+    perform("Synchronize", window, cx);
+    assert_eq!(tree(cx), rows(&["* Scratch", "own.txt", "Opened Files", "second.json", "first.txt"]));
+    assert!(!choose("own.txt", REMOVE, cx));
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+    assert!(choose("second.json", REMOVE, cx));
+    assert_eq!((tree(cx).len(), second.is_file()), (4, true));
+    assert!(tree(cx).iter().all(|row| !row.contains("second")));
+    // One that is gone isn't listed, and is again once it is back.
+    let kept = folder.path().join("kept");
+    std::fs::rename(&first, &kept).expect("it moves");
+    open_files(&[&second], CommandLine, cx);
+    perform("Synchronize", window, cx);
+    assert!(tree(cx).iter().all(|row| !row.contains("first")), "{:?}", tree(cx));
+    std::fs::rename(&kept, &first).expect("it moves");
+    perform("Synchronize", window, cx);
+    assert!(tree(cx).iter().any(|row| row.contains("first")), "{:?}", tree(cx));
+
+    // The next time they are there too.
+    perform("CloseProject", window, cx);
+    assert_eq!(open(cx), ["A"]);
+    cx.update(|cx| jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder"), Showing::InFront, |_, _, _| {}, cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(tree(cx), rows(&["* Scratch", "own.txt", "Opened Files", "second.json", "first.txt"]));
+}

@@ -64,6 +64,8 @@ pub(super) struct Model {
     pub details: bool,
     pub compact: bool,
     pub hide_scratches: bool,
+    /// The files listed below the scratch files, in their own window.
+    pub opened: Vec<PathBuf>,
     pub disable_nesting: bool,
     pub rules: presentation::Rules,
 }

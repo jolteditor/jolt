@@ -1852,7 +1852,7 @@ impl<T: TreeId> Tree<T> {
         self.rows.iter().map(|row| &row.id).filter(|id| selected.contains(id)).collect()
     }
 
-    fn is_selected(&self, id: &T) -> bool {
+    pub fn is_selected(&self, id: &T) -> bool {
         self.selected.as_ref() == Some(id) || self.also_selected.contains(id)
     }
 

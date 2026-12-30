@@ -94,6 +94,8 @@ pub(super) struct Presentation {
     pub exclusions: std::sync::Arc<Exclusions>,
     pub labels: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, String>,
+    /// The folders of the files opened alone.
+    pub locations: HashMap<PathBuf, gpui::SharedString>,
     pub parents: HashMap<PathBuf, PathBuf>,
     pub files_with_children: HashSet<PathBuf>,
     pub compacted: HashMap<PathBuf, PathBuf>,
@@ -147,6 +149,19 @@ impl Presentation {
                 types.push(self.directory(path, expanded, anchor, model));
             }
             roots.push(TreeNode::branch(id, types));
+        } else if model.pane == Pane::Project && !model.opened.is_empty() {
+            // In their own window, the scratch files have these beside them.
+            let id = PathBuf::new();
+            self.labels.insert(id.clone(), crate::opened_files::NAME.into());
+            let mut files = vec![];
+            if expanded.contains(&id) {
+                for path in &model.opened {
+                    self.file(path, model);
+                    self.locations.insert(path.clone(), location(path.parent().unwrap_or(path)));
+                    files.push(TreeNode::leaf(path.clone()));
+                }
+            }
+            roots.push(TreeNode::branch(id, files));
         }
         roots
     }

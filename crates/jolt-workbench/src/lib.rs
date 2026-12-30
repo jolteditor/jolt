@@ -110,6 +110,7 @@ mod new_commit_message_dialog;
 mod new_worktree_dialog;
 mod no_project;
 mod open_projects;
+mod opened_files;
 mod parallel;
 mod partial_changes;
 mod permanent_graph;
@@ -201,7 +202,8 @@ pub(crate) use open_projects::{WorktreesChanged, front_workbench, project_window
 pub use project_sidebar::{SidebarState, set_state as set_sidebar_state, state as sidebar_state, width as sidebar_width};
 pub(crate) use projects_window::close_projects;
 pub use projects_window::{
-    LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_sidebar, last_open, restore_projects,
+    LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_project_view, describe_sidebar, last_open,
+    restore_projects,
 };
 pub use projects_window::{focus_project_list, new_group as new_project_group};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
