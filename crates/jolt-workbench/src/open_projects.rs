@@ -77,6 +77,11 @@ impl OpenProjects {
         cx.try_global::<Self>()?.0.iter().find(|project| project.root == root && !project.is_waiting)
     }
 
+    /// Whether the project at `root` is open, also if it is waiting.
+    pub(crate) fn has(root: &Path, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.root == root))
+    }
+
     /// A project was opened in `window`, not in front yet. One that was waiting keeps its place.
     pub(crate) fn opened(window: WindowId, root: PathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
         let projects = &mut cx.default_global::<Self>().0;

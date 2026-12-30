@@ -218,7 +218,7 @@ fn delete_all(root: PathBuf, repository: Repository, shared: PathBuf, merged: Ve
             let folder = worktree.path.clone();
             let goes_on = cx.update(|cx| {
                 let goes_on = self::sweep(&shared, cx).is_some_and(|sweep| !sweep.is_stopped);
-                goes_on.then(|| OpenProjects::at(&folder, cx).is_none())
+                goes_on.then(|| !OpenProjects::has(&folder, cx))
             });
             let Some(is_closed) = goes_on else { break };
             let branch =

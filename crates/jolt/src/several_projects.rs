@@ -648,6 +648,17 @@ fn closed(cx: &mut TestAppContext) {
     assert_eq!(list(cx), "a,* b,e-,d-,c-");
     press("enter", cx);
     assert_eq!(list(cx), "a,b,* e,d-,c-");
+    // One that waits for the next frame to ask whether it is trusted.
+    let new = folder.path().join("h");
+    std::fs::create_dir(&new).expect("a folder");
+    cx.update(|cx| jolt_workbench::open_project(new, Showing::InFront, |_, _, _| {}, cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(open(cx).last().map(String::as_str), Some("H"));
+    window
+        .update(cx, |_, window, cx| window.dispatch_action(Box::new(PerformAction { id: "CloseProject".into() }), cx))
+        .expect("it is open");
+    cx.run_until_parked();
+    assert!(!open(cx).iter().any(|name| name.eq_ignore_ascii_case("h")), "{:?}", open(cx));
 }
 
 #[test]
@@ -1292,6 +1303,18 @@ fn all_worktrees(cx: &mut TestAppContext) {
     settle(cx);
     assert!(!page(cx)[0].ends_with(", all trusted"));
     assert_eq!([state("one"), state("two")], [TrustedState::Yes, TrustedState::Unsure]);
+
+    // Deleting the selected one selects the one that takes its place.
+    show(cx);
+    let selected = |cx: &TestAppContext| page(cx).iter().position(|row| row.starts_with('*'));
+    let at = page(cx).iter().position(|row| row.contains("fix/one")).expect("its row");
+    press("home", cx);
+    (1..at).for_each(|_| press("down", cx));
+    assert_eq!(selected(cx), Some(at));
+    press("delete", cx);
+    press("enter", cx);
+    assert!(!made("one"));
+    assert_eq!((page(cx).len(), selected(cx)), (4, Some(at.min(3))));
 }
 
 #[test]

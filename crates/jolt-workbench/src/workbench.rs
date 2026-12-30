@@ -290,12 +290,7 @@ impl Workbench {
         cx.on_release(move |this, cx| {
             crate::find_files::save(&this.root, cx);
             jolt_editor::FindHistory::project_closed(&this.root, cx);
-            let floating = this.floating.drain().map(|(_, float)| float.into());
-            let owned: Vec<gpui::AnyWindowHandle> = floating.chain(crate::OpenProjects::closed(id, cx)).collect();
-            for window in owned {
-                // One that is gone already has nothing to close.
-                window.update(cx, |_, window, _| window.remove_window()).ok();
-            }
+            this.close_windows(id, cx);
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, _| {
@@ -1164,6 +1159,21 @@ impl Workbench {
             self.save_workspace(cx);
         }
         saved
+    }
+
+    /// The project was closed.
+    pub(crate) fn closed(&mut self, cx: &mut Context<Self>) {
+        self.close_windows(cx.entity_id(), cx);
+    }
+
+    /// Takes the project off the open ones, and closes its windows.
+    fn close_windows(&mut self, id: gpui::EntityId, cx: &mut App) {
+        let floating = self.floating.drain().map(|(_, float)| float.into());
+        let owned: Vec<gpui::AnyWindowHandle> = floating.chain(crate::OpenProjects::closed(id, cx)).collect();
+        for window in owned {
+            // One that is gone already has nothing to close.
+            window.update(cx, |_, window, _| window.remove_window()).ok();
+        }
     }
 
     /// What the list of projects reads of the toolbar.

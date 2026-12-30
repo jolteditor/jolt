@@ -485,7 +485,11 @@ impl ProjectsWindow {
             }
             None => OpenProjects::stopped_waiting(root, cx),
         }
-        self.projects.retain(|project| project.root != root);
+        let closed = self.projects.iter().position(|project| project.root == root).map(|index| self.projects.remove(index));
+        if let Some(workbench) = closed.and_then(|project| project.workbench) {
+            // It isn't among the open ones from now on, though something may still hold it.
+            workbench.update(cx, |workbench, cx| workbench.closed(cx));
+        }
         match self.front.is_none() && self.empty.is_none() {
             true => self.show_none(Task::ready(()), window, cx),
             false => self.remember(),

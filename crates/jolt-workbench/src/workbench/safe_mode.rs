@@ -72,15 +72,21 @@ impl Workbench {
         if !can_ask(self, window, cx) {
             return;
         }
-        // The popup is under "Safe Mode", which has its place once it is painted.
-        cx.on_next_frame(window, move |_, window, cx| {
-            cx.on_next_frame(window, move |this, window, cx| {
-                if can_ask(this, window, cx) {
-                    trusted_projects::set_asked(&this.root, cx);
-                    this.ask_whether_trusted(true, window, cx);
-                }
+        // The popup is under "Safe Mode", which has its place once it is painted. A window that nobody sees paints nothing, and the
+        // project can be closed in the meantime.
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let painted = this.clone();
+            window.on_next_frame(move |window, cx| {
+                let ask = |this: &mut Self, cx: &mut Context<Self>| {
+                    if can_ask(this, window, cx) {
+                        trusted_projects::set_asked(&this.root, cx);
+                        this.ask_whether_trusted(true, window, cx);
+                    }
+                };
+                painted.update(cx, ask).ok();
             });
-            cx.notify();
+            this.update(cx, |_, cx| cx.notify()).ok();
         });
     }
 

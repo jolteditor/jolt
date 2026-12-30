@@ -179,7 +179,7 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
     if cx.default_global::<Deleting>().0.contains(&folder) {
         return;
     }
-    let is_open = OpenProjects::at(&folder, cx).is_some();
+    let is_open = OpenProjects::has(&folder, cx);
     if is_open {
         // What isn't saved is lost too, and is counted then.
         crate::workbench::save_all(cx);

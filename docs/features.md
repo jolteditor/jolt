@@ -1967,17 +1967,19 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
   - The field finds worktrees by message, branch and folder, and the buttons beside it show all, those not merged or those merged.
   - Click, middle click, Shift+click and right click do the same as in the list. Under the mouse there are Close and Delete Worktree….
     Up, Down, Page Up, Page Down, Home and End, Enter, Space, Delete and Show Context Menu; typing goes to the field, whose Up, Down and
-    Enter are the table's.
+    Enter are the table's. Once the selected one is deleted, the one in its place is selected.
   - Delete Merged… deletes all worktrees whose commits are in the main branch, but those that are open, locked or have changed or new
     files, after a question with how many go and stay. Its check box, ticked at first, deletes the branches too, but protected ones.
     The page says how far it is, with Stop, and it goes on while something else shows (`merged_worktrees.rs`).
   - Trust all worktrees, including new ones: unticked, those that were only trusted by it are asked about again, and the open ones go
     back to safe mode. Those with an answer keep it.
   - In a project in safe mode git doesn't run: no changes, nothing is told to be merged, and nothing can be made or deleted.
-- **Missing:** sorting by a click on a column, selecting several rows, locking and unlocking.
+- **Missing:** sorting by a click on a column, selecting several rows, locking and unlocking. In a window narrower than about 400 the
+  filter's last button is cut off.
 - **Checked:** on macOS with 214 worktrees, dark and light, 340 to 1400 wide; click, right click, Up and Down, the field, Delete Merged…
-  and the trust check box. `several_projects`, `jolt-git` and `jolt-workbench` have tests.
-- **Not checked:** Windows and Linux; on screen the buttons of the filter, Stop, closing by middle click and Shift+click, and Delete.
+  the trust check box, the buttons of the filter, the keys, New Worktree…, closing by ✕, middle click and Shift+click, and Delete by
+  its button and its key. `several_projects`, `jolt-git` and `jolt-workbench` have tests.
+- **Not checked:** Windows and Linux; Stop on screen.
 
 #### New Worktree and Delete Worktree
 

@@ -258,9 +258,10 @@ impl WorktreesPage {
         self.reading = cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |this, cx| {
+                let place = this.selected_at();
                 this.read = Some(read);
                 this.details.read_again();
-                this.arrange(cx);
+                this.arrange_from(place, cx);
             })
             .ok();
         });
@@ -272,7 +273,7 @@ impl WorktreesPage {
     }
 
     fn is_open(root: &Path, cx: &App) -> bool {
-        OpenProjects::at(root, cx).is_some()
+        OpenProjects::has(root, cx)
     }
 
     fn last_used(&self, row: &Row, cx: &App) -> Option<i64> {
@@ -281,6 +282,11 @@ impl WorktreesPage {
 
     /// Puts the open ones first and then those used last, and leaves out what isn't looked for or is deleted.
     fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.arrange_from(self.selected_at(), cx);
+    }
+
+    /// The same, with the place that the selected one had: if it is deleted, the one there now is selected.
+    fn arrange_from(&mut self, place: Option<usize>, cx: &mut Context<Self>) {
         if let Some(mut read) = self.read.take() {
             if let Some(sweep) = merged_worktrees::sweep(&self.shared, cx) {
                 read.rows.retain(|row| !sweep.gone.contains(row.root()));
@@ -292,6 +298,10 @@ impl WorktreesPage {
             let shows = |row: &Row| self.filter.has(row) && self.matcher.as_ref().is_none_or(|matcher| row.has(matcher));
             self.shown = read.rows.iter().enumerate().filter(|(_, row)| shows(row)).map(|(at, _)| at).collect();
             self.read = Some(read);
+        }
+        let is_there = |root: &PathBuf| self.rows().iter().any(|row| row.root() == root);
+        if let Some(place) = place.filter(|_| !self.selected.as_ref().is_some_and(is_there)) {
+            self.select(self.shown.len().checked_sub(1).map(|last| place.min(last)), cx);
         }
         cx.notify();
     }
