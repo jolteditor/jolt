@@ -3,13 +3,14 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogData.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogRefresherImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/MiniDetailsGetter.kt
+// - plugins/git4idea/backend/src/rebase/log/GitCommitEditingActionBase.kt (checkHeadLinearHistory)
 
 //! Reading a repository's log: its last commits with their messages at first, then the graph of all.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use jolt_git::{Commit, Progress, Repository};
+use jolt_git::{Commit, CommitHash, Progress, Repository};
 
 use crate::known_commits::KnownCommits;
 use crate::permanent_graph::{GraphBuilder, PermanentGraph};
@@ -42,6 +43,23 @@ impl WholeLog {
         self.graph.containing_branches(hashes, &self.refs)
     }
 
+    /// Whether the branch that is checked out has these commits one after the other (`checkHeadLinearHistory`): down from its last
+    /// one there is neither a merge nor the first commit before all of them are found. It has none of them while the log isn't read.
+    pub fn why_not_linear(&self, hashes: &[CommitHash]) -> Option<NotLinear> {
+        let graph = &self.graph;
+        let mut wanted: HashSet<Option<usize>> = hashes.iter().map(|hash| graph.find(hash)).collect();
+        let mut at = self.refs.head.as_deref().and_then(|head| graph.row_of(head));
+        while let Some(row) = at.filter(|_| !wanted.is_empty()) {
+            let parents = graph.parents(row);
+            let [parent] = parents.as_slice() else {
+                return Some(NotLinear::RootOrMerge { hash: graph.hash(row), parents: parents.len() });
+            };
+            wanted.remove(&Some(row));
+            at = graph.find(parent);
+        }
+        hashes.iter().find(|hash| wanted.contains(&graph.find(hash))).copied().map(NotLinear::NotInHead)
+    }
+
     /// The authors of all commits and those who committed the known ones (`VcsLogData.getAllUsers`).
     pub fn users(&self) -> HashSet<User> {
         self.graph.users().iter().cloned().chain(self.known.committers()).collect()
@@ -54,6 +72,15 @@ impl WholeLog {
         repository.read_all_commits(&Progress::default(), |commit| builder.push(commit))?;
         Ok(Self { graph: Arc::new(builder.finish(&refs)), refs: Arc::new(refs), known: self.known.clone(), is_complete: true })
     }
+}
+
+/// Why commits can't be changed together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotLinear {
+    /// This one is before them: a merge, or the first commit.
+    RootOrMerge { hash: CommitHash, parents: usize },
+    /// The branch that is checked out doesn't have this one.
+    NotInHead(CommitHash),
 }
 
 /// What a refresh found.

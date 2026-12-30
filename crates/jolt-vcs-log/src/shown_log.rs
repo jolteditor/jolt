@@ -20,7 +20,7 @@ use crate::filterer::{AppliedText, CommitCount, Filtered, LogFilterer};
 use crate::filters::Filters;
 use crate::graph::{EdgeKind, GraphElement, Row};
 use crate::known_commits::KnownCommits;
-use crate::permanent_graph::{Collapsed, GraphKind, GraphOptions, VisibleGraph};
+use crate::permanent_graph::{Collapsed, GraphKind, GraphOptions, PermanentGraph, VisibleGraph};
 use crate::text_filter::TextFilter;
 use crate::users::{self, User};
 use crate::whole_log::WholeLog;
@@ -194,6 +194,44 @@ impl ShownCommits {
             subject = rest;
         }
         links
+    }
+
+    /// Where a commit of this `graph`, which may have more commits than show, is. By the start of a hash it is the first one that
+    /// shows, else the first of all (`VcsLogNavigationUtil.getCommitRow`). With `or_before` it is the first one that shows of those
+    /// that the commit leads to if it doesn't itself (`findVisibleAncestorRow`).
+    pub(crate) fn place_in(&self, graph: &PermanentGraph, hash: &str, is_start: bool, or_before: bool) -> CommitPlace {
+        let starting = |graph: &PermanentGraph| graph.rows_starting_with(hash).map(|row| graph.hash(row)).collect::<Vec<_>>();
+        let hash = if is_start {
+            let mut hashes = starting(&self.visible.whole);
+            hashes.extend(starting(graph));
+            hashes.iter().find(|hash| self.find(hash).is_some()).or(hashes.first()).copied()
+        } else {
+            CommitHash::parse(hash)
+        };
+        let Some(hash) = hash else { return CommitPlace::Unknown };
+        if let Some(row) = self.find(&hash) {
+            return CommitPlace::Row(row);
+        }
+        let Some(row) = graph.find(&hash) else { return CommitPlace::Unknown };
+        let before = || {
+            let reached = graph.reached_from([row]);
+            (0..self.len()).find(|row| graph.find(&self.hash(*row)).is_some_and(|row| reached[row]))
+        };
+        or_before.then(before).flatten().map_or(CommitPlace::FilteredOut(hash), CommitPlace::Row)
+    }
+
+    /// Where rows of `before` are now. Those whose commits don't show any more are gone.
+    pub fn rows_from(&self, before: &Self, rows: &KeptRows) -> KeptRows {
+        let place = |row: usize| (row < before.len()).then(|| self.find(&before.hash(row))).flatten();
+        let mut now: Vec<usize> = rows.ranges.iter().cloned().flatten().filter_map(place).collect();
+        now.sort_unstable();
+        KeptRows { ranges: ranges(now), others: rows.others.iter().map(|row| row.and_then(place)).collect() }
+    }
+
+    /// The commits of these rows, in the order of the ranges.
+    pub fn hashes(&self, rows: &[Range<usize>]) -> Vec<CommitHash> {
+        let len = self.len();
+        rows.iter().flat_map(|rows| rows.start.min(len)..rows.end.min(len)).map(|row| self.hash(row)).collect()
     }
 
     /// The first commit with this subject below `row` (`resolveHash`), before the first merge (`iterateCommits` with `DfsWalk`),
@@ -382,34 +420,12 @@ impl ShownLog {
         rows
     }
 
-    /// Where a commit is, by its hash. By the start of one it is the first that shows, else the first of all
-    /// (`VcsLogNavigationUtil.getCommitRow`).
-    pub fn place_of(&self, hash: &str, is_start: bool) -> CommitPlace {
-        let whole = &self.commits.visible.whole;
-        let hash = if is_start {
-            let mut hashes = whole.rows_starting_with(hash).map(|row| whole.hash(row)).peekable();
-            let first = hashes.peek().copied();
-            hashes.find(|hash| self.commits.find(hash).is_some()).or(first)
-        } else {
-            CommitHash::parse(hash)
-        };
-        match hash {
-            None => CommitPlace::Unknown,
-            Some(hash) => match self.commits.find(&hash) {
-                Some(row) => CommitPlace::Row(row),
-                None if self.collapsed.hidden.contains(&hash) => CommitPlace::Collapsed(hash),
-                None if whole.find(&hash).is_some() => CommitPlace::FilteredOut(hash),
-                None => CommitPlace::Unknown,
-            },
+    /// Where a commit is, by its hash or the start of one ([`ShownCommits::place_in`]).
+    pub fn place_of(&self, hash: &str, is_start: bool, or_before: bool) -> CommitPlace {
+        match self.commits.place_in(&self.commits.visible.whole, hash, is_start, or_before) {
+            CommitPlace::FilteredOut(hash) if self.collapsed.hidden.contains(&hash) => CommitPlace::Collapsed(hash),
+            place => place,
         }
-    }
-
-    /// Where rows of `before` are now. Those whose commits don't show any more are gone.
-    pub fn rows_from(&self, before: &Self, rows: &KeptRows) -> KeptRows {
-        let place = |row: usize| (row < before.commits.len()).then(|| self.commits.find(&before.commits.hash(row))).flatten();
-        let mut now: Vec<usize> = rows.ranges.iter().cloned().flatten().filter_map(place).collect();
-        now.sort_unstable();
-        KeptRows { ranges: ranges(now), others: rows.others.iter().map(|row| row.and_then(place)).collect() }
     }
 
     /// How many of the first rows to give at once: as many as are in memory up to `most`, and at least so many.
@@ -478,13 +494,13 @@ mod tests {
 
         // What was selected follows its commits, and the hidden ones are told to be so.
         let kept = KeptRows { ranges: vec![1..4], others: vec![Some(3), Some(1), None, Some(9)] };
-        let now = collapsed.rows_from(&shown, &kept);
+        let now = collapsed.commits.rows_from(&shown.commits, &kept);
         assert_eq!(now, KeptRows { ranges: vec![1..2], others: vec![Some(1), None, None, None] });
         let third = shown.commits.hash(1);
-        assert_eq!(collapsed.place_of(&third.to_string(), false), CommitPlace::Collapsed(third));
-        assert_eq!(collapsed.place_of(&third.to_string()[..10], true), CommitPlace::Collapsed(third));
-        assert_eq!(collapsed.expanded().place_of(&third.to_string(), false), CommitPlace::Row(1));
-        assert_eq!(shown.place_of("1234567", true), CommitPlace::Unknown);
+        assert_eq!(collapsed.place_of(&third.to_string(), false, false), CommitPlace::Collapsed(third));
+        assert_eq!(collapsed.place_of(&third.to_string()[..10], true, false), CommitPlace::Collapsed(third));
+        assert_eq!(collapsed.expanded().place_of(&third.to_string(), false, false), CommitPlace::Row(1));
+        assert_eq!(shown.place_of("1234567", true, false), CommitPlace::Unknown);
 
         assert_eq!(collapsed.fragment(GraphElement::Node(0)), [0, 1]);
         let expanded = collapsed.clicked(GraphElement::Node(0)).unwrap();
@@ -511,7 +527,7 @@ mod tests {
         assert_eq!(rows[0].links, [(0..6, rows[1].commit.hash), (7..13, rows[2].commit.hash)]);
         assert_eq!((&rows[1].links[..], rows[2].links.len()), (&[(0..6, rows[2].commit.hash)][..], 0));
         let aside = git(repository.root(), &["rev-parse", "side"]);
-        assert!(matches!(shown.place_of(&aside, false), CommitPlace::FilteredOut(_)));
+        assert!(matches!(shown.place_of(&aside, false, false), CommitPlace::FilteredOut(_)));
     }
 
     #[test]

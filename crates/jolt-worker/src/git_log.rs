@@ -8,12 +8,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jolt_git::{Progress, Repository};
+use jolt_git::{Commit, CommitHash, Progress, Repository};
 use jolt_protocol::{
-    CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, GitLogCollapse, GitLogRows, GitLogRowsWanted, GitLogState,
-    GitLogView, ReadGitLogRows, RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
+    CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitFileHistory,
+    GitLogCollapse, GitLogRows, GitLogRowsWanted, GitLogState, GitLogView, ReadGitCommits, ReadGitContainingBranches, ReadGitFileHistory,
+    ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
 };
-use jolt_vcs_log::{CommitPlace, LogRefs, Person, Read, ShownLog, User, Users, WholeLog, ranges, read_all, read_recent};
+use jolt_vcs_log::users::user_names;
+use jolt_vcs_log::{
+    CommitPlace, HistoryError, KeptRows, LogRefs, NotLinear, Person, Read, ShownCommits, ShownHistory, ShownLog, User, Users, WholeLog,
+    ranges, read_all, read_recent,
+};
 
 use crate::git::repository;
 
@@ -38,11 +43,25 @@ struct GitLog {
 }
 
 struct View {
-    shown: ShownLog,
+    shown: Shown,
     /// The reading of the log that it is of.
     reading: u64,
     /// The view that it was made in place of.
     replaces: Option<u64>,
+}
+
+enum Shown {
+    Log(ShownLog),
+    History(ShownHistory),
+}
+
+impl Shown {
+    fn commits(&self) -> &ShownCommits {
+        match self {
+            Self::Log(log) => &log.commits,
+            Self::History(history) => &history.commits,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -117,11 +136,10 @@ impl GitLogs {
 
     pub fn show(&self, request: ShowGitLog, progress: &Progress) -> Option<GitLogView> {
         let log = self.log(&request.folder)?;
-        let (whole, users_me, mine, reading) = {
+        let ((whole, mine, reading), me) = {
             let state = lock(&log.state);
-            (state.log.clone(), state.users.me.clone(), state.mine.clone(), state.reading)
+            (state.whole(), state.users.me.as_ref().map(|(name, email)| User::new(name, email)))
         };
-        let me = users_me.map(|(name, email)| User::new(&name, &email));
         let filtered = request.query.filterer(whole, &log.repository, me).filter(progress)?;
         let shown = ShownLog::new(Arc::new(filtered), mine, request.query.show_long_edges);
         Some(self.add(&log, shown, reading, &request.wanted))
@@ -138,42 +156,119 @@ impl GitLogs {
 
     pub fn rows(&self, request: &ReadGitLogRows) -> Option<GitLogRows> {
         let (log, view) = self.view(request.view)?;
-        Some(log.rows(&view.shown, request.start..request.end))
+        Some(log.rows(view.shown.commits(), request.start..request.end))
     }
 
     pub fn collapse(&self, request: &CollapseGitLog) -> CollapsedGitLog {
         let Some((log, view)) = self.view(request.view) else { return CollapsedGitLog::Gone };
+        let Shown::Log(before) = &view.shown else { return CollapsedGitLog::Unchanged };
         let shown = match request.what {
-            GitLogCollapse::Clicked(element) => view.shown.clicked(element),
-            GitLogCollapse::All(true) => Some(view.shown.all_collapsed()),
-            GitLogCollapse::All(false) => Some(view.shown.expanded()),
+            GitLogCollapse::Clicked(element) => before.clicked(element),
+            GitLogCollapse::All(true) => Some(before.all_collapsed()),
+            GitLogCollapse::All(false) => Some(before.expanded()),
         };
         let view = shown.map(|shown| self.add(&log, shown, view.reading, &request.wanted));
         view.map_or(CollapsedGitLog::Unchanged, CollapsedGitLog::View)
     }
 
     pub fn fragment(&self, request: &FindGitLogFragment) -> Vec<Range<usize>> {
-        self.view(request.view).map(|(_, view)| ranges(view.shown.fragment(request.element))).unwrap_or_default()
+        match self.view(request.view).as_ref().map(|(_, view)| &view.shown) {
+            Some(Shown::Log(log)) => ranges(log.fragment(request.element)),
+            _ => Vec::new(),
+        }
     }
 
     pub fn find(&self, request: &FindGitLogCommit) -> Option<CommitPlace> {
+        let FindGitLogCommit { hash, is_start, or_before, .. } = request;
         let (_, view) = self.view(request.view)?;
-        Some(view.shown.place_of(&request.hash, request.is_start))
+        Some(match &view.shown {
+            Shown::Log(log) => log.place_of(hash, *is_start, *or_before),
+            Shown::History(history) => history.place_of(hash, *is_start, *or_before),
+        })
+    }
+
+    pub fn hashes(&self, request: &ReadGitLogHashes) -> Option<Vec<CommitHash>> {
+        let (_, view) = self.view(request.view)?;
+        Some(view.shown.commits().hashes(&request.rows))
+    }
+
+    pub fn follow(&self, request: &FollowGitLogRows) -> Option<KeptRows> {
+        let ((_, before), (_, view)) = (self.view(request.before)?, self.view(request.view)?);
+        Some(view.shown.commits().rows_from(before.shown.commits(), &request.rows))
+    }
+
+    /// The commits and references of the log, none if nobody watches it.
+    fn whole(&self, folder: &WorkerPath) -> WholeLog {
+        self.log(folder).map(|log| lock(&log.state).log.clone()).unwrap_or_default()
+    }
+
+    pub fn users(&self, request: &ReadGitLogUsers) -> Vec<String> {
+        user_names(&self.whole(&request.folder).users())
+    }
+
+    pub fn containing_branches(&self, request: &ReadGitContainingBranches) -> Vec<Vec<String>> {
+        let hashes: Vec<String> = request.hashes.iter().map(CommitHash::to_string).collect();
+        self.whole(&request.folder).containing_branches(&hashes.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    pub fn why_not_linear(&self, request: &CheckGitLinearHistory) -> Option<NotLinear> {
+        self.whole(&request.folder).why_not_linear(&request.hashes)
+    }
+
+    /// Commits with their messages, those in memory at once.
+    pub fn commits(&self, request: &ReadGitCommits) -> Vec<Commit> {
+        let Some(repository) = repository(&request.folder) else { return Vec::new() };
+        let known = lock(&self.logs).get(repository.root()).map(|log| lock(&log.state).log.known.clone()).unwrap_or_default();
+        let read = known.read_all(&request.hashes, &repository);
+        let commits = read.inspect_err(|error| log::error!("commits can't be read: {error}")).unwrap_or_default();
+        // One that git doesn't have is empty, and no commit has no committer.
+        commits
+            .iter()
+            .filter(|commit| !commit.committer.is_empty() || !commit.committer_email.is_empty())
+            .map(|commit| Commit::clone(commit))
+            .collect()
+    }
+
+    pub fn history(&self, request: ReadGitFileHistory) -> Result<GitFileHistory, HistoryError> {
+        let no_repository = || HistoryError::Git(String::new());
+        let log = self.log(&request.folder);
+        let (whole, mine, reading) = log.as_ref().map(|log| lock(&log.state).whole()).unwrap_or_default();
+        let repository = repository(&request.folder).ok_or_else(no_repository)?;
+        let shown = request.query.read(&repository, whole, mine)?;
+        let rows = shown.commits.rows(0..shown.commits.len(), &repository).map_err(|error| HistoryError::Git(error.0))?;
+        let number = self.next_number();
+        let answer = GitFileHistory {
+            view: number,
+            rows: GitLogRows { start: 0, rows },
+            graph_width: shown.commits.recommended_width(),
+            files: shown.files.clone(),
+            paths: shown.paths.clone(),
+            has_graph: shown.has_graph,
+            highlight: shown.highlight,
+        };
+        if let Some(log) = log {
+            log.keep(number, View { shown: Shown::History(shown), reading, replaces: request.replaces });
+        }
+        Ok(answer)
+    }
+
+    fn next_number(&self) -> u64 {
+        self.last_view.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// Keeps a view and tells what it is like, with the rows that are `wanted` at once.
     fn add(&self, log: &GitLog, shown: ShownLog, reading: u64, wanted: &GitLogRowsWanted) -> GitLogView {
         let before = wanted.kept.as_ref().and_then(|kept| Some((log.view(kept.view)?, &kept.rows)));
-        let kept = before.map(|(before, rows)| shown.rows_from(&before.shown, rows));
+        let kept = before.map(|(before, rows)| shown.commits.rows_from(before.shown.commits(), rows));
         let first = shown.first_rows(wanted.least, wanted.most);
         let mut blocks = vec![first.clone()];
         if let Some(row) = kept.as_ref().and_then(|kept| *kept.others.last()?) {
             let start = row.saturating_sub(wanted.around).max(first.end);
             blocks.push(start..(row + wanted.around + 1).max(start));
         }
-        let blocks = blocks.into_iter().filter(|rows| !rows.is_empty()).map(|rows| log.rows(&shown, rows));
+        let blocks = blocks.into_iter().filter(|rows| !rows.is_empty()).map(|rows| log.rows(&shown.commits, rows));
         let answer = GitLogView {
-            number: self.last_view.fetch_add(1, Ordering::Relaxed) + 1,
+            number: self.next_number(),
             reading,
             rows: shown.commits.len(),
             graph_width: shown.commits.recommended_width(),
@@ -185,7 +280,7 @@ impl GitLogs {
             kept,
         };
         let replaces = wanted.kept.as_ref().map(|kept| kept.view);
-        log.keep(answer.number, View { shown, reading, replaces });
+        log.keep(answer.number, View { shown: Shown::Log(shown), reading, replaces });
         answer
     }
 }
@@ -224,6 +319,11 @@ impl State {
             watch.told = Some(state.clone());
             watch.updates.tell(Some(GitLogState { refs, ..state.clone() }));
         }
+    }
+
+    /// The log, with the users that are the current one, and which reading it is.
+    fn whole(&self) -> (WholeLog, Arc<HashSet<User>>, u64) {
+        (self.log.clone(), self.mine.clone(), self.reading)
     }
 
     fn take(&mut self, read: Read) {
@@ -335,10 +435,10 @@ impl GitLog {
         }
     }
 
-    fn rows(&self, shown: &ShownLog, rows: Range<usize>) -> GitLogRows {
+    fn rows(&self, commits: &ShownCommits, rows: Range<usize>) -> GitLogRows {
         let start = rows.start;
         let rows = start..rows.end.min(start.saturating_add(MOST_ROWS));
-        let read = shown.commits.rows(rows, &self.repository);
+        let read = commits.rows(rows, &self.repository);
         GitLogRows { start, rows: read.inspect_err(|error| log::error!("commits can't be read: {error}")).unwrap_or_default() }
     }
 }
@@ -351,7 +451,7 @@ mod tests {
     use futures::executor::block_on;
     use jolt_protocol::{Client, GitLogKept, Watching};
     use jolt_vcs_log::graph::{EdgeKind, GraphElement};
-    use jolt_vcs_log::{AppliedText, KeptRows, LogQuery};
+    use jolt_vcs_log::{AppliedText, HistoryQuery, LogQuery};
 
     use super::*;
     use crate::tests::{on_worker, with_worker};
@@ -434,7 +534,7 @@ mod tests {
             let Ok(CollapsedGitLog::View(collapsed)) = collapse(&all, GitLogCollapse::Clicked(element)) else { panic!("not collapsed") };
             assert_eq!((collapsed.rows, collapsed.first.len()), (2, 0));
             let find = |view: &GitLogView, hash: String| {
-                block_on(client.ask(FindGitLogCommit { view: view.number, hash, is_start: true })).unwrap()
+                block_on(client.ask(FindGitLogCommit { view: view.number, hash, is_start: true, or_before: false })).unwrap()
             };
             let second_hash = rows.rows[1].commit.hash;
             assert_eq!(find(&collapsed, second_hash.to_string()[..9].to_owned()), Some(CommitPlace::Collapsed(second_hash)));
@@ -463,6 +563,83 @@ mod tests {
                 ask_rows(&filtered, 0..1).is_none()
             });
             assert!(gone);
+        });
+    }
+
+    #[test]
+    fn commits_are_told_apart_from_what_shows_them() {
+        with_worker(|client, folder| {
+            ["second", "third"].iter().for_each(|message| commit(folder, message));
+            let mut watching = client.watch(WatchGitLog { folder: on_worker(folder) });
+            read(&mut watching);
+            let view = show(client, folder, LogQuery::default(), None);
+            let ask_hashes = |view: u64, rows| block_on(client.ask(ReadGitLogHashes { view, rows })).unwrap();
+            let hashes = ask_hashes(view.number, vec![2..9, 0..1]).unwrap();
+            assert_eq!(ask_hashes(0, vec![0..1]), None);
+            let missing = CommitHash::parse("abcdef").unwrap();
+            let ask_commits = |hashes| block_on(client.ask(ReadGitCommits { folder: on_worker(folder), hashes })).unwrap();
+            let commits = ask_commits([hashes[0], missing, hashes[1]].to_vec());
+            let messages: Vec<&str> = commits.iter().map(|commit| commit.message.trim_end()).collect();
+            assert_eq!(messages, ["first", "third"]);
+
+            let branches = ReadGitContainingBranches { folder: on_worker(folder), hashes: hashes.clone() };
+            assert_eq!(block_on(client.ask(branches)).unwrap(), [["HEAD", "main"], ["HEAD", "main"]]);
+            let check = |hashes: &[CommitHash]| {
+                block_on(client.ask(CheckGitLinearHistory { folder: on_worker(folder), hashes: hashes.to_vec() })).unwrap()
+            };
+            assert_eq!(check(&hashes[1..]), None);
+            assert_eq!(check(&hashes), Some(NotLinear::RootOrMerge { hash: hashes[0], parents: 0 }));
+            assert_eq!(check(&[missing]), Some(NotLinear::RootOrMerge { hash: hashes[0], parents: 0 }));
+            let users = block_on(client.ask(ReadGitLogUsers { folder: on_worker(folder) })).unwrap();
+            assert_eq!(users, ["T"]);
+
+            let text = AppliedText { text: "i".into(), ..AppliedText::default() };
+            let filtered = show(client, folder, LogQuery { text, ..LogQuery::default() }, None);
+            let rows = KeptRows { ranges: vec![0..3], others: vec![Some(1), Some(2)] };
+            let follow = FollowGitLogRows { before: view.number, view: filtered.number, rows };
+            assert_eq!(block_on(client.ask(follow)).unwrap(), Some(KeptRows { ranges: vec![0..2], others: vec![None, Some(1)] }));
+        });
+    }
+
+    #[test]
+    fn the_history_of_a_file_is_a_view_too() {
+        with_worker(|client, folder| {
+            std::fs::write(folder.join("edited"), "other").unwrap();
+            assert!(Command::new("git").current_dir(folder).args(["add", "edited"]).status().unwrap().success());
+            commit(folder, "second");
+            commit(folder, "aside");
+            let query = HistoryQuery { path: "edited".into(), ..HistoryQuery::default() };
+            let ask = |query: &HistoryQuery, replaces| {
+                block_on(client.ask(ReadGitFileHistory { folder: on_worker(folder), query: query.clone(), replaces })).unwrap()
+            };
+            // Without the log it is read, but no commit can be looked for.
+            let early = ask(&query, None).unwrap();
+            assert_eq!((subjects(&early.rows), early.has_graph), (vec!["second", "first"], true));
+            let find = |view: u64, or_before| {
+                block_on(client.ask(FindGitLogCommit { view, hash: "HEAD".into(), is_start: false, or_before })).unwrap()
+            };
+            assert_eq!(find(early.view, true), None);
+            // Nor are commits told to be safe to change.
+            let first = early.rows.rows[1].commit.hash;
+            let check = CheckGitLinearHistory { folder: on_worker(folder), hashes: vec![first] };
+            assert_eq!(block_on(client.ask(check)).unwrap(), Some(NotLinear::NotInHead(first)));
+
+            let mut watching = client.watch(WatchGitLog { folder: on_worker(folder) });
+            read(&mut watching);
+            let start = ask(&HistoryQuery { is_start: true, ..query.clone() }, None).unwrap();
+            assert_eq!((start.rows.rows.len(), start.has_graph), (2, false));
+            let history = ask(&query, Some(start.view)).unwrap();
+            assert_eq!((history.paths.clone(), history.files.len()), (vec!["edited".into()], 2));
+            let log = show(client, folder, LogQuery::default(), None);
+            let aside = log.first[0].rows[0].commit.hash.to_string();
+            let find = |or_before| {
+                let find = FindGitLogCommit { view: history.view, hash: aside.clone(), is_start: false, or_before };
+                block_on(client.ask(find)).unwrap()
+            };
+            assert_eq!(find(true), Some(CommitPlace::Row(0)));
+            assert!(matches!(find(false), Some(CommitPlace::FilteredOut(_))));
+            let range = HistoryQuery { branches: Some(vec!["a..b".into()]), ..query.clone() };
+            assert_eq!(ask(&range, None), Err(HistoryError::UnsupportedFilter("a..b".into())));
         });
     }
 

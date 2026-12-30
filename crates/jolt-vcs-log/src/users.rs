@@ -1,12 +1,13 @@
 // Copyright 2000-2025 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/filter/UserFilterPopupComponent.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogUserFilterImpl.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/data/VcsLogUserResolver.kt
 // - platform/vcs-impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
 
 //! The people who made the commits, and which of them a name stands for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::filters::ME;
 
@@ -62,6 +63,31 @@ pub fn name_in_standard_form(name: &str) -> String {
         Some((first, last)) => format!("{} {}", first.to_lowercase(), last.to_lowercase()),
         None => name_to_lower_case(name),
     }
+}
+
+/// `VcsUserUtil.capitalizeName`.
+fn capitalize_name(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if is_printable_ascii(name) => first.to_uppercase().chain(chars).collect(),
+        _ => name.to_owned(),
+    }
+}
+
+/// `UserFilterPopupComponent.collectUsers`: each user's short presentation, a two word name
+/// capitalized, sorted and once.
+pub fn user_names(users: &HashSet<User>) -> Vec<String> {
+    let names: BTreeSet<String> = users
+        .iter()
+        .map(|user| {
+            let short = user_name(&user.name, &user.email);
+            match first_and_last_name(&short) {
+                Some((first, last)) => format!("{} {}", capitalize_name(first), capitalize_name(last)),
+                None => short,
+            }
+        })
+        .collect();
+    names.into_iter().collect()
 }
 
 /// `VcsLogUserResolverBase`: users by their names and their emails' name parts, in standard form.
@@ -150,5 +176,12 @@ mod tests {
         assert!(matches("Bob", &bob));
         let unknown = User::new("Ann", "ann.b@x.org");
         assert!(matches("ann", &unknown) && matches("ann.b", &unknown) && !matches("ann.", &unknown));
+    }
+
+    #[test]
+    fn users_are_offered_by_name() {
+        let users =
+            HashSet::from([User::new("Jane Doe", "jane@example.com"), User::new("jane.doe", "j@x.org"), User::new("bob", "Bob@x.org")]);
+        assert_eq!(user_names(&users), vec!["Jane Doe".to_owned(), "bob".to_owned()]);
     }
 }

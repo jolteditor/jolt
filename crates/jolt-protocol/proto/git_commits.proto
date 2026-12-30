@@ -1,0 +1,73 @@
+// Commits by their hashes, whatever shows them.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Commits with their whole messages.
+message ReadGitCommits {
+  Path folder = 1;
+  repeated bytes hashes = 2;
+}
+
+message ReadGitCommitsAnswer {
+  // In the same order, without those that git doesn't have.
+  repeated GitCommit commits = 1;
+}
+
+message GitCommit {
+  // Hexadecimal digits, as for the parents.
+  string hash = 1;
+  repeated string parents = 2;
+  string author = 3;
+  string author_email = 4;
+  // In seconds since 1970, as the other time.
+  int64 author_time = 5;
+  string committer = 6;
+  string committer_email = 7;
+  int64 commit_time = 8;
+  // The first line of the message, or the first few if they are one sentence.
+  string subject = 9;
+  // All of it.
+  string message = 10;
+}
+
+// The branches that commits are in, as far as the log is read. None if nobody watches the log.
+message ReadGitContainingBranches {
+  Path folder = 1;
+  repeated bytes hashes = 2;
+}
+
+message ReadGitContainingBranchesAnswer {
+  // For each of the commits.
+  repeated GitBranchNames commits = 1;
+}
+
+message GitBranchNames {
+  // In the order of the labels: `HEAD`, local and remote ones.
+  repeated string names = 1;
+}
+
+// Whether the branch that is checked out has commits one after the other, so that they can be changed together.
+message CheckGitLinearHistory {
+  Path folder = 1;
+  repeated bytes hashes = 2;
+}
+
+message CheckGitLinearHistoryAnswer {
+  // None if it has.
+  oneof problem {
+    // This one is before them: a merge, or the first commit.
+    GitRootOrMerge root_or_merge = 1;
+    // The hash of a commit that the branch doesn't have.
+    bytes not_in_head = 2;
+  }
+}
+
+message GitRootOrMerge {
+  bytes hash = 1;
+  // How many parents it has.
+  uint64 parents = 2;
+}

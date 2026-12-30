@@ -1,5 +1,7 @@
 //! What Jolt asks about the log of a repository: `proto/git_log.proto`.
 
+use std::ops::Range;
+
 use jolt_vcs_log::graph::GraphElement;
 use jolt_vcs_log::{CommitCount, KeptRows, LogQuery, LogRefs, LogRow, Person};
 
@@ -137,4 +139,27 @@ pub struct FindGitLogCommit {
     pub hash: String,
     /// Whether the hash only starts so. A commit that shows is taken before others.
     pub is_start: bool,
+    /// Whether another one will do if it doesn't show: the first one that does of those that it leads to.
+    pub or_before: bool,
+}
+
+/// The commits of some rows, in the order of the ranges. `None` if the worker doesn't have the view any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadGitLogHashes {
+    pub view: u64,
+    pub rows: Vec<Range<usize>>,
+}
+
+/// Where rows of the view `before` are in another one. `None` if the worker doesn't have them any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowGitLogRows {
+    pub before: u64,
+    pub view: u64,
+    pub rows: KeptRows,
+}
+
+/// The names of the people that the log can be filtered by, sorted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadGitLogUsers {
+    pub folder: WorkerPath,
 }

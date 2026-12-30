@@ -14,15 +14,17 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use std::ops::Range;
 
-use jolt_git::{CheckedOut, Error, Pending, Progress};
+use jolt_git::{CheckedOut, Commit, CommitHash, Error, Pending, Progress};
 use jolt_protocol::{
-    AddGitWorktree, AddedGitWorktree, Answers, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree, DeleteUnchangedGitWorktree,
-    FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, GitChanges, GitFileState, GitLogRows, GitLogState, GitLogView,
-    GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitWorktreeDeletion, GitWorktreeLoss, MeasureGitWorktree, Pipe, ReadGitChanges,
-    ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitLogRows, ReadGitOrigin, ReadGitPending, ReadGitRefs,
-    ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
+    AddGitWorktree, AddedGitWorktree, Answers, CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree,
+    DeleteUnchangedGitWorktree, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitChanges,
+    GitFileHistory, GitFileState, GitLogRows, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome,
+    GitWorktreeDeletion, GitWorktreeLoss, MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitCheckedOut, ReadGitCommits,
+    ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileHistory, ReadGitFileState, ReadGitLogHashes, ReadGitLogRows,
+    ReadGitLogUsers, ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending,
+    RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
 };
-use jolt_vcs_log::CommitPlace;
+use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
 pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
@@ -127,6 +129,34 @@ impl Answers for Worker {
 
     fn FindGitLogCommit(&self, request: FindGitLogCommit, _: &Progress) -> Option<CommitPlace> {
         self.git_logs.find(&request)
+    }
+
+    fn ReadGitLogHashes(&self, request: ReadGitLogHashes, _: &Progress) -> Option<Vec<CommitHash>> {
+        self.git_logs.hashes(&request)
+    }
+
+    fn FollowGitLogRows(&self, request: FollowGitLogRows, _: &Progress) -> Option<KeptRows> {
+        self.git_logs.follow(&request)
+    }
+
+    fn ReadGitLogUsers(&self, request: ReadGitLogUsers, _: &Progress) -> Vec<String> {
+        self.git_logs.users(&request)
+    }
+
+    fn ReadGitCommits(&self, request: ReadGitCommits, _: &Progress) -> Vec<Commit> {
+        self.git_logs.commits(&request)
+    }
+
+    fn ReadGitContainingBranches(&self, request: ReadGitContainingBranches, _: &Progress) -> Vec<Vec<String>> {
+        self.git_logs.containing_branches(&request)
+    }
+
+    fn CheckGitLinearHistory(&self, request: CheckGitLinearHistory, _: &Progress) -> Option<NotLinear> {
+        self.git_logs.why_not_linear(&request)
+    }
+
+    fn ReadGitFileHistory(&self, request: ReadGitFileHistory, _: &Progress) -> Result<GitFileHistory, HistoryError> {
+        self.git_logs.history(request)
     }
 }
 

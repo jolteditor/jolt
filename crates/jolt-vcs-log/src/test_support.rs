@@ -37,7 +37,7 @@ pub fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Repository) {
 }
 
 /// Commits the files with all else that has changed.
-fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
+pub fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
     for (name, text) in files {
         let path = folder.join(name);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");

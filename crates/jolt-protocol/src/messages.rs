@@ -3,8 +3,8 @@
 
 use std::ops::Range;
 
-use jolt_git::{CheckedOut, Error, Pending, Progress};
-use jolt_vcs_log::CommitPlace;
+use jolt_git::{CheckedOut, Commit, CommitHash, Error, Pending, Progress};
+use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
 use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
@@ -12,9 +12,13 @@ use crate::server::{Answering, Updates};
 use crate::wire;
 
 mod git;
+mod git_commits;
+mod git_file_history;
 mod git_log;
 
 pub use git::*;
+pub use git_commits::*;
+pub use git_file_history::*;
 pub use git_log::*;
 
 /// A request, with the type of its answer.
@@ -235,6 +239,13 @@ requests! {
     CollapseGitLog = "collapse_git_log" -> CollapsedGitLog;
     FindGitLogFragment = "find_git_log_fragment" -> Vec<Range<usize>>;
     FindGitLogCommit = "find_git_log_commit" -> Option<CommitPlace>;
+    ReadGitLogHashes = "read_git_log_hashes" -> Option<Vec<CommitHash>>;
+    FollowGitLogRows = "follow_git_log_rows" -> Option<KeptRows>;
+    ReadGitLogUsers = "read_git_log_users" -> Vec<String>;
+    ReadGitCommits = "read_git_commits" -> Vec<Commit>;
+    ReadGitContainingBranches = "read_git_containing_branches" -> Vec<Vec<String>>;
+    CheckGitLinearHistory = "check_git_linear_history" -> Option<NotLinear>;
+    ReadGitFileHistory = "read_git_file_history" -> Result<GitFileHistory, HistoryError>;
 }
 
 /// What each side says first: which versions it works with, and what it can do.

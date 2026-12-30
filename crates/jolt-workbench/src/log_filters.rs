@@ -9,7 +9,6 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogDateFilterImpl.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/visible/filters/VcsLogRootFilterImpl.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/history/FileHistoryUtil.kt (createLogPathsFilter)
-// - platform/vcs-impl/shared/src/com/intellij/vcs/log/util/VcsUserUtil.java
 // - plugins/git4idea/backend/src/log/GitRefManager.kt (groupForBranchFilter, isFavorite)
 
 //! The log's Branch, User and Date filters: how they read in their components and the log's tab name, and the actions of their
@@ -20,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use jolt_git::{Ref, RefKind};
 use jolt_vcs_log::filters::{ME, branch_names, is_full_hash, plain_path};
-use jolt_vcs_log::users::{first_and_last_name, is_printable_ascii, user_name};
-use jolt_vcs_log::{BranchFilter, DateFilter, Filters, User};
+use jolt_vcs_log::{BranchFilter, DateFilter, Filters};
 
 use crate::changes_comparator::system_independent;
 
@@ -105,31 +103,6 @@ pub(crate) fn paths_tooltip(title: &str, paths: &[String]) -> String {
 /// `VcsLogStructureFilter.getDisplayText`: the files' names.
 fn paths_display_text(paths: &[String]) -> String {
     paths.iter().map(|path| plain_path(path).rsplit('/').next().unwrap_or_default().to_owned()).collect::<Vec<_>>().join(", ")
-}
-
-/// `VcsUserUtil.capitalizeName`.
-fn capitalize_name(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) if is_printable_ascii(name) => first.to_uppercase().chain(chars).collect(),
-        _ => name.to_owned(),
-    }
-}
-
-/// `UserFilterPopupComponent.collectUsers`: each user's short presentation, a two word name
-/// capitalized, sorted and once.
-pub(crate) fn user_names(users: &HashSet<User>) -> Vec<String> {
-    let names: std::collections::BTreeSet<String> = users
-        .iter()
-        .map(|user| {
-            let short = user_name(&user.name, &user.email);
-            match first_and_last_name(&short) {
-                Some((first, last)) => format!("{} {}", capitalize_name(first), capitalize_name(last)),
-                None => short,
-            }
-        })
-        .collect();
-    names.into_iter().collect()
 }
 
 /// `UserFilterPopupComponent.getLocalizedValues`: `ME` as "me".
@@ -352,13 +325,6 @@ mod tests {
             assert_eq!(typed_branch(before), expected, "{before:?}");
         }
         assert_eq!(typed_branch("|ma"), "|ma");
-    }
-
-    #[test]
-    fn users_are_offered_by_name() {
-        let users =
-            HashSet::from([User::new("Jane Doe", "jane@example.com"), User::new("jane.doe", "j@x.org"), User::new("bob", "Bob@x.org")]);
-        assert_eq!(user_names(&users), vec!["Jane Doe".to_owned(), "bob".to_owned()]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod graph;
 pub mod text_filter;
 pub mod users;
 
+mod file_history;
 mod filterer;
 mod graph_sort;
 mod known_commits;
@@ -16,6 +17,7 @@ mod shown_log;
 mod test_support;
 mod whole_log;
 
+pub use file_history::{FileInCommit, HistoryError, HistoryHighlight, HistoryQuery, ShownHistory};
 pub use filterer::{AppliedText, CommitCount, Filtered, LogFilterer};
 pub use filters::{BranchFilter, DateFilter, Filters};
 pub use known_commits::KnownCommits;
@@ -24,4 +26,4 @@ pub use refs::{LabelKey, LogRefs, labels_cmp};
 pub use shown_log::{CommitPlace, KeptRows, LogQuery, LogRow, Person, ShortCommit, ShownCommits, ShownLog, ranges};
 pub use text_filter::TextFilter;
 pub use users::{User, UserResolver};
-pub use whole_log::{Read, Users, WholeLog, read_all, read_recent};
+pub use whole_log::{NotLinear, Read, Users, WholeLog, read_all, read_recent};

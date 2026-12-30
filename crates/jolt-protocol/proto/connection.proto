@@ -5,13 +5,15 @@
 // - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
 //
 // This file has what every connection needs. A feature has a file for its messages, with its name in theirs, and a hundred numbers
-// for its requests: those of Git are in `git.proto` and `git_log.proto` and start at 100.
+// for its requests: those of Git are in the files that start with `git` and start at 100.
 
 syntax = "proto3";
 
 package jolt.worker;
 
 import "git.proto";
+import "git_commits.proto";
+import "git_file_history.proto";
 import "git_log.proto";
 
 message Envelope {
@@ -61,6 +63,13 @@ message Request {
     CollapseGitLog collapse_git_log = 120;
     FindGitLogFragment find_git_log_fragment = 121;
     FindGitLogCommit find_git_log_commit = 122;
+    ReadGitLogHashes read_git_log_hashes = 123;
+    FollowGitLogRows follow_git_log_rows = 124;
+    ReadGitLogUsers read_git_log_users = 125;
+    ReadGitCommits read_git_commits = 126;
+    ReadGitContainingBranches read_git_containing_branches = 127;
+    CheckGitLinearHistory check_git_linear_history = 128;
+    ReadGitFileHistory read_git_file_history = 129;
   }
 }
 
@@ -94,6 +103,13 @@ message Response {
     CollapseGitLogAnswer collapse_git_log = 120;
     FindGitLogFragmentAnswer find_git_log_fragment = 121;
     FindGitLogCommitAnswer find_git_log_commit = 122;
+    ReadGitLogHashesAnswer read_git_log_hashes = 123;
+    FollowGitLogRowsAnswer follow_git_log_rows = 124;
+    ReadGitLogUsersAnswer read_git_log_users = 125;
+    ReadGitCommitsAnswer read_git_commits = 126;
+    ReadGitContainingBranchesAnswer read_git_containing_branches = 127;
+    CheckGitLinearHistoryAnswer check_git_linear_history = 128;
+    ReadGitFileHistoryAnswer read_git_file_history = 129;
   }
 }
 

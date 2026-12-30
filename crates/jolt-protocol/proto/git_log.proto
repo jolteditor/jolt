@@ -300,6 +300,8 @@ message FindGitLogCommit {
   string hash = 2;
   // Whether the hash only starts so. A commit that shows is taken before others.
   bool is_start = 3;
+  // Whether another one will do if it doesn't show: the first one that does of those that it leads to.
+  bool or_before = 4;
 }
 
 message FindGitLogCommitAnswer {
@@ -316,3 +318,41 @@ message FindGitLogCommitAnswer {
 }
 
 message GitCommitUnknown {}
+
+// The commits of some rows, which may be many more than Jolt has read.
+message ReadGitLogHashes {
+  uint64 view = 1;
+  repeated GitLogRange rows = 2;
+}
+
+message ReadGitLogHashesAnswer {
+  // None if the worker doesn't have the view any more.
+  GitLogHashes hashes = 1;
+}
+
+message GitLogHashes {
+  // In the order of the ranges.
+  repeated bytes hashes = 1;
+}
+
+// Where rows of one view are in another.
+message FollowGitLogRows {
+  uint64 before = 1;
+  uint64 view = 2;
+  GitLogKeptRows rows = 3;
+}
+
+message FollowGitLogRowsAnswer {
+  // None if the worker doesn't have the views any more.
+  GitLogKeptRows rows = 1;
+}
+
+// The people that the log can be filtered by.
+message ReadGitLogUsers {
+  Path folder = 1;
+}
+
+message ReadGitLogUsersAnswer {
+  // Their names, sorted.
+  repeated string names = 1;
+}

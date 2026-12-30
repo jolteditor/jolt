@@ -2,7 +2,7 @@
 //! itself for a local project. `docs/remote.md` has the plan.
 //!
 //! The files in `proto` define the messages: `connection.proto` what every connection needs, `shared.proto` what several features
-//! have, and one or two for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of
+//! have, and some for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of
 //! its own, of `jolt-git` or of `jolt-vcs-log`, so that a change of those doesn't change the messages.
 
 mod client;
@@ -14,13 +14,14 @@ mod server;
 
 pub use client::{Asked, Client, NoAnswer, Watching};
 pub use messages::{
-    AddGitWorktree, AddedGitWorktree, Answers, Ask, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree, DeleteUnchangedGitWorktree,
-    FileInGitRepository, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges,
-    GitChangesByKind, GitFileState, GitLogCollapse, GitLogKept, GitLogRows, GitLogRowsWanted, GitLogState, GitLogView, GitOrigin, GitRefs,
-    GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting,
-    LocalGitBranch, MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitLogRows,
-    ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, Request,
-    ShowGitLog, Watch, WatchGitLog,
+    AddGitWorktree, AddedGitWorktree, Answers, Ask, CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree,
+    DeleteUnchangedGitWorktree, FileInGitRepository, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots,
+    FollowGitLogRows, GitBranchInUse, GitChanges, GitChangesByKind, GitFileHistory, GitFileState, GitLogCollapse, GitLogKept, GitLogRows,
+    GitLogRowsWanted, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree,
+    GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, LocalGitBranch, MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut,
+    ReadGitCommits, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileHistory, ReadGitFileState, ReadGitLogHashes,
+    ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss,
+    ReadGitWorktreePending, RefreshGitLog, Request, ShowGitLog, Watch, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};

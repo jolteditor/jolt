@@ -222,13 +222,13 @@ impl Repository {
         }
     }
 
-    /// The commits with these hashes (`collectMetadata`).
+    /// The commits with these hashes (`collectMetadata`), without those that git doesn't have.
     pub fn commits_with(&self, hashes: &[CommitHash]) -> Result<Vec<Commit>> {
         if hashes.is_empty() {
             return Ok(Vec::new());
         }
         let mut command = self.log_command();
-        command.args(["--no-walk", "--stdin"]);
+        command.args(["--no-walk", "--ignore-missing", "--stdin"]);
         let input: String = hashes.iter().map(|hash| format!("{hash}\n")).collect();
         let output = Self::checked(run_with_input(&mut command, input)?)?;
         Ok(Commit::parse_all(&String::from_utf8_lossy(&output.stdout)))

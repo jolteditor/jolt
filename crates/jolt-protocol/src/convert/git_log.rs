@@ -11,8 +11,8 @@ use jolt_vcs_log::{AppliedText, CommitCount, CommitPlace, GraphOptions, KeptRows
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, GitLogCollapse, GitLogKept, GitLogRows, GitLogRowsWanted,
-    GitLogState, GitLogView, ReadGitLogRows, RefreshGitLog, ShowGitLog, WatchGitLog,
+    CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitLogCollapse, GitLogKept, GitLogRows,
+    GitLogRowsWanted, GitLogState, GitLogView, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, RefreshGitLog, ShowGitLog, WatchGitLog,
 };
 use crate::wire;
 
@@ -51,7 +51,10 @@ messages! {
     ReadGitLogRows = ReadGitLogRows { view, start, end }
     CollapseGitLog = CollapseGitLog { view, what, wanted }
     FindGitLogFragment = FindGitLogFragment { view, element }
-    FindGitLogCommit = FindGitLogCommit { view, hash, is_start }
+    FindGitLogCommit = FindGitLogCommit { view, hash, is_start, or_before }
+    ReadGitLogHashes = ReadGitLogHashes { view, rows }
+    FollowGitLogRows = FollowGitLogRows { before, view, rows }
+    ReadGitLogUsers = ReadGitLogUsers { folder }
 }
 
 wrapped! {
@@ -63,6 +66,10 @@ wrapped! {
     CollapsedGitLog = CollapseGitLogAnswer { answer }
     Vec<Range<usize>> = FindGitLogFragmentAnswer { rows }
     Option<CommitPlace> = FindGitLogCommitAnswer { place }
+    Vec<CommitHash> = GitLogHashes { hashes }
+    Option<Vec<CommitHash>> = ReadGitLogHashesAnswer { hashes }
+    Option<KeptRows> = FollowGitLogRowsAnswer { rows }
+    Vec<String> = ReadGitLogUsersAnswer { names }
 }
 
 impl Field<wire::GitLogRange> for Range<usize> {

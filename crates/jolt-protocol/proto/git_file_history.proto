@@ -1,0 +1,72 @@
+// The history of a file: the commits that changed it, under all the names that it had.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_log.proto";
+import "shared.proto";
+
+message ReadGitFileHistory {
+  // The repository's folder.
+  Path folder = 1;
+  GitFileHistoryQuery query = 2;
+  // The view of the history that this one takes the place of.
+  optional uint64 replaces = 3;
+}
+
+message GitFileHistoryQuery {
+  // From the repository's root.
+  bytes path = 1;
+  // The hash of the commit whose history of the file it is.
+  optional string revision = 2;
+  // Whose commits show, as in `GitLogQuery`. None for all branches.
+  GitLogFilterValues branches = 3;
+  // The paths that showed before, whose order stays.
+  repeated bytes known_paths = 4;
+  // Only the last commits, without the graph, which takes less time than all.
+  bool is_start = 5;
+}
+
+message ReadGitFileHistoryAnswer {
+  oneof result {
+    GitFileHistory history = 1;
+    // A range that the branches have, which can't be filtered by.
+    string unsupported_filter = 2;
+    // What git says.
+    string error = 3;
+  }
+}
+
+message GitFileHistory {
+  // Its number among the views of the log, for `FindGitLogCommit`.
+  uint64 view = 1;
+  // All of them.
+  GitLogRows rows = 2;
+  uint64 graph_width = 3;
+  // The file in each row's commit.
+  repeated GitFileInCommit files = 4;
+  // All paths that the file had, in the order of their colors.
+  repeated bytes paths = 5;
+  // Whether the rows have the graph's edges.
+  bool has_graph = 6;
+  GitFileHistoryHighlight highlight = 7;
+}
+
+message GitFileInCommit {
+  // By the place in `paths`.
+  uint64 path = 1;
+  bool is_deleted = 2;
+  // Whether the history's revision leads to the commit, if these are highlighted.
+  bool is_in_revision = 3;
+}
+
+// Which commits have another background.
+enum GitFileHistoryHighlight {
+  GIT_FILE_HISTORY_HIGHLIGHT_UNSPECIFIED = 0;
+  GIT_FILE_HISTORY_HIGHLIGHT_NONE = 1;
+  // Those that `HEAD` leads to.
+  GIT_FILE_HISTORY_HIGHLIGHT_CURRENT_BRANCH = 2;
+  // Those that the history's revision leads to.
+  GIT_FILE_HISTORY_HIGHLIGHT_REVISION = 3;
+}
