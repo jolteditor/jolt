@@ -10,20 +10,22 @@ use gpui::{
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::current_theme::window as window_theme;
-use jolt_ui::icons::general;
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tree::{CellState, Tree, TreeNode};
 use jolt_ui::{ActionButton, DropPlace};
 
-use super::lines::{buttons, line, line_end};
+use super::lines::{buttons, line, line_end, line_icon};
 use super::listing::Item;
 use super::places::Move;
-use super::{PIN, ProjectSidebar, SidebarState, set_state, state};
+use super::{PIN, ProjectSidebar, Shown, SidebarState, set_state, state};
 use crate::groups::{Group, GroupId, Groups};
 use crate::projects_window;
 use crate::worktree_operations::counted;
 
 pub(crate) const NEW_GROUP_TEXT: &str = "New Group";
+pub(crate) const OPEN_ALL_TEXT: &str = "Open All";
+pub(crate) const CLOSE_ALL_TEXT: &str = "Close All";
 /// In the menu of a project: a group's number follows, or one of the others.
 const GROUP: &str = "group:";
 const NEW: &str = "new";
@@ -96,14 +98,52 @@ impl ProjectSidebar {
         projects.is_empty() || projects.iter().any(|root| self.is_active(root))
     }
 
-    /// Collapses a group or expands it, in the folded list too.
-    pub(super) fn toggle_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
-        let Some(collapsed) = self.groups.get(id).map(|group| !group.collapsed) else { return };
-        self.set_collapsed(id, collapsed, cx);
-        self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Group(id), !collapsed, cx));
-        if !collapsed {
+    /// Expands a group or collapses it, in both lists.
+    pub(super) fn set_group_expanded(&mut self, id: GroupId, expanded: bool, cx: &mut Context<Self>) {
+        self.set_collapsed(id, !expanded, cx);
+        self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Group(id), expanded, cx));
+        if expanded {
             self.expand_stored(cx);
         }
+    }
+
+    /// What Right and Left do in the folded list, as in a tree: a group expands or collapses. From what is in one, or is collapsed
+    /// already, Left goes to the group that it is in.
+    pub(super) fn expand_cell(&mut self, item: &Item, expands: bool, cx: &mut Context<Self>) {
+        match item {
+            Item::Group(id) if self.has_lines(*id) && self.is_group_open(*id) != expands => self.set_group_expanded(*id, expands, cx),
+            _ if expands => {}
+            _ => {
+                let group = self.above(item).into_iter().rfind(|line| matches!(line, Item::Group(_)));
+                group.into_iter().for_each(|group| self.go_to(group, cx));
+            }
+        }
+    }
+
+    /// Whether something is in a group.
+    fn has_lines(&self, id: GroupId) -> bool {
+        self.groups.get(id).is_some_and(|group| !self.lines_in(group).is_empty())
+    }
+
+    /// Whether what is in a group shows in the folded list, below the group's head.
+    pub(super) fn is_group_open(&self, id: GroupId) -> bool {
+        self.has_lines(id) && self.groups.get(id).is_some_and(|group| !group.collapsed)
+    }
+
+    /// The names of a group and of those that it is in, the outermost first. None if there is no such group.
+    pub(crate) fn group_names(&self, id: GroupId) -> Vec<SharedString> {
+        self.groups.down_to(Some(id)).into_iter().map(|group| group.name.clone().into()).collect()
+    }
+
+    /// The projects in a group that aren't open.
+    pub(crate) fn closed_in(&self, id: GroupId) -> Vec<PathBuf> {
+        self.groups.projects(Some(id)).into_iter().filter(|root| self.row(root).is_none()).collect()
+    }
+
+    /// The projects in a group that are open, and their worktrees.
+    pub(crate) fn open_in(&self, id: GroupId) -> Vec<PathBuf> {
+        let projects = self.groups.projects(Some(id));
+        self.rows.iter().filter(|row| projects.contains(row.owner())).map(|row| row.root.clone()).collect()
     }
 
     pub(super) fn set_collapsed(&mut self, id: GroupId, collapsed: bool, cx: &mut Context<Self>) {
@@ -194,9 +234,19 @@ impl ProjectSidebar {
     }
 
     /// Deletes a group, after a question if that has projects.
-    pub(super) fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
+    pub(crate) fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
         let count = self.groups.projects(Some(id)).len();
-        let deleted = move |this: &mut Self, cx: &mut Context<Self>| this.change_groups(|groups| groups.delete(id), cx);
+        let deleted = move |this: &mut Self, cx: &mut Context<Self>| {
+            let around = this.groups.get(id).and_then(|group| group.into);
+            this.change_groups(|groups| groups.delete(id), cx);
+            // Its page would show nothing.
+            if this.shown == Shown::Group(id) {
+                match around {
+                    Some(around) => projects_window::show_group(around, cx),
+                    None => projects_window::show_home(cx),
+                }
+            }
+        };
         if count == 0 {
             return deleted(self, cx);
         }
@@ -292,27 +342,29 @@ impl ProjectSidebar {
     }
 
     pub(super) fn show_group_menu(&mut self, id: GroupId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let projects = self.groups.projects(Some(id));
         let item = |id: &'static str, text: &'static str, enabled: bool| {
             let mut item = MenuItem::new(id, text);
             item.set_enabled(enabled);
             MenuEntry::Item(item)
         };
-        let entries = vec![
-            item("open", "Open All", projects.iter().any(|root| self.row(root).is_none())),
-            item("close", "Close All", projects.iter().any(|root| self.is_active(root))),
+        // A collapsed group has no arrow in the folded list.
+        let toggle = (state(cx) == Some(SidebarState::Folded) && self.has_lines(id)).then(|| match self.is_group_open(id) {
+            true => item("collapse", "Collapse", true),
+            false => item("expand", "Expand", true),
+        });
+        let mut entries: Vec<_> = toggle.into_iter().flat_map(|toggle| [toggle, MenuEntry::Separator]).collect();
+        entries.extend([
+            item("open", OPEN_ALL_TEXT, !self.closed_in(id).is_empty()),
+            item("close", CLOSE_ALL_TEXT, !self.open_in(id).is_empty()),
             MenuEntry::Separator,
             item("new", NEW_GROUP_TEXT, true),
             item("rename", "Rename", true),
             item("delete", "Delete Group", true),
-        ];
+        ]);
         let chosen = move |this: &mut Self, chosen: SharedString, window: &mut Window, cx: &mut Context<Self>| match chosen.as_ref() {
-            "open" => projects_window::open_waiting(this.groups.projects(Some(id)), cx),
-            "close" => {
-                let projects = this.groups.projects(Some(id));
-                let open = this.rows.iter().filter(|row| projects.contains(row.owner())).map(|row| row.root.clone());
-                projects_window::close_projects(open.collect(), cx);
-            }
+            "expand" | "collapse" => this.set_group_expanded(id, chosen == "expand", cx),
+            "open" => projects_window::open_waiting(this.closed_in(id), cx),
+            "close" => projects_window::close_projects(this.open_in(id), cx),
             "new" => this.new_group(None, Some(id), window, cx),
             "rename" => this.name_group(id, window, cx),
             "delete" => this.delete_group(id, cx),
@@ -321,23 +373,28 @@ impl ProjectSidebar {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
 
-    /// A group, muted while nothing in it is open. A collapsed one has the number of the projects in it at its end.
+    /// A group, its name muted while nothing in it is open and something else shows. A collapsed one has the number of the projects in it at its end.
     pub(super) fn render_group(list: &Entity<Self>, id: GroupId, state: &CellState, cx: &App) -> Option<AnyElement> {
         let this = list.read(cx);
         let group = this.groups.get(id)?;
         let muted = window_theme::info_foreground(cx.theme());
         let name = div().flex_1().min_w_0().truncate().child(SharedString::from(&group.name));
-        let name = name.when(!this.is_group_active(id), |name| name.text_color(muted));
+        let name = name.when(!this.is_group_active(id) && this.shown != Shown::Group(id), |name| name.text_color(muted));
         let count = this.groups.projects(Some(id)).len();
         let end = if state.hovered {
-            let list = list.downgrade();
-            let more = ActionButton::new(("group-more", state.index), general::MORE_VERTICAL).tooltip("Options");
-            Some(buttons([more.on_click(move |event, window, cx| {
-                list.update(cx, |list, cx| list.show_line_menu(&Item::Group(id), event.position(), window, cx)).ok();
-            })]))
+            Some(buttons([Self::group_button(list, id, state.index)]))
         } else {
             (count > 0 && !state.expanded).then(|| line_end(count.to_string(), muted))
         };
-        Some(line(state, [name.into_any_element()].into_iter().chain(end)).into_any_element())
+        Some(line(state, [line_icon(nodes::FOLDER), name.into_any_element()].into_iter().chain(end)).into_any_element())
+    }
+
+    /// Shows a group's menu.
+    pub(super) fn group_button(list: &Entity<Self>, id: GroupId, index: usize) -> ActionButton {
+        let list = list.downgrade();
+        let more = ActionButton::new(("group-more", index), general::MORE_VERTICAL).tooltip("Options");
+        more.on_click(move |event, window, cx| {
+            list.update(cx, |list, cx| list.show_line_menu(&Item::Group(id), event.position(), window, cx)).ok();
+        })
     }
 }

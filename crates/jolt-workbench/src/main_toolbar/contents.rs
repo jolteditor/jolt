@@ -210,7 +210,7 @@ mod tests {
             stored_color: None,
             file: None,
             gradient: false,
-            is_scratch: false,
+            subject: crate::main_toolbar::ToolbarSubject::Project,
             popup: None,
         }
     }

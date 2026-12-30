@@ -8,8 +8,9 @@ use gpui::{AnyElement, App, Entity, IntoElement as _, SharedString};
 use super::listing::{Changed, Item, name_of};
 use super::{ALL_WORKTREES, BRANCH, ProjectSidebar};
 use crate::cloning::CloneState;
+use crate::groups::GroupId;
 use crate::main_toolbar::{closed_avatar, project_avatar};
-use jolt_ui::icons::general;
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::{ActionButton, ActiveTheme as _, icon};
 
 /// A line of the table.
@@ -26,12 +27,14 @@ pub(crate) struct TableLine {
     pub is_open: bool,
     /// How many worktrees a project has below it, and whether they show.
     pub below: Option<(usize, bool)>,
+    /// How many projects are in a group.
+    pub projects: Option<usize>,
 }
 
 impl TableLine {
     /// One that only has a name.
     pub fn named(item: Item, name: SharedString) -> Self {
-        Self { item, name, branch: None, changed: None, used: None, status: None, is_open: false, below: None }
+        Self { item, name, branch: None, changed: None, used: None, status: None, is_open: false, below: None, projects: None }
     }
 
     /// The folder of its project.
@@ -53,15 +56,26 @@ impl ProjectSidebar {
     /// The lines of the table with at most `closed` of the closed projects, and how many of those there are.
     pub(crate) fn table(&self, closed: usize) -> (Vec<TableLine>, usize) {
         let shown = self.closed.len().min(closed);
+        let closed = self.closed[..shown].iter().cloned().map(Item::Project);
+        (self.lines_with_worktrees(self.members().into_iter().chain(closed)), self.closed.len())
+    }
+
+    /// The lines of the table on a group's page: the groups and projects in it.
+    pub(crate) fn group_table(&self, id: GroupId) -> Vec<TableLine> {
+        let items = self.groups.get(id).map(|group| self.lines_in(group)).unwrap_or_default();
+        self.lines_with_worktrees(items.into_iter())
+    }
+
+    fn lines_with_worktrees(&self, items: impl Iterator<Item = Item>) -> Vec<TableLine> {
         let mut lines = Vec::new();
-        for item in self.members().into_iter().chain(self.closed[..shown].iter().cloned().map(Item::Project)) {
+        for item in items {
             let below = if let Item::Project(root) = &item { self.worktree_lines(root).items } else { Vec::new() };
             let line = self.table_line(item);
             let is_expanded = line.below.is_some_and(|(_, is_expanded)| is_expanded);
             lines.push(line);
             lines.extend(below.into_iter().filter(|_| is_expanded).map(|item| self.table_line(item)));
         }
-        (lines, self.closed.len())
+        lines
     }
 
     fn table_line(&self, item: Item) -> TableLine {
@@ -81,6 +95,10 @@ impl ProjectSidebar {
             Item::Clone(id) => {
                 let status = self.clone_row(*id).map(|row| (row.status.clone(), matches!(row.state, CloneState::Failed(_))));
                 TableLine { status, is_open: true, ..line }
+            }
+            Item::Group(id) => {
+                let projects = Some(self.groups.projects(Some(*id)).len()).filter(|count| *count > 0);
+                TableLine { projects, is_open: self.is_group_active(*id), ..line }
             }
             _ => line,
         }
@@ -106,6 +124,7 @@ impl ProjectSidebar {
                 let color = self.clone_row(*id).map_or(0, |row| row.color);
                 project_avatar(&line.name, color, size, theme).into_any_element()
             }
+            Item::Group(_) => icon(nodes::FOLDER).size(gpui::px(16.)).into_any_element(),
             Item::Worktree(_) => icon(BRANCH).size(gpui::px(16.)).into_any_element(),
             Item::MoreWorktrees(_) => icon(ALL_WORKTREES).size(gpui::px(16.)).into_any_element(),
             _ => icon(general::CHEVRON_DOWN).size(gpui::px(16.)).into_any_element(),
@@ -114,7 +133,10 @@ impl ProjectSidebar {
 
     /// The buttons that a line has under the mouse.
     pub(crate) fn table_buttons(list: &Entity<Self>, line: &TableLine, index: usize, cx: &App) -> Vec<ActionButton> {
-        Self::line_buttons(list, &line.item, index, cx)
+        match line.item {
+            Item::Group(id) => vec![Self::group_button(list, id, index)],
+            _ => Self::line_buttons(list, &line.item, index, cx),
+        }
     }
 
     /// Whether there is any in the list.

@@ -114,11 +114,16 @@ impl Workbench {
         WindowLayout { windows: self.tool_windows.clone(), weights: self.docked.weights }
     }
 
+    /// Whether it is about the scratch files rather than a project.
+    pub(super) fn is_scratch(&self) -> bool {
+        self.toolbar.subject == ToolbarSubject::Scratch
+    }
+
     /// The layout a project opens with (`setLayoutOnInit`), its docked tool windows shown.
     pub(super) fn start_with_layout(&mut self, layout: WindowLayout, window: &Window, cx: &App) {
         self.docked.weights = layout.weights;
         self.tool_windows = layout.completed(&self.tool_windows).windows;
-        if self.toolbar.is_scratch {
+        if self.is_scratch() {
             take_off_git(&mut self.tool_windows);
         }
         let is_shown = |tool: &&mut ToolWindowInfo| tool.visible && !tool.floating;
@@ -143,7 +148,7 @@ impl Workbench {
         self.docked.rescale(factor());
         self.maximized = None;
         let mut new = layout.completed(&self.tool_windows).windows;
-        if self.toolbar.is_scratch {
+        if self.is_scratch() {
             take_off_git(&mut new);
         }
         for tool in &mut new {
@@ -208,7 +213,7 @@ impl Workbench {
             layout::HIERARCHY => !self.hierarchy_views.read(cx).contents().tabs.is_empty(),
             layout::CHANGES => !self.changes_window.read(cx).contents().tabs.is_empty(),
             layout::REPOSITORIES => !self.repository_browsers.read(cx).contents().tabs.is_empty(),
-            _ => !(self.toolbar.is_scratch && is_about_git(tool.id)),
+            _ => !(self.is_scratch() && is_about_git(tool.id)),
         }
     }
 }

@@ -9,7 +9,7 @@ use gpui::{
 };
 use jolt_ui::current_theme::{main_toolbar as toolbar_theme, tool_window::stripe, tree};
 use jolt_ui::help_tooltip::{Alignment, HelpTooltip};
-use jolt_ui::icons::general;
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
@@ -65,13 +65,17 @@ fn with_branch_sign(avatar: AnyElement, theme: &Theme) -> AnyElement {
     div().relative().child(avatar).child(sign).into_any_element()
 }
 
-/// The projects of a collapsed group, up to four: a square for each in its color, or gray if it isn't open.
+/// The projects of a collapsed group, up to four: a square for each in its color, or gray if it isn't open. Its outline shows on the
+/// window's background and in the frame of another group.
 fn tile(squares: impl Iterator<Item = AnyElement>, theme: &Theme) -> AnyElement {
+    /// With the outline.
     const PADDING: f32 = 3.;
+    const OUTLINE: f32 = 1.;
     let row = |squares: Vec<AnyElement>| div().flex().gap(px(SQUARE_GAP)).children(squares);
     let mut squares = squares.take(4);
     let (first, second) = (squares.by_ref().take(2).collect(), squares.collect());
-    let tile = div().size(px(CELL_ICON as f32)).p(px(PADDING)).rounded(px(6.)).bg(tree::selection_background(theme, false));
+    let tile = div().size(px(CELL_ICON as f32)).p(px(PADDING - OUTLINE)).rounded(px(6.));
+    let tile = tile.border(px(OUTLINE)).border_color(stripe::separator(theme));
     tile.flex().flex_col().gap(px(SQUARE_GAP)).child(row(first)).child(row(second)).into_any_element()
 }
 
@@ -121,10 +125,6 @@ impl ProjectSidebar {
             self.above(item).into_iter().filter_map(|line| if let Item::Group(id) = line { Some(id) } else { None }).collect();
         groups.extend(if let Item::Group(id) = item { Some(*id).filter(|id| self.is_group_open(*id)) } else { None });
         groups
-    }
-
-    fn is_group_open(&self, id: GroupId) -> bool {
-        self.groups.get(id).is_some_and(|group| !group.collapsed)
     }
 
     fn frames(&self, item: &Item, next: Option<&Item>) -> Frames {
@@ -260,7 +260,11 @@ impl ProjectSidebar {
                         true => project_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
                         false => closed_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
                     };
-                    (tile(self.groups.projects(Some(*id)).into_iter().map(square), theme), help)
+                    let projects = self.groups.projects(Some(*id));
+                    match projects.is_empty() {
+                        true => (icon(nodes::FOLDER).size(px(16.)).into_any_element(), help),
+                        false => (tile(projects.into_iter().map(square), theme), help),
+                    }
                 }
             }
             Item::Project(root) => match self.row(root) {
@@ -285,8 +289,20 @@ impl ProjectSidebar {
         let (opened, shown, closed, list) = (item.clone(), item.clone(), item.clone(), cx.weak_entity());
         let cell = cell
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                if !event.modifiers().shift {
-                    this.open_item(&opened, window, cx);
+                if event.modifiers().shift {
+                    return;
+                }
+                let collapsed = this.collapsed_by_click.take();
+                match (&opened, event.click_count()) {
+                    // The head of an open group is its arrow.
+                    (Item::Group(id), 1) if this.is_group_open(*id) => {
+                        this.set_group_expanded(*id, false, cx);
+                        this.collapsed_by_click = Some(*id);
+                    }
+                    // A double click expands one, but not if its first click was on the arrow.
+                    (Item::Group(id), 2) if collapsed != Some(*id) => this.set_group_expanded(*id, true, cx),
+                    (Item::Group(_), 2..) => {}
+                    _ => this.open_item(&opened, window, cx),
                 }
             }))
             .on_mouse_down(

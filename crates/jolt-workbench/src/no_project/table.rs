@@ -14,7 +14,7 @@ use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
 
 use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH, text};
-use super::{NoProject, PADDING, PAGE_BOTTOM, changes};
+use super::{Content, NoProject, PADDING, PAGE_BOTTOM, changes};
 use crate::project_sidebar::{self, FEWER_TEXT, Item, ProjectSidebar, TableLine, folder, more_text};
 use crate::repositories::{self, Found};
 
@@ -101,6 +101,9 @@ impl NoProject {
             let line = |found: &Found| TableLine::repository(found.path.clone(), found.branch.clone().map(Into::into), found.changed);
             return repositories.found.iter().flatten().map(line).collect();
         }
+        if let Content::Group(id) = self.content {
+            return self.sidebar.read(cx).group_table(id);
+        }
         let shown = if self.table.shows_all { usize::MAX } else { CLOSED };
         let (mut lines, closed) = self.sidebar.read(cx).table(shown);
         if closed > CLOSED {
@@ -127,6 +130,10 @@ impl NoProject {
         let selected = at.map(|at| lines[at].clone());
         if jolt_ui::popup_menu::ActionKeystrokes::matches("$Delete", key, cx) {
             let Some(line) = selected else { return false };
+            if let Item::Group(id) = line.item {
+                self.sidebar.update(cx, |list, cx| list.delete_group(id, cx));
+                return true;
+            }
             // The next one is selected then, if this one goes away.
             let next = at.and_then(|at| lines.get(at + 1).or(at.checked_sub(1).and_then(|above| lines.get(above))));
             self.sidebar.update(cx, |list, cx| list.close(&line.item, cx));
@@ -175,7 +182,8 @@ impl NoProject {
     /// Where a row's top is in the page; `from_end` is 1 for the last row. Only the scratch files are below the table.
     fn line_top(&self, from_end: usize) -> Pixels {
         let height = self.scroll.max_offset().y + self.scroll.bounds().size.height;
-        height - px(PAGE_BOTTOM + self.scratches_height()) - px(ROW_HEIGHT) * from_end as f32
+        let scratches = if self.shows_home() { self.scratches_height() } else { 0. };
+        height - px(PAGE_BOTTOM + scratches) - px(ROW_HEIGHT) * from_end as f32
     }
 
     /// Scrolls to a row, if it is out of view.
@@ -274,8 +282,9 @@ impl NoProject {
                 .child(icon(path).size(px(16.)))
         });
         let before = if line.is_worktree() { indent + WORKTREE_INDENT } else { indent };
-        // How many worktrees are below it, or which one of that name it is.
-        let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| SharedString::from(count.to_string()));
+        // How many worktrees are below it or projects in it, or which one of that name it is.
+        let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| count).or(line.projects);
+        let count = count.map(|count| SharedString::from(count.to_string()));
         let place = line.root().filter(|_| is_unclear).map(|root| SharedString::from(folder(root)));
         let is_more = matches!(line.item, Item::More | Item::MoreWorktrees(_));
         let name = div()
@@ -311,7 +320,8 @@ impl NoProject {
         let closes = line.item.clone();
         look.row(("home-row", index), theme)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if !event.modifiers().shift {
+                // The second click of a double click is on another page.
+                if !event.modifiers().shift && event.click_count() == 1 {
                     this.open_line(&opened, window, cx);
                 }
             }))
@@ -335,22 +345,24 @@ impl NoProject {
 
     /// The table, for the debug port.
     pub(super) fn describe_table(&self, cx: &App) -> Vec<String> {
-        let kind = match &self.table.repositories {
-            None => "home",
-            Some(Repositories { found: None, .. }) => "looking for repositories",
-            Some(_) => "repositories",
+        let kind = match (&self.table.repositories, &self.content) {
+            (None, Content::Group(id)) => format!("group {}", self.sidebar.read(cx).group_names(*id).join(" / ")),
+            (None, _) => "home".into(),
+            (Some(Repositories { found: None, .. }), _) => "looking for repositories".into(),
+            (Some(_), _) => "repositories".into(),
         };
         let row = |line: TableLine| {
             let mark = if self.table.selected.as_ref() == Some(&line.item) { "*" } else { " " };
             let inner = if line.is_worktree() { "  " } else { "" };
-            let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| format!(" +{count}")).unwrap_or_default();
+            let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| count).or(line.projects);
+            let count = count.map(|count| format!(" +{count}")).unwrap_or_default();
             let closed = if line.is_open || line.root().is_none() { "" } else { " (closed)" };
             let changes = changes::texts(changes::pending(&line, cx)).into_iter().flatten().collect::<Vec<_>>().join(", ");
             let memory = line.root().and_then(|root| self.usage.of_project(root)).unwrap_or_default();
             let used = line.status.map(|(status, _)| status).or(line.used.map(used_text)).unwrap_or_default();
             format!("{mark} {inner}{}{count}{closed}\t{}\t{changes}\t{memory}\t{used}", line.name, line.branch.unwrap_or_default())
         };
-        std::iter::once(kind.to_owned()).chain(self.lines(cx).into_iter().map(row)).collect()
+        std::iter::once(kind).chain(self.lines(cx).into_iter().map(row)).collect()
     }
 }
 

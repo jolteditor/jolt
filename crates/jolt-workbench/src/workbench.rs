@@ -54,7 +54,7 @@ use crate::context_menus::{self, FileContext, StageContext};
 use crate::editor_area::{DiffSource, EditorArea};
 use crate::island::{IslandCorners, editor_island, island};
 use crate::log_view::GitLogView;
-use crate::main_toolbar::{self, MainToolbarModel};
+use crate::main_toolbar::{self, MainToolbarModel, ToolbarSubject};
 use crate::project_sidebar::{self, ProjectSidebar, SidebarFrame};
 use crate::project_view::{OpenFile, ProjectView, ShowContextMenu};
 use crate::read_only_status::ReadonlyStatusHandler;
@@ -698,7 +698,7 @@ impl Workbench {
                 stored_color: main_toolbar::stored_color_index(main.as_deref().unwrap_or(&root)),
                 file: None,
                 gradient: !is_scratch,
-                is_scratch,
+                subject: if is_scratch { ToolbarSubject::Scratch } else { ToolbarSubject::Project },
                 popup: None,
             },
             root,
@@ -4270,7 +4270,7 @@ impl Render for Workbench {
         let options_changed = self.shows_full_paths != full_paths;
         self.shows_full_paths = full_paths;
         self.toolbar.file = self.editors.read(cx).file_widget(full_paths, cx);
-        self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar && !self.toolbar.is_scratch;
+        self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar && !self.is_scratch();
         // The Branches popup tells when it has closed.
         let is_open = self.toolbar_popup.as_ref().is_some_and(|popup| popup.is_open());
         self.toolbar.popup = self.toolbar.popup.filter(|widget| is_open || *widget == main_toolbar::ToolbarWidget::Vcs);

@@ -629,6 +629,7 @@ pub struct Tree<T: TreeId> {
     /// See [`Tree::set_editable`], and the node being edited.
     edited_text: Option<editing::EditedText<T>>,
     make_editor: Option<editing::MakeEditor<T>>,
+    editing_icon: Option<editing::EditingIcon<T>>,
     editing: Option<editing::Editing<T>>,
     keeps_interrupted: bool,
 }
@@ -817,6 +818,7 @@ impl<T: TreeId> Tree<T> {
             editing: None,
             keeps_interrupted: false,
             make_editor: None,
+            editing_icon: None,
         }
     }
 
@@ -1355,8 +1357,9 @@ impl<T: TreeId> Tree<T> {
         let clicked = self.click.release(event);
         let Some(row) = self.rows.get(index).filter(|_| pressed) else { return };
         if self.opens.is_some() {
+            let id = row.id.clone();
             if !cx.has_active_drag() {
-                cx.emit(TreeEvent::Activated(row.id.clone()));
+                self.opening_click(id, event.click_count, cx);
             }
             return;
         }

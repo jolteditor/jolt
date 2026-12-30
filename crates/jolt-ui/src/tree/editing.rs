@@ -36,6 +36,9 @@ pub(super) type EditedText<T> = Rc<dyn Fn(&T, &App) -> Option<String>>;
 /// Makes what a node is edited with, none for one that can't be edited.
 pub(super) type MakeEditor<T> = Rc<dyn Fn(&T, &mut Window, &mut App) -> Option<NodeEditor>>;
 
+/// Draws the icon of a node that is being edited, in so much room before the field.
+pub(super) type EditingIcon<T> = (f32, Rc<dyn Fn(&T, &App) -> AnyElement>);
+
 /// A component to edit a node with, over its icon and text (`getTreeCellEditorComponent`).
 pub struct NodeEditor {
     /// It in the size that it gets.
@@ -77,6 +80,11 @@ impl<T: TreeId> Tree<T> {
     /// The same with a component of the owner's in place of a field (`setCellEditor`).
     pub fn set_editor(&mut self, editor: impl Fn(&T, &mut Window, &mut App) -> Option<NodeEditor> + 'static) {
         self.make_editor = Some(Rc::new(editor));
+    }
+
+    /// Keeps the node's icon before the field, `width` wide with the gap after it, as `DefaultTreeCellEditor` does.
+    pub fn set_editing_icon(&mut self, width: f32, draw: impl Fn(&T, &App) -> AnyElement + 'static) {
+        self.editing_icon = Some((width, Rc::new(draw)));
     }
 
     /// Whether editing that something else ends keeps what was edited (`JTree.setInvokesStopCellEditing`): a press elsewhere in
@@ -145,7 +153,7 @@ impl<T: TreeId> Tree<T> {
         let metrics = FontMetrics::new(&theme.ui_font_family, theme.ui_font_size, gpui::FontWeight::NORMAL, cx);
         let width = (f32::from(text_width) + 2. * (BORDER + MARGIN.1) + CARET + ROOM).max(LEAST_WIDTH);
         let height = metrics.height as f32 + 2. * (BORDER + MARGIN.0);
-        Some((Editor::Field(field), gpui::size(width, height)))
+        Some((Editor::Field(field), gpui::size(width + self.editing_icon_width(), height)))
     }
 
     /// F2 (`StartEditingAction`): the lead, if it can be edited.
@@ -227,6 +235,10 @@ impl<T: TreeId> Tree<T> {
         true
     }
 
+    fn editing_icon_width(&self) -> f32 {
+        self.editing_icon.as_ref().map_or(0., |(width, _)| *width)
+    }
+
     /// What the node is being edited with, `height` high.
     pub(super) fn render_editor(&self, editing: &Editing<T>, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let buttons = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
@@ -253,12 +265,14 @@ impl<T: TreeId> Tree<T> {
         });
         let side = BORDER + MARGIN.1;
         let text = div().absolute().left(px(side)).right(px(side)).top_0().h(px(height)).child(field.clone());
-        let editor = div().relative().w(px(editing.size.width)).h(px(height)).bg(background).child(text);
-        buttons
+        let editor = div().relative().w(px(editing.size.width - self.editing_icon_width())).h(px(height)).bg(background).child(text);
+        let editor = buttons
             .into_iter()
             .fold(editor, |editor, button| editor.on_mouse_down(button, |_, _, cx| cx.stop_propagation()))
             .child(div().absolute().inset_0().border(px(BORDER)).border_color(gpui::black()))
-            .block_mouse_except_scroll()
-            .into_any_element()
+            .block_mouse_except_scroll();
+        let Some((width, draw)) = &self.editing_icon else { return editor.into_any_element() };
+        let icon = div().flex_none().w(px(*width)).child(draw(&editing.id, cx));
+        div().flex().items_center().h(px(height)).child(icon).child(editor.flex_none()).into_any_element()
     }
 }

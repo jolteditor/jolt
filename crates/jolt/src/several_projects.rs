@@ -21,6 +21,9 @@ const SCRATCH: f32 = -1.;
 
 const LIST_TOP: f32 = 84.;
 
+/// The middle of the arrow of a line in no other one.
+const ARROW: f32 = 6. + 12. + 16. + 8.;
+
 #[test]
 fn go_on_in_one_window() {
     run_alone("several_projects::one_window");
@@ -1098,6 +1101,16 @@ fn grouped(cx: &mut TestAppContext) {
         cx.simulate_click(at(x, y), Default::default());
         cx.run_until_parked_with_frame();
     };
+    let double_click = |x: f32, y: f32, cx: &mut TestAppContext| {
+        let mut cx = VisualTestContext::from_window(window, cx);
+        for click_count in [1, 2] {
+            let (button, position, modifiers) = (gpui::MouseButton::Left, at(x, y), Default::default());
+            cx.simulate_mouse_move(position, None, modifiers);
+            cx.simulate_event(gpui::MouseDownEvent { button, position, modifiers, click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count });
+            cx.run_until_parked();
+        }
+    };
     // A new one is named in its line, which shows then. Escape and an empty name leave the one it has.
     new_group(cx);
     assert_eq!(cx.read(jolt_workbench::sidebar_state), Some(SidebarState::Open));
@@ -1127,8 +1140,26 @@ fn grouped(cx: &mut TestAppContext) {
         (lines(cx).as_str(), open(cx)),
         ("New Group/ .New Group 2/ *..c Games/ .a .b .e- d-", vec!["C".into(), "a".into(), "b".into()])
     );
-    // A collapsed one stands for what is in front, and has the number of its projects.
+    // A click shows what is in it. The projects stay open, and only the arrow collapses it.
+    let page = |cx: &TestAppContext| cx.read(jolt_workbench::describe_empty).join("; ");
+    click(110., line_at(3.), cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ ..c *Games/ .a .b .e- d-");
+    assert!(page(cx).starts_with("group Games;   a"), "{}", page(cx));
     click(110., line_at(0.), cx);
+    assert_eq!((page(cx).as_str(), open(cx).join(" ").as_str()), ("group New Group;   New Group 2 +1\t\t\t\t", "c a b"));
+    // A double click also collapses or expands it.
+    double_click(110., line_at(3.), cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ ..c *Games/ +3 d-");
+    double_click(110., line_at(3.), cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ ..c *Games/ .a .b .e- d-");
+    click(110., line_at(0.), cx);
+    // The groups in it have rows there.
+    press("down enter", cx);
+    assert!(page(cx).starts_with("group New Group / New Group 2;"), "{}", page(cx));
+    assert_eq!(lines(cx), "New Group/ *.New Group 2/ ..c Games/ .a .b .e- d-");
+    click(110., line_at(2.), cx);
+    // A collapsed one stands for what is in front, and has the number of its projects.
+    click(ARROW, line_at(0.), cx);
     assert_eq!(lines(cx), "*New Group/ +1 Games/ .a .b .e- d-");
     // The folded list has them too, where the first is a tile and the second a frame with a head.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
@@ -1137,7 +1168,18 @@ fn grouped(cx: &mut TestAppContext) {
     let head = RAIL + 34. * 2. + 2. + 9.;
     click(24., head, cx);
     assert_eq!(lines(cx), "*New Group/ +1 Games/ +3 d-");
-    click(24., RAIL + 34. * 1.5, cx);
+    // A tile shows its page, and a double click, its menu or the keys expand it.
+    double_click(24., RAIL + 34. * 2.5, cx);
+    assert_eq!(lines(cx), "New Group/ +1 *Games/ .a .b .e- d-");
+    // On the arrow over what is in it, both clicks collapse it.
+    double_click(24., head, cx);
+    assert_eq!(lines(cx), "New Group/ +1 *Games/ +3 d-");
+    click(24., RAIL + 34. * 2.5, cx);
+    assert_eq!(lines(cx), "New Group/ +1 *Games/ +3 d-");
+    perform("FocusProjectList", window, cx);
+    press("up right", cx);
+    assert_eq!(lines(cx), "New Group/ .New Group 2/ ..c *Games/ +3 d-");
+    press("down down enter", cx);
     assert_eq!(lines(cx), "New Group/ .New Group 2/ *..c Games/ +3 d-");
     click(24., RAIL + 34. + 2. + 9., cx);
     // With the tile of the second one below that of the first.
@@ -1156,6 +1198,15 @@ fn grouped(cx: &mut TestAppContext) {
     VisualTestContext::from_window(question, cx).simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     assert_eq!((cx.windows().len(), lines(cx).as_str()), (1, "Tools/ *.c Games/ +3 d-"));
+    // The page of a deleted one gives way to that of the one around it, or to this computer's home.
+    new_group(cx);
+    press("enter", cx);
+    click(110., line_at(3.), cx);
+    assert_eq!(page(cx), "group New Group");
+    perform("FocusProjectList", window, cx);
+    press("delete", cx);
+    assert!(page(cx).starts_with("home;"), "{}", page(cx));
+    click(110., line_at(1.), cx);
     // The search finds what is in a collapsed one, also by its name.
     find("games", window, cx);
     assert_eq!(lines(cx), "a < b e-");

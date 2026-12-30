@@ -15,7 +15,7 @@ use jolt_ui::progress_bar::ProgressBar;
 use super::{NoProject, PADDING};
 use crate::OpenProjects;
 
-/// How often it is read while the home shows and Jolt is active.
+/// How often it is read while the home or a group shows and Jolt is active.
 const INTERVAL: Duration = Duration::from_secs(3);
 /// Between the bars, and between each and its text.
 const GAP: f32 = 32.;
@@ -124,10 +124,10 @@ fn servers(cx: &App) -> Vec<(PathBuf, Vec<u32>)> {
 }
 
 impl NoProject {
-    /// Reads how much is used while the home shows, once if Jolt isn't active.
+    /// Reads how much is used while the home or a group shows, once if Jolt isn't active.
     pub(super) fn read_usage(&mut self, cx: &mut Context<Self>) {
         self.usage.reading = Some(cx.spawn(async move |this, cx| {
-            while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_home().then(|| servers(cx))) {
+            while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_projects().then(|| servers(cx))) {
                 let shown = cx.background_spawn(async move { Shown::read(projects) }).await;
                 let goes_on = this.update(cx, |this, cx| {
                     for (bar, value) in this.usage.bars.iter().zip(shown.values) {

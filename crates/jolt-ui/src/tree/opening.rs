@@ -1,8 +1,10 @@
 //! Trees whose rows stand for what the window can show, such as the list of projects.
 
+use std::rc::Rc;
+
 use gpui::{AnyElement, App, Context, FocusHandle, IntoElement as _, Styled as _, Window, px};
 
-use super::{HORIZONTAL_SELECTION_OFFSET, Tree, TreeId};
+use super::{HORIZONTAL_SELECTION_OFFSET, RowCheck, Tree, TreeEvent, TreeId};
 use crate::ActiveTheme as _;
 use crate::current_theme::tree;
 
@@ -10,6 +12,8 @@ use crate::current_theme::tree;
 pub(super) struct Opens<T> {
     pub shown: Option<T>,
     led_from: Option<FocusHandle>,
+    /// See [`Tree::set_double_click_toggles`].
+    toggles: Option<Rc<RowCheck<T>>>,
 }
 
 impl<T: TreeId> Tree<T> {
@@ -20,7 +24,7 @@ impl<T: TreeId> Tree<T> {
         match &mut self.opens {
             Some(opens) if opens.shown == shown => return,
             Some(opens) => opens.shown = shown,
-            None => self.opens = Some(Opens { shown, led_from: None }),
+            None => self.opens = Some(Opens { shown, led_from: None, toggles: None }),
         }
         cx.notify();
     }
@@ -29,6 +33,23 @@ impl<T: TreeId> Tree<T> {
     pub fn led_from(&mut self, field: FocusHandle) {
         if let Some(opens) = &mut self.opens {
             opens.led_from = Some(field);
+        }
+    }
+
+    /// A double click on these rows expands or collapses them, once its first click has opened them. After [`Self::show_opened`].
+    pub fn set_double_click_toggles(&mut self, rows: impl Fn(&T) -> bool + 'static) {
+        if let Some(opens) = &mut self.opens {
+            opens.toggles = Some(Rc::new(rows));
+        }
+    }
+
+    /// Does what a click on a row does, the `count`th at that place.
+    pub(super) fn opening_click(&mut self, id: T, count: usize, cx: &mut Context<Self>) {
+        let toggles = self.opens.as_ref().and_then(|opens| opens.toggles.as_ref()).is_some_and(|toggles| toggles(&id));
+        match count {
+            2 if toggles => self.toggle(&id, cx),
+            3.. if toggles => {}
+            _ => cx.emit(TreeEvent::Activated(id)),
         }
     }
 
@@ -120,6 +141,21 @@ mod tests {
         cx.simulate_click(arrow, Modifiers::default());
         assert_eq!(state(cx), (String::new(), None, false));
         assert!(tree.read_with(cx, |tree, _| tree.is_expanded(&"b")));
+        // So does a double click where the owner says so.
+        tree.update(cx, |tree, _| tree.set_double_click_toggles(|&id| id == "b"));
+        let double_click = |at: gpui::Point<Pixels>, cx: &mut gpui::VisualTestContext| {
+            for click_count in [1, 2] {
+                let (button, position, modifiers) = (MouseButton::Left, at, Modifiers::default());
+                cx.simulate_event(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false });
+                cx.simulate_event(gpui::MouseUpEvent { button, position, modifiers, click_count });
+            }
+        };
+        double_click(at, cx);
+        assert_eq!((state(cx).0.as_str(), tree.read_with(cx, |tree, _| tree.is_expanded(&"b"))), ("open b", false));
+        double_click(at, cx);
+        assert_eq!((state(cx).0.as_str(), tree.read_with(cx, |tree, _| tree.is_expanded(&"b"))), ("open b", true));
+        double_click(place(0, cx), cx);
+        assert_eq!((state(cx).0.as_str(), tree.read_with(cx, |tree, _| tree.is_expanded(&"place"))), ("open place, open place", true));
         // The keys go through the rows, and Enter does what a click does.
         cx.update(|window, cx| {
             window.focus(&tree.focus_handle(cx), cx);

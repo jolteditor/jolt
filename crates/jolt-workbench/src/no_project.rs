@@ -1,15 +1,16 @@
 //! What a window shows while it has no project in front: this computer's home, with ways to open a project and a table of those that
-//! there are. For a project that is being cloned it says how far that is, and it has the page with all worktrees of a project. Jolt's
-//! own: IntelliJ has a window of another kind for it, the welcome screen.
+//! there are. For a project that is being cloned it says how far that is, and it has the pages with what is in a group and with all
+//! worktrees of a project. Jolt's own: IntelliJ has a window of another kind for it, the welcome screen.
 
 mod changes;
+mod group;
 mod rows;
 mod scratch_files;
 mod table;
 mod usage;
 mod worktrees;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -31,8 +32,9 @@ use jolt_ui::{ActiveTheme, icon};
 
 use crate::bar_focus::{BarFocus, PassesTo};
 use crate::cloning::{CloneState, Cloning};
+use crate::groups::GroupId;
 use crate::island::IslandCorners;
-use crate::main_toolbar::{self, MainToolbarModel, MenuPlace, ToolbarWidget, WidgetClick};
+use crate::main_toolbar::{self, MainToolbarModel, MenuPlace, ToolbarSubject, ToolbarWidget, WidgetClick};
 use crate::project_sidebar::{self, ProjectSidebar, Shown, SidebarFrame, ToolbarPart};
 use crate::workbench::{TopRow, menu, top_rows};
 use crate::{main_menu, project_widget, projects_window};
@@ -58,6 +60,7 @@ const LINE_GAP: f32 = 6.;
 /// What it is about.
 enum Content {
     Home,
+    Group(GroupId),
     /// A project on its way here.
     Clone {
         cloning: Entity<Cloning>,
@@ -96,7 +99,13 @@ impl NoProject {
         window.focus(&focus, cx);
         main_menu::no_project(cx);
         // The table has what the list knows.
-        cx.observe(&sidebar, |this, _, cx| this.update_table(Task::ready(()), cx)).detach();
+        cx.observe_in(&sidebar, window, |this, _, window, cx| {
+            if matches!(this.content, Content::Group(_)) {
+                window.set_window_title(&this.title(cx));
+            }
+            this.update_table(Task::ready(()), cx);
+        })
+        .detach();
         if let Some(updates) = crate::AppUpdate::get(cx) {
             cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         }
@@ -145,10 +154,26 @@ impl NoProject {
         matches!(self.content, Content::Home)
     }
 
+    /// Whether it has a table of projects.
+    fn shows_projects(&self) -> bool {
+        matches!(self.content, Content::Home | Content::Group(_))
+    }
+
+    /// The name of what it shows, for the window's title.
+    fn title(&self, cx: &App) -> SharedString {
+        match &self.content {
+            Content::Home => jolt_settings::product_name().into(),
+            Content::Group(id) => self.sidebar.read(cx).group_names(*id).pop().unwrap_or_default(),
+            Content::Clone { cloning, .. } => cloning.read(cx).name().clone(),
+            Content::Worktrees(page) => project_sidebar::name_of(page.read(cx).root()),
+        }
+    }
+
     /// The same for the list of projects.
     pub fn shown(&self, cx: &App) -> Shown {
         match &self.content {
             Content::Home => Shown::Home,
+            Content::Group(id) => Shown::Group(*id),
             Content::Clone { cloning, .. } => Shown::Clone(cloning.entity_id()),
             Content::Worktrees(page) => Shown::Worktrees(page.read(cx).root().to_owned()),
         }
@@ -176,13 +201,23 @@ impl NoProject {
         cx.notify();
     }
 
+    /// Shows the page with what is in a group.
+    pub fn show_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_content(Content::Group(id), cx);
+        window.set_window_title(&self.title(cx));
+        window.focus(&self.focus, cx);
+        self.scroll.set_offset(Default::default());
+        self.update_table(Task::ready(()), cx);
+        self.read_usage(cx);
+        cx.notify();
+    }
+
     /// Says how far `clone` is, or with none shows the home. Something else has to be `ended` before that looks for repositories.
     pub fn set_clone(&mut self, clone: Option<Entity<Cloning>>, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
-        let title = clone.as_ref().map_or_else(|| jolt_settings::product_name().to_owned(), |clone| clone.read(cx).name().to_string());
-        window.set_window_title(&title);
         window.focus(&self.focus, cx);
         let content = clone.map(|cloning| Content::Clone { _changes: cx.observe(&cloning, |_, _, cx| cx.notify()), cloning });
         self.set_content(content.unwrap_or(Content::Home), cx);
+        window.set_window_title(&self.title(cx));
         self.scroll.set_offset(Default::default());
         self.update_table(ended, cx);
         self.read_usage(cx);
@@ -230,7 +265,7 @@ impl NoProject {
 
     fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
-            jolt_ui::SHOW_CONTEXT_MENU if self.focus.is_focused(window) && self.shows_home() => {
+            jolt_ui::SHOW_CONTEXT_MENU if self.focus.is_focused(window) && self.shows_projects() => {
                 if !self.show_selected_menu(window, cx) {
                     cx.propagate();
                 }
@@ -271,7 +306,7 @@ impl NoProject {
             return;
         }
         let is_taken = match &self.content {
-            Content::Home => self.table_key(key, window, cx),
+            Content::Home | Content::Group(_) => self.table_key(key, window, cx),
             Content::Worktrees(_) => false,
             Content::Clone { cloning, .. } => {
                 let clone = cloning.clone();
@@ -291,6 +326,7 @@ impl NoProject {
     pub fn describe(&self, cx: &App) -> Vec<String> {
         let clone = match &self.content {
             Content::Home => return self.describe_table(cx).into_iter().chain(self.describe_scratches()).collect(),
+            Content::Group(_) => return self.describe_table(cx),
             Content::Worktrees(page) => return page.read(cx).describe(cx),
             Content::Clone { cloning, .. } => cloning.read(cx),
         };
@@ -379,15 +415,19 @@ impl NoProject {
         if let Content::Worktrees(page) = &self.content {
             return div().flex_1().min_w_0().h_full().child(page.clone()).into_any_element();
         }
+        let room = f32::from(window.viewport_size().width - project_sidebar::width(cx)) - 2. * PAGE_SIDE;
+        let room = room.min(WIDTH);
         let content = div().w_full().flex().flex_col().gap(px(GAP)).pb(px(PAGE_BOTTOM));
-        let content = match self.clone_shown().cloned() {
-            Some(clone) => content.max_w(px(CLONE_WIDTH)).pt(px(CLONE_TOP)).child(Self::render_clone(&clone, cx)),
-            None => {
-                let room = f32::from(window.viewport_size().width - project_sidebar::width(cx)) - 2. * PAGE_SIDE;
-                let table = self.render_table(room.min(WIDTH), window, cx);
-                let scratches = self.render_scratches(room.min(WIDTH), cx);
-                let content = content.max_w(px(WIDTH)).pt(px(TOP));
-                content.child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table).children(scratches)
+        let page = |content: gpui::Div| content.max_w(px(WIDTH)).pt(px(TOP));
+        let content = match &self.content {
+            Content::Clone { cloning, .. } => {
+                content.max_w(px(CLONE_WIDTH)).pt(px(CLONE_TOP)).child(Self::render_clone(&cloning.clone(), cx))
+            }
+            Content::Group(id) => page(content).child(self.render_group_head(*id, cx)).child(self.render_group(room, window, cx)),
+            Content::Home | Content::Worktrees(_) => {
+                let table = self.render_table(room, window, cx);
+                let scratches = self.render_scratches(room, cx);
+                page(content).child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table).children(scratches)
             }
         };
         let page = div()
@@ -423,23 +463,25 @@ impl Render for NoProject {
         let on_widget: WidgetClick = Rc::new(move |widget, bounds, window, cx| {
             this.update(cx, |this, cx| this.widget_clicked(widget, bounds, window, cx)).ok();
         });
-        // A clone, or a project whose worktrees show, is in the toolbar like any project.
+        // A clone, or a project whose worktrees show, is in the toolbar like any project, and so is a group.
+        let title = self.title(cx);
+        let color = |root: &Path| (ToolbarSubject::Project, Some(project_widget::color_of(root) - 1));
         let project = match &self.content {
             Content::Home => None,
-            Content::Clone { cloning, .. } => Some((cloning.read(cx).name().clone(), cloning.read(cx).folder().to_owned())),
-            Content::Worktrees(page) => Some(page.read(cx).root().to_owned()).map(|root| (project_sidebar::name_of(&root), root)),
+            Content::Group(_) => Some((ToolbarSubject::Group, None)),
+            Content::Clone { cloning, .. } => Some(color(cloning.read(cx).folder())),
+            Content::Worktrees(page) => Some(color(page.read(cx).root())),
         };
-        let project = project.map(|(project_name, root)| MainToolbarModel {
-            project_name,
+        let project = project.map(|(subject, stored_color)| MainToolbarModel {
+            project_name: title.clone(),
             branch: None,
             branch_place: Default::default(),
-            stored_color: Some(project_widget::color_of(&root) - 1),
+            stored_color,
             file: None,
             gradient: false,
-            is_scratch: false,
+            subject,
             popup: self.popup_of,
         });
-        let title = project.as_ref().map_or_else(|| jolt_settings::product_name().into(), |project| project.project_name.clone());
         let title = title.as_ref();
         let rows = top_rows(window, cx);
         let menu = rows.first().and_then(|&row| MenuPlace::new(row, None, window, cx));

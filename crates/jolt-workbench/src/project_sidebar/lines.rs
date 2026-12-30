@@ -12,7 +12,7 @@ use gpui::{
 };
 use jolt_ui::colored_text::{Fragment, IPAD_LEFT, fragments_width, search_match};
 use jolt_ui::current_theme::{islands, tool_window, window as window_theme};
-use jolt_ui::icons::general;
+use jolt_ui::icons::{general, nodes};
 use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::RowDrops;
@@ -52,7 +52,7 @@ pub(super) fn line(state: &CellState, content: impl IntoIterator<Item = AnyEleme
 }
 
 /// The room of a project's icon, for a smaller one.
-fn line_icon(path: &'static str) -> AnyElement {
+pub(super) fn line_icon(path: &'static str) -> AnyElement {
     div().flex_none().w(px(ICON as f32)).flex().justify_center().child(icon(path).size(px(16.))).into_any_element()
 }
 
@@ -88,11 +88,15 @@ impl ProjectSidebar {
             tree.set_searched_from_field();
             tree.show_opened(None, cx);
             tree.led_from(keys);
+            tree.set_double_click_toggles(|item| matches!(item, Item::Group(_)));
             tree.expand_all_of([Item::Place], cx);
             tree.set_dragging(Dragging::rows(RowDrops::placed(move |moved, other, at, _| dragged.borrow().place(moved, other, at))));
             tree.set_editable(move |item, _| match item {
                 Item::Group(id) => named.borrow().groups.get(*id).map(|group| group.name.clone()),
                 _ => None,
+            });
+            tree.set_editing_icon(IPAD_LEFT + ICON as f32 + GAP, |_, _| {
+                div().pl(px(IPAD_LEFT)).child(line_icon(nodes::FOLDER)).into_any_element()
             });
             tree.set_keeps_interrupted(true);
             tree

@@ -37,6 +37,8 @@ pub(crate) enum Shown {
     Project,
     /// This computer's home.
     Home,
+    /// The page with what is in a group.
+    Group(GroupId),
     Clone(EntityId),
     /// The page with all worktrees of the repository in this folder.
     Worktrees(PathBuf),

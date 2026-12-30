@@ -329,6 +329,26 @@ fn frame_left(row: TopRow, menu: Option<&MenuPlace>, window: &Window, cx: &App) 
 /// it shares among its toolbars.
 const LAYOUT_GAP: i32 = 10;
 
+/// What the widget of the project stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarSubject {
+    Project,
+    Scratch,
+    /// A group of projects.
+    Group,
+}
+
+impl ToolbarSubject {
+    /// Its icon. A project has one in its color.
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Project => None,
+            Self::Scratch => Some(crate::scratches::PLACE_ICON),
+            Self::Group => Some(jolt_ui::icons::nodes::FOLDER),
+        }
+    }
+}
+
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<BranchWidget>,
@@ -340,8 +360,7 @@ pub struct MainToolbarModel {
     pub file: Option<FileWidget>,
     /// `ProjectWindowCustomizerService.isActive`: the project's color is behind the toolbar.
     pub gradient: bool,
-    /// Whether it is about the scratch files rather than a project.
-    pub is_scratch: bool,
+    pub subject: ToolbarSubject,
     /// The combo widget whose popup is open.
     pub popup: Option<ToolbarWidget>,
 }
@@ -857,9 +876,9 @@ fn project_combo(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, f
     let theme = cx.theme();
     let size = main_toolbar::icon_size(theme);
     let widget = ToolbarCombo::button("project-widget", model.project_name.clone());
-    let widget = match model.is_scratch {
-        true => widget.left_icon(header_icon(crate::scratches::PLACE_ICON, theme).size(px(ICON as f32)), ICON),
-        false => widget.left_icon(project_avatar(&model.project_name, model.color_index(), size, theme), size),
+    let widget = match model.subject.icon() {
+        Some(icon) => widget.left_icon(header_icon(icon, theme).size(px(ICON as f32)), ICON),
+        None => widget.left_icon(project_avatar(&model.project_name, model.color_index(), size, theme), size),
     };
     let widget = widget
         // The projects are in the list beside it.
@@ -1101,7 +1120,7 @@ impl ToolbarWidths {
         };
         let width = |item: &ToolbarItem| match item {
             ToolbarItem::Widget(ToolbarWidget::Project) => {
-                let icon = if model.is_scratch { ICON } else { main_toolbar::icon_size(theme) };
+                let icon = model.subject.icon().map_or(main_toolbar::icon_size(theme), |_| ICON);
                 combo(&model.project_name, icon, has_settings(cx))
             }
             ToolbarItem::Widget(ToolbarWidget::Vcs) => combo(model.branch.as_ref().map_or("", |branch| &branch.text), ICON, true),
@@ -1643,7 +1662,7 @@ mod compression_tests {
                 stored_color: None,
                 file: Some(file),
                 gradient: false,
-                is_scratch: false,
+                subject: ToolbarSubject::Project,
                 popup: None,
             },
             focus: cx.new(|cx| BarFocus::new(crate::bar_focus::PassesTo::SamePlace, cx)),

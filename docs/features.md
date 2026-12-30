@@ -1917,18 +1917,23 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
     it (the upper and lower quarter of its line), or on this computer's line out of all. `RowDrops::placed` has the rule, for both lists.
   - Move to Group has all groups with those that they are in, "Clients / Harbor Lab", a check mark at the project's, and Remove from
     Group. Alt+Up and Alt+Down go past the next one beside it.
-  - A click collapses or expands a group, which is kept. Collapsed it has the number of all projects in it, and is highlighted for the one
-    in front. Its name is gray while nothing in it is open.
+  - A click or Enter shows a group's page (`no_project/group.rs`): the groups and projects in it, in the home's table with its keys and
+    menus, Open All and Close All, and how to add a project while it has none. The toolbar has the group's name, with the list of
+    projects under it while the sidebar is hidden. Once the group is deleted, the page of the one around it shows, or the home.
+  - The arrow, a double click, Left and Right expand or collapse it, which is kept. Collapsed it has the number of all projects in it,
+    and is highlighted for the one in front. It has a folder's icon, also while it is named, and its name is gray while nothing in it is
+    open.
   - Right click, or ⋮ under the mouse: Open All, Close All, New Group, Rename, Delete Group. Those that Open All opens load once they are
     selected, as after a start. Delete asks if there are projects, which go to the group around it, or are pinned; so does the Delete key.
   - In the folded list a group is a frame around its icons with an arrow at the top, or collapsed a tile with squares in the colors of its
-    first four projects. Everything above works there too; the tooltip has the name with those of the groups around it.
+    first four projects, or a folder while it has none. Everything above works there too, and its menu has Expand and Collapse; the
+    tooltip has the name with those of the groups around it.
   - Next Project and Previous Project, and the open projects after a start, go by the list's order, those in groups first.
 - **Missing:** groups in [the home](#this-computers-home)'s table, which has the projects in the list's order; a tooltip for a name that
   is cut off; a collapsed group doesn't expand while something is held over it.
 - **Checked:** on macOS, dark and light, open and folded, with groups in groups: every drag, menu, key and dialog above.
   `several_projects` and `jolt-workbench` have tests. In Windows 11 and Ubuntu making and naming one, dragging into it, its menu
-  and the folded list.
+  and the folded list, but not its page and the double click.
 
 #### Scratch
 

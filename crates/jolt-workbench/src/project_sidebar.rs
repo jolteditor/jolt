@@ -28,7 +28,7 @@ use jolt_ui::tree::{Tree, TreeDrop, TreeEvent, TreeNode};
 use jolt_ui::{ActionButton, ActiveTheme, Theme};
 
 use crate::cloning::{CloneState, Cloning};
-use crate::groups::Groups;
+use crate::groups::{GroupId, Groups};
 use crate::island::IslandCorners;
 use crate::main_toolbar::{ToolbarWidget, WidgetClick};
 use crate::{OpenProjects, WorktreesChanged, context_menus, projects_window, worktree_operations};
@@ -46,6 +46,7 @@ pub(crate) mod worktrees;
 pub(crate) use found::folder;
 use found::{Found, Texts};
 use grouping::Naming;
+pub(crate) use grouping::{CLOSE_ALL_TEXT, OPEN_ALL_TEXT};
 pub(crate) use lines::found_text;
 use listing::{CLOSED, CloneRow, Row};
 pub(crate) use listing::{Changed, Item, Shown, name_of};
@@ -367,6 +368,8 @@ pub struct ProjectSidebar {
     returns_after_naming: bool,
     /// The place of the project there that the keys are at.
     lead_cell: usize,
+    /// The group there that the last click has collapsed.
+    collapsed_by_click: Option<GroupId>,
     /// The tree's, and the folded list's.
     focus: FocusHandle,
     /// What had the focus before the list, if an action brought it here.
@@ -448,6 +451,7 @@ impl ProjectSidebar {
             naming: None,
             returns_after_naming: false,
             lead_cell: 0,
+            collapsed_by_click: None,
             came_from: None,
             field,
             found: None,
@@ -478,7 +482,7 @@ impl ProjectSidebar {
         let is_other = self.shown != shown;
         self.shown = shown;
         self.relist(cx);
-        if is_other && matches!(self.shown, Shown::Home | Shown::Worktrees(_)) && self.found.is_none() {
+        if is_other && matches!(self.shown, Shown::Home | Shown::Group(_) | Shown::Worktrees(_)) && self.found.is_none() {
             self.go_to_front(cx);
         }
     }
@@ -729,6 +733,7 @@ impl ProjectSidebar {
     fn front(&self) -> Option<Item> {
         match &self.shown {
             Shown::Home => return Some(Item::Place),
+            Shown::Group(id) => return Some(Item::Group(*id)),
             Shown::Worktrees(main) => return Some(self.line_of_worktrees(main)),
             Shown::Project if self.shows_scratch => return Some(Item::Scratch),
             Shown::Project | Shown::Clone(_) => {}
@@ -902,9 +907,6 @@ impl ProjectSidebar {
             self.shows_all = !self.shows_all;
             return self.relist(cx);
         }
-        if let Item::Group(id) = item {
-            return self.toggle_group(*id, cx);
-        }
         self.end_search(cx);
         if self.has_focus(window, cx) {
             self.leave(window, cx);
@@ -914,8 +916,9 @@ impl ProjectSidebar {
             Item::Clone(id) => projects_window::show_clone(*id, cx),
             Item::Place => projects_window::show_home(cx),
             Item::Scratch => projects_window::show_scratch(cx),
+            Item::Group(id) => projects_window::show_group(*id, cx),
             Item::MoreWorktrees(main) => projects_window::show_worktrees(main.clone(), cx),
-            Item::More | Item::Group(_) => {}
+            Item::More => {}
         }
     }
 
@@ -951,8 +954,8 @@ impl ProjectSidebar {
 
     /// The keys beside those of every tree: Space opens a line, Alt+Up and Alt+Down move a project or a group (`CommonShortcuts.MOVE_UP`,
     /// `MOVE_DOWN`), Delete closes the one and deletes the other, and Escape goes back to where the focus was, or first ends a search. The
-    /// folded list, which isn't a tree, has Up, Down, Home, End and Enter here too. While something is typed in it, the first four go
-    /// through the projects that have it.
+    /// folded list, which isn't a tree, has Up, Down, Home, End and Enter here too, and Left and Right for its groups. While something is
+    /// typed in it, the first four go through the projects that have it.
     fn key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // They are the name's then.
         if self.naming.is_some() {
@@ -982,6 +985,10 @@ impl ProjectSidebar {
         if moves {
             let change = self.places.borrow().step(&lead, key == "down");
             change.into_iter().for_each(|change| self.move_to(change, cx));
+            return cx.stop_propagation();
+        }
+        if !self.is_open && matches!(key, "left" | "right") {
+            self.expand_cell(&lead, key == "right", cx);
             return cx.stop_propagation();
         }
         let stops = self.stops(cx);

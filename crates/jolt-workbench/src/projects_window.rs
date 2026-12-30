@@ -10,6 +10,7 @@ use gpui::{
 use jolt_ui::application_activation::ApplicationActivation;
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
+use crate::groups::GroupId;
 use crate::no_project::NoProject;
 use crate::project_sidebar::{ProjectSidebar, Shown};
 use crate::{OpenProjects, Workbench};
@@ -232,9 +233,23 @@ impl ProjectsWindow {
 
     /// Shows the page with all worktrees of the repository whose own folder is `main`. The projects stay open.
     pub(crate) fn show_worktrees(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(|empty, window, cx| empty.show_worktrees(main, window, cx), window, cx);
+    }
+
+    /// Shows the page with what is in a group. The projects stay open.
+    pub(crate) fn show_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(|empty, window, cx| empty.show_group(id, window, cx), window, cx);
+    }
+
+    fn show_page(
+        &mut self,
+        show: impl FnOnce(&mut NoProject, &mut Window, &mut Context<NoProject>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_front(window, cx);
         let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
-        empty.update(cx, |empty, cx| empty.show_worktrees(main, window, cx));
+        empty.update(cx, |empty, cx| show(empty, window, cx));
         self.list_clones(cx);
         self.remember();
         cx.notify();
@@ -587,6 +602,11 @@ pub(crate) fn new_scratch_file(cx: &mut App) {
 /// Shows the page with all worktrees of the repository whose own folder is `main`.
 pub(crate) fn show_worktrees(main: PathBuf, cx: &mut App) {
     with_window(cx, |this, window, cx| this.show_worktrees(main, window, cx));
+}
+
+/// Shows the page with what is in a group.
+pub(crate) fn show_group(id: GroupId, cx: &mut App) {
+    with_window(cx, move |this, window, cx| this.show_group(id, window, cx));
 }
 
 /// Shows how far the clone is, or opens it once it is there.

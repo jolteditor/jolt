@@ -41,7 +41,7 @@ pub(super) struct Changes {
 impl NoProject {
     /// Has git read the projects in the table, all of them `again` or those that aren't known as they are now.
     pub(super) fn read_changes(&mut self, again: bool, cx: &mut Context<Self>) {
-        if !self.shows_home() {
+        if !self.shows_projects() {
             return;
         }
         let is_known = |root: &Path, state: &State| known(root, cx).is_some_and(|(known, _)| known == state);

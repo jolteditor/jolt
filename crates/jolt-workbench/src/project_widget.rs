@@ -17,7 +17,7 @@ use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
 
-use crate::main_toolbar::ToolbarWidget;
+use crate::main_toolbar::{ToolbarSubject, ToolbarWidget};
 use crate::project_sidebar;
 
 /// `MAX_RECENT_COUNT`.
@@ -111,7 +111,7 @@ pub(crate) fn color_of(path: &Path) -> usize {
         branch_place: Default::default(),
         file: None,
         gradient: false,
-        is_scratch: false,
+        subject: ToolbarSubject::Project,
         popup: None,
         stored_color: crate::main_toolbar::stored_color_index(path),
     }
