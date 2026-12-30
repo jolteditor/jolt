@@ -1,22 +1,117 @@
 //! The worker's side of a connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use async_channel::Sender;
 use futures::future::BoxFuture;
 use jolt_git::Progress;
 
 use crate::convert::Field as _;
-use crate::messages::{Answers, Greeting, Request};
+use crate::messages::{Answers, Greeting, Request, Response};
 use crate::pipe::{Message, Pipe};
 use crate::wire;
+
+/// What a request is answered with.
+#[doc(hidden)]
+pub struct Answering {
+    number: u64,
+    progress: Progress,
+    outgoing: Sender<Message>,
+    requests: Arc<Mutex<Requests>>,
+}
+
+/// The requests of a connection.
+#[derive(Default)]
+struct Requests {
+    /// Those that aren't answered, and those that watch something, by their numbers.
+    running: HashMap<u64, Progress>,
+    watching: HashSet<u64>,
+    /// Whether the connection has ended.
+    is_ended: bool,
+}
+
+impl Requests {
+    fn remove(&mut self, number: u64) {
+        self.running.remove(&number);
+        self.watching.remove(&number);
+    }
+}
+
+impl Answering {
+    pub(crate) fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
+    /// For a request that watches something. `response` makes a response of what it is told.
+    pub(crate) fn updates<T>(&self, response: fn(T) -> Response) -> Updates<T> {
+        let is_ended = {
+            let mut requests = lock(&self.requests);
+            requests.watching.insert(self.number);
+            requests.is_ended
+        };
+        if is_ended {
+            self.progress.cancel();
+        }
+        let (number, progress) = (self.number, self.progress.clone());
+        Updates { number, progress, outgoing: self.outgoing.clone(), requests: self.requests.clone(), response }
+    }
+}
+
+/// Tells who watches something what it is like now. Nobody does any more once this is dropped.
+pub struct Updates<T> {
+    number: u64,
+    progress: Progress,
+    outgoing: Sender<Message>,
+    requests: Arc<Mutex<Requests>>,
+    response: fn(T) -> Response,
+}
+
+impl<T> Updates<T> {
+    /// Whether somebody still wants to know.
+    pub fn are_wanted(&self) -> bool {
+        !self.progress.is_cancelled()
+    }
+
+    pub fn tell(&self, state: T) {
+        if self.are_wanted() {
+            drop(self.outgoing.try_send(response(self.number, (self.response)(state).encoded())));
+        }
+    }
+
+    /// Has `end` called once nobody wants to know any more, or now if that is so already.
+    pub fn on_end(&self, end: impl Fn() + Send + 'static) {
+        self.progress.on_cancel(end);
+    }
+}
+
+impl<T> Drop for Updates<T> {
+    fn drop(&mut self) {
+        lock(&self.requests).remove(self.number);
+    }
+}
+
+/// Ends what is watched with the connection.
+struct EndWatching(Arc<Mutex<Requests>>);
+
+impl Drop for EndWatching {
+    fn drop(&mut self) {
+        let watching: Vec<Progress> = {
+            let mut requests = lock(&self.0);
+            requests.is_ended = true;
+            requests.watching.iter().filter_map(|number| requests.running.get(number)).cloned().collect()
+        };
+        watching.iter().for_each(Progress::cancel);
+    }
+}
 
 /// Answers requests until the connection ends. `spawn` runs the task that answers one, which may take long and blocks its
 /// thread meanwhile.
 pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFuture<'static, ()>)) {
     let Pipe { outgoing, incoming } = pipe;
     let ours = Greeting::of_worker();
-    let running = Arc::new(Mutex::new(HashMap::<u64, Progress>::new()));
+    let requests = Arc::new(Mutex::new(Requests::default()));
+    let _end = EndWatching(requests.clone());
     // Sending fails if nobody is there any more to get it.
     drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into_wire()))));
     while let Ok(message) = incoming.recv().await {
@@ -28,7 +123,8 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                 _ => continue,
             },
             Ok(Some(wire::envelope::Kind::Cancel(wire::Cancel { number }))) => {
-                if let Some(progress) = lock(&running).get(&number) {
+                let progress = lock(&requests).running.get(&number).cloned();
+                if let Some(progress) = progress {
                     progress.cancel();
                 }
                 continue;
@@ -48,15 +144,21 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                     let line = wire::Progress { number, line: line.to_owned() };
                     drop(reports.try_send(wire::encoded(wire::envelope::Kind::Progress(line))));
                 });
-                lock(&running).insert(number, progress.clone());
-                let (worker, outgoing, running) = (worker.clone(), outgoing.clone(), running.clone());
+                lock(&requests).running.insert(number, progress.clone());
+                let worker = worker.clone();
+                let answering = Answering { number, progress, outgoing: outgoing.clone(), requests: requests.clone() };
                 spawn(Box::pin(async move {
                     let is_awaited = request.changes();
+                    let is_wanted = || is_awaited || !answering.progress.is_cancelled();
                     // It may be cancelled before it starts.
-                    let answer = (is_awaited || !progress.is_cancelled()).then(|| worker.answer(request, &progress));
-                    lock(&running).remove(&number);
-                    if let Some(answer) = answer.filter(|_| is_awaited || !progress.is_cancelled()) {
-                        drop(outgoing.try_send(response(number, answer.encoded())));
+                    let answer = if is_wanted() { worker.answer(request, &answering) } else { None };
+                    let mut requests = lock(&answering.requests);
+                    if answer.is_some() || !requests.watching.contains(&number) {
+                        requests.remove(number);
+                    }
+                    drop(requests);
+                    if let Some(answer) = answer.filter(|_| is_wanted()) {
+                        drop(answering.outgoing.try_send(response(number, answer.encoded())));
                     }
                 }));
             }

@@ -5,13 +5,14 @@
 // - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
 //
 // This file has what every connection needs. A feature has a file for its messages, with its name in theirs, and a hundred numbers
-// for its requests: those of Git are in `git.proto` and start at 100.
+// for its requests: those of Git are in `git.proto` and `git_log.proto` and start at 100.
 
 syntax = "proto3";
 
 package jolt.worker;
 
 import "git.proto";
+import "git_log.proto";
 
 message Envelope {
   oneof kind {
@@ -32,8 +33,9 @@ message Greeting {
   repeated string requests = 3;
 }
 
+// One that watches something has a response at once, and another one each time that this changes, until it is cancelled.
 message Request {
-  // The response has the same.
+  // The responses have the same.
   uint64 number = 1;
   oneof kind {
     ReadGitCheckedOut read_git_checked_out = 100;
@@ -52,6 +54,13 @@ message Request {
     DeleteUnchangedGitWorktree delete_unchanged_git_worktree = 113;
     ReadGitFileState read_git_file_state = 114;
     FindGitRoots find_git_roots = 115;
+    WatchGitLog watch_git_log = 116;
+    RefreshGitLog refresh_git_log = 117;
+    ShowGitLog show_git_log = 118;
+    ReadGitLogRows read_git_log_rows = 119;
+    CollapseGitLog collapse_git_log = 120;
+    FindGitLogFragment find_git_log_fragment = 121;
+    FindGitLogCommit find_git_log_commit = 122;
   }
 }
 
@@ -78,6 +87,13 @@ message Response {
     DeleteUnchangedGitWorktreeAnswer delete_unchanged_git_worktree = 113;
     ReadGitFileStateAnswer read_git_file_state = 114;
     FindGitRootsAnswer find_git_roots = 115;
+    WatchGitLogAnswer watch_git_log = 116;
+    RefreshGitLogAnswer refresh_git_log = 117;
+    ShowGitLogAnswer show_git_log = 118;
+    ReadGitLogRowsAnswer read_git_log_rows = 119;
+    CollapseGitLogAnswer collapse_git_log = 120;
+    FindGitLogFragmentAnswer find_git_log_fragment = 121;
+    FindGitLogCommitAnswer find_git_log_commit = 122;
   }
 }
 

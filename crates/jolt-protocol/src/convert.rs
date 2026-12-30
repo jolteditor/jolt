@@ -58,7 +58,7 @@ macro_rules! as_it_is {
     )*};
 }
 
-as_it_is!(String, bool, u32, u64);
+as_it_is!(String, bool, u32, u64, i32, i64);
 
 impl<Wire, T: Field<Wire>> Field<Option<Wire>> for Option<T> {
     fn into_wire(self) -> Option<Wire> {
@@ -90,6 +90,23 @@ impl Field<Vec<u8>> for PathBuf {
         path(wire).ok_or(NOT_KNOWN)
     }
 }
+
+/// What an answer without anything has.
+macro_rules! nothing {
+    ($($wire:ident),*) => {$(
+        impl Field<wire::$wire> for () {
+            fn into_wire(self) -> wire::$wire {
+                wire::$wire {}
+            }
+
+            fn from_wire(_: wire::$wire) -> Result<Self, Unknown> {
+                Ok(())
+            }
+        }
+    )*};
+}
+
+nothing!(RefreshGitLogAnswer);
 
 impl Field<u64> for usize {
     fn into_wire(self) -> u64 {
@@ -194,6 +211,7 @@ macro_rules! values {
 }
 
 mod git;
+mod git_log;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }

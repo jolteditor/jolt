@@ -64,7 +64,7 @@ pub struct Read {
     pub users: Users,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Users {
     /// The current user (`VcsLogUserResolver.resolveCurrentUser`): name and email.
     pub me: Option<(String, String)>,

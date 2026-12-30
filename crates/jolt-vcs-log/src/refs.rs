@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use jolt_git::{Ref, RefKind};
 use jolt_util::strings::natural_compare;
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogRefs {
     pub refs: Vec<Ref>,
     /// The repository's remotes (`GitRepository.getRemotes`).

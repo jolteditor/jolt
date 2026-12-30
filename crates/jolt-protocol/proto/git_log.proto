@@ -1,0 +1,318 @@
+// The log of a repository. The worker has all of its commits with their graph, and makes from them what a table shows: a view.
+// Jolt asks for some rows of a view at a time. A view doesn't change. Other filters, a click on the graph or new commits make
+// another one, with another number.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Watches the log of the project's repository, which is read for the first one that does.
+message WatchGitLog {
+  Path folder = 1;
+}
+
+message WatchGitLogAnswer {
+  // None without a repository, or in a project that isn't trusted. There is nothing to watch then.
+  GitLogState state = 1;
+}
+
+message GitLogState {
+  // How often the log was read. A higher one has other commits or references.
+  uint64 reading = 1;
+  // Whether it is being read again.
+  bool is_loading = 2;
+  // Why it couldn't be read.
+  optional string error = 3;
+  // None if they are as they were told before.
+  GitLogRefs refs = 4;
+  // The user that git commits as.
+  GitPerson me = 5;
+  // Whether that user made all commits.
+  bool are_all_mine = 6;
+}
+
+message GitLogRefs {
+  repeated GitRef refs = 1;
+  // The names of the remotes.
+  repeated string remotes = 2;
+  // The hash of the commit that is checked out, and its branch.
+  optional string head = 3;
+  optional string current_branch = 4;
+  // During a rebase, the branch that is rebased.
+  optional string rebased_branch = 5;
+}
+
+message GitRef {
+  string name = 1;
+  GitRefKind kind = 2;
+  // The hash of its commit.
+  string target = 3;
+  // What a local branch follows.
+  GitUpstream upstream = 4;
+}
+
+message GitUpstream {
+  string remote = 1;
+  // The remote branch, with the remote's name.
+  string branch = 2;
+}
+
+enum GitRefKind {
+  GIT_REF_KIND_UNSPECIFIED = 0;
+  GIT_REF_KIND_LOCAL_BRANCH = 1;
+  GIT_REF_KIND_REMOTE_BRANCH = 2;
+  GIT_REF_KIND_TAG = 3;
+}
+
+message GitPerson {
+  string name = 1;
+  string email = 2;
+}
+
+// Has the log read again, as something may have changed.
+message RefreshGitLog {
+  Path folder = 1;
+}
+
+message RefreshGitLogAnswer {}
+
+// Makes a view of the log.
+message ShowGitLog {
+  Path folder = 1;
+  GitLogQuery query = 2;
+  GitLogRowsWanted wanted = 3;
+}
+
+message GitLogQuery {
+  string text = 1;
+  bool is_regex = 2;
+  bool match_case = 3;
+  // Each filter has values, of which a commit needs one. None without the filter.
+  // Names of branches, patterns of them, `-` before one that is excluded, whole hashes, and ranges such as `a..b`.
+  GitLogFilterValues branches = 4;
+  // Names of users, `*` for the current one.
+  GitLogFilterValues users = 5;
+  // From the repository's root, with `/`, also at the end of a folder's.
+  GitLogFilterValues paths = 6;
+  // When it was committed, in milliseconds since 1970: later than one, earlier than the other.
+  optional int64 after = 7;
+  optional int64 before = 8;
+  // Whether the repository's folder is a filter, which has all commits but keeps the graph from collapsing.
+  bool is_of_folder = 9;
+  bool no_merges = 10;
+  GitLogOrder order = 11;
+  // How many commits git looks for, from 0 for few to 3 for all.
+  uint32 stage = 12;
+  // Whether long edges show whole.
+  bool show_long_edges = 13;
+}
+
+message GitLogFilterValues {
+  repeated string values = 1;
+}
+
+enum GitLogOrder {
+  GIT_LOG_ORDER_UNSPECIFIED = 0;
+  GIT_LOG_ORDER_BY_DATE = 1;
+  // With what a merge brought in right below it.
+  GIT_LOG_ORDER_TOPOLOGICAL = 2;
+  // Of the parents of a merge only the first.
+  GIT_LOG_ORDER_FIRST_PARENT = 3;
+}
+
+// Which rows come with a view.
+message GitLogRowsWanted {
+  // From the first one on: at least so many, and up to so many if their commits are in the worker's memory.
+  uint64 least = 1;
+  uint64 most = 2;
+  // Rows of the view before, to tell where they are now.
+  GitLogKept kept = 3;
+  // So many rows before and after the last of the others in `kept`, if that still shows.
+  uint64 around = 4;
+}
+
+message GitLogKept {
+  uint64 view = 1;
+  GitLogKeptRows rows = 2;
+}
+
+// Rows that are followed into another view, by their commits.
+message GitLogKeptRows {
+  // Many of them, in no order.
+  repeated GitLogRange ranges = 1;
+  // Single ones, by their place in this list.
+  repeated GitLogKeptRow others = 2;
+}
+
+message GitLogRange {
+  uint64 start = 1;
+  uint64 end = 2;
+}
+
+message GitLogKeptRow {
+  // None if it doesn't show.
+  optional uint64 row = 1;
+}
+
+message ShowGitLogAnswer {
+  GitLogView view = 1;
+}
+
+message GitLogView {
+  uint64 number = 1;
+  // The reading of the log that it is of.
+  uint64 reading = 2;
+  // How many rows it has.
+  uint64 rows = 3;
+  // How wide the graph usually is, in edges side by side.
+  uint64 graph_width = 4;
+  // Whether a click on the graph collapses it.
+  bool is_collapsible = 5;
+  // Whether git looked for few commits only, and at which stage.
+  bool can_request_more = 6;
+  uint32 stage = 7;
+  // Why git couldn't tell which commits the filters let through.
+  optional string error = 8;
+  repeated GitLogRows first = 9;
+  // The rows that were to be followed, in the same order. None without any.
+  GitLogKeptRows kept = 10;
+}
+
+message ReadGitLogRows {
+  uint64 view = 1;
+  uint64 start = 2;
+  uint64 end = 3;
+}
+
+message ReadGitLogRowsAnswer {
+  // None if the worker doesn't have the view any more.
+  GitLogRows rows = 1;
+}
+
+message GitLogRows {
+  // The first one's place in the view.
+  uint64 start = 1;
+  repeated GitLogRow rows = 2;
+  // What the rows refer to by the place in these lists.
+  repeated GitGraphEdge edges = 3;
+  repeated GitPerson people = 4;
+}
+
+message GitLogRow {
+  bytes hash = 1;
+  // How many parents the commit has.
+  uint32 parents = 2;
+  uint32 author = 3;
+  uint32 committer = 4;
+  // In seconds since 1970.
+  int64 author_time = 5;
+  int64 commit_time = 6;
+  // The first line of the message.
+  string subject = 7;
+  bool is_mine = 8;
+  // Whether `HEAD` leads to it.
+  bool is_on_current_branch = 9;
+  // Where the text that is filtered by is in the subject, without the space around that. In bytes, like the links.
+  repeated GitLogRange matches = 10;
+  // The parts of the subject that lead to other commits, such as `fixup!`.
+  repeated GitLogLink links = 11;
+  // The commit's place among the edges side by side, and the number that its color is made from.
+  uint32 node = 12;
+  int32 node_color = 13;
+  // The halves of edges in this row, four numbers for each: the edge, its place in this row, its place in the row above or below,
+  // and what is true of it: 1 if that row is below, 2 if it has an arrow, 4 if it ends there.
+  repeated uint32 halves = 14;
+}
+
+message GitLogLink {
+  GitLogRange range = 1;
+  bytes hash = 2;
+}
+
+message GitGraphEdge {
+  // The rows that it joins. If the lower commit isn't in the log: which parent of the upper one it is.
+  uint64 up = 1;
+  uint64 down = 2;
+  GitGraphEdgeKind kind = 3;
+  int32 color = 4;
+}
+
+enum GitGraphEdgeKind {
+  GIT_GRAPH_EDGE_KIND_UNSPECIFIED = 0;
+  // From a commit to its parent.
+  GIT_GRAPH_EDGE_KIND_USUAL = 1;
+  // Through commits that don't show.
+  GIT_GRAPH_EDGE_KIND_DOTTED = 2;
+  // To a parent that isn't in the log.
+  GIT_GRAPH_EDGE_KIND_NOT_READ = 3;
+}
+
+// Makes a view with other commits collapsed.
+message CollapseGitLog {
+  uint64 view = 1;
+  oneof what {
+    // What a click there does.
+    GitGraphElement clicked = 2;
+    // Everything that can be, or nothing.
+    bool all = 3;
+  }
+  GitLogRowsWanted wanted = 4;
+}
+
+message GitGraphElement {
+  oneof element {
+    // A commit's row.
+    uint64 node = 1;
+    // Its color isn't needed.
+    GitGraphEdge edge = 2;
+  }
+}
+
+message CollapseGitLogAnswer {
+  oneof answer {
+    GitLogView view = 1;
+    // The click does nothing there.
+    GitLogUnchanged unchanged = 2;
+    // The worker doesn't have the view any more.
+    GitLogViewGone gone = 3;
+  }
+}
+
+message GitLogUnchanged {}
+
+message GitLogViewGone {}
+
+// The rows whose part of the graph a click on an element would collapse or expand.
+message FindGitLogFragment {
+  uint64 view = 1;
+  GitGraphElement element = 2;
+}
+
+message FindGitLogFragmentAnswer {
+  repeated GitLogRange rows = 1;
+}
+
+message FindGitLogCommit {
+  uint64 view = 1;
+  // Hexadecimal digits.
+  string hash = 2;
+  // Whether the hash only starts so. A commit that shows is taken before others.
+  bool is_start = 3;
+}
+
+message FindGitLogCommitAnswer {
+  oneof place {
+    uint64 row = 1;
+    // The hash of a commit that shows once nothing is collapsed.
+    bytes collapsed = 2;
+    // The hash of one that the filters leave out.
+    bytes filtered_out = 3;
+    // The log doesn't have it.
+    GitCommitUnknown unknown = 4;
+    GitLogViewGone gone = 5;
+  }
+}
+
+message GitCommitUnknown {}

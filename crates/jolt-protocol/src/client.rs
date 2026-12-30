@@ -11,7 +11,7 @@ use futures::channel::oneshot;
 use jolt_git::Progress;
 
 use crate::convert::Field as _;
-use crate::messages::{Ask, Greeting, Response};
+use crate::messages::{Ask, Greeting, Request, Response, Watch};
 use crate::pipe::{Message, Pipe};
 use crate::wire;
 
@@ -49,7 +49,13 @@ pub struct Client {
 }
 
 /// Reads an answer and passes it to who asked, or why there is none.
-type PassOn = Box<dyn FnOnce(Result<wire::response::Kind, NoAnswer>) + Send>;
+enum PassOn {
+    Once(Box<dyn FnOnce(Received) + Send>),
+    /// Also the answers that follow.
+    Each(Box<dyn Fn(Received) + Send>),
+}
+
+type Received = Result<wire::response::Kind, NoAnswer>;
 
 struct Waiting {
     pass_on: PassOn,
@@ -67,6 +73,26 @@ struct Connection {
     end: Option<NoAnswer>,
 }
 
+impl PassOn {
+    fn pass_on(self, response: Received) {
+        match self {
+            Self::Once(pass_on) => pass_on(response),
+            Self::Each(pass_on) => pass_on(response),
+        }
+    }
+}
+
+impl Connection {
+    fn pass_on(&mut self, number: u64, response: Received) {
+        match self.waiting.get(&number).map(|waiting| &waiting.pass_on) {
+            // A request that isn't known has no more answers.
+            Some(PassOn::Each(pass_on)) if !matches!(response, Ok(wire::response::Kind::NotSupported(_))) => pass_on(response),
+            Some(_) => _ = self.waiting.remove(&number).map(|waiting| waiting.pass_on.pass_on(response)),
+            None => {}
+        }
+    }
+}
+
 impl Client {
     /// Also the task that reads the answers, which has to run for as long as there is a client.
     pub fn new(pipe: Pipe) -> (Self, impl Future<Output = ()> + Send + 'static) {
@@ -81,11 +107,8 @@ impl Client {
             while let Ok(message) = incoming.recv().await {
                 match wire::decoded(&message) {
                     Ok(Some(wire::envelope::Kind::Response(wire::Response { number, kind }))) => {
-                        let waiting = lock(&connection).waiting.remove(&number);
                         let kind = kind.ok_or_else(|| NoAnswer::Unreadable("a response of an unknown kind".to_owned()));
-                        if let Some(waiting) = waiting {
-                            (waiting.pass_on)(kind);
-                        }
+                        lock(&connection).pass_on(number, kind);
                     }
                     Ok(Some(wire::envelope::Kind::Progress(wire::Progress { number, line }))) => {
                         let progress = lock(&connection).waiting.get(&number).and_then(|waiting| waiting.progress.clone());
@@ -114,7 +137,7 @@ impl Client {
                 connection.end = Some(end.clone());
                 std::mem::take(&mut connection.waiting)
             };
-            waiting.into_values().for_each(|waiting| (waiting.pass_on)(Err(end.clone())));
+            waiting.into_values().for_each(|waiting| waiting.pass_on.pass_on(Err(end.clone())));
         };
         (client, read_answers)
     }
@@ -141,16 +164,30 @@ impl Client {
 
     fn send<R: Ask>(&self, request: R, progress: Option<Progress>) -> Asked<R> {
         let (answer, answered) = oneshot::channel();
-        let pass_on = Box::new(move |response: Result<wire::response::Kind, NoAnswer>| {
+        let pass_on = PassOn::Once(Box::new(move |response| {
             // Whoever asked may have lost interest.
-            drop(answer.send(response.and_then(read::<R>)));
-        });
-        let number = self.wait(Waiting { pass_on, progress });
-        if let Some(number) = number {
-            let request = wire::Request { number, kind: Some(request.into().encoded()) };
-            drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
-        }
+            drop(answer.send(response.and_then(|answer| read(answer, R::answer))));
+        }));
+        let number = self.wait_for(request.into(), Waiting { pass_on, progress });
         Asked { answered, open: number.map(|number| (self.clone(), number)) }
+    }
+
+    /// Has the worker tell what something is like, now and each time that it changes, until what this returns is dropped.
+    pub fn watch<R: Watch>(&self, request: R) -> Watching<R> {
+        let (tell, told) = async_channel::unbounded();
+        let pass_on = PassOn::Each(Box::new(move |response| {
+            drop(tell.try_send(response.and_then(|state| read(state, R::state))));
+        }));
+        let number = self.wait_for(request.into(), Waiting { pass_on, progress: None });
+        Watching { told, open: number.map(|number| (self.clone(), number)) }
+    }
+
+    /// Sends a request that is waited for, with its number. `None` if there will be no answer.
+    fn wait_for(&self, request: Request, waiting: Waiting) -> Option<u64> {
+        let number = self.wait(waiting)?;
+        let request = wire::Request { number, kind: Some(request.encoded()) };
+        drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
+        Some(number)
     }
 
     /// Has the worker stop what it does for a request, unless that is answered.
@@ -160,12 +197,12 @@ impl Client {
         }
     }
 
-    /// The number for a request that is waited for. `None` if there will be no answer.
+    /// The number for one.
     fn wait(&self, waiting: Waiting) -> Option<u64> {
         let mut connection = lock(&self.connection);
         if let Some(end) = connection.end.clone() {
             drop(connection);
-            (waiting.pass_on)(Err(end));
+            waiting.pass_on.pass_on(Err(end));
             return None;
         }
         connection.last_number += 1;
@@ -201,13 +238,38 @@ impl<R: Ask> Drop for Asked<R> {
     }
 }
 
-fn read<R: Ask>(response: wire::response::Kind) -> Result<R::Answer, NoAnswer> {
+/// What a worker tells about something that is watched, as a stream. After an error there is nothing more.
+pub struct Watching<R: Watch> {
+    told: async_channel::Receiver<Result<R::State, NoAnswer>>,
+    /// The request's number, unless there is no connection.
+    open: Option<(Client, u64)>,
+}
+
+impl<R: Watch> Watching<R> {
+    /// What it is like now, once that is known, and then what it has become each time. `None` if there is nothing more.
+    pub async fn next(&mut self) -> Option<R::State> {
+        let told = self.told.recv().await.ok()?;
+        told.inspect_err(|error| log::error!("{}: {error}", R::NAME)).ok()
+    }
+}
+
+impl<R: Watch> Drop for Watching<R> {
+    fn drop(&mut self) {
+        if let Some((client, number)) = self.open.take() {
+            client.cancel(number);
+            lock(&client.connection).waiting.remove(&number);
+        }
+    }
+}
+
+/// What `of` takes from a response.
+fn read<T>(response: wire::response::Kind, of: impl FnOnce(Response) -> Option<T>) -> Result<T, NoAnswer> {
     match response {
         wire::response::Kind::NotSupported(_) => Err(NoAnswer::NotSupported),
         wire::response::Kind::Invalid(wire::Invalid { what }) => Err(NoAnswer::Unreadable(what)),
         answer => {
             let response = Response::decoded(answer).map_err(|unknown| NoAnswer::Unreadable(unknown.to_string()))?;
-            response.and_then(R::answer).ok_or_else(|| NoAnswer::Unreadable("the answer to another request".to_owned()))
+            response.and_then(of).ok_or_else(|| NoAnswer::Unreadable("the answer to another request".to_owned()))
         }
     }
 }
@@ -312,6 +374,34 @@ mod tests {
         drop(there);
         block_on(read_answers);
         assert_eq!((block_on(asked), progress.line().as_str()), (Ok(Ok(())), "Deleting"));
+    }
+
+    #[test]
+    fn what_is_watched_is_told_until_nobody_watches() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
+        let mut watching = client.watch(crate::WatchGitLog { folder: folder.clone() });
+        let mut unknown = client.watch(crate::WatchGitLog { folder });
+        let state = |reading| Some(crate::GitLogState { reading, ..Default::default() });
+        for reading in 1..=2 {
+            respond(&there, 1, Response::WatchGitLog(state(reading)).encoded());
+        }
+        respond(&there, 2, wire::response::Kind::NotSupported(wire::NotSupported {}));
+        let mut read_answers = Box::pin(read_answers);
+        assert!((&mut read_answers).now_or_never().is_none());
+        assert_eq!((block_on(watching.next()), block_on(watching.next())), (Some(state(1)), Some(state(2))));
+        assert_eq!((block_on(unknown.next()), block_on(unknown.next())), (None, None));
+        assert!(watching.next().now_or_never().is_none());
+        drop(watching);
+        let sent = std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+        assert_eq!(sent.last(), Some(wire::envelope::Kind::Cancel(wire::Cancel { number: 1 })));
+        assert!(lock(&client.connection).waiting.is_empty());
+
+        let mut last = client.watch(crate::WatchGitLog { folder: request("/a").folder });
+        drop(there);
+        block_on(read_answers);
+        assert_eq!(block_on(last.next()), None, "the connection has ended");
     }
 
     #[test]

@@ -1,15 +1,21 @@
 //! The requests and their answers. A request says what is wanted, such as the changes of a project, and leaves how to the
 //! worker. There is none to run any program or to read any file.
 
+use std::ops::Range;
+
 use jolt_git::{CheckedOut, Error, Pending, Progress};
+use jolt_vcs_log::CommitPlace;
 
 use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
+use crate::server::{Answering, Updates};
 use crate::wire;
 
 mod git;
+mod git_log;
 
 pub use git::*;
+pub use git_log::*;
 
 /// A request, with the type of its answer.
 pub trait Ask: Into<Request> + 'static {
@@ -24,17 +30,97 @@ pub trait Ask: Into<Request> + 'static {
     fn answer(response: Response) -> Option<Self::Answer>;
 }
 
-macro_rules! is_change {
-    () => {
-        false
+/// A request to watch something. It is answered at once, and again each time that this changes.
+pub trait Watch: Into<Request> + 'static {
+    /// Its name in `proto/connection.proto`.
+    const NAME: &'static str;
+    type State: Send + 'static;
+
+    /// Its answer in a response. `None` for the answer to another request.
+    #[doc(hidden)]
+    fn state(response: Response) -> Option<Self::State>;
+}
+
+/// How a request is answered: `changes` for one that changes something, `watches` for one that has several answers.
+macro_rules! by_kind {
+    (changes: ) => { false };
+    (changes: changes) => { true };
+    (changes: watches) => { false };
+
+    (function: $name:ident -> $answer:ty) => {
+        fn $name(&self, request: $name, progress: &Progress) -> $answer;
     };
-    (changes) => {
-        true
+    (function: $name:ident -> $answer:ty, changes) => {
+        fn $name(&self, request: $name, progress: &Progress) -> $answer;
+    };
+    (function: $name:ident -> $answer:ty, watches) => {
+        fn $name(&self, request: $name, updates: Updates<$answer>);
+    };
+
+    (answer: $self:ident, $request:ident, $answering:ident, $name:ident) => {
+        Some(Response::$name($self.$name($request, $answering.progress())))
+    };
+    (answer: $self:ident, $request:ident, $answering:ident, $name:ident, changes) => {
+        Some(Response::$name($self.$name($request, $answering.progress())))
+    };
+    (answer: $self:ident, $request:ident, $answering:ident, $name:ident, watches) => {{
+        $self.$name($request, $answering.updates(Response::$name));
+        None
+    }};
+
+    (unasked: $name:ident -> $answer:ty) => {
+        fn $name(&self, request: $name, _: &Progress) -> $answer {
+            panic!("{request:?}")
+        }
+    };
+    (unasked: $name:ident -> $answer:ty, changes) => {
+        fn $name(&self, request: $name, _: &Progress) -> $answer {
+            panic!("{request:?}")
+        }
+    };
+    (unasked: $name:ident -> $answer:ty, watches) => {
+        fn $name(&self, request: $name, _: Updates<$answer>) {
+            panic!("{request:?}")
+        }
+    };
+
+    (ask: $name:ident = $wire_name:literal -> $answer:ty) => {
+        by_kind!(ask: $name = $wire_name -> $answer, is false);
+    };
+    (ask: $name:ident = $wire_name:literal -> $answer:ty, changes) => {
+        by_kind!(ask: $name = $wire_name -> $answer, is true);
+    };
+    (ask: $name:ident = $wire_name:literal -> $answer:ty, is $changes:literal) => {
+        impl Ask for $name {
+            const NAME: &'static str = $wire_name;
+            const CHANGES: bool = $changes;
+            type Answer = $answer;
+
+            fn answer(response: Response) -> Option<$answer> {
+                match response {
+                    Response::$name(answer) => Some(answer),
+                    _ => None,
+                }
+            }
+        }
+    };
+    (ask: $name:ident = $wire_name:literal -> $answer:ty, watches) => {
+        impl Watch for $name {
+            const NAME: &'static str = $wire_name;
+            type State = $answer;
+
+            fn state(response: Response) -> Option<$answer> {
+                match response {
+                    Response::$name(state) => Some(state),
+                    _ => None,
+                }
+            }
+        }
     };
 }
 
 macro_rules! requests {
-    ($($name:ident = $wire_name:literal -> $answer:ty $(, $changes:ident)?;)*) => {
+    ($($name:ident = $wire_name:literal -> $answer:ty $(, $kind:ident)?;)*) => {
         /// What Jolt can ask a worker for.
         #[derive(Clone, Debug)]
         pub enum Request {
@@ -55,7 +141,7 @@ macro_rules! requests {
             /// [`Ask::CHANGES`]
             pub(crate) fn changes(&self) -> bool {
                 match self {
-                    $(Self::$name(_) => $name::CHANGES,)*
+                    $(Self::$name(_) => by_kind!(changes: $($kind)?),)*
                 }
             }
 
@@ -92,12 +178,13 @@ macro_rules! requests {
         /// give any answer once the request is cancelled.
         #[allow(non_snake_case)]
         pub trait Answers: Send + Sync + 'static {
-            $(fn $name(&self, request: $name, progress: &Progress) -> $answer;)*
+            $(by_kind!(function: $name -> $answer $(, $kind)?);)*
 
+            /// The answer, but to one that watches something, which gets its answers later, too.
             #[doc(hidden)]
-            fn answer(&self, request: Request, progress: &Progress) -> Response {
+            fn answer(&self, request: Request, answering: &Answering) -> Option<Response> {
                 match request {
-                    $(Request::$name(request) => Response::$name(self.$name(request, progress)),)*
+                    $(Request::$name(request) => by_kind!(answer: self, request, answering, $name $(, $kind)?),)*
                 }
             }
         }
@@ -109,25 +196,11 @@ macro_rules! requests {
         #[cfg(test)]
         #[allow(non_snake_case)]
         impl Answers for Unasked {
-            $(fn $name(&self, request: $name, _: &Progress) -> $answer {
-                panic!("{request:?}")
-            })*
+            $(by_kind!(unasked: $name -> $answer $(, $kind)?);)*
         }
 
         $(
-            impl Ask for $name {
-                const NAME: &'static str = $wire_name;
-                const CHANGES: bool = is_change!($($changes)?);
-                type Answer = $answer;
-
-                fn answer(response: Response) -> Option<$answer> {
-                    #[allow(unreachable_patterns)]
-                    match response {
-                        Response::$name(answer) => Some(answer),
-                        _ => None,
-                    }
-                }
-            }
+by_kind!(ask: $name = $wire_name -> $answer $(, $kind)?);
 
             impl From<$name> for Request {
                 fn from(request: $name) -> Self {
@@ -155,6 +228,13 @@ requests! {
     DeleteUnchangedGitWorktree = "delete_unchanged_git_worktree" -> GitWorktreeDeletion, changes;
     ReadGitFileState = "read_git_file_state" -> GitFileState;
     FindGitRoots = "find_git_roots" -> Vec<Option<WorkerPath>>;
+    WatchGitLog = "watch_git_log" -> Option<GitLogState>, watches;
+    RefreshGitLog = "refresh_git_log" -> (), changes;
+    ShowGitLog = "show_git_log" -> Option<GitLogView>;
+    ReadGitLogRows = "read_git_log_rows" -> Option<GitLogRows>;
+    CollapseGitLog = "collapse_git_log" -> CollapsedGitLog;
+    FindGitLogFragment = "find_git_log_fragment" -> Vec<Range<usize>>;
+    FindGitLogCommit = "find_git_log_commit" -> Option<CommitPlace>;
 }
 
 /// What each side says first: which versions it works with, and what it can do.

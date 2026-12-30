@@ -68,6 +68,23 @@ impl KnownCommits {
         Ok(())
     }
 
+    /// All of these, in the same order, the missing ones read right now. One that git doesn't have is empty but for its hash.
+    pub fn read_all(&self, hashes: &[CommitHash], repository: &Repository) -> jolt_git::Result<Vec<Arc<Commit>>> {
+        let mut commits: Vec<Option<Arc<Commit>>> = hashes.iter().map(|hash| self.get(hash)).collect();
+        let missing: Vec<CommitHash> = hashes.iter().zip(&commits).filter(|(_, commit)| commit.is_none()).map(|(hash, _)| *hash).collect();
+        if !missing.is_empty() {
+            let read = repository.commits_with(&missing)?;
+            // Not only by adding them: there may be more than it keeps.
+            let read: HashMap<CommitHash, Arc<Commit>> = by_hash(read).collect();
+            self.insert(read.iter().map(|(hash, commit)| (*hash, commit.clone())));
+            for (hash, commit) in hashes.iter().zip(&mut commits).filter(|(_, commit)| commit.is_none()) {
+                *commit = read.get(hash).cloned();
+            }
+        }
+        let empty = |hash: &CommitHash| Arc::new(Commit { hash: hash.to_string(), ..Commit::default() });
+        Ok(hashes.iter().zip(commits).map(|(hash, commit)| commit.unwrap_or_else(|| empty(hash))).collect())
+    }
+
     /// Who committed them.
     pub fn committers(&self) -> HashSet<User> {
         let known = self.locked();
@@ -75,8 +92,12 @@ impl KnownCommits {
     }
 
     pub fn add(&self, commits: Vec<Commit>) {
+        self.insert(by_hash(commits));
+    }
+
+    fn insert(&self, commits: impl Iterator<Item = (CommitHash, Arc<Commit>)>) {
         let mut known = self.locked();
-        for (hash, commit) in by_hash(commits) {
+        for (hash, commit) in commits {
             if known.others.insert(hash, commit).is_none() {
                 known.order.push_back(hash);
             }

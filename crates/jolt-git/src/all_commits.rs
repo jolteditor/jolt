@@ -41,6 +41,13 @@ impl CommitHash {
         Some(Self { bytes, length: (text.len() / 2) as u8 })
     }
 
+    /// One of these bytes.
+    pub fn from_bytes(hash: &[u8]) -> Option<Self> {
+        let mut bytes = [0; LONGEST];
+        bytes.get_mut(..hash.len()).filter(|_| !hash.is_empty())?.copy_from_slice(hash);
+        Some(Self { bytes, length: hash.len() as u8 })
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.length)]
     }

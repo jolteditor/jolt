@@ -2,8 +2,8 @@
 //! itself for a local project. `docs/remote.md` has the plan.
 //!
 //! The files in `proto` define the messages: `connection.proto` what every connection needs, `shared.proto` what several features
-//! have, and one for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of its
-//! own or of `jolt-git`, so that a change of those doesn't change the messages.
+//! have, and one or two for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of
+//! its own, of `jolt-git` or of `jolt-vcs-log`, so that a change of those doesn't change the messages.
 
 mod client;
 mod convert;
@@ -12,17 +12,19 @@ mod path;
 mod pipe;
 mod server;
 
-pub use client::{Asked, Client, NoAnswer};
+pub use client::{Asked, Client, NoAnswer, Watching};
 pub use messages::{
-    AddGitWorktree, AddedGitWorktree, Answers, Ask, DeleteGitWorktree, DeleteUnchangedGitWorktree, FileInGitRepository,
-    FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges, GitChangesByKind, GitFileState, GitOrigin, GitRefs, GitRepository,
-    GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, LocalGitBranch,
-    MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending,
-    ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, Request,
+    AddGitWorktree, AddedGitWorktree, Answers, Ask, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree, DeleteUnchangedGitWorktree,
+    FileInGitRepository, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges,
+    GitChangesByKind, GitFileState, GitLogCollapse, GitLogKept, GitLogRows, GitLogRowsWanted, GitLogState, GitLogView, GitOrigin, GitRefs,
+    GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting,
+    LocalGitBranch, MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitLogRows,
+    ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, Request,
+    ShowGitLog, Watch, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};
-pub use server::serve;
+pub use server::{Updates, serve};
 
 /// The types made from the files in `proto`.
 mod wire {

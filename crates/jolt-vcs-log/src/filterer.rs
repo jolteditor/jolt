@@ -57,7 +57,16 @@ impl CommitCount {
     }
 
     pub fn next(self) -> Self {
-        Self((self.0 + 1).min(Self::STAGES.len() - 1))
+        Self::of_stage(self.0 + 1)
+    }
+
+    /// Its place among the stages, from few commits to all.
+    pub fn stage(self) -> usize {
+        self.0
+    }
+
+    pub fn of_stage(stage: usize) -> Self {
+        Self(stage.min(Self::STAGES.len() - 1))
     }
 }
 

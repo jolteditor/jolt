@@ -4,6 +4,7 @@
 mod disk_usage;
 mod file_state;
 mod git;
+mod git_log;
 mod repositories;
 mod unsaved;
 mod worktrees;
@@ -11,20 +12,27 @@ mod worktrees;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use std::ops::Range;
+
 use jolt_git::{CheckedOut, Error, Pending, Progress};
 use jolt_protocol::{
-    AddGitWorktree, AddedGitWorktree, Answers, DeleteGitWorktree, DeleteUnchangedGitWorktree, FindGitRepositories, FindGitRoots,
-    GitChanges, GitFileState, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitWorktreeDeletion, GitWorktreeLoss,
-    MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending,
-    ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, WorkerPath,
+    AddGitWorktree, AddedGitWorktree, Answers, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree, DeleteUnchangedGitWorktree,
+    FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, GitChanges, GitFileState, GitLogRows, GitLogState, GitLogView,
+    GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitWorktreeDeletion, GitWorktreeLoss, MeasureGitWorktree, Pipe, ReadGitChanges,
+    ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitLogRows, ReadGitOrigin, ReadGitPending, ReadGitRefs,
+    ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
 };
+use jolt_vcs_log::CommitPlace;
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
 pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
-    jolt_protocol::serve(pipe, Arc::new(Worker), spawn).await;
+    jolt_protocol::serve(pipe, Arc::new(Worker::default()), spawn).await;
 }
 
-struct Worker;
+#[derive(Default)]
+struct Worker {
+    git_logs: git_log::GitLogs,
+}
 
 #[allow(non_snake_case)]
 impl Answers for Worker {
@@ -92,6 +100,34 @@ impl Answers for Worker {
         let root = |path| Some(WorkerPath::of_this_computer(git::repository(path)?.root()));
         request.paths.iter().map(root).collect()
     }
+
+    fn WatchGitLog(&self, request: WatchGitLog, updates: Updates<Option<GitLogState>>) {
+        self.git_logs.watch(request, updates);
+    }
+
+    fn RefreshGitLog(&self, request: RefreshGitLog, _: &Progress) {
+        self.git_logs.refresh(&request);
+    }
+
+    fn ShowGitLog(&self, request: ShowGitLog, progress: &Progress) -> Option<GitLogView> {
+        self.git_logs.show(request, progress)
+    }
+
+    fn ReadGitLogRows(&self, request: ReadGitLogRows, _: &Progress) -> Option<GitLogRows> {
+        self.git_logs.rows(&request)
+    }
+
+    fn CollapseGitLog(&self, request: CollapseGitLog, _: &Progress) -> CollapsedGitLog {
+        self.git_logs.collapse(&request)
+    }
+
+    fn FindGitLogFragment(&self, request: FindGitLogFragment, _: &Progress) -> Vec<Range<usize>> {
+        self.git_logs.fragment(&request)
+    }
+
+    fn FindGitLogCommit(&self, request: FindGitLogCommit, _: &Progress) -> Option<CommitPlace> {
+        self.git_logs.find(&request)
+    }
 }
 
 #[cfg(test)]
@@ -106,7 +142,7 @@ mod tests {
     use super::*;
 
     /// Asks a worker with a repository in which `edited` and `typed` are committed.
-    fn with_worker(test: impl FnOnce(&Client, &Path)) {
+    pub(crate) fn with_worker(test: impl FnOnce(&Client, &Path)) {
         let folder = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(folder.path()).unwrap();
         for name in ["edited", "typed"] {
@@ -127,7 +163,7 @@ mod tests {
         answers.join().unwrap();
     }
 
-    fn on_worker(path: &Path) -> WorkerPath {
+    pub(crate) fn on_worker(path: &Path) -> WorkerPath {
         MachinePath::local(path).on_machine().clone()
     }
 

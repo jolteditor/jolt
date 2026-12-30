@@ -11,6 +11,7 @@ mod graph_sort;
 mod known_commits;
 mod permanent_graph;
 mod refs;
+mod shown_log;
 #[cfg(test)]
 mod test_support;
 mod whole_log;
@@ -20,6 +21,7 @@ pub use filters::{BranchFilter, DateFilter, Filters};
 pub use known_commits::KnownCommits;
 pub use permanent_graph::{Collapsed, GraphBuilder, GraphKind, GraphOptions, PermanentGraph, VisibleGraph};
 pub use refs::{LabelKey, LogRefs, labels_cmp};
+pub use shown_log::{CommitPlace, KeptRows, LogQuery, LogRow, Person, ShortCommit, ShownCommits, ShownLog, ranges};
 pub use text_filter::TextFilter;
 pub use users::{User, UserResolver};
 pub use whole_log::{Read, Users, WholeLog, read_all, read_recent};

@@ -16,10 +16,10 @@
 //! their colors by the head of their fragment.
 
 use jolt_util::strings::java_hash;
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a row of the graph paints: its commit's node and the halves of the edges through it.
 #[derive(Clone, Debug, PartialEq)]
@@ -445,7 +445,7 @@ pub struct ShownGraph {
     /// Its recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     pub recommended_width: usize,
     /// Rows made before.
-    rows: RefCell<HashMap<usize, Arc<Row>>>,
+    rows: Mutex<HashMap<usize, Arc<Row>>>,
 }
 
 impl Default for ShownGraph {
@@ -458,7 +458,7 @@ impl ShownGraph {
     pub fn new(edges: Arc<Edges>, layout: Arc<[i32]>, colors: Arc<[i32]>, show_long_edges: bool) -> Self {
         let limits = EdgeLimits::new(show_long_edges);
         let recommended_width = recommended_width(&edges, limits);
-        Self { edges, layout, colors, limits, recommended_width, rows: RefCell::default() }
+        Self { edges, layout, colors, limits, recommended_width, rows: Mutex::default() }
     }
 
     pub fn edges(&self) -> &Edges {
@@ -472,11 +472,26 @@ impl ShownGraph {
         if row >= self.edges.len() {
             return None;
         }
-        let mut rows = self.rows.borrow_mut();
+        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         if rows.len() >= MOST_KEPT {
             rows.clear();
         }
         Some(rows.entry(row).or_insert_with(|| Arc::new(self.make_row(row))).clone())
+    }
+
+    /// The same for several rows, none of which it keeps.
+    pub fn rows(&self, rows: Range<usize>) -> impl Iterator<Item = Row> {
+        let elements = |row: usize| (row < self.edges.len()).then(|| self.elements(row));
+        // Each row's are needed for those beside it, too.
+        let mut above = rows.start.checked_sub(1).and_then(elements);
+        let mut next = elements(rows.start);
+        rows.map_while(move |row| {
+            let elements_here = next.take()?;
+            next = elements(row + 1);
+            let made = self.row_of(row, &elements_here, above.as_deref(), next.as_deref());
+            above = Some(elements_here);
+            Some(made)
+        })
     }
 
     /// The elements of a row in layout order (`getSortedVisibleElementsInRow`): the node, then
@@ -508,17 +523,21 @@ impl ShownGraph {
     }
 
     fn make_row(&self, row: usize) -> Row {
-        let elements = self.elements(row);
         let above = row.checked_sub(1).map(|above| self.elements(above));
         let below = (row + 1 < self.edges.len()).then(|| self.elements(row + 1));
+        self.row_of(row, &self.elements(row), above.as_deref(), below.as_deref())
+    }
+
+    /// A row with these elements, between rows with those `above` and `below`.
+    fn row_of(&self, row: usize, elements: &[Element], above: Option<&[Element]>, below: Option<&[Element]>) -> Row {
         // The node's edges as `CollapsedGraph.getAdjacentEdges` lists them: the whole
         // graph's (up, then down), then the dotted ones it added.
         let mut adjacent: Vec<Edge> = self.edges.up(row).chain(self.edges.down(row)).collect();
         adjacent.sort_by_key(|edge| edge.kind == EdgeKind::Dotted);
         // Where an edge is in a row next to its end (`createEndPositionFunction`): the edge passing
         // through, or the node at its end.
-        let end_position = |elements: &Option<Vec<Element>>, row: usize, edge: Edge| {
-            let position = |element: Element| elements.as_ref()?.iter().position(|it| *it == element);
+        let end_position = |elements: Option<&[Element]>, row: usize, edge: Edge| {
+            let position = |element: Element| elements?.iter().position(|it| *it == element);
             position(Element::Edge(edge)).or_else(|| edge.ends_at(row).then(|| position(Element::Node(row))).flatten())
         };
         // Each element in its order, a node with the halves of its
@@ -537,8 +556,8 @@ impl ShownGraph {
                         edges.push(EdgeHalf { from: index, to, down, color: self.edge_color(edge), edge, arrow, terminal });
                     }
                 };
-                half(Direction::Down, end_position(&below, row + 1, edge));
-                half(Direction::Up, row.checked_sub(1).and_then(|row| end_position(&above, row, edge)));
+                half(Direction::Down, end_position(below, row + 1, edge));
+                half(Direction::Up, row.checked_sub(1).and_then(|row| end_position(above, row, edge)));
             };
             match *element {
                 Element::Node(_) => {
