@@ -98,6 +98,7 @@ use crate::context_menus::{FileContext, FileInfo};
 use crate::file_statuses::FileStatuses;
 use crate::line_status_popup::ChunkCommitState;
 use crate::problem_files::ProblemFiles;
+use crate::project_files::{Folders, ProjectFiles};
 use crate::project_view::file_icon_for;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
@@ -395,7 +396,9 @@ pub struct EditorArea {
     change_after_scroll: Option<gpui::Task<()>>,
     /// Whether the Project tool window shows, which drops its line from the empty text.
     project_view_visible: bool,
-    exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>,
+    files: Entity<ProjectFiles>,
+    /// What is known of the project's folders.
+    folders: Folders,
     breadcrumbs: breadcrumbs::Panels,
 }
 
@@ -499,6 +502,9 @@ impl EditorArea {
         let older = workspace::older_bookmarks(&root);
         let bookmarks = cx.new(|cx| crate::bookmarks::BookmarksManager::new(root.clone(), older, cx));
         Self::observe_bookmarks(&bookmarks, cx);
+        let files = ProjectFiles::of(&root, cx);
+        cx.observe(&files, |this, _, cx| this.take_folders(cx)).detach();
+        cx.observe_self(|this, cx| this.look_up_tabs(cx)).detach();
         Self {
             partial_changes: cx.new(|_| Default::default()),
             log: None,
@@ -536,24 +542,38 @@ impl EditorArea {
             places: Default::default(),
             change_after_scroll: None,
             project_view_visible: true,
-            exclusions: Default::default(),
+            files,
+            folders: Default::default(),
             breadcrumbs: Default::default(),
         }
     }
 
-    /// Takes what the project excludes, for the tabs' colors.
-    pub(crate) fn set_exclusions(&mut self, exclusions: std::sync::Arc<crate::analysis_ignore::Exclusions>, cx: &mut Context<Self>) {
+    /// What is excluded shows in the tabs' colors.
+    fn take_folders(&mut self, cx: &mut Context<Self>) {
         let colored = |this: &Self| this.tabs.iter().map(|tab| this.is_non_project(tab)).collect::<Vec<_>>();
         let before = colored(self);
-        self.exclusions = exclusions;
+        self.folders = self.files.read(cx).folders().clone();
         if colored(self) != before {
             cx.notify();
         }
     }
 
+    /// Has the folders of the files in the tabs told.
+    fn look_up_tabs(&mut self, cx: &mut Context<Self>) {
+        let folder = |tab: &EditorTab| {
+            let path = tab.is_file().then(|| self.root.join(&tab.path))?;
+            let folder = path.parent().filter(|folder| folder.starts_with(&self.root))?;
+            self.folders.get(folder).is_none().then(|| folder.to_owned())
+        };
+        let new: Vec<_> = self.tabs.iter().filter_map(folder).collect();
+        if !new.is_empty() {
+            self.files.update(cx, |files, cx| files.load(new, cx));
+        }
+    }
+
     /// Whether the project excludes the file.
     pub(crate) fn is_excluded(&self, path: &Path) -> bool {
-        self.exclusions.is_excluded(path, false)
+        self.folders.is_excluded(path)
     }
 
     /// `NonProjectFilesScope`: an excluded file or one outside the project, but no scratch file
@@ -562,13 +582,17 @@ impl EditorArea {
         tab.is_file() && self.is_path_non_project(&self.root.join(&tab.path))
     }
 
-    pub(crate) fn exclusions(&self) -> &std::sync::Arc<crate::analysis_ignore::Exclusions> {
-        &self.exclusions
+    pub(crate) fn project_files(&self) -> &Entity<ProjectFiles> {
+        &self.files
+    }
+
+    pub(crate) fn folders(&self) -> &Folders {
+        &self.folders
     }
 
     pub(crate) fn is_path_non_project(&self, path: &Path) -> bool {
         if path.starts_with(&self.root) {
-            self.exclusions.is_excluded(path, false)
+            self.folders.is_excluded(path)
         } else if crate::scratches::is_place(&self.root) {
             // That window is for them.
             false

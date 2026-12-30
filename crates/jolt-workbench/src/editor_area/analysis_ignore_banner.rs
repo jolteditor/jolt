@@ -9,7 +9,7 @@ use gpui::{App, BorrowAppContext as _};
 use jolt_settings::AppProperties;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
 
-use crate::analysis_ignore::FILE_NAME;
+use jolt_util::analysis_ignore::FILE_NAME;
 
 const DISMISSED_KEY: &str = "analysis.ignore.banner.dismissed";
 

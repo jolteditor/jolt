@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use crate::analysis_ignore::{Exclusions, FILE_NAME, Rules};
+use jolt_worker::exclusions::{Exclusions, FILE_NAME, Rules};
 
 /// The items a thread takes at a time, between looks at whether the work is cancelled.
 const BATCH: usize = 64;
@@ -128,12 +128,12 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         assert_eq!(walk_files(&root, None), ["a/b/c/three", "a/two", "one"].map(|file| root.join(file)));
-        let exclusions = Exclusions::new(&root, vec![root.join("a/b"), root.join("one")]);
+        let exclusions = Exclusions::new(&root, vec![root.join("a/b"), root.join("one")], Vec::new());
         assert_eq!(walk_files(&root, Some(&exclusions)), [root.join("a/two")]);
         // A folder's own file adds to the ones above it.
         std::fs::write(root.join("a/b/.analysisignore"), "/c/three\n").unwrap();
         std::fs::write(root.join(".analysisignore"), "/a/two\n").unwrap();
-        assert_eq!(walk_files(&root, Some(&Exclusions::new(&root, Vec::new()))), [root.join("one")]);
+        assert_eq!(walk_files(&root, Some(&Exclusions::new(&root, Vec::new(), Vec::new()))), [root.join("one")]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

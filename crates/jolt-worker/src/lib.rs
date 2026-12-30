@@ -1,21 +1,27 @@
 //! The side of Jolt that is where a project is: it has the project's files and runs its programs, and answers the requests of
 //! `jolt-protocol`. For a local project it runs in Jolt.
 
+mod disk_changes;
 mod disk_usage;
+pub mod exclusions;
 mod file_changes;
 mod file_commands;
 mod file_copies;
 mod file_state;
 mod files;
+mod folders;
 mod git;
 mod git_log;
 mod ignored;
+mod module_files;
 mod operations;
 mod repositories;
 mod trash;
 mod unsaved;
 mod worktrees;
 
+use exclusions::Cancel;
+pub use folders::{ChangesOnDisk, read_exclusions};
 pub use ignored::is_ignored;
 pub use trash::use_test_trash;
 
@@ -36,25 +42,26 @@ use jolt_protocol::{
     CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckTrash, CherryPickGitCommits, ClearGitStashes, CloneGitRepository,
     CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence, CreateGitBranch,
     CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree,
-    DeleteUnchangedGitWorktree, DropGitStash, FetchFromGit, FetchGitBranch, FileChange, FileCommandRepeated, FileObstacles, FileOnDisk,
-    FileSaved, FileToggled, FilesChanged, FilesCopied, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges,
-    FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories,
-    FindGitRoots, FolderDifference, FollowGitLogRows, ForgetFileCommands, GitAppliedCommits, GitBranchUpdate, GitChanges,
-    GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge,
-    GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitStagedSaved,
-    GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, ListGitCommitsAfter, ListGitFolder,
-    ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles,
-    MeasureGitWorktree, MergeInGit, PathKind, Pipe, PlanFileCopy, PushToGit, ReadChangedFiles, ReadFile, ReadGitChanges,
-    ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages,
-    ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
-    ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
-    ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
-    ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus,
-    ReadGitWorktreeLoss, ReadGitWorktreePending, ReadPathKinds, RebaseGit, RebaseGitBranch, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
+    DeleteUnchangedGitWorktree, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileChange, FileCommandRepeated, FileExclusion,
+    FileObstacles, FileOnDisk, FileSaved, FileToggled, FilesChanged, FilesCopied, FindExclusion, FindGitCommits, FindGitCommittedPath,
+    FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches,
+    FindGitRemoteCommit, FindGitRepositories, FindGitRoots, FolderDifference, FolderListing, FollowGitLogRows, ForgetFileCommands,
+    GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo,
+    GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs,
+    GitRepository, GitRepositoryAtHome, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent,
+    IncludeModuleFolder, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
+    ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, MeasureGitWorktree, MergeInGit, PathKind, Pipe, PlanExclusions,
+    PlanFileCopy, PlannedExclusions, PushToGit, ReadChangedFiles, ReadFile, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
+    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits,
+    ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent,
+    ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
+    ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits,
+    ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending,
+    ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
     RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
-    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, StashGitChanges,
-    TagGitCommit, TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates,
-    WatchGitConsole, WatchGitLog, WorkerPath,
+    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, SourceFolder,
+    StashGitChanges, TagGitCommit, TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit,
+    UpdateGitBranch, Updates, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -73,14 +80,16 @@ fn is_of_project(folder: &Path, project: &Path) -> bool {
 }
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
-pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
-    jolt_protocol::serve(pipe, Arc::new(Worker::default()), spawn).await;
+pub async fn serve(pipe: Pipe, changes_on_disk: ChangesOnDisk, spawn: impl Fn(BoxFuture<'static, ()>)) {
+    let projects = folders::Projects::new(changes_on_disk);
+    jolt_protocol::serve(pipe, Arc::new(Worker { projects, ..Default::default() }), spawn).await;
 }
 
 #[derive(Default)]
 struct Worker {
     file_commands: file_commands::FileCommands,
     git_logs: git_log::GitLogs,
+    projects: folders::Projects,
     stashed_for_rebase: operations::StashedForRebase,
 }
 
@@ -136,6 +145,57 @@ impl Answers for Worker {
 
     fn CompareFolders(&self, request: CompareFolders, _: &Progress) -> Result<Vec<FolderDifference>, Error> {
         file_copies::compare(&request)
+    }
+
+    fn WatchFolders(&self, request: WatchFolders, updates: Updates<Vec<FolderListing>>) {
+        self.projects.watch_folders(request, updates);
+    }
+
+    fn RefreshFolders(&self, request: RefreshFolders, _: &Progress) -> Vec<FolderListing> {
+        self.projects.refresh(&request)
+    }
+
+    fn WatchDiskChanges(&self, request: WatchDiskChanges, updates: Updates<DiskChanges>) {
+        self.projects.watch_changes(request, updates);
+    }
+
+    fn FindExclusion(&self, request: FindExclusion, _: &Progress) -> Option<FileExclusion> {
+        let (path, exclusions) =
+            (path_buf(&request.path), folders::read_exclusions(&path_buf(&request.project), request.default_exclusions));
+        Some(match exclusions.cancel(&path, path.is_dir())? {
+            Cancel::Module => FileExclusion::Module,
+            Cancel::Line(file, line) => FileExclusion::Line { file: WorkerPath::of_this_computer(&file), line },
+            Cancel::Default(line) => FileExclusion::Default(line),
+        })
+    }
+
+    fn PlanExclusions(&self, request: PlanExclusions, _: &Progress) -> Vec<PlannedExclusions> {
+        let exclusions = folders::read_exclusions(&path_buf(&request.project), request.default_exclusions);
+        let mut files: Vec<PlannedExclusions> = Vec::new();
+        for path in path_bufs(&request.paths) {
+            let Some((file, line)) = exclusions.line_for(&path, path.is_dir()) else {
+                log::warn!("{} can't be named in {}", path.display(), exclusions::FILE_NAME);
+                continue;
+            };
+            let on_worker = WorkerPath::of_this_computer(&file);
+            match files.iter_mut().find(|other| other.file == on_worker) {
+                Some(other) => other.lines.push(line),
+                None => {
+                    files.push(PlannedExclusions { file: on_worker, lines: vec![line], new_file: exclusions.lines_of_new(&file).to_vec() })
+                }
+            }
+        }
+        files
+    }
+
+    fn IncludeModuleFolder(&self, request: IncludeModuleFolder, _: &Progress) -> Result<(), Error> {
+        let included = module_files::remove_exclude_folder(&path_buf(&request.project), &path_buf(&request.folder));
+        included.map_err(|error| Error(error.to_string()))
+    }
+
+    fn ReadSourceFolders(&self, request: ReadSourceFolders, _: &Progress) -> Vec<SourceFolder> {
+        let sources = module_files::read(&path_buf(&request.project)).sources;
+        sources.into_iter().map(|(folder, is_test)| SourceFolder { folder: WorkerPath::of_this_computer(&folder), is_test }).collect()
     }
 
     fn ReadGitCheckedOut(&self, request: ReadGitCheckedOut, _: &Progress) -> Option<CheckedOut> {
@@ -725,7 +785,7 @@ pub(crate) mod tests {
         }
         let (here, there) = pipe();
         let (client, read_answers) = Client::new(here);
-        let worker = std::thread::spawn(|| block_on(serve(there, |task| _ = std::thread::spawn(|| block_on(task)))));
+        let worker = std::thread::spawn(|| block_on(serve(there, ChangesOnDisk::Told, |task| _ = std::thread::spawn(|| block_on(task)))));
         let answers = std::thread::spawn(|| block_on(read_answers));
         test(&client, &root);
         // Both end with the last client.

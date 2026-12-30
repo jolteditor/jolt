@@ -72,16 +72,6 @@ impl BrowsedCommit {
         sort(&mut entries);
         Ok(self.folders.lock().unwrap().entry(folder.to_owned()).or_insert(entries.into()).clone())
     }
-
-    /// The same at once, for the popups of the navigation bar, which can't wait yet.
-    pub fn folder_here(&self, folder: &Path) -> jolt_git::Result<Arc<[FolderEntry]>> {
-        if let Some(known) = self.known(folder) {
-            return Ok(known);
-        }
-        let mut entries = self.repository.here().list_folder(&self.hash, folder)?;
-        sort(&mut entries);
-        Ok(self.folders.lock().unwrap().entry(folder.to_owned()).or_insert(entries.into()).clone())
-    }
 }
 
 /// `FileTreeModel.State.compare`: folders first, then by name.
@@ -475,7 +465,10 @@ mod tests {
         let file = format!("x.rs ({})", short_hash(&hash));
         assert_eq!(texts(&trail), [name(commit.root()).as_str(), "src", "in", "deep", file.as_str()]);
         assert!(trail[4] == item && trail[0].is_content_root(Path::new("/elsewhere")) && !item.path().exists());
-        let inside = |item: &Item| crate::nav_bar::children(item, &crate::project_view::exclusions(commit.root()), None);
+        let inside = |item: &Item| {
+            let (item, reader) = (item.clone(), cx.update(|cx| crate::project_files::Reader::new(commit.root(), cx)));
+            crate::test_support::wait(async move { crate::nav_bar::children(&item, &reader, None).await }, cx)
+        };
         assert_eq!(texts(&inside(&trail[3])), [file.as_str()]);
         assert!(inside(&item).is_empty() && inside(&trail[0]).len() == 5);
     }

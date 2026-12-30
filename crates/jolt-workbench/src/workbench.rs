@@ -25,7 +25,6 @@
 //! between the stripes. With the Islands theme every area is a rounded "island" on the window
 //! background.
 
-use crate::analysis_ignore::Cancel;
 use crate::branch_widget::BranchWidget;
 use crate::file_path_popup::PopupPlace;
 use crate::tab_navigation::TabStep;
@@ -37,7 +36,10 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use jolt_protocol::{GitAppliedCommits, GitInfo, GitMerge, GitMergeOption, GitMerged, GitRange, GitRebaseStep, GitRemoteBranch};
+use jolt_protocol::{
+    FileExclusion, GitAppliedCommits, GitInfo, GitMerge, GitMergeOption, GitMerged, GitRange, GitRebaseStep, GitRemoteBranch,
+    IncludeModuleFolder, PlanExclusions, PlannedExclusions,
+};
 use jolt_ui::advanced_settings::{DRAG_BY_HEADER, NO_DOUBLE_MODIFIERS};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -48,6 +50,7 @@ use jolt_ui::ide_scale::{area_from_screen, area_to_screen, factor};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::press::Releases;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
+use jolt_util::analysis_ignore;
 
 use crate::bar_focus::{BarFocus, FocusEditor, PassesTo};
 use crate::commit_view::{AfterCommit, CommitView, ShowChangesMenu, ShowStageMenu};
@@ -450,14 +453,6 @@ impl Workbench {
             }
         })
         .detach();
-        // The tabs of excluded files take their color as the Project view reads what is excluded.
-        cx.observe(&project_view, |this, view, cx| {
-            let exclusions = view.read(cx).exclusions();
-            this.editors.update(cx, |editors, cx| editors.set_exclusions(exclusions, cx));
-        })
-        .detach();
-        let exclusions = project_view.read(cx).exclusions();
-        editors.update(cx, |editors, cx| editors.set_exclusions(exclusions, cx));
         // `AnalysisIgnoreDefaultsListener`.
         cx.observe_global::<jolt_settings::default_exclusions::DefaultExclusions>(|this, cx| this.exclusions_changed(cx)).detach();
         let usage_views = cx.new(|cx| UsageViews::new(root.clone(), editors.downgrade(), cx));
@@ -2280,18 +2275,15 @@ impl Workbench {
             self.exclusions_changed(cx);
         }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
-        self.project_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.add_external_files(&changes, cx);
-        self.bookmarks_view.update(cx, |view, cx| view.files_changed(&changes, cx));
         self.language_servers.update(cx, |servers, cx| servers.files_changed(changes.clone(), cx));
         if changes.repository {
             self.refresh_branch(cx);
             self.editors.update(cx, |editors, cx| editors.reload_line_status_bases(cx));
             crate::annotate::close_outdated(cx);
         } else {
-            let exclusions = self.project_view.read(cx).exclusions();
             // Git doesn't look at what a build writes, as a rule.
-            if changes.index || changes.files.iter().any(|file| !exclusions.is_excluded(&file.path, false)) {
+            if changes.index || changes.has_included {
                 self.commit_view.update(cx, |view, cx| view.refresh(cx));
             }
         }
@@ -2673,11 +2665,7 @@ impl Workbench {
             vcs.has_log = self.log_view.read(cx).data().read(cx).repository().is_some_and(|log| log.root() == vcs.root);
         }
         context.is_project_root = path == self.root;
-        let exclusions = crate::project_view::exclusions(&self.root);
-        context.exclusion = context_menus::Exclusion {
-            excluded: exclusions.is_excluded(&path, context.is_directory),
-            cancel: exclusions.cancel(&path, context.is_directory),
-        };
+        context.exclusion.excluded = self.editors.read(cx).folders().is_excluded(&path);
         context.active_editor = self.editors.read(cx).active_path().map(|path| self.root.join(path));
         context.can_paste = jolt_ui::clipboard::has_files(cx);
         context.bookmark = self.bookmark_state(std::slice::from_ref(&context.path), cx);
@@ -2699,7 +2687,7 @@ impl Workbench {
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
     fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let info = FileInfo::read(&path, None, cx);
+        let info = FileInfo::read_in(&self.root, &path, cx);
         let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
             this.show_file_menu_with(path, info, position, window, cx);
         };
@@ -2977,60 +2965,62 @@ impl Workbench {
     fn mark_excluded(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.project_view.read(cx).selection(cx);
         let paths = if selection.iter().any(|selected| selected == path) { selection } else { vec![path.to_owned()] };
-        let exclusions = crate::project_view::exclusions(&self.root);
-        let mut files: Vec<(PathBuf, Vec<String>)> = Vec::new();
-        for path in paths {
-            let Some((file, line)) = exclusions.line_for(&path, path.is_dir()) else {
-                log::warn!("{} can't be named in {}", path.display(), crate::analysis_ignore::FILE_NAME);
-                continue;
-            };
-            match files.iter_mut().find(|(other, _)| *other == file) {
-                Some((_, lines)) => lines.push(line),
-                None => files.push((file, vec![line])),
+        let (paths, default_exclusions) = (crate::workers::folders(&paths), crate::project_files::default_lines());
+        let files = crate::workers::ask(&self.root, |project| PlanExclusions { project, paths, default_exclusions }, cx);
+        crate::workers::detach(crate::workers::then_in(files, self, window, cx, |this, files, window, cx| {
+            for file in files.unwrap_or_default() {
+                this.add_exclusions(file, window, cx);
             }
-        }
-        for (file, lines) in files {
-            let (exclusions, own, name) = (exclusions.clone(), file.clone(), file.clone());
-            let append = move |text: Option<&str>| {
-                let (mut text, mut has_defaults) = (text.map(str::to_owned), false);
-                for line in lines {
-                    let (longer, with_defaults) = exclusions.appended(&own, text.as_deref(), &line);
-                    text = Some(longer);
-                    has_defaults |= with_defaults;
+        }));
+    }
+
+    fn add_exclusions(&mut self, planned: PlannedExclusions, window: &mut Window, cx: &mut Context<Self>) {
+        let file = crate::workers::path(&planned.file);
+        let append = move |text: Option<&str>| {
+            let (mut text, mut has_defaults) = (text.map(str::to_owned), false);
+            for line in planned.lines {
+                let (longer, with_defaults) = analysis_ignore::appended(text.as_deref(), &line, &planned.new_file);
+                text = Some(longer);
+                has_defaults |= with_defaults;
+            }
+            (text.unwrap_or_default(), has_defaults)
+        };
+        let (this, name) = (cx.weak_entity(), file.clone());
+        let written = move |_: &mut EditorArea, written: Result<bool, String>, window: &mut Window, cx: &mut Context<EditorArea>| {
+            match written {
+                Ok(true) => {
+                    let text = format!("Copied the default exclusions to {}.", analysis_ignore::FILE_NAME);
+                    let kind = jolt_ui::notification_balloon::NotificationType::Information;
+                    notify(window, Notification::new("Analysis ignore", "", text, kind), cx);
                 }
-                (text.unwrap_or_default(), has_defaults)
-            };
-            let this = cx.weak_entity();
-            let written = move |_: &mut EditorArea, written: Result<bool, String>, window: &mut Window, cx: &mut Context<EditorArea>| {
-                match written {
-                    Ok(true) => {
-                        let text = format!("Copied the default exclusions to {}.", crate::analysis_ignore::FILE_NAME);
-                        let kind = jolt_ui::notification_balloon::NotificationType::Information;
-                        notify(window, Notification::new("Analysis ignore", "", text, kind), cx);
-                    }
-                    Ok(false) => {}
-                    Err(error) => log::error!("cannot write {}: {error}", name.display()),
-                }
-                cx.defer(move |cx| _ = this.update(cx, |this, cx| this.exclusions_changed(cx)));
-            };
-            self.editors.update(cx, |editors, cx| editors.rewrite(&file, append, window, cx, written));
-        }
+                Ok(false) => {}
+                Err(error) => log::error!("cannot write {}: {error}", name.display()),
+            }
+            cx.defer(move |cx| _ = this.update(cx, |this, cx| this.exclusions_changed(cx)));
+        };
+        self.editors.update(cx, |editors, cx| editors.rewrite(&file, append, window, cx, written));
     }
 
     /// `UnmarkRootAction`: the module's folder is no longer excluded, or the line that excludes the
     /// file is shown, selected, to be edited.
     fn cancel_exclusion(&mut self, context: &FileContext, window: &mut Window, cx: &mut Context<Self>) {
         match &context.exclusion.cancel {
-            Some(Cancel::Module) => {
-                if let Err(error) = crate::project_view::remove_exclude_folder(&self.root, &context.path) {
-                    log::error!("cannot include {}: {error}", context.path.display());
-                }
-                self.exclusions_changed(cx);
+            Some(FileExclusion::Module) => {
+                let folder = crate::workers::folder(&context.path);
+                let request = |project| IncludeModuleFolder { project, folder };
+                let included = crate::workers::change(&self.root, request, &jolt_git::Progress::default(), cx);
+                crate::workers::detach(crate::workers::then(included, self, cx, |this, included, cx| {
+                    if let Err(error) = included.and_then(|included| included) {
+                        log::error!("cannot include a folder: {error}");
+                    }
+                    this.exclusions_changed(cx);
+                }));
             }
-            Some(Cancel::Line(file, source)) => {
-                self.editors.update(cx, |editors, cx| editors.show_exclusion(file, source, window, cx));
+            Some(FileExclusion::Line { file, line }) => {
+                let file = crate::workers::path(file);
+                self.editors.update(cx, |editors, cx| editors.show_exclusion(&file, line, window, cx));
             }
-            Some(Cancel::Default(line)) => {
+            Some(FileExclusion::Default(line)) => {
                 let project = Some((self.toolbar.project_name.clone(), self.root.clone()));
                 jolt_settings::open_default_exclusion(project, line.clone(), cx);
             }

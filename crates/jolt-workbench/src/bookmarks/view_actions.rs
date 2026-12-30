@@ -119,7 +119,7 @@ impl BookmarksView {
                 !self.is_vertical()
                     && match self.selected(cx) {
                         Some(NodeId::Child { is_dir, .. }) => !is_dir,
-                        Some(NodeId::Bookmark(_, Bookmark::File(path))) => !path.is_dir(),
+                        Some(NodeId::Bookmark(_, Bookmark::File(path))) => !self.rows.is_folder(&path, cx),
                         Some(NodeId::Bookmark(_, Bookmark::Line(_))) => true,
                         _ => false,
                     }
@@ -321,7 +321,7 @@ impl BookmarksView {
             [first] => first,
             _ => return true,
         };
-        if matches!(first, NodeId::Bookmark(_, Bookmark::File(path)) if path.is_dir()) {
+        if matches!(first, NodeId::Bookmark(_, Bookmark::File(path)) if self.rows.is_folder(path, cx)) {
             return false;
         }
         match self.children(first, cx).as_slice() {

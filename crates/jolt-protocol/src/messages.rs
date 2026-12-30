@@ -17,6 +17,7 @@ use crate::server::{Answering, Updates};
 use crate::wire;
 
 mod file_commands;
+mod file_folders;
 mod files;
 mod git_branches;
 mod git_commits;
@@ -34,6 +35,7 @@ mod git_stashes;
 mod git_tags;
 
 pub use file_commands::*;
+pub use file_folders::*;
 pub use files::*;
 pub use git_branches::*;
 pub use git_commits::*;
@@ -289,6 +291,13 @@ requests! {
         ReadPathKinds = "read_path_kinds" -> Vec<PathKind>;
         CheckTrash = "check_trash" -> bool;
         CompareFolders = "compare_folders" -> Result<Vec<FolderDifference>, Error>;
+        WatchFolders = "watch_folders" -> Vec<FolderListing>, watches;
+        RefreshFolders = "refresh_folders" -> Vec<FolderListing>;
+        WatchDiskChanges = "watch_disk_changes" -> DiskChanges, watches;
+        FindExclusion = "find_exclusion" -> Option<FileExclusion>;
+        PlanExclusions = "plan_exclusions" -> Vec<PlannedExclusions>;
+        IncludeModuleFolder = "include_module_folder" -> Result<(), Error>, changes;
+        ReadSourceFolders = "read_source_folders" -> Vec<SourceFolder>;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;

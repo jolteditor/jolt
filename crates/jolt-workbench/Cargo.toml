@@ -31,10 +31,8 @@ jolt-update.workspace = true
 jolt-util.workspace = true
 jolt-vcs-log.workspace = true
 jolt-worker.workspace = true
-notify = "8.2"
 regex.workspace = true
 ropey.workspace = true
-roxmltree.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 log.workspace = true

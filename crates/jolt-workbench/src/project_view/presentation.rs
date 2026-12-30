@@ -34,7 +34,7 @@ fn prefix<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
 
 /// Match suffixes ignoring case, but key each edge by the exact base name.
 /// The longer suffix wins for overlapping rules such as .js -> .min.js.
-fn groups(files: &[(PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<PathBuf>> {
+fn groups(files: &[(&PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<PathBuf>> {
     let mut children = HashSet::new();
     let mut edges = Vec::new();
     for (parent, child) in rules {
@@ -70,7 +70,7 @@ fn groups(files: &[(PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<Path
     let mut groups = HashMap::<_, Vec<_>>::new();
     for (file, _) in files {
         if let Some(p) = parents.get(file) {
-            groups.entry((*p).clone()).or_default().push(file.clone());
+            groups.entry((*p).clone()).or_default().push((*file).clone());
         }
     }
     groups
@@ -91,7 +91,9 @@ pub(crate) fn file_size(bytes: u64) -> String {
 pub(super) struct Presentation {
     /// `ProjectViewPane.MyProjectViewTree.setFont`: the names are a point larger.
     pub bigger_font: bool,
-    pub exclusions: std::sync::Arc<Exclusions>,
+    pub folders: Folders,
+    /// Folders that aren't known, but matter for what shows.
+    pub missing: HashSet<PathBuf>,
     pub labels: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, String>,
     /// The folders of the files opened alone.
@@ -134,7 +136,7 @@ impl Presentation {
         if model.pane == Pane::Project && crate::scratches::is_place(&root) {
             self.labels.insert(root.clone(), crate::scratches::PLACE.into());
         }
-        let mut roots = vec![self.directory(root, expanded, anchor, model)];
+        let mut roots = vec![self.directory(root, false, expanded, anchor, model)];
         if model.pane == Pane::Project && !model.hide_scratches {
             // ScratchTreeStructureProvider.MyProjectNode is synthetic. Its empty
             // ID can never collide with a project's absolute paths.
@@ -143,10 +145,15 @@ impl Presentation {
             let mut types = vec![];
             if expanded.contains(&id)
                 && let Some(path) = scratch_dir()
-                && !list_dir(&path).is_empty()
             {
-                self.labels.insert(path.clone(), "Scratches".into());
-                types.push(self.directory(path, expanded, anchor, model));
+                match model.folders.get(&path) {
+                    Some(listing) if listing.entries.is_empty() => {}
+                    Some(_) => {
+                        self.labels.insert(path.clone(), "Scratches".into());
+                        types.push(self.directory(path, false, expanded, anchor, model));
+                    }
+                    None => _ = self.missing.insert(path),
+                }
             }
             roots.push(TreeNode::branch(id, types));
         } else if model.pane == Pane::Project && !model.opened.is_empty() {
@@ -167,15 +174,16 @@ impl Presentation {
     }
 
     fn file(&mut self, path: &Path, model: &Model) {
-        if model.details
-            && let Ok(meta) = path.metadata()
-            && let Ok(time) = meta.modified()
-        {
-            let date: chrono::DateTime<chrono::Local> = time.into();
-            self.details.insert(
-                path.to_owned(),
-                format!("{}, {}, {}", date.format("%d/%m/%Y"), date.format(jolt_ui::date_format::TIME_FORMAT), file_size(meta.len())),
-            );
+        if !model.details {
+            return;
+        }
+        let Some(entry) = model.folders.entry(path) else {
+            return self.missing.extend(path.parent().filter(|folder| model.folders.get(folder).is_none()).map(Path::to_owned));
+        };
+        if let Some(details) = entry.details {
+            let date: chrono::DateTime<chrono::Local> = details.modified.into();
+            let time = date.format(jolt_ui::date_format::TIME_FORMAT);
+            self.details.insert(path.to_owned(), format!("{}, {time}, {}", date.format("%d/%m/%Y"), file_size(details.size)));
         }
     }
 
@@ -183,6 +191,7 @@ impl Presentation {
     fn directory(
         &mut self,
         path: PathBuf,
+        is_link: bool,
         expanded: &mut HashSet<PathBuf>,
         anchor: Option<(&Path, usize)>,
         model: &Model,
@@ -191,15 +200,19 @@ impl Presentation {
         if let Some(below) = below {
             self.deepest = self.deepest.max(below);
         }
-        let recursive = anchor.is_some_and(|(a, depth)| path == a || (!path.is_symlink() && below.is_some_and(|below| below < depth)));
+        let recursive = anchor.is_some_and(|(a, depth)| path == a || (!is_link && below.is_some_and(|below| below < depth)));
         if recursive {
             expanded.insert(path.clone());
         }
         let mut nodes = vec![];
-        if expanded.contains(&path) {
-            let entries = model.children(&path);
+        let children = expanded.contains(&path).then(|| model.children(&path));
+        if let Some(None) = children {
+            self.missing.insert(path.clone());
+        }
+        let is_known = children.as_ref().is_some_and(Option::is_some);
+        if let Some(entries) = children.flatten() {
             let mut nested = if model.pane == Pane::Project && !model.disable_nesting && !model.rules.is_empty() {
-                groups(&entries, &model.rules)
+                groups(&entries.iter().map(|entry| (&entry.path, entry.is_folder)).collect::<Vec<_>>(), &model.rules)
             } else {
                 HashMap::new()
             };
@@ -209,30 +222,34 @@ impl Presentation {
                     self.parents.insert(child.clone(), parent.clone());
                 }
             }
-            for (mut child, dir) in entries {
-                if dir {
+            for mut child in entries {
+                if child.is_folder {
                     if model.compact {
                         let mut chain = vec![];
-                        while !child.is_symlink() {
-                            let next = model.children(&child);
-                            let [(only, true)] = next.as_slice() else { break };
-                            if model.sources.iter().any(|(p, _)| p == only) {
+                        while !child.is_link && matches!(model.amount(&child.path), None | Some(FolderAmount::OneFolder)) {
+                            let Some(next) = model.children(&child.path) else {
+                                self.missing.insert(child.path.clone());
+                                break;
+                            };
+                            let [only] = next.as_slice() else { break };
+                            if !only.is_folder || model.sources.iter().any(|(p, _)| *p == only.path) {
                                 break;
                             }
-                            chain.push(child);
-                            child = only.clone();
+                            chain.push(child.path.clone());
+                            child = only;
                         }
                         if !chain.is_empty() {
                             let sep = if model.pane == Pane::Packages { "." } else { "/" };
-                            let names: Vec<_> = child.strip_prefix(&path).unwrap().iter().map(|name| name.to_string_lossy()).collect();
-                            self.labels.insert(child.clone(), names.join(sep));
+                            let names: Vec<_> = child.path.strip_prefix(&path).unwrap().iter().map(|name| name.to_string_lossy()).collect();
+                            self.labels.insert(child.path.clone(), names.join(sep));
                             for middle in chain {
-                                self.compacted.insert(middle, child.clone());
+                                self.compacted.insert(middle, child.path.clone());
                             }
                         }
                     }
-                    nodes.push(self.directory(child, expanded, anchor, model));
-                } else if !self.parents.contains_key(&child) {
+                    nodes.push(self.directory(child.path.clone(), child.is_link, expanded, anchor, model));
+                } else if !self.parents.contains_key(&child.path) {
+                    let child = child.path.clone();
                     self.file(&child, model);
                     if let Some(children) = nested.remove(&child) {
                         if recursive || anchor.is_some_and(|(a, _)| a == child.as_path()) {
@@ -248,7 +265,15 @@ impl Presentation {
                 }
             }
         }
-        let is_empty = if expanded.contains(&path) { nodes.is_empty() } else { model.is_empty(&path) };
+        let is_empty = if is_known {
+            nodes.is_empty()
+        } else {
+            let amount = model.amount(&path);
+            if amount.is_none() {
+                self.missing.insert(path.clone());
+            }
+            amount == Some(FolderAmount::Nothing)
+        };
         if is_empty {
             self.empty_folders.insert(path.clone());
         }
@@ -262,21 +287,22 @@ mod tests {
     #[test]
     fn nested_files_use_longest_suffix_and_flatten_chains() {
         let rules = closure(&[(".js".into(), ".min.js".into()), (".min.js".into(), ".js.map".into())]);
-        let entries = ["x.js", "x.MIN.js", "x.js.map", "X.js.map", "other.js"].map(|s| (PathBuf::from(s), false));
+        let entries = ["x.js", "x.MIN.js", "x.js.map", "X.js.map", "other.js"].map(PathBuf::from);
         assert_eq!(
-            groups(&entries, &rules),
+            groups(&entries.each_ref().map(|path| (path, false)), &rules),
             HashMap::from([(PathBuf::from("x.js"), vec![PathBuf::from("x.MIN.js"), PathBuf::from("x.js.map")])])
         );
     }
     #[test]
     fn compact_rows_keep_real_paths_and_stop_at_files() {
-        let root = std::env::temp_dir().join(format!("jolt-compact-{}", std::process::id()));
+        let root = PathBuf::from("/p");
         let last = root.join("src/a/b");
-        std::fs::create_dir_all(last.join("other")).unwrap();
-        std::fs::write(last.join("demo.txt"), "demo").unwrap();
+        let folders = [(root.clone(), "src/"), (root.join("src"), "a/"), (root.join("src/a"), "b/")];
+        let mut folders: Vec<_> = folders.iter().map(|(folder, name)| Folders::of_test(folder, &[name])).collect();
+        folders.push(Folders::of_test(&last, &["other/", "demo.txt"]));
         let mut state = HashSet::from([root.clone(), last.clone()]);
         let mut rows = Presentation::default();
-        let mut model = Model::default();
+        let mut model = Model { folders: folders.into_iter().reduce(Folders::and).unwrap(), ..Model::default() };
         model.compact = true;
         model.hide_scratches = true;
         let roots = rows.build(root.clone(), &mut state, None, &model);
@@ -285,7 +311,8 @@ mod tests {
         assert_eq!(rows.name(&last), "src/a/b");
         assert_eq!(rows.compacted[&root.join("src")], last);
         assert_eq!(compact.children.len(), 2);
-        std::fs::remove_dir_all(root).unwrap();
+        // It has a single folder, which isn't known.
+        assert_eq!((rows.missing, compact.children[0].leaf), (HashSet::from([last.join("other")]), false));
     }
 
     #[test]
@@ -304,8 +331,8 @@ mod tests {
     #[test]
     fn cycles_leave_files_visible() {
         let rules = closure(&[(".a".into(), ".b".into()), (".b".into(), ".a".into())]);
-        let files = ["foo.a", "foo.b"].map(|s| (PathBuf::from(s), false));
-        assert!(groups(&files, &rules).is_empty());
+        let files = ["foo.a", "foo.b"].map(PathBuf::from);
+        assert!(groups(&files.each_ref().map(|path| (path, false)), &rules).is_empty());
     }
 
     #[test]

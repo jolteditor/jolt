@@ -26,11 +26,12 @@ use jolt_ui::{ActiveTheme as _, PerformAction};
 
 use super::manager::{BUNDLE, BookmarksManager};
 use super::model::{Bookmark, GroupId};
-use super::tree::{NodeId, Row, Rows};
+use super::tree::{Known, NodeId, Row, Rows};
 use super::{BookmarksEvent, dragging};
 use crate::editor_area::EditorArea;
 use crate::find_files::Buffers;
 use crate::main_menu::message;
+use crate::project_files::{Entry, ProjectFiles};
 use crate::project_view::{ProjectView, Sort};
 use crate::usage_preview::{Previewed, UsagePreview};
 
@@ -60,6 +61,9 @@ pub(crate) struct BookmarksView {
     pub(super) rows: Rows,
     pub(super) tree: Entity<Tree<NodeId>>,
     project_view: Entity<ProjectView>,
+    files: Entity<ProjectFiles>,
+    /// Those that the rows were made from.
+    revision: usize,
     /// How the Project view orders files, which those in folders follow.
     order: (Sort, bool),
     preview: Entity<UsagePreview>,
@@ -127,6 +131,13 @@ impl BookmarksView {
         cx.subscribe(&tree, |this, _, drop: &jolt_ui::tree::FilesDrop<NodeId>, cx| dragging::files_dropped(&this.rows, drop, cx)).detach();
         cx.on_focus(&tree.focus_handle(cx), window, |this, _, cx| this.selection_changed(cx)).detach();
         cx.observe(&manager, |this, _, cx| this.rebuild(cx)).detach();
+        let files = area.read(cx).project_files().clone();
+        cx.observe(&files, |this, files, cx| {
+            if this.revision != files.read(cx).revision() {
+                this.rebuild(cx);
+            }
+        })
+        .detach();
         cx.subscribe(&manager, |this, _, event: &BookmarksEvent, cx| {
             // `ModificationNotifier.selectLater`.
             let BookmarksEvent::Added(group, bookmark) = event;
@@ -149,6 +160,8 @@ impl BookmarksView {
             rows,
             tree,
             project_view: project_view.clone(),
+            files,
+            revision: 0,
             order: project_view.read(cx).order(),
             preview: cx.new(|_| UsagePreview::descriptor(area)),
             previews: false,
@@ -221,23 +234,13 @@ impl BookmarksView {
         let moved = moved_lines(&self.listed, &listed);
         self.listed = listed;
         self.tree.update(cx, |tree, _| tree.rename_ids(|id| moved.get(id).cloned()));
-        let project_view = self.project_view.read(cx);
-        let nodes = self.rows.nodes(self.tree.read(cx).expanded(), &|entries| project_view.sort_files(entries), cx);
+        let (nodes, revision) = ProjectFiles::make(&self.files, cx, |folders, missing, cx| {
+            let sort = |entries: &mut Vec<&Entry>| self.project_view.read(cx).sort_files(entries);
+            self.rows.nodes(self.tree.read(cx).expanded(), &sort, &mut Known { folders, missing }, cx)
+        });
+        self.revision = revision;
         self.tree.update(cx, |tree, cx| tree.set_roots(nodes, cx));
         cx.notify();
-    }
-
-    /// Files changed on the disk.
-    pub fn files_changed(&mut self, changes: &crate::file_watcher::Changes, cx: &mut Context<Self>) {
-        let in_folder = |path: &Path| {
-            self.listed.iter().flat_map(|(_, bookmarks)| bookmarks).any(|bookmark| match bookmark {
-                Bookmark::File(folder) => path.starts_with(folder) && path != folder,
-                _ => false,
-            })
-        };
-        if changes.files.iter().any(|file| in_folder(&file.path)) {
-            self.rebuild(cx);
-        }
     }
 
     pub fn document_changed(
@@ -386,7 +389,7 @@ impl BookmarksView {
 
     /// `selectionChanged`: previews what is selected, or opens it if `auto_scroll`.
     fn show_selected(&mut self, auto_scroll: bool, cx: &mut Context<Self>) {
-        let place = self.selected(cx).and_then(|id| place_of(&id));
+        let place = self.selected(cx).and_then(|id| place_of(&id, &self.rows, cx));
         let in_tab = self.opens_in_tab(cx);
         let previewed = match &place {
             Some((path, line)) if !in_tab => Previewed::Place(Arc::new(path.clone()), *line),
@@ -454,10 +457,10 @@ impl BookmarksView {
 }
 
 /// The file that a row can open, and its line (`toOpenFileDescriptor`).
-fn place_of(id: &NodeId) -> Option<(PathBuf, Option<usize>)> {
+fn place_of(id: &NodeId, rows: &Rows, cx: &App) -> Option<(PathBuf, Option<usize>)> {
     match id {
         NodeId::Bookmark(_, Bookmark::Line(line)) => Some((line.path.clone(), Some(line.line))),
-        NodeId::Bookmark(_, Bookmark::File(path)) if path.is_file() => Some((path.clone(), None)),
+        NodeId::Bookmark(_, Bookmark::File(path)) if !rows.is_folder(path, cx) => Some((path.clone(), None)),
         NodeId::Child { path, is_dir: false, .. } => Some((path.clone(), None)),
         _ => None,
     }

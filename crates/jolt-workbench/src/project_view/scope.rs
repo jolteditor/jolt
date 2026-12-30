@@ -10,7 +10,6 @@
 // - java/java-impl/src/com/intellij/ide/projectView/impl/nodes/PackageViewProjectNode.java
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/GroupByTypeComparator.java
 // - platform/lang-impl/src/com/intellij/ide/projectView/impl/nodes/PsiFileNode.kt
-// - platform/lang-impl/src/com/intellij/ide/projectView/actions/UnmarkRootAction.java
 
 use super::*;
 
@@ -56,8 +55,10 @@ pub(crate) enum Sort {
 pub(super) struct Model {
     pub pane: Pane,
     pub sources: Vec<(PathBuf, bool)>,
-    pub exclusions: std::sync::Arc<Exclusions>,
+    pub folders: Folders,
     pub paths: HashSet<PathBuf>,
+    /// Those of `paths` that others are in.
+    pub folders_of_paths: HashSet<PathBuf>,
     pub sort: Sort,
     pub mix_folders: bool,
     pub hide_excluded: bool,
@@ -70,80 +71,14 @@ pub(super) struct Model {
     pub rules: presentation::Rules,
 }
 
-/// The folder in the project a `sourceFolder` or an `excludeFolder` names.
-fn folder_of(node: &roxmltree::Node, root: &Path, dir: &Path) -> Option<PathBuf> {
-    let url = node.attribute("url")?.strip_prefix("file://")?;
-    // `PathMacroUtil.getModuleDir`: a module's file in `.idea` belongs to the folder around it.
-    let dir = if dir.file_name().is_some_and(|name| name == ".idea") { dir.parent()? } else { dir };
-    let path = PathBuf::from(url.replace("$MODULE_DIR$", &dir.to_string_lossy()).replace("$PROJECT_DIR$", &root.to_string_lossy()));
-    dunce::canonicalize(path).ok().filter(|path| path.starts_with(root))
-}
-
-/// The files that describe the project's modules.
-fn module_files(root: &Path) -> impl Iterator<Item = PathBuf> {
-    let entries = [root.to_owned(), root.join(".idea")].into_iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten());
-    entries
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .filter(|file| file.extension().is_some_and(|ext| ext == "iml"))
-}
-
-/// `UnmarkRootAction.modifyRoots`: takes the folder's `excludeFolder` out of its module's file.
-pub(crate) fn remove_exclude_folder(root: &Path, folder: &Path) -> std::io::Result<()> {
-    for file in module_files(root) {
-        let xml = std::fs::read_to_string(&file)?;
-        if let Some(without) = without_exclude_folder(&xml, root, file.parent().unwrap(), folder) {
-            return std::fs::write(&file, without);
-        }
-    }
-    Ok(())
-}
-
-fn without_exclude_folder(xml: &str, root: &Path, dir: &Path, folder: &Path) -> Option<String> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
-    let node = doc.descendants().find(|n| n.has_tag_name("excludeFolder") && folder_of(n, root, dir).as_deref() == Some(folder))?;
-    let range = node.range();
-    // With its line's indent.
-    let before = xml[..range.start].trim_end();
-    let after = &xml[range.end..];
-    // An element left empty closes itself, as IntelliJ writes it.
-    match (before.strip_suffix('>'), after.trim_start().strip_prefix("</content>")) {
-        (Some(open), Some(rest)) if node.prev_sibling_element().is_none() => Some(format!("{open} />{rest}")),
-        _ => Some(format!("{before}{after}")),
-    }
-}
-
 impl Model {
-    // ProjectProductionScope and TestsScope use indexed source roots. Until Jolt
-    // has a module index, read local sourceFolder and excludeFolder declarations.
-    pub fn read(root: &Path) -> Self {
-        let mut model = Self::default();
-        let mut excluded = Vec::new();
-        for file in module_files(root) {
-            let Ok(xml) = std::fs::read_to_string(&file) else { continue };
-            model.add_module(root, file.parent().unwrap(), &xml, &mut excluded);
-        }
-        model.exclusions = Exclusions::new(root, excluded).into();
-        model
+    /// The panes that show what is excluded, if that is wanted.
+    fn hides_excluded(&self) -> bool {
+        self.hide_excluded || !matches!(self.pane, Pane::Project | Pane::Open | Pane::Changed | Pane::Scratches)
     }
-    fn add_module(&mut self, root: &Path, dir: &Path, xml: &str, excluded: &mut Vec<PathBuf>) {
-        let Ok(doc) = roxmltree::Document::parse(xml) else { return };
-        for n in doc.descendants().filter(|n| n.has_tag_name("sourceFolder") || n.has_tag_name("excludeFolder")) {
-            let Some(path) = folder_of(&n, root, dir) else { continue };
-            if n.has_tag_name("excludeFolder") {
-                excluded.push(path)
-            } else {
-                self.sources.push((path, n.attribute("isTestSource") == Some("true") || n.attribute("type") == Some("java-test-resource")))
-            }
-        }
-    }
-    pub fn accepts(&self, path: &Path, dir: bool) -> bool {
-        if self.exclusions.is_in_worktree(path) {
-            return false;
-        }
-        if (self.hide_excluded || !matches!(self.pane, Pane::Project | Pane::Open | Pane::Changed | Pane::Scratches))
-            && self.exclusions.is_excluded(path, dir)
-        {
+
+    pub fn accepts(&self, path: &Path, dir: bool, is_excluded: bool) -> bool {
+        if is_excluded && self.hides_excluded() {
             return false;
         }
         match self.pane {
@@ -163,39 +98,70 @@ impl Model {
     }
     pub fn set_paths(&mut self, root: &Path, paths: impl IntoIterator<Item = PathBuf>) {
         self.paths.clear();
+        self.folders_of_paths.clear();
         for file in paths {
             let file = root.join(file);
             for path in file.ancestors().take_while(|p| p.starts_with(root)) {
+                if path != file {
+                    self.folders_of_paths.insert(path.to_owned());
+                }
                 if !self.paths.insert(path.to_owned()) {
                     break;
                 }
             }
         }
     }
-    /// Whether a folder has nothing to show.
-    pub fn is_empty(&self, folder: &Path) -> bool {
-        !entries(folder).any(|(path, is_dir)| self.accepts(&path, is_dir))
+    /// How much a folder shows. `None` if that can't be told without what it has.
+    pub fn amount(&self, folder: &Path) -> Option<FolderAmount> {
+        if let Some(listing) = self.folders.get(folder) {
+            let mut shown = listing.entries.iter().filter(|entry| self.shows(entry));
+            return Some(match (shown.next(), shown.next()) {
+                (None, _) => FolderAmount::Nothing,
+                (Some(only), None) if only.is_folder => FolderAmount::OneFolder,
+                _ => FolderAmount::More,
+            });
+        }
+        let contents = self.folders.entry(folder)?.contents?;
+        let shown = if self.hides_excluded() { contents.included } else { contents.all };
+        match self.pane {
+            Pane::Project | Pane::Files | Pane::Scratches => Some(shown),
+            Pane::Production | Pane::Tests | Pane::Packages => Some(shown).filter(|shown| *shown == FolderAmount::Nothing),
+            Pane::Open | Pane::Changed => (!self.folders_of_paths.contains(folder)).then_some(FolderAmount::Nothing),
+        }
     }
 
-    pub fn children(&self, path: &Path) -> Vec<(PathBuf, bool)> {
-        let mut entries = list_dir(path);
-        entries.retain(|(p, d)| self.accepts(p, *d));
+    pub fn shows(&self, entry: &Entry) -> bool {
+        self.accepts(&entry.path, entry.is_folder, entry.is_excluded)
+    }
+
+    /// What a folder shows. `None` if it isn't known what it has.
+    pub fn children(&self, folder: &Path) -> Option<Vec<&Entry>> {
+        let mut entries: Vec<_> = self.folders.get(folder)?.entries.iter().filter(|entry| self.shows(entry)).collect();
         self.sort(&mut entries);
-        entries
+        Some(entries)
     }
 
     /// `GroupByTypeComparator`: in the order the view sorts by, then by name (`FileNameComparator`).
-    pub fn sort(&self, entries: &mut Vec<(PathBuf, bool)>) {
-        let key = |(path, dir): &(PathBuf, bool)| {
-            let ext = path.extension().filter(|_| self.sort == Sort::Type).map(|s| s.to_owned());
-            let modified =
-                if matches!(self.sort, Sort::Newest | Sort::Oldest) { path.metadata().and_then(|m| m.modified()).ok() } else { None };
-            (!self.mix_folders && !dir, ext.is_none(), ext, (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified)), modified)
+    pub fn sort(&self, entries: &mut Vec<&Entry>) {
+        let key = |entry: &Entry| {
+            let ext = entry.path.extension().filter(|_| self.sort == Sort::Type).map(|s| s.to_owned());
+            let modified = entry.details.filter(|_| self.sorts_by_time()).map(|details| details.modified);
+            let newest = (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified));
+            (!self.mix_folders && !entry.is_folder, ext.is_none(), ext, newest, modified)
         };
         let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let mut keyed: Vec<_> = entries.drain(..).map(|entry| (key(&entry), name(&entry.0), entry)).collect();
+        let mut keyed: Vec<_> = entries.drain(..).map(|entry| (key(entry), name(&entry.path), entry)).collect();
         keyed.sort_by(|(a, first, _), (b, second, _)| a.cmp(b).then_with(|| jolt_ui::strings::file_name_compare(first, second)));
         entries.extend(keyed.into_iter().map(|(_, _, entry)| entry));
+    }
+
+    fn sorts_by_time(&self) -> bool {
+        matches!(self.sort, Sort::Newest | Sort::Oldest)
+    }
+
+    /// Whether the sizes and times of files are needed.
+    pub fn needs_details(&self) -> bool {
+        self.details || self.sorts_by_time()
     }
 }
 
@@ -207,22 +173,20 @@ mod tests {
         let root = Path::new("/p");
         let mut m = Model { pane: Pane::Open, ..Default::default() };
         m.set_paths(root, ["a/b.rs", "/p/a/c.rs", "/other/d"].map(PathBuf::from));
-        assert!(m.accepts(Path::new("/p/a/b.rs"), false));
-        assert!(m.accepts(Path::new("/p/a"), true));
-        assert!(m.accepts(Path::new("/p/a/c.rs"), false));
-        assert!(!m.accepts(Path::new("/p/a/d.rs"), false));
-        assert!(!m.accepts(Path::new("/other/d"), false));
+        assert!(m.accepts(Path::new("/p/a/b.rs"), false, false));
+        assert!(m.accepts(Path::new("/p/a"), true, false));
+        assert!(m.accepts(Path::new("/p/a/c.rs"), false, false));
+        assert!(!m.accepts(Path::new("/p/a/d.rs"), false, false));
+        assert!(!m.accepts(Path::new("/other/d"), false, false));
     }
     #[test]
     fn type_order_and_folder_grouping() {
-        let root = std::env::temp_dir().join(format!("jolt-sort-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("folder")).unwrap();
-        for file in ["b.rs", "a.txt", "B10.rs"] {
-            std::fs::write(root.join(file), "").unwrap();
-        }
-        let mut model = Model::default();
+        let root = Path::new("/p");
+        let folders = Folders::of_test(root, &["folder/", "b.rs", "a.txt", "B10.rs"]);
+        let mut model = Model { folders, ..Default::default() };
         let order = |m: &Model| {
-            m.children(&root).into_iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+            let name = |entry: &Entry| entry.path.file_name().unwrap().to_string_lossy().into_owned();
+            m.children(root).unwrap().into_iter().map(name).collect::<Vec<_>>()
         };
         assert_eq!(order(&model), ["folder", "a.txt", "b.rs", "B10.rs"]);
         model.sort = Sort::Type;
@@ -230,33 +194,17 @@ mod tests {
         model.sort = Sort::Name;
         model.mix_folders = true;
         assert_eq!(order(&model), ["a.txt", "b.rs", "B10.rs", "folder"]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn deepest_source_root_wins() {
         let mut m =
             Model { pane: Pane::Production, sources: vec![("/p/src".into(), false), ("/p/src/test".into(), true)], ..Default::default() };
-        assert!(m.accepts(Path::new("/p/src/lib"), false));
-        assert!(!m.accepts(Path::new("/p/src/test/file"), false));
+        assert!(m.accepts(Path::new("/p/src/lib"), false, false));
+        assert!(!m.accepts(Path::new("/p/src/test/file"), false, false));
         m.pane = Pane::Tests;
-        assert!(m.accepts(Path::new("/p/src"), true));
-        assert!(m.accepts(Path::new("/p/src/test/file"), false));
-        assert!(!m.accepts(Path::new("/p/src/lib"), false));
-    }
-
-    #[test]
-    fn cancelling_takes_the_exclude_folder_out() {
-        let root = dunce::canonicalize(std::env::temp_dir()).unwrap().join(format!("jolt-iml-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("out")).unwrap();
-        let exclude = "      <excludeFolder url=\"file://$MODULE_DIR$/out\" />\n";
-        let content = |inside: &str| format!("<module>\n    <content url=\"file://$MODULE_DIR$\">\n{inside}    </content>\n</module>");
-        let source = "      <sourceFolder url=\"file://$MODULE_DIR$/src\" />\n";
-        let without = |inside: String| without_exclude_folder(&content(&inside), &root, &root, &root.join("out"));
-        assert_eq!(without(format!("{source}{exclude}")).unwrap(), content(source));
-        assert_eq!(without(exclude.into()).unwrap(), "<module>\n    <content url=\"file://$MODULE_DIR$\" />\n</module>");
-        assert_eq!(without(source.into()), None);
-        assert!(without_exclude_folder(&content(exclude), &root, &root.join(".idea"), &root.join("out")).is_some());
-        std::fs::remove_dir_all(&root).unwrap();
+        assert!(m.accepts(Path::new("/p/src"), true, false));
+        assert!(m.accepts(Path::new("/p/src/test/file"), false, false));
+        assert!(!m.accepts(Path::new("/p/src/lib"), false, false));
     }
 }

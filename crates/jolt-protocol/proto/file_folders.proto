@@ -1,0 +1,185 @@
+// What the folders of a project have, what it excludes from search, and what other programs change in it.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Watches folders. The first answer has all of them, the later ones those that have changed.
+message WatchFolders {
+  Path project = 1;
+  repeated Path folders = 2;
+  FolderOptions options = 3;
+}
+
+message WatchFoldersAnswer {
+  repeated FolderListing folders = 1;
+}
+
+message FolderOptions {
+  // The lines that exclude files in a project without an `.analysisignore` file.
+  repeated string default_exclusions = 1;
+  // Whether sizes and times are wanted.
+  bool with_details = 2;
+}
+
+message FolderListing {
+  Path folder = 1;
+  // Greater for one that was read later.
+  uint64 version = 2;
+  // Whether there is such a folder.
+  bool is_there = 3;
+  bool is_excluded = 4;
+  repeated FolderFile files = 5;
+}
+
+// A file or folder in a folder.
+message FolderFile {
+  // As the system has it.
+  bytes name = 1;
+  bool is_folder = 2;
+  bool is_link = 3;
+  bool is_excluded = 4;
+  // For a folder.
+  FolderContents contents = 5;
+  // If it is wanted.
+  FileDetails details = 6;
+}
+
+message FolderContents {
+  FolderAmount all = 1;
+  // Without what the project excludes.
+  FolderAmount included = 2;
+}
+
+enum FolderAmount {
+  FOLDER_AMOUNT_UNSPECIFIED = 0;
+  FOLDER_AMOUNT_NOTHING = 1;
+  // One folder and nothing else.
+  FOLDER_AMOUNT_ONE_FOLDER = 2;
+  FOLDER_AMOUNT_MORE = 3;
+}
+
+message FileDetails {
+  uint64 size = 1;
+  // In milliseconds since 1970.
+  uint64 modified = 2;
+}
+
+// Reads folders again that somebody watches, and answers with those that have changed.
+message RefreshFolders {
+  Path project = 1;
+  repeated KnownFolder folders = 2;
+  FolderOptions options = 3;
+}
+
+message KnownFolder {
+  Path folder = 1;
+  // That of the listing that Jolt has.
+  uint64 version = 2;
+}
+
+message RefreshFoldersAnswer {
+  repeated FolderListing folders = 1;
+}
+
+// Watches what other programs, or Jolt itself, change in a project. Several changes are told together.
+message WatchDiskChanges {
+  Path project = 1;
+  repeated string default_exclusions = 2;
+}
+
+message DiskChanges {
+  // Files and folders, but not Git's.
+  repeated DiskChange files = 1;
+  // What is staged.
+  bool git_index = 2;
+  // Branches, tags, settings, or the state of a merge and the like.
+  bool git_repository = 3;
+  // Which other worktrees there are, and what is checked out in them.
+  bool git_worktrees = 4;
+}
+
+message DiskChange {
+  Path path = 1;
+  DiskChangeKind kind = 2;
+  bool is_excluded = 3;
+}
+
+enum DiskChangeKind {
+  DISK_CHANGE_KIND_UNSPECIFIED = 0;
+  DISK_CHANGE_KIND_CREATED = 1;
+  DISK_CHANGE_KIND_CHANGED = 2;
+  DISK_CHANGE_KIND_DELETED = 3;
+}
+
+// Finds what excludes a file or folder from search.
+message FindExclusion {
+  Path project = 1;
+  Path path = 2;
+  repeated string default_exclusions = 3;
+}
+
+message FindExclusionAnswer {
+  FileExclusion exclusion = 1;
+}
+
+message FileExclusion {
+  oneof kind {
+    // The file of a module has it as an excluded folder.
+    Nothing module = 1;
+    ExclusionLine line = 2;
+    // One of the default lines.
+    string default = 3;
+  }
+}
+
+// A line of an `.analysisignore` file.
+message ExclusionLine {
+  Path file = 1;
+  string line = 2;
+}
+
+// Finds the lines that would exclude files and folders, and the files for them.
+message PlanExclusions {
+  Path project = 1;
+  repeated Path paths = 2;
+  repeated string default_exclusions = 3;
+}
+
+message PlanExclusionsAnswer {
+  repeated PlannedExclusions files = 1;
+}
+
+message PlannedExclusions {
+  Path file = 1;
+  repeated string lines = 2;
+  // What the file starts with if it is new.
+  repeated string new_file = 3;
+}
+
+// Includes a folder again that the file of a module excludes.
+message IncludeModuleFolder {
+  Path project = 1;
+  Path folder = 2;
+}
+
+message IncludeModuleFolderAnswer {
+  // What the system says.
+  optional string error = 1;
+}
+
+// Reads the source folders that the files of the project's modules name.
+message ReadSourceFolders {
+  Path project = 1;
+}
+
+message ReadSourceFoldersAnswer {
+  repeated SourceFolder folders = 1;
+}
+
+message SourceFolder {
+  Path folder = 1;
+  bool is_test = 2;
+}

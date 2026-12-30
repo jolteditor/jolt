@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreDefaults.kt
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnoreDefaultsSettings.kt
-// - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnorePattern.kt (patternSource, validate)
+// - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnorePattern.kt (isSupportedLine)
 
 //! The lines that exclude folders and files from search in a project without an `.analysisignore`
 //! file: built-in ones, or the user's from the Default Exclusions page.
@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use gpui::{App, Global};
+use jolt_util::analysis_ignore::{is_supported, pattern_source};
 use serde_json::{Value, json};
 
 /// `AnalysisIgnoreDefaults.BUILT_IN_LINES`: names excluded anywhere, then those only right under
@@ -88,21 +89,6 @@ pub(crate) fn load(saved: Option<&Value>, cx: &mut App) {
     if let Some(Value::Array(lines)) = saved {
         set_lines(lines.iter().filter_map(Value::as_str).map(str::to_owned).collect(), cx);
     }
-}
-
-/// `patternSource`: the pattern a line holds, none for a blank line or a comment.
-pub fn pattern_source(line: &str) -> Option<&str> {
-    let source = line.trim_end_matches(' ');
-    (!source.is_empty() && !source.starts_with('#')).then_some(source)
-}
-
-/// `validate`: no negations, classes, escapes, or asterisks other than `*` and a `**` that fills a
-/// component, and more than separators.
-pub fn is_supported(source: &str) -> bool {
-    let stars = |component: &str| component == "**" || !component.contains("**");
-    let body = source.strip_suffix('/').unwrap_or(source);
-    let body = body.strip_prefix('/').unwrap_or(body);
-    !source.starts_with('!') && !source.contains(['[', '\\']) && source.split('/').all(stars) && !body.is_empty()
 }
 
 /// `isSupportedLine`: whether the line is a pattern the format supports, with nothing to trim.

@@ -36,7 +36,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
 use crate::git::Repository;
@@ -47,7 +46,7 @@ use crate::workers;
 use futures::future::BoxFuture;
 use gpui::{App, Context, Window};
 use jolt_git::{FileStatus, RepositoryState};
-use jolt_protocol::{FindGitRoots, GitFileState, GitRepositoryStatus, ReadGitFileState, WorkerPath};
+use jolt_protocol::{FileExclusion, FindExclusion, FindGitRoots, GitFileState, GitRepositoryStatus, ReadGitFileState, WorkerPath};
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
@@ -83,7 +82,8 @@ pub(crate) struct FileContext {
 #[derive(Clone, Default)]
 pub(crate) struct Exclusion {
     pub excluded: bool,
-    pub cancel: Option<Cancel>,
+    /// What excludes it, if that can be cancelled.
+    pub cancel: Option<FileExclusion>,
 }
 
 /// The file's repository and its state there.
@@ -132,6 +132,8 @@ pub(crate) struct KnownRepository {
 pub(crate) struct FileInfo {
     is_directory: bool,
     vcs: Option<VcsContext>,
+    /// What excludes it in a project.
+    exclusion: Option<FileExclusion>,
 }
 
 impl FileInfo {
@@ -141,6 +143,15 @@ impl FileInfo {
         let root = known.as_ref().map(|known| workers::folder(&known.root));
         let answer = workers::ask(path, |path| ReadGitFileState { path, known: root }, cx);
         Box::pin(async move { Self::of(answer.await.unwrap_or_default(), known, staging) })
+    }
+
+    /// Also with what excludes it in the project at `root`.
+    pub fn read_in(root: &Path, path: &Path, cx: &mut App) -> BoxFuture<'static, Self> {
+        let on_worker = workers::folder(path);
+        let default_exclusions = crate::project_files::default_lines();
+        let exclusion = workers::ask(root, |project| FindExclusion { project, path: on_worker, default_exclusions }, cx);
+        let info = Self::read(path, None, cx);
+        Box::pin(async move { Self { exclusion: exclusion.await.flatten(), ..info.await } })
     }
 
     fn of(state: GitFileState, known: Option<KnownRepository>, staging: bool) -> Self {
@@ -160,12 +171,12 @@ impl FileInfo {
                 root,
             })
         });
-        Self { is_directory: state.is_folder, vcs }
+        Self { is_directory: state.is_folder, vcs, exclusion: None }
     }
 
     /// For what goes by the file alone.
     pub fn without_git(is_directory: bool) -> Self {
-        Self { is_directory, vcs: None }
+        Self { is_directory, vcs: None, exclusion: None }
     }
 
     pub fn is_in_repository(&self) -> bool {
@@ -186,8 +197,9 @@ impl FileContext {
     }
 
     pub fn new(path: &Path, info: FileInfo, annotated: bool) -> Self {
-        let FileInfo { is_directory, vcs } = info;
-        Self { is_directory, vcs, annotated, ..Self::of(path) }
+        let FileInfo { is_directory, vcs, exclusion } = info;
+        let exclusion = Exclusion { excluded: exclusion.is_some(), cancel: exclusion };
+        Self { is_directory, vcs, exclusion, annotated, ..Self::of(path) }
     }
 
     /// A file as a commit has it: it isn't under version control itself.
@@ -410,7 +422,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = if file { "Mark File As" } else { "Mark Directory As" }.into();
             let mut roots: Vec<(&str, &str)> = Vec::new();
             // No source root for a module's own excluded folder (`mySelectedExcludeRoots`).
-            if !file && context.exclusion.cancel != Some(Cancel::Module) {
+            if !file && context.exclusion.cancel != Some(FileExclusion::Module) {
                 roots.extend([
                     ("MarkSourceRootAction", "Sources Root"),
                     ("MarkSourceRootAction", "Test Sources Root"),

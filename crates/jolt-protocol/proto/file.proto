@@ -5,6 +5,7 @@ syntax = "proto3";
 package jolt.worker;
 
 import "file_commands.proto";
+import "file_folders.proto";
 import "file_stamp.proto";
 import "shared.proto";
 
@@ -23,6 +24,13 @@ message FileRequest {
     ReadPathKinds read_path_kinds = 11;
     CheckTrash check_trash = 12;
     CompareFolders compare_folders = 13;
+    WatchFolders watch_folders = 14;
+    RefreshFolders refresh_folders = 15;
+    WatchDiskChanges watch_disk_changes = 16;
+    FindExclusion find_exclusion = 17;
+    PlanExclusions plan_exclusions = 18;
+    IncludeModuleFolder include_module_folder = 19;
+    ReadSourceFolders read_source_folders = 20;
   }
 }
 
@@ -41,6 +49,13 @@ message FileResponse {
     ReadPathKindsAnswer read_path_kinds = 11;
     CheckTrashAnswer check_trash = 12;
     CompareFoldersAnswer compare_folders = 13;
+    WatchFoldersAnswer watch_folders = 14;
+    RefreshFoldersAnswer refresh_folders = 15;
+    DiskChanges watch_disk_changes = 16;
+    FindExclusionAnswer find_exclusion = 17;
+    PlanExclusionsAnswer plan_exclusions = 18;
+    IncludeModuleFolderAnswer include_module_folder = 19;
+    ReadSourceFoldersAnswer read_source_folders = 20;
   }
 }
 

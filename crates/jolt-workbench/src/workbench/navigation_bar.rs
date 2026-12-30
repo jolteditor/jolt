@@ -116,16 +116,20 @@ impl Workbench {
         (place(cx) == Some(Place::Top)).then(|| div().flex_none().w_full().h(height).child(self.nav_bar.clone()))
     }
 
-    fn nav_bar_target(&self, window: &Window, cx: &App) -> Option<Target> {
-        let of_path = |path: PathBuf| if path.is_dir() { Item::Folder(path) } else { file(path) };
+    fn nav_bar_target(&self, window: &Window, cx: &mut Context<Self>) -> Option<Target> {
+        let files = self.editors.read(cx).project_files().clone();
+        let of_path = |path: PathBuf, cx: &mut Context<Self>| match files.update(cx, |files, cx| files.is_folder(&path, cx)) {
+            true => Item::Folder(path),
+            false => file(path),
+        };
         if let Some(tree) = self.focused_changes_tree(window, cx) {
-            return Some(Target { item: of_path(tree.read(cx).lead_on_disk(cx)?), caret: None });
+            return Some(Target { item: of_path(tree.read(cx).lead_on_disk(cx)?, cx), caret: None });
         }
         let focused = self.tool_windows.iter().find(|tool| tool.visible && self.is_active(&tool.id, window, cx));
         match focused.map(|tool| tool.id) {
             Some(layout::PROJECT) => {
                 let path = self.project_view.read(cx).selection(cx).into_iter().next()?;
-                Some(Target { item: of_path(path), caret: None })
+                Some(Target { item: of_path(path, cx), caret: None })
             }
             Some("Commit") => {
                 let files = self.commit_view.read(cx).selected_files(cx);
@@ -137,11 +141,11 @@ impl Workbench {
             }
             Some(layout::BOOKMARKS) => {
                 let file = self.bookmarks_view.read(cx).selected_files(cx).into_iter().next()?;
-                Some(Target { item: of_path(file), caret: None })
+                Some(Target { item: of_path(file, cx), caret: None })
             }
             Some(VCS_TOOL_WINDOW) => {
                 let path = self.files_of_vcs_tab(window, cx).into_iter().next()?;
-                Some(Target { item: of_path(path), caret: None })
+                Some(Target { item: of_path(path, cx), caret: None })
             }
             Some(layout::REPOSITORIES) => {
                 let browsers = self.repository_browsers.read(cx);

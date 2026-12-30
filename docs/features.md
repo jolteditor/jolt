@@ -3348,7 +3348,7 @@ What the language servers tell about a declaration, in a row of its own above it
     answered; a deleted file's editors close.
   - Synchronize saves first.
   - What other programs change shows at once, also while Jolt is in the background
-    (`file_watcher.rs`): open files, the Project view, the changes, and the branch.
+    (`disk_changes.rs` in `jolt-worker`): open files, the Project view, the changes, and the branch.
   - A reload keeps the editor's place and history: carets stay on their lines, and Undo brings the
     text before it back.
     Undoing it asks first.
@@ -5299,6 +5299,17 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 - **Missing:** a hint in a dialog that waits for a slow connection; choosing the other folder of Compare Directories on a server.
 - **Checked:** each command with its undo in an app built before the change and after it: the same pixels and files, also with a slow
   worker. Applying patches and comparing folders have tests only.
+
+#### Folders and what changes in them
+
+`project_files.rs` in `jolt-workbench`, `folders.rs`, `disk_changes.rs`, `exclusions.rs` and `module_files.rs` in `jolt-worker`. The
+project's worker lists folders, watches them and marks what is excluded (`docs/remote.md`).
+
+- **Works:** the Project view with its scopes and options, folders in Bookmarks, the navigation bar's popups, colors of excluded files,
+  Mark as Excluded and Cancel Exclusion.
+- **Missing:** a "loading…" row in a folder that is read over a slow connection (`LoadingNode`).
+- **Checked:** all of it in an app built before the change and after it: the same rows and pixels, also with a slow worker. Files
+  that changed in the same millisecond are now sorted by name, as in IntelliJ. Expand All takes 0.4 s for 5,900 rows, as before.
 
 #### Advanced Settings page
 

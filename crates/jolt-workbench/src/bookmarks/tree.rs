@@ -28,7 +28,8 @@ use super::manager::{BUNDLE, BookmarksManager};
 use super::model::{Bookmark, GroupId, Occurrence};
 use crate::editor_area::EditorArea;
 use crate::main_menu::message;
-use crate::project_view::{file_cell, file_color, list_dir, scratch_dir};
+use crate::project_files::{Entry, Folders};
+use crate::project_view::{file_cell, file_color, scratch_dir};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum NodeId {
@@ -89,7 +90,24 @@ pub(super) struct Rows {
     pub is_popup: bool,
 }
 
-type Sorted<'a> = &'a dyn Fn(&mut Vec<(PathBuf, bool)>);
+type Sorted<'a> = &'a dyn Fn(&mut Vec<&Entry>);
+
+/// What is known of the folders, and those that would have to be.
+pub(super) struct Known<'a> {
+    pub folders: &'a Folders,
+    pub missing: &'a mut HashSet<PathBuf>,
+}
+
+impl Known<'_> {
+    /// What `folders` tell of a path, unless its folder is missing.
+    fn of(&mut self, path: &Path, told: fn(&Folders, &Path) -> Option<bool>) -> bool {
+        let told = told(self.folders, path);
+        if told.is_none() {
+            self.missing.insert(path.parent().unwrap_or(path).to_owned());
+        }
+        told.unwrap_or_default()
+    }
+}
 
 impl Rows {
     /// Whether the lines of a file are below it (`groupLineBookmarks.isSelected`).
@@ -97,14 +115,14 @@ impl Rows {
         !self.is_popup && self.manager.read(cx).bookmarks().view.group_line_bookmarks
     }
 
-    /// `RootNode.getChildren`. Only what is in an expanded folder is read, and put in order by `sort`.
-    pub fn nodes(&self, expanded: &HashSet<NodeId>, sort: Sorted, cx: &App) -> Vec<TreeNode<NodeId>> {
+    /// `RootNode.getChildren`. `sort` puts in order what is in an expanded folder.
+    pub fn nodes(&self, expanded: &HashSet<NodeId>, sort: Sorted, known: &mut Known, cx: &App) -> Vec<TreeNode<NodeId>> {
         let model = self.manager.read(cx).bookmarks();
         let shown = |bookmark: &Bookmark| !self.is_popup || bookmark.is_line();
         let groups = model.groups().iter().filter(|group| !self.is_popup || group.bookmarks().iter().any(Bookmark::is_line));
         let nodes = groups.map(|group| {
             let bookmarks = group.bookmarks().into_iter().filter(shown).collect();
-            let children = if self.groups_lines(cx) { below_files(group.id, bookmarks) } else { flat(group.id, bookmarks) };
+            let children = if self.groups_lines(cx) { below_files(group.id, bookmarks, known) } else { flat(group.id, bookmarks) };
             TreeNode::branch(NodeId::Group(group.id), children)
         });
         let mut nodes: Vec<_> = nodes.collect();
@@ -114,7 +132,7 @@ impl Rows {
             }
         } else {
             for node in nodes.iter_mut().flat_map(|group| &mut group.children) {
-                fill_folder(node, expanded, sort);
+                fill_folder(node, expanded, sort, known);
             }
         }
         for node in &mut nodes {
@@ -153,7 +171,7 @@ impl Rows {
                 let (cell, name, location) = match bookmark {
                     Bookmark::File(path) => {
                         let is_scratches = scratch_dir().as_ref() == Some(path);
-                        let cell = self.file_cell(path, height != 0. && path.is_dir(), height, cx);
+                        let cell = self.file_cell(path, height != 0. && self.is_folder(path, cx), height, cx);
                         let cell = if sign.is_some() { cell.bookmark(icon) } else { cell };
                         let name = if is_scratches { SCRATCHES.to_owned() } else { file_name(path) };
                         (cell, name, self.location(path).filter(|_| !is_scratches))
@@ -224,8 +242,16 @@ impl Rows {
             // The module's folder.
             return ColoredCell::new(height).icon(nodes::MODULE);
         }
-        let exclusions = self.area.upgrade().map(|area| area.read(cx).exclusions().clone()).unwrap_or_default();
-        file_cell(path, !is_dir, &exclusions, height)
+        file_cell(path, !is_dir, &self.folders(cx), height)
+    }
+
+    fn folders(&self, cx: &App) -> Folders {
+        self.area.upgrade().map(|area| area.read(cx).project_files().read(cx).folders().clone()).unwrap_or_default()
+    }
+
+    /// Whether a bookmark's file is a folder.
+    pub fn is_folder(&self, path: &Path, cx: &App) -> bool {
+        self.folders(cx).is_folder(path) == Some(true)
     }
 
     /// Where a file is (`getRelativePath` of its folder): in the project, or from the user's home.
@@ -256,7 +282,7 @@ fn flat(group: GroupId, bookmarks: Vec<Bookmark>) -> Vec<TreeNode<NodeId>> {
 }
 
 /// `LineBookmarkProvider.prepareGroup`: lines go below their file, where the first of them or the file itself is.
-fn below_files(group: GroupId, bookmarks: Vec<Bookmark>) -> Vec<TreeNode<NodeId>> {
+fn below_files(group: GroupId, bookmarks: Vec<Bookmark>, known: &mut Known) -> Vec<TreeNode<NodeId>> {
     if !bookmarks.iter().any(|bookmark| !matches!(bookmark, Bookmark::File(_))) {
         return flat(group, bookmarks);
     }
@@ -267,7 +293,7 @@ fn below_files(group: GroupId, bookmarks: Vec<Bookmark>) -> Vec<TreeNode<NodeId>
         let is_below = match &bookmark {
             Bookmark::File(_) => false,
             Bookmark::Line(_) => true,
-            Bookmark::Invalid(_) => path.exists(),
+            Bookmark::Invalid(_) => known.of(&path, Folders::exists),
         };
         if !is_below && matches!(bookmark, Bookmark::Invalid(_)) {
             nodes.push(TreeNode::leaf(NodeId::Bookmark(group, bookmark)));
@@ -286,21 +312,34 @@ fn below_files(group: GroupId, bookmarks: Vec<Bookmark>) -> Vec<TreeNode<NodeId>
 }
 
 /// The files and folders in a bookmarked folder, as far as it is expanded (`computeDirectoryChildren`).
-fn fill_folder(node: &mut TreeNode<NodeId>, expanded: &HashSet<NodeId>, sort: Sorted) {
+fn fill_folder(node: &mut TreeNode<NodeId>, expanded: &HashSet<NodeId>, sort: Sorted, known: &mut Known) {
     let (group, folder, path) = match &node.id {
-        NodeId::Bookmark(group, Bookmark::File(path)) if path.is_dir() => (*group, path.clone(), path.clone()),
+        NodeId::Bookmark(group, Bookmark::File(path)) if known.of(path, Folders::is_folder) => (*group, path.clone(), path.clone()),
         NodeId::Child { group, folder, path, is_dir: true } => (*group, folder.clone(), path.clone()),
         _ => return,
     };
-    let mut entries = list_dir(&path);
+    let folders = known.folders;
+    let Some(listing) = folders.get(&path) else {
+        let is_empty = folders
+            .entry(&path)
+            .and_then(|entry| entry.contents)
+            .is_some_and(|contents| contents.all == jolt_protocol::FolderAmount::Nothing);
+        node.leaf = is_empty;
+        if !is_empty && expanded.contains(&node.id) {
+            known.missing.insert(path);
+        }
+        return;
+    };
+    let mut entries: Vec<_> = listing.entries.iter().collect();
     node.leaf = entries.is_empty();
     if node.leaf || !expanded.contains(&node.id) {
         return;
     }
     sort(&mut entries);
-    let children = entries.into_iter().map(|(path, is_dir)| {
+    let children = entries.into_iter().map(|entry| {
+        let (path, is_dir) = (entry.path.clone(), entry.is_folder);
         let mut child = TreeNode::leaf(NodeId::Child { group, folder: folder.clone(), path, is_dir });
-        fill_folder(&mut child, expanded, sort);
+        fill_folder(&mut child, expanded, sort, known);
         child
     });
     node.children = children.collect();
@@ -332,6 +371,9 @@ mod tests {
             Bookmark::Invalid(InvalidBookmark { path, line: Some(9), expected_text: None, memorial_key: None, is_memorial: false })
         };
         let here = std::env::current_exe().unwrap();
+        let of_here = Folders::of_test(here.parent().unwrap(), &[&file_name(&here)]);
+        let folders = Folders::of_test(Path::new("/no/such"), &[]).and(of_here);
+        let below = |list| below_files(group, list, &mut Known { folders: &folders, missing: &mut HashSet::new() });
         let file = Bookmark::File;
         let list = vec![
             file("/p/z".into()),
@@ -344,8 +386,8 @@ mod tests {
             gone(here.to_str().unwrap()),
         ];
         let here = format!("{}(gone)", file_name(&here));
-        assert_eq!(shape(&below_files(group, list)), ["z", "a(7 3)", "b(2)", "gone", here.as_str()]);
+        assert_eq!(shape(&below(list)), ["z", "a(7 3)", "b(2)", "gone", here.as_str()]);
         // Without lines each stays by itself.
-        assert_eq!(shape(&below_files(group, vec![file("/p/b".into()), file("/p/a".into())])), ["b", "a"]);
+        assert_eq!(shape(&below(vec![file("/p/b".into()), file("/p/a".into())])), ["b", "a"]);
     }
 }

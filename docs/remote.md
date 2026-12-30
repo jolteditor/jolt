@@ -167,8 +167,6 @@ they are awaited.
   with that as its answer. Jolt asks, and sends another request with the decision.
 - **The worker keeps what outlives a request**, such as that local changes are in the stash until a rebase is continued or aborted.
 - **Git's messages for the Console** are a request that watches (`WatchGitConsole`), only for the project's repositories.
-- **`here()` gives direct access** to what goes with the list of files: the repository browser, the navigation bar and search. It
-  is removed at the end of the second step.
 - **`discover()` still finds the repository on the disk.** That changes when files are reached through the worker.
 
 ### Files
@@ -188,6 +186,18 @@ they are awaited.
 - **Copying has two requests.** The first says which files are in the way. The second copies, with the user's choice among them.
   Cancel ends the copying, and what was copied stays.
 - **Jolt tells the worker to forget commands** that can't be undone any more, or whose project has closed.
+
+### Folders and what changes in them
+
+- **The worker lists folders.** `WatchFolders` answers with what each folder has, and again when that changes. Jolt asks for the
+  folders that it shows and keeps a copy (`project_files.rs`), which the Project view, the bookmarks and the editor's tabs share.
+- **A listing says what the rows need**: which entries are folders, links or excluded, whether a folder has nothing or a single
+  folder in it, and size and time if they are shown. So a closed folder needs no request.
+- **Each listing has a version.** `RefreshFolders` names the versions that Jolt has, and is answered with those that differ. Jolt
+  asks after its own changes, so that a new file can be selected at once.
+- **`WatchDiskChanges` tells what other programs change**, with whether each file is excluded, and what changed in the repository.
+- **The worker reads `.analysisignore`, module files and other worktrees**, and marks what is excluded.
+- **Scratch files are asked for as a project of this computer**, whichever worker has the project.
 
 ### Encoding and versions
 
@@ -444,8 +454,8 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** Git (done, except for what search and the navigation bar read), reading and
-   saving files (done), commands on files and patches (done), the list of files and watching, search, language servers and plugins.
+2. **Features, one at a time:** Git (done, except for what search reads), reading and saving files (done), commands on
+   files and patches (done), the list of files and watching (done), search, language servers and plugins.
    Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
 4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the

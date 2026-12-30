@@ -8,16 +8,17 @@
 // - platform/lang-impl/src/com/intellij/ide/analysisignore/AnalysisIgnorePattern.kt
 
 //! The folders and files excluded from search: those the `.analysisignore` files name, in the
-//! manner of `.gitignore`, or built-in defaults for a project without one, and the modules'
+//! manner of `.gitignore`, or the defaults for a project without one, and the modules'
 //! `excludeFolder`s.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jolt_settings::default_exclusions::{self, is_supported, pattern_source};
+pub use jolt_util::analysis_ignore::FILE_NAME;
+use jolt_util::analysis_ignore::{is_supported, pattern_source};
 
-pub(crate) const FILE_NAME: &str = ".analysisignore";
+use crate::ignored::is_ignored;
 
 /// Whether file names are compared regardless of case (`VirtualFile.isCaseSensitive`), as the
 /// systems' own file systems do by default.
@@ -161,7 +162,7 @@ fn compile_all<'a>(lines: impl IntoIterator<Item = &'a str>) -> Arc<Vec<Pattern>
 }
 
 /// The patterns that apply right in a folder, with the folders of the files they are from.
-pub(crate) struct Rules<'a> {
+pub struct Rules<'a> {
     exclusions: &'a Exclusions,
     /// With each file's folder, the names of the folders from it to this one.
     patterns: Vec<(PathBuf, Vec<String>, Arc<Vec<Pattern>>)>,
@@ -203,7 +204,7 @@ impl Rules<'_> {
 
 /// How an exclusion is cancelled (`UnmarkRootAction`).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Cancel {
+pub enum Cancel {
     /// The `excludeFolder` in a module's file.
     Module,
     /// By editing this line of this file (`showLine`).
@@ -214,7 +215,7 @@ pub(crate) enum Cancel {
 
 /// What a project excludes.
 #[derive(Default)]
-pub(crate) struct Exclusions {
+pub struct Exclusions {
     root: PathBuf,
     /// The modules' `excludeFolder`s.
     modules: Vec<PathBuf>,
@@ -223,18 +224,23 @@ pub(crate) struct Exclusions {
     /// They, and the folders with nothing else in them.
     hidden: HashSet<PathBuf>,
     /// The default lines in effect (`AnalysisIgnoreDefaults.lines`).
-    defaults: Arc<Vec<String>>,
+    defaults: Vec<String>,
     /// The patterns of the folders looked at, and whether the folders looked at are excluded.
     patterns: Mutex<HashMap<PathBuf, Option<Arc<Vec<Pattern>>>>>,
     folders: Mutex<HashMap<PathBuf, bool>>,
 }
 
 impl Exclusions {
-    pub fn new(root: &Path, modules: Vec<PathBuf>) -> Self {
+    /// `defaults` are the lines in effect without a file.
+    pub fn new(root: &Path, modules: Vec<PathBuf>, defaults: Vec<String>) -> Self {
         let repository = jolt_git::Repository::locate(root);
         let worktrees = repository.map(|repository| repository.worktrees_inside(root)).unwrap_or_default();
         let hidden = with_emptied(root, &worktrees);
-        Self { root: root.to_owned(), modules, worktrees, hidden, defaults: default_exclusions::lines(), ..Self::default() }
+        Self { root: root.to_owned(), modules, worktrees, hidden, defaults, ..Self::default() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Whether the path isn't the project's, but of another worktree.
@@ -324,24 +330,15 @@ impl Exclusions {
     }
 
     /// `linesOfNewFileIn`: a new file in the project's folder states the defaults.
-    fn lines_of_new(&self, file: &Path) -> &[String] {
+    pub fn lines_of_new(&self, file: &Path) -> &[String] {
         if file.parent() == Some(&self.root) { &self.defaults } else { &[] }
     }
+}
 
-    /// `appendLine`: the file's text with the line added, and whether the defaults went in before
-    /// it; `text` is the text so far, none for a new file.
-    pub fn appended(&self, file: &Path, text: Option<&str>, line: &str) -> (String, bool) {
-        let defaults = if text.is_none() { self.lines_of_new(file) } else { &[] };
-        let mut text = text.unwrap_or_default().to_owned();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        for line in defaults.iter().map(String::as_str).filter(|default| *default != line).chain([line]) {
-            text.push_str(line);
-            text.push('\n');
-        }
-        (text, !defaults.is_empty())
-    }
+/// What a folder shows.
+pub fn entries(folder: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter(|entry| !is_ignored(&entry.file_name().to_string_lossy()))
 }
 
 /// The worktrees and the folders that they are alone in.
@@ -353,7 +350,7 @@ fn with_emptied(root: &Path, worktrees: &[PathBuf]) -> HashSet<PathBuf> {
             if hidden.contains(folder) || shown.contains(folder) {
                 break;
             }
-            if crate::project_view::list_dir(folder).iter().any(|(path, _)| !hidden.contains(path)) {
+            if entries(folder).any(|entry| !hidden.contains(&entry.path())) {
                 shown.insert(folder);
                 break;
             }
@@ -361,18 +358,6 @@ fn with_emptied(root: &Path, worktrees: &[PathBuf]) -> HashSet<PathBuf> {
         }
     }
     hidden
-}
-
-/// `lineIndexOf`: the byte offset of the line whose pattern is `source`.
-pub(crate) fn line_offset(text: &str, source: &str) -> Option<usize> {
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        if pattern_source(line.trim_end_matches(['\n', '\r'])) == Some(source) {
-            return Some(offset);
-        }
-        offset += line.len();
-    }
-    None
 }
 
 #[cfg(test)]
@@ -446,7 +431,7 @@ mod tests {
             let path = root.join(path);
             (exclusions.is_in_worktree(&path), exclusions.is_excluded(&path, path.is_dir()))
         };
-        let exclusions = Exclusions::new(&root, Vec::new());
+        let exclusions = Exclusions::new(&root, Vec::new(), Vec::new());
         for (path, expected) in [
             (".agents", (true, false)),
             (".agents/trees/two", (true, true)),
@@ -460,10 +445,10 @@ mod tests {
         assert_eq!(exclusions.cancel(&root.join("docs/side"), true), None);
         // Another file in the folder, and it is the project's.
         std::fs::write(root.join(".agents/settings.json"), "").expect("it is written");
-        let exclusions = Exclusions::new(&root, Vec::new());
+        let exclusions = Exclusions::new(&root, Vec::new(), Vec::new());
         assert_eq!((of(&exclusions, ".agents"), of(&exclusions, ".agents/trees")), ((false, false), (true, false)));
         // For the project in the worktree the files are its own.
-        assert!(!Exclusions::new(&root.join("docs/side"), Vec::new()).is_in_worktree(&root.join("docs/side/src")));
+        assert!(!Exclusions::new(&root.join("docs/side"), Vec::new(), Vec::new()).is_in_worktree(&root.join("docs/side/src")));
     }
 
     #[test]
@@ -471,21 +456,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("jolt-analysisignore-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sub/target")).unwrap();
         std::fs::create_dir_all(root.join("target/debug")).unwrap();
-        let exclusions = Exclusions::new(&root, vec![root.join("module")]);
+        let defaults = || vec![".git".to_owned(), "/target/".to_owned()];
+        let exclusions = Exclusions::new(&root, vec![root.join("module")], defaults());
         assert!(exclusions.is_excluded(&root.join("target/debug/a"), false));
         assert!(!exclusions.is_excluded(&root.join("sub/target"), true));
         assert_eq!(exclusions.cancel(&root.join("target/debug"), true), Some(Cancel::Default("/target/".into())));
         assert_eq!(exclusions.cancel(&root.join("module"), true), Some(Cancel::Module));
         let (file, line) = exclusions.line_for(&root.join("sub"), true).unwrap();
         assert_eq!((file.clone(), line.as_str()), (root.join(FILE_NAME), "/sub/"));
-        let (text, copied) = exclusions.appended(&file, None, &line);
-        assert!(copied && text.starts_with(".ccache\n") && text.ends_with("/venv/\n/sub/\n"));
-        assert_eq!(exclusions.appended(&file, Some("x"), &line), ("x\n/sub/\n".into(), false));
+        assert_eq!(exclusions.lines_of_new(&file), defaults());
+        assert!(exclusions.lines_of_new(&root.join("sub").join(FILE_NAME)).is_empty());
         std::fs::write(&file, "/sub/\n").unwrap();
-        let exclusions = Exclusions::new(&root, Vec::new());
+        let exclusions = Exclusions::new(&root, Vec::new(), defaults());
         assert!(!exclusions.is_excluded(&root.join("target"), true));
         assert_eq!(exclusions.cancel(&root.join("sub/target"), true), Some(Cancel::Line(file, "/sub/".into())));
-        assert_eq!(line_offset("a\n/sub/ \n", "/sub/"), Some(2));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

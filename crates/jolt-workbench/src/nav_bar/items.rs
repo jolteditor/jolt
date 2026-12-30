@@ -18,7 +18,7 @@ use gpui::SharedString;
 use jolt_git::{FolderEntry, FolderEntryKind};
 use jolt_lsp::FileSymbol;
 
-use crate::analysis_ignore::Exclusions;
+use crate::project_files::Reader;
 use crate::repository_browser::BrowsedCommit;
 use crate::structure::{Key, Nodes};
 
@@ -107,8 +107,8 @@ impl BrowsedItem {
         trail
     }
 
-    fn children(&self) -> Vec<Item> {
-        let entries = if self.is_folder() { self.commit.folder_here(&self.entry.path) } else { return Vec::new() };
+    async fn children(&self) -> Vec<Item> {
+        let entries = if self.is_folder() { self.commit.folder(&self.entry.path).await } else { return Vec::new() };
         let entries = entries.inspect_err(|error| log::error!("cannot list {}: {error}", self.entry.path.display()));
         let item = |entry: &FolderEntry| Item::Browsed(Self::new(self.commit.clone(), entry.clone()));
         entries.iter().flat_map(|entries| entries.iter()).map(item).collect()
@@ -263,18 +263,17 @@ pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, us
 
 /// What is in an item, in the order of its popup (`children`, `NavBarItem.compareTo`): a folder's files and folders but those
 /// excluded or ignored, or what a file or a symbol declares.
-pub(crate) fn children(item: &Item, exclusions: &Exclusions, members: Option<&Rc<Members>>) -> Vec<Item> {
+pub(crate) async fn children(item: &Item, reader: &Reader, members: Option<&Rc<Members>>) -> Vec<Item> {
     let mut children = match item {
-        Item::Folder(folder) => crate::project_view::list_dir(folder)
-            .into_iter()
-            .filter(|(path, is_folder)| !exclusions.is_excluded(path, *is_folder))
-            .map(|(path, is_folder)| if is_folder { Item::Folder(path) } else { file(path) })
-            .collect(),
+        Item::Folder(folder) => {
+            let entries = reader.read(folder).await.into_iter().filter(|entry| !entry.is_excluded);
+            entries.map(|entry| if entry.is_folder { Item::Folder(entry.path) } else { file(entry.path) }).collect()
+        }
         Item::File { path, .. } => members.map(|members| members.items(path, &members.nodes.top)).unwrap_or_default(),
         Item::Symbol { path, members, id } => members.items(path, &members.nodes.all[*id].children),
         Item::Revision(_) | Item::Log(_) => Vec::new(),
         Item::RevisionFolder(revision) => vec![Item::Revision(revision.clone())],
-        Item::Browsed(browsed) => browsed.children(),
+        Item::Browsed(browsed) => browsed.children().await,
     };
     children.sort_by(|a, b| b.weight().cmp(&a.weight()).then_with(|| jolt_ui::strings::natural_compare(&a.text(), &b.text())));
     children
@@ -296,8 +295,8 @@ pub(crate) enum Expanded {
 }
 
 /// `autoExpand`: goes on through folders with a single folder in them. Only a chosen item is gone to, not one found so.
-pub(crate) fn auto_expand(chosen: Item, children: impl Fn(&Item) -> Vec<Item>) -> Expanded {
-    let mut inside = children(&chosen);
+pub(crate) async fn auto_expand(chosen: Item, children: impl AsyncFn(&Item) -> Vec<Item>) -> Expanded {
+    let mut inside = children(&chosen).await;
     if inside.is_empty() || chosen.navigates_on_click() {
         return Expanded::Navigate(chosen);
     }
@@ -309,7 +308,7 @@ pub(crate) fn auto_expand(chosen: Item, children: impl Fn(&Item) -> Vec<Item>) -
             1 => {
                 trail.push(current);
                 current = inside.remove(0);
-                inside = children(&current);
+                inside = children(&current).await;
             }
             _ => {
                 trail.push(current);
@@ -322,6 +321,7 @@ pub(crate) fn auto_expand(chosen: Item, children: impl Fn(&Item) -> Vec<Item>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::block_on;
     use jolt_lsp::types::SymbolKind;
 
     fn symbol(name: &str, range: std::ops::Range<usize>, children: Vec<FileSymbol>) -> FileSymbol {
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn choosing_goes_through_single_folders() {
         // a/b/c holds two files, d/e/f one file, g nothing.
-        let inside = |item: &Item| -> Vec<Item> {
+        let inside = async |item: &Item| -> Vec<Item> {
             let folder = |path: &str| Item::Folder(path.into());
             match item.path().to_str().unwrap() {
                 "a" => vec![folder("a/b")],
@@ -369,7 +369,7 @@ mod tests {
                 _ => Vec::new(),
             }
         };
-        let next = |path: &str| match auto_expand(Item::Folder(path.into()), inside) {
+        let next = |path: &str| match block_on(auto_expand(Item::Folder(path.into()), inside)) {
             Expanded::Next { trail, children } => (texts(&trail), texts(&children)),
             Expanded::Navigate(item) => (vec![], vec![format!("to {}", item.text())]),
         };
@@ -378,18 +378,20 @@ mod tests {
         // A single file isn't gone to by itself.
         assert_eq!(next("d"), (owned(&["d", "e"]), owned(&["f.rs"])));
         assert_eq!(next("g"), (vec![], owned(&["to g"])));
-        assert!(matches!(auto_expand(file("a/b/c/1.rs".into()), inside), Expanded::Navigate(_)));
+        assert!(matches!(block_on(auto_expand(file("a/b/c/1.rs".into()), inside)), Expanded::Navigate(_)));
     }
 
-    #[test]
-    fn popups_list_folders_first() {
+    #[gpui::test]
+    fn popups_list_folders_first(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("jolt-nav-bar-{}", std::process::id()));
         std::fs::create_dir_all(root.join("zeta")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         for name in ["b10.rs", "b9.rs", "A.txt"] {
             std::fs::write(root.join(name), "").unwrap();
         }
-        let items = children(&Item::Folder(root.clone()), &crate::project_view::exclusions(&root), None);
+        let reader = cx.update(|cx| Reader::new(&root, cx));
+        let folder = Item::Folder(root.clone());
+        let items = crate::test_support::wait(async move { children(&folder, &reader, None).await }, cx);
         assert_eq!(texts(&items), ["zeta", "A.txt", "b9.rs", "b10.rs"]);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -509,7 +509,7 @@ impl EditorArea {
         let source = source.to_owned();
         self.once_open(file, window, cx, move |editor, cx| {
             let text = editor.document().contents();
-            if let Some(at) = crate::analysis_ignore::line_offset(&text, &source) {
+            if let Some(at) = jolt_util::analysis_ignore::line_offset(&text, &source) {
                 let start = text[..at].chars().count();
                 editor.move_caret_and_center(start, cx);
                 editor.select_range(start, start + source.chars().count(), cx);

@@ -37,7 +37,9 @@ use jolt_ui::{ActiveTheme as _, FontMetrics, Insets, icon};
 
 use crate::context_menus::FileInfo;
 use crate::language_servers::LanguageServers;
+use crate::project_files::Reader;
 use crate::status_bar::{font, text_at_baseline};
+use crate::workers;
 
 mod items;
 
@@ -189,6 +191,8 @@ pub(crate) struct NavBar {
     popups: usize,
     declared: Option<Declared>,
     request: Option<Task<()>>,
+    /// Finds out what is in an item.
+    listing: Option<Task<()>>,
     /// Where the items are in the window, their chevrons included.
     bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     scroll: ScrollHandle,
@@ -222,6 +226,7 @@ impl NavBar {
             popups: 0,
             declared: None,
             request: None,
+            listing: None,
             bounds: Rc::default(),
             scroll_bar: TabsScrollBar::thin(&scroll, true, cx),
             scroll,
@@ -368,11 +373,14 @@ impl NavBar {
         cx.notify();
     }
 
-    /// What is in an item.
-    fn children(&self, item: &Item) -> Vec<Item> {
-        let declared = self.declared.as_ref().filter(|declared| declared.path == item.path());
-        let members = declared.and_then(|declared| declared.members.as_ref());
-        items::children(item, &crate::project_view::exclusions(&self.root), members)
+    /// What tells what is in an item.
+    fn children(&self, cx: &mut gpui::App) -> impl AsyncFn(&Item) -> Vec<Item> + 'static {
+        let declared = self.declared.as_ref().and_then(|declared| Some((declared.path.clone(), declared.members.clone()?)));
+        let reader = Reader::new(&self.root, cx);
+        async move |item: &Item| {
+            let members = declared.as_ref().filter(|(path, _)| path == item.path()).map(|(_, members)| members);
+            items::children(item, &reader, members).await
+        }
     }
 
     /// The selected items (`NavBarVm.selection`): the popup's, or else the bar's.
@@ -423,7 +431,15 @@ impl NavBar {
     /// `showPopup`: the popup of the selected item, in place of the one there is. Without anything in it there is none.
     fn show_popup(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.selected else { return };
-        let children = self.children(&self.items[index]);
+        let (item, children) = (self.items[index].clone(), self.children(cx));
+        let inside = async move { children(&item).await };
+        self.listing = workers::then(inside, self, cx, move |this, children, cx| this.show_popup_with(index, children, cx));
+    }
+
+    fn show_popup_with(&mut self, index: usize, children: Vec<Item>, cx: &mut Context<Self>) {
+        if self.selected != Some(index) {
+            return;
+        }
         if children.is_empty() {
             self.pending = None;
             self.close_popup(cx);
@@ -478,7 +494,7 @@ impl NavBar {
     fn show_menu(&mut self, index: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.select(index, window, cx);
         let Some(item) = self.items.get(index).cloned() else { return };
-        let info = FileInfo::read(item.path(), None, cx);
+        let info = FileInfo::read_in(&self.root, item.path(), cx);
         let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
             this.show_menu_with(item, info, position, window, cx);
         };
@@ -608,12 +624,12 @@ impl NavBar {
 
     fn row_menu(&self, children: &[Item]) -> RowMenu {
         let (entries, choose) = self.menu.clone();
-        let (listed, chosen) = (children.to_vec(), children.to_vec());
+        let (listed, chosen, root) = (children.to_vec(), children.to_vec(), self.root.clone());
         let item = |items: &[Item], id: &SharedString| id.parse::<usize>().ok().and_then(|at| items.get(at).cloned());
         RowMenu {
             entries: Rc::new(move |id, cx| {
                 let Some(item) = item(&listed, id) else { return Task::ready(Vec::new()) };
-                let (entries, info) = (entries.clone(), FileInfo::read(item.path(), None, cx));
+                let (entries, info) = (entries.clone(), FileInfo::read_in(&root, item.path(), cx));
                 cx.spawn(async move |cx| {
                     let info = info.await;
                     cx.update(|cx| entries(&item, &info, cx))
@@ -632,7 +648,13 @@ impl NavBar {
         let Some(popup) = self.popup.take_if(|popup| popup.number == number) else { return };
         cx.notify();
         let Some(chosen) = chosen.and_then(|id| popup.children.get(id.parse::<usize>().ok()?).cloned()) else { return };
-        match items::auto_expand(chosen, |item| self.children(item)) {
+        let children = self.children(cx);
+        let expanded = async move { items::auto_expand(chosen, children).await };
+        self.listing = workers::then(expanded, self, cx, |this, expanded, cx| this.go_on(expanded, cx));
+    }
+
+    fn go_on(&mut self, expanded: Expanded, cx: &mut Context<Self>) {
+        match expanded {
             Expanded::Navigate(item) => cx.emit(NavBarEvent::Navigate(item)),
             Expanded::Next { trail, children } => {
                 self.items.truncate(self.selected.map_or(0, |at| at + 1));

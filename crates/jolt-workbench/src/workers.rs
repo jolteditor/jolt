@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use gpui::{App, BackgroundExecutor, Context, Global, Task, Window};
 use jolt_git::{Error, Progress};
 use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Watch, Watching, WorkerPath, pipe};
+use jolt_worker::ChangesOnDisk;
 
 struct Workers {
     local: Client,
@@ -120,7 +121,7 @@ pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, 
 
 /// The answer if it comes in time for what is drawn next, or else what waits for it. After one that didn't, the next ones aren't
 /// waited for either for a moment, so that many of them don't add up.
-pub(crate) fn in_time<T: 'static>(answer: BoxFuture<'static, T>, cx: &App) -> Result<T, impl Future<Output = T> + 'static> {
+pub(crate) fn in_time<T: 'static>(answer: impl Future<Output = T> + 'static, cx: &App) -> Result<T, impl Future<Output = T> + 'static> {
     let is_late = !cx.background_executor().is_test() && LATE.get().is_some_and(|late| late.elapsed() < AFTER_LATE);
     let answer = cx.foreground_executor().block_with_timeout(if is_late { Duration::ZERO } else { IN_TIME }, answer);
     if answer.is_err() && !is_late {
@@ -132,7 +133,7 @@ pub(crate) fn in_time<T: 'static>(answer: BoxFuture<'static, T>, cx: &App) -> Re
 /// Has `this` go on with an answer: at once if that comes in time for what is drawn next. Otherwise this gives what waits for it,
 /// which is over if that is dropped.
 pub(crate) fn then<T: 'static, A: 'static>(
-    answer: BoxFuture<'static, A>,
+    answer: impl Future<Output = A> + 'static,
     this: &mut T,
     cx: &mut Context<T>,
     go_on: impl FnOnce(&mut T, A, &mut Context<T>) + 'static,
@@ -152,7 +153,7 @@ pub(crate) fn then<T: 'static, A: 'static>(
 
 /// The same for what needs its window.
 pub(crate) fn then_in<T: 'static, A: 'static>(
-    answer: BoxFuture<'static, A>,
+    answer: impl Future<Output = A> + 'static,
     this: &mut T,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -214,7 +215,8 @@ fn local(executor: &BackgroundExecutor) -> Client {
     let (client, read_answers) = Client::new(here);
     executor.spawn(read_answers).detach();
     let tasks = executor.clone();
-    executor.spawn(jolt_worker::serve(there, move |task| tasks.spawn(task).detach())).detach();
+    let changes = if executor.is_test() { ChangesOnDisk::Ignored } else { ChangesOnDisk::Told };
+    executor.spawn(jolt_worker::serve(there, changes, move |task| tasks.spawn(task).detach())).detach();
     client
 }
 

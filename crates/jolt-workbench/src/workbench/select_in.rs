@@ -76,8 +76,9 @@ impl Workbench {
 
     /// What can show the file or folder at `path`, in the order of `StandardTargetWeights`. `is_plain` says that nothing but
     /// its path is known (`FileSelectInContext` without an editor).
-    fn select_in_targets(&self, path: &Path, is_plain: bool, cx: &App) -> Vec<ListEntry> {
+    fn select_in_targets(&self, path: &Path, is_plain: bool, cx: &mut App) -> Vec<ListEntry> {
         let is_file = path.is_file();
+        self.project_view.update(cx, |view, cx| view.look_up(path, cx));
         let shows_it = self.project_view.read(cx).panes_with(path, self.editors.read(cx).tab_paths(), cx);
         let project =
             ListItem::new(PROJECT_VIEW, crate::main_menu::message("messages.ProjectConceptBundle", "select.in.item.project.view", &[], cx));
@@ -174,6 +175,7 @@ impl Workbench {
     /// (`SelectInProjectViewImpl.doSelectInScopeViewPane`), then the others in their order
     /// (`LegacyProjectViewSelectInTargetProvider`, `selectInAnyTarget`).
     fn select_in_first_pane(&mut self, path: &Path, is_wanted: fn(&Pane) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_view.update(cx, |view, cx| view.look_up(path, cx));
         let view = self.project_view.read(cx);
         let (shown, shows_it) = (view.pane(), view.panes_with(path, self.editors.read(cx).tab_paths(), cx));
         let scopes = Pane::ALL.into_iter().filter(|pane| is_scope(&shown) && is_scope(pane));

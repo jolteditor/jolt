@@ -59,7 +59,7 @@ impl Repository {
         self.here.root()
     }
 
-    /// For what isn't a request yet: git started by the user interface.
+    #[cfg(test)]
     pub fn here(&self) -> &jolt_git::Repository {
         &self.here
     }

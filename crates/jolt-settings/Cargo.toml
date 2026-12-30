@@ -20,6 +20,7 @@ jolt-icons.workspace = true
 jolt-syntax.workspace = true
 jolt-theme.workspace = true
 jolt-ui.workspace = true
+jolt-util.workspace = true
 log.workspace = true
 roxmltree.workspace = true
 rust-embed.workspace = true
