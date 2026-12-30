@@ -4,6 +4,7 @@
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
+use jolt_protocol::{Origin, ReadOrigin};
 use jolt_settings::trusted_projects;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::current_theme::window as window_theme;
@@ -14,6 +15,7 @@ use super::{VCS_TOOL_WINDOW, Workbench, layout};
 use crate::main_toolbar::{self, ToolbarWidget};
 use crate::project_sidebar;
 use crate::trusted_projects::{Closed, TrustPopup};
+use crate::workers;
 
 impl Workbench {
     /// What the tool window says in safe mode if it has nothing to show there.
@@ -30,8 +32,7 @@ impl Workbench {
     /// `text` in the tool window `id`, with a link that asks whether the project is trusted.
     pub(super) fn render_off(&self, id: &str, text: &'static str, cx: &Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
-        let is_worktree = jolt_git::LinkedWorktree::at(&self.root).is_some();
-        let link = if is_worktree { "Trust Worktree\u{2026}" } else { "Trust Project\u{2026}" };
+        let link = if self.is_worktree { "Trust Worktree\u{2026}" } else { "Trust Project\u{2026}" };
         let content = jolt_ui::size_aware(move |size, window, cx| {
             let theme = cx.theme();
             let run = Run::new(text, jolt_ui::fonts::ui_font(&theme.ui_font_family), window_theme::info_foreground(theme));
@@ -109,7 +110,24 @@ impl Workbench {
                 }
             });
         }
-        let popup = cx.new(|cx| TrustPopup::new(self.root.clone(), by_itself, cx));
+        let origin = workers::ask(&self.root, |folder| ReadOrigin { folder }, cx);
+        match workers::in_time(origin, cx) {
+            Ok(origin) => self.open_trust_popup(origin.unwrap_or_default(), by_itself, window, cx),
+            Err(origin) => cx
+                .spawn_in(window, async move |this, cx| {
+                    let origin = origin.await.unwrap_or_default();
+                    this.update_in(cx, |this, window, cx| this.open_trust_popup(origin, by_itself, window, cx)).ok();
+                })
+                .detach(),
+        }
+    }
+
+    fn open_trust_popup(&mut self, origin: Origin, by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // It may have taken a while to read.
+        if self.trusted || self.trust_popup.is_some() {
+            return;
+        }
+        let popup = cx.new(|cx| TrustPopup::new(self.root.clone(), origin, by_itself, cx));
         cx.subscribe_in(&popup, window, move |this, _, _: &Closed, window, cx| {
             this.trust_popup = None;
             this.toolbar.popup.take_if(|widget| *widget == ToolbarWidget::Vcs);

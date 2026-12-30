@@ -163,6 +163,8 @@ pub struct Workbench {
     /// Whether the project is trusted (`IsProjectTrustedCacheService`).
     trusted: bool,
     /// The question whether it is, while it shows.
+    /// Whether the project is another worktree of a repository, not in its own folder.
+    is_worktree: bool,
     trust_popup: Option<Entity<crate::trusted_projects::TrustPopup>>,
     pub(crate) editors: Entity<EditorArea>,
     /// Focus handles of the tool windows that have no focusable content of their own yet.
@@ -346,7 +348,8 @@ impl Workbench {
         let project_name = Some(crate::project_sidebar::name_of(&root)).filter(|name| !name.is_empty());
         let project_name = project_name.unwrap_or_else(|| root.display().to_string().into());
         let is_scratch = crate::scratches::is_place(&root);
-        let main = jolt_git::LinkedWorktree::main_of(&root);
+        let worktree = jolt_git::LinkedWorktree::at(&root);
+        let main = worktree.as_ref().and_then(jolt_git::LinkedWorktree::main_folder);
         let same_name = |project: &crate::OpenProject| project.root != root && project.name == project_name;
         // `PlatformFrameTitleBuilder.getProjectTitle`.
         let project_title = if frame_options::options(cx).full_path_in_title || cx.global::<crate::OpenProjects>().0.iter().any(same_name) {
@@ -711,6 +714,7 @@ impl Workbench {
             _file_watcher: file_watcher,
             held_changes: Default::default(),
             trusted,
+            is_worktree: worktree.is_some(),
             trust_popup: None,
             focus_handles: layout::default_layout()
                 .iter()

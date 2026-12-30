@@ -2,11 +2,14 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, ready};
 
 use async_channel::Sender;
 use futures::channel::oneshot;
 
+use crate::convert::Field as _;
 use crate::messages::{Ask, Greeting, Response};
 use crate::pipe::{Message, Pipe};
 use crate::wire;
@@ -63,7 +66,7 @@ impl Client {
         let Pipe { outgoing, incoming } = pipe;
         let ours = Greeting::of_client();
         // Sending fails if nobody is there to get it. The connection ends then, which is the answer.
-        drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into()))));
+        drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into_wire()))));
         let client = Self { outgoing, connection: Arc::default() };
         let connection = client.connection.clone();
         let read_answers = async move {
@@ -78,7 +81,7 @@ impl Client {
                         }
                     }
                     Ok(Some(wire::envelope::Kind::Greeting(worker))) => {
-                        let worker = Greeting::from(worker);
+                        let Ok(worker) = Greeting::from_wire(worker) else { continue };
                         if !ours.fits(&worker) {
                             end = NoAnswer::OtherVersion(worker);
                             break;
@@ -109,17 +112,26 @@ impl Client {
     }
 
     /// Sends a request at once, so that requests arrive in the order that they were made in. Answers may come in another order.
-    pub fn ask<R: Ask>(&self, request: R) -> impl Future<Output = Result<R::Answer, NoAnswer>> + Send + use<R> {
+    /// The request is cancelled if what this returns is dropped before.
+    pub fn ask<R: Ask>(&self, request: R) -> Asked<R> {
         let (answer, answered) = oneshot::channel();
         let pass_on = Box::new(move |response: Result<wire::response::Kind, NoAnswer>| {
             // Whoever asked may have lost interest.
             drop(answer.send(response.and_then(read::<R>)));
         });
-        if let Some(number) = self.wait(pass_on) {
+        let number = self.wait(pass_on);
+        if let Some(number) = number {
             let request = wire::Request { number, kind: Some(request.into().encoded()) };
             drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
         }
-        async move { answered.await.unwrap_or(Err(NoAnswer::Ended)) }
+        Asked { answered, open: number.map(|number| (self.clone(), number)) }
+    }
+
+    /// Nobody waits any more for the answer to a request.
+    fn cancel(&self, number: u64) {
+        if lock(&self.connection).waiting.remove(&number).is_some() {
+            drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Cancel(wire::Cancel { number }))));
+        }
     }
 
     /// The number for a request, whose answer `pass_on` gets. `None` if there will be none.
@@ -134,6 +146,31 @@ impl Client {
         let number = connection.last_number;
         connection.waiting.insert(number, pass_on);
         Some(number)
+    }
+}
+
+/// The answer to a request, once it is there.
+pub struct Asked<R: Ask> {
+    answered: oneshot::Receiver<Result<R::Answer, NoAnswer>>,
+    /// The request's number, until it is answered.
+    open: Option<(Client, u64)>,
+}
+
+impl<R: Ask> Future for Asked<R> {
+    type Output = Result<R::Answer, NoAnswer>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let answer = ready!(Pin::new(&mut self.answered).poll(cx));
+        self.open = None;
+        Poll::Ready(answer.unwrap_or(Err(NoAnswer::Ended)))
+    }
+}
+
+impl<R: Ask> Drop for Asked<R> {
+    fn drop(&mut self) {
+        if let Some((client, number)) = self.open.take() {
+            client.cancel(number);
+        }
     }
 }
 
@@ -175,7 +212,7 @@ mod tests {
     }
 
     fn greet(worker: &Pipe, greeting: Greeting) {
-        worker.outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(greeting.into()))).unwrap();
+        worker.outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(greeting.into_wire()))).unwrap();
     }
 
     #[test]
@@ -186,7 +223,7 @@ mod tests {
         let mut requests = Vec::new();
         while let Ok(message) = there.incoming.try_recv() {
             match wire::decoded(&message).unwrap().unwrap() {
-                wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from(greeting), Greeting::of_client()),
+                wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from_wire(greeting), Ok(Greeting::of_client())),
                 wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadCheckedOut(request)) }) => {
                     requests.push((number, String::from_utf8(request.folder.unwrap().text).unwrap()));
                 }
@@ -219,6 +256,15 @@ mod tests {
     }
 
     #[test]
+    fn what_nobody_waits_for_is_cancelled() {
+        let (here, there) = pipe();
+        let (client, _read_answers) = Client::new(here);
+        drop(client.ask(request("/a")));
+        let sent = std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+        assert_eq!(sent.last(), Some(wire::envelope::Kind::Cancel(wire::Cancel { number: 1 })));
+    }
+
+    #[test]
     fn an_older_worker_says_what_it_does_not_know() {
         let (here, there) = pipe();
         let (client, read_answers) = Client::new(here);
@@ -242,37 +288,19 @@ mod tests {
         assert_eq!(block_on(client.ask(request("/a"))), Err(NoAnswer::OtherVersion(worker)));
     }
 
-    /// Messages of a newer version, written by hand: fields 1000 and 14 aren't in `worker.proto`.
+    /// Messages of a newer version, written by hand: a field 1000 isn't in `worker.proto`.
     #[test]
     fn a_worker_answers_a_newer_jolt() {
-        struct Nothing;
-        impl crate::Answers for Nothing {
-            fn ReadCheckedOut(&self, _: ReadCheckedOut) -> Option<CheckedOut> {
-                None
-            }
-
-            fn ReadChanges(&self, _: ReadChanges) -> Option<crate::Changes> {
-                None
-            }
-
-            fn ReadBranches(&self, _: crate::ReadBranches) -> crate::Branches {
-                crate::Branches(Vec::new())
-            }
-
-            fn ReadPending(&self, _: crate::ReadPending) -> Option<jolt_git::Pending> {
-                None
-            }
-        }
         let (here, there) = pipe();
         // A kind of message and a kind of request that are unknown, the latter with the number 7.
         here.outgoing.try_send(vec![0xc2, 0x3e, 0x00]).unwrap();
-        here.outgoing.try_send(vec![0x12, 0x04, 0x08, 0x07, 0x72, 0x00]).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x07, 0xc2, 0x3e, 0x00]).unwrap();
         // One without its folder.
         let incomplete = wire::request::Kind::ReadCheckedOut(wire::ReadCheckedOut::default());
         let incomplete = wire::Request { number: 8, kind: Some(incomplete) };
         here.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(incomplete))).unwrap();
         here.outgoing.close();
-        block_on(crate::serve(there, Arc::new(Nothing), |_| panic!("nothing to do")));
+        block_on(crate::serve(there, Arc::new(crate::messages::Unasked), |_| panic!("nothing to do")));
         let mut kinds = Vec::new();
         while let Ok(message) = here.incoming.try_recv() {
             if let Some(wire::envelope::Kind::Response(response)) = wire::decoded(&message).unwrap() {

@@ -13,6 +13,7 @@ message Envelope {
     Greeting greeting = 1;
     Request request = 2;
     Response response = 3;
+    Cancel cancel = 4;
   }
 }
 
@@ -33,6 +34,11 @@ message Request {
     ReadChanges read_changes = 11;
     ReadBranches read_branches = 12;
     ReadPending read_pending = 13;
+    ReadRepositories read_repositories = 14;
+    ReadOrigin read_origin = 15;
+    FindRepositories find_repositories = 16;
+    ReadWorktreePending read_worktree_pending = 17;
+    MeasureWorktree measure_worktree = 18;
   }
 }
 
@@ -47,10 +53,20 @@ message Response {
     ReadChangesAnswer read_changes = 11;
     ReadBranchesAnswer read_branches = 12;
     ReadPendingAnswer read_pending = 13;
+    ReadRepositoriesAnswer read_repositories = 14;
+    ReadOriginAnswer read_origin = 15;
+    FindRepositoriesAnswer find_repositories = 16;
+    ReadWorktreePendingAnswer read_worktree_pending = 17;
+    MeasureWorktreeAnswer measure_worktree = 18;
   }
 }
 
 message NotSupported {}
+
+// Nobody waits any more for the answer to a request, which may have been sent already. There need not be one.
+message Cancel {
+  uint64 number = 1;
+}
 
 message Invalid {
   string what = 1;
@@ -131,6 +147,121 @@ message Pending {
   uint64 to_push = 2;
 }
 
+// The repositories of projects, with their worktrees. It is read from their files, so projects that aren't trusted have it, too.
+message ReadRepositories {
+  repeated Path folders = 1;
+  // Whether git runs to tell which worktrees are merged. It doesn't in projects that aren't trusted.
+  bool with_commits = 2;
+}
+
+message ReadRepositoriesAnswer {
+  // For each folder, in the same order.
+  repeated FoundRepository repositories = 1;
+}
+
+message FoundRepository {
+  // None if the folder isn't in one.
+  Repository repository = 1;
+}
+
+message Repository {
+  // The top folder of its files, which the project may be in.
+  Path root = 1;
+  optional string branch = 2;
+  // Whether `root` is another worktree, not the repository's own folder.
+  bool is_worktree = 3;
+  // Whether it has a commit that a worktree can start from.
+  bool has_commits = 4;
+  // The folder with what all worktrees share, such as the branches.
+  Path shared = 5;
+  // The branch that others are merged into. Only with commits, and if that can be told.
+  optional string main_branch = 6;
+  // Its own folder first, and the others by their paths.
+  repeated Worktree worktrees = 7;
+}
+
+message Worktree {
+  Path folder = 1;
+  // Without a branch: the start of the commit's hash.
+  optional string branch = 2;
+  optional string detached_hash = 3;
+  // Whether it is the repository's own folder.
+  bool is_main = 4;
+  // Git keeps it though its folder isn't there, and doesn't delete it.
+  bool is_locked = 5;
+  // Whether it can be opened. One on a drive that isn't connected can't.
+  bool is_there = 6;
+  // The first line of the message of its last commit. Without git, of what was committed there last.
+  optional string message = 7;
+  // When files were last checked out, added or committed, in milliseconds since 1970.
+  optional uint64 last_used = 8;
+  // Whether the main branch has all its commits. Only with commits.
+  bool is_merged = 9;
+}
+
+// How much there is to commit, new files too, and to push in another worktree of the project's repository. The project is trusted,
+// but the worktree need not be: git runs nothing of its own there then.
+message ReadWorktreePending {
+  Path folder = 1;
+  Path worktree = 2;
+}
+
+message ReadWorktreePendingAnswer {
+  // None as in `ReadPendingAnswer`.
+  Pending pending = 1;
+}
+
+// How much of the disk the files of a worktree take, without those of other worktrees in its folder.
+message MeasureWorktree {
+  Path folder = 1;
+}
+
+message MeasureWorktreeAnswer {
+  // In bytes. None if it was cancelled.
+  optional uint64 size = 1;
+}
+
+// What the files of a project say about where it is from, for the question whether to trust it. Nobody has looked whether it
+// is true.
+message ReadOrigin {
+  Path folder = 1;
+}
+
+message ReadOriginAnswer {
+  Origin origin = 1;
+}
+
+message Origin {
+  optional string branch = 1;
+  // The address of the remote repository.
+  optional string remote = 2;
+  // None for a repository's own folder, and without a repository.
+  WorktreeOf worktree_of = 3;
+}
+
+// The repository that a folder is another worktree of.
+message WorktreeOf {
+  // As in `Repository`. None if the folder only claims to be a worktree.
+  Path shared = 1;
+  // The repository's own folder. A bare one has none.
+  Path main = 2;
+}
+
+// Looks for repositories below the user's home folder, which takes seconds.
+message FindRepositories {}
+
+message FindRepositoriesAnswer {
+  // The last changed first.
+  repeated RepositoryAtHome repositories = 1;
+}
+
+message RepositoryAtHome {
+  Path folder = 1;
+  optional string branch = 2;
+  // As in `Worktree`.
+  optional uint64 last_used = 3;
+}
+
 // The changes in the project's repository, and what a commit's message starts with.
 message ReadChanges {
   Path folder = 1;
@@ -148,7 +279,7 @@ message ReadChangesAnswer {
 }
 
 message Changes {
-  oneof kind {
+  oneof changes {
     // Git's message.
     string error = 1;
     Status status = 2;

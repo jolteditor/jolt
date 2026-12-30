@@ -3,12 +3,14 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::UNIX_EPOCH;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
+    AnyElement, App, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
 };
+use jolt_protocol::{FindRepositories, RepositoryAtHome};
 use jolt_ui::icons::general;
 use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
@@ -16,7 +18,7 @@ use jolt_ui::{ActiveTheme as _, icon};
 use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH, text};
 use super::{Content, NoProject, PADDING, PAGE_BOTTOM, changes};
 use crate::project_sidebar::{self, FEWER_TEXT, Item, ProjectSidebar, TableLine, folder, more_text};
-use crate::repositories::{self, Found};
+use crate::workers;
 
 pub(super) const ICON: i32 = 18;
 /// The room of the arrow before a project with worktrees, and how much farther in those are.
@@ -43,7 +45,7 @@ pub(super) struct Table {
 }
 
 struct Repositories {
-    found: Option<Vec<Found>>,
+    found: Option<Vec<RepositoryAtHome>>,
     _search: Task<()>,
 }
 
@@ -75,12 +77,9 @@ impl NoProject {
         if !self.shows_home() || self.sidebar.read(cx).has_projects() {
             self.table.repositories = None;
         } else if self.table.repositories.is_none() {
-            let search = cx.background_spawn(async {
-                ended.await;
-                std::env::home_dir().map(|home| repositories::find(&home)).unwrap_or_default()
-            });
             let search = cx.spawn(async move |this, cx| {
-                let found = search.await;
+                ended.await;
+                let found = cx.update(|cx| workers::ask_local(FindRepositories {}, cx)).await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if let Some(repositories) = &mut this.table.repositories {
                         repositories.found = Some(found);
@@ -98,8 +97,11 @@ impl NoProject {
     /// The rows, the one that shows the other closed projects too.
     pub(super) fn lines(&self, cx: &App) -> Vec<TableLine> {
         if let Some(repositories) = &self.table.repositories {
-            let line = |found: &Found| TableLine::repository(found.path.clone(), found.branch.clone().map(Into::into), found.changed);
-            return repositories.found.iter().flatten().map(line).collect();
+            let line = |found: &RepositoryAtHome| {
+                let used = found.last_used.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs() as i64);
+                Some(TableLine::repository(found.folder.to_path_buf()?, found.branch.clone().map(Into::into), used))
+            };
+            return repositories.found.iter().flatten().filter_map(line).collect();
         }
         if let Content::Group(id) = self.content {
             return self.sidebar.read(cx).group_table(id);

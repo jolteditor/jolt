@@ -49,6 +49,7 @@ use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
 use crate::project_sidebar::worktrees::{self, Folder};
 use crate::workbench::Workbench;
+use crate::workers;
 
 /// A branch's actions (`GitSingleRefActions.getSingleRefActionGroup`).
 const BRANCH_ACTIONS: &str = "Git.Branch";
@@ -741,11 +742,13 @@ impl BranchesPopup {
             cx.background_spawn(async move {
                 let refs = RefsState::read(&repository);
                 let context = crate::context_menus::FileContext::read(&root, false, staging);
-                (refs, worktrees::folders(&repository), context)
+                (refs, context)
             })
         };
+        let known = workers::repository(repository.root(), false, cx);
         cx.spawn(async move |cx| {
-            let (refs, folders, context) = read.await;
+            let (refs, context) = read.await;
+            let folders = known.await.map(worktrees::folders).unwrap_or_default();
             cx.update(|cx| {
                 cx.update_window(owner, |_, window, cx| Self::open(repository, refs, folders, &context, workbench, position, window, cx))
                     .ok();
@@ -1437,9 +1440,10 @@ impl BranchesPopup {
     /// Reads the refs again and rebuilds the tree, keeping what is expanded and selected.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let repository = self.repository.clone();
-        let read = cx.background_spawn(async move { (RefsState::read(&repository), worktrees::folders(&repository)) });
+        let known = workers::repository(repository.root(), false, cx);
+        let read = cx.background_spawn(async move { RefsState::read(&repository) });
         cx.spawn(async move |this, cx| {
-            let (refs, folders) = read.await;
+            let (refs, folders) = (read.await, known.await.map(worktrees::folders).unwrap_or_default());
             this.update(cx, |this, cx| {
                 let folders = open_first(folders, cx);
                 {

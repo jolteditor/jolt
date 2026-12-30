@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::convert::{self, Unknown};
+use crate::convert::{self, Field, Unknown};
 use crate::wire;
 
 /// A computer that a worker runs on.
@@ -148,20 +148,16 @@ impl WorkerPath {
     }
 }
 
-impl From<WorkerPath> for wire::Path {
-    fn from(WorkerPath { rules, text }: WorkerPath) -> Self {
-        let system = match rules {
+impl Field<wire::Path> for WorkerPath {
+    fn into_wire(self) -> wire::Path {
+        let system = match self.rules {
             Rules::Unix => wire::System::Unix,
             Rules::Windows => wire::System::Windows,
         };
-        Self { text, system: system.into() }
+        wire::Path { text: self.text, system: system.into() }
     }
-}
 
-impl TryFrom<wire::Path> for WorkerPath {
-    type Error = Unknown;
-
-    fn try_from(path: wire::Path) -> Result<Self, Unknown> {
+    fn from_wire(path: wire::Path) -> Result<Self, Unknown> {
         let rules = match path.system() {
             wire::System::Unspecified => return Err(Unknown("system")),
             wire::System::Unix => Rules::Unix,
@@ -170,6 +166,8 @@ impl TryFrom<wire::Path> for WorkerPath {
         if path.text.is_empty() { Err(Unknown("path")) } else { Ok(Self { rules, text: path.text }) }
     }
 }
+
+convert::required!(WorkerPath = Path);
 
 /// For people to read.
 impl fmt::Display for WorkerPath {
@@ -238,7 +236,8 @@ mod tests {
     fn names_need_not_be_unicode() {
         use std::os::unix::ffi::OsStrExt;
         let path = Path::new(std::ffi::OsStr::from_bytes(b"/home/me/caf\xe9"));
-        let received = WorkerPath::try_from(wire::Path::from(WorkerPath::of_this_computer(path))).unwrap();
+        let sent: wire::Path = WorkerPath::of_this_computer(path).into_wire();
+        let received = WorkerPath::from_wire(sent).unwrap();
         assert_eq!(received.to_path_buf().as_deref(), Some(path));
         assert_eq!(received.file_name().as_deref(), Some("caf\u{fffd}"));
     }

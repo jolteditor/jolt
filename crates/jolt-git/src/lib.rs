@@ -94,6 +94,12 @@ pub fn set_trust_check(check: fn(&Path) -> bool) {
     *TRUST_CHECK.write().unwrap_or_else(|e| e.into_inner()) = Some(check);
 }
 
+/// Whether git may run programs that what is in `path` names, see [`set_trust_check`].
+pub fn is_trusted(path: &Path) -> bool {
+    let check = *TRUST_CHECK.read().unwrap_or_else(|e| e.into_inner());
+    check.is_none_or(|trusted| trusted(path))
+}
+
 /// The git executable commands run (`GitExecutableManager.getPathToGit`).
 pub fn executable() -> PathBuf {
     EXECUTABLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| PathBuf::from("git"))
@@ -782,8 +788,7 @@ pub fn with_slashes(path: &Path) -> String {
 impl Repository {
     /// The repository `path` is in, unless the project isn't trusted ([`set_trust_check`]).
     pub fn discover(path: &Path) -> Option<Self> {
-        let check = *TRUST_CHECK.read().unwrap_or_else(|e| e.into_inner());
-        if check.is_some_and(|trusted| !trusted(path)) { None } else { Self::locate(path) }
+        if is_trusted(path) { Self::locate(path) } else { None }
     }
 
     /// The repository `path` is in, trusted or not, only for reading its place and its files: run

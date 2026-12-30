@@ -10,6 +10,7 @@ publish.workspace = true
 futures = "0.3"
 jolt-git.workspace = true
 jolt-protocol.workspace = true
+log.workspace = true
 
 [dev-dependencies]
 dunce.workspace = true

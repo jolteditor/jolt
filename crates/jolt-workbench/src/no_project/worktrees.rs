@@ -14,7 +14,6 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
 };
-use jolt_git::{Repository, WorktreeCommits};
 use jolt_settings::trusted_projects::{self, TrustChanged};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::button::{self, Button};
@@ -39,7 +38,7 @@ use super::{BUTTON_GAP, PADDING, PAGE_BOTTOM, PAGE_SIDE, TOP, WIDTH, changes, us
 use crate::merged_worktrees::{self, Sweeps};
 use crate::project_sidebar::{self, BRANCH, Item, NEW_WORKTREE_TEXT, ProjectSidebar, found_text, name_of};
 use crate::project_widget::path_to_display;
-use crate::{OpenProjects, WorktreesChanged, worktree_operations};
+use crate::{OpenProjects, WorktreesChanged, workers, worktree_operations};
 
 /// Between the page's rows, and between the parts of the second one.
 const GAP: f32 = 14.;
@@ -106,7 +105,8 @@ impl Filter {
 /// A worktree.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
-    worktree: jolt_git::Worktree,
+    root: PathBuf,
+    is_locked: bool,
     /// The first line of its last commit's message.
     message: SharedString,
     /// Its branch, or the commit that is checked out without one.
@@ -117,7 +117,7 @@ struct Row {
 
 impl Row {
     fn root(&self) -> &PathBuf {
-        &self.worktree.path
+        &self.root
     }
 
     /// Whether its message, its branch or the name of its folder has the text.
@@ -132,43 +132,32 @@ struct Read {
     rows: Vec<Row>,
     /// The branch that others are merged into. None if git may not run, or can't tell.
     main: Option<String>,
+    shared: PathBuf,
 }
 
 impl Read {
-    /// The worktrees beside the repository's own folder, from git too if it `may_run`.
-    fn new(repository: &Repository, may_run: bool) -> Self {
-        let all = repository.worktrees();
-        let commits = match may_run.then(|| repository.worktree_commits(&all)) {
-            Some(Ok(commits)) => commits,
-            Some(Err(error)) => {
-                log::warn!("cannot read the commits of worktrees: {error}");
-                WorktreeCommits::default()
-            }
-            None => WorktreeCommits::default(),
-        };
-        let row = |worktree: jolt_git::Worktree| {
-            // One on a drive that isn't there can't be opened.
-            let there = Repository::locate(&worktree.path).filter(|there| there.root() == worktree.path)?;
-            let commit = commits.last.get(&worktree.path);
-            let message = commit.map(|commit| commit.subject.clone()).or_else(|| there.last_committed());
+    /// The worktrees beside the repository's own folder.
+    fn of(repository: jolt_protocol::Repository) -> Option<Self> {
+        let row = |worktree: jolt_protocol::Worktree| {
+            let root = worktree.folder.to_path_buf()?;
             Some(Row {
-                message: message.map_or_else(|| name_of(&worktree.path), Into::into),
-                head: worktree.branch.clone().or_else(|| worktree.detached_at.clone()).unwrap_or_default().into(),
-                is_merged: commit.is_some_and(|commit| commit.is_merged),
-                checked_out: there.last_used(),
-                worktree,
+                message: worktree.message.map_or_else(|| name_of(&root), Into::into),
+                head: worktree.branch.or(worktree.detached_hash).unwrap_or_default().into(),
+                is_locked: worktree.is_locked,
+                is_merged: worktree.is_merged,
+                checked_out: worktree.last_used,
+                root,
             })
         };
-        let rows = all.into_iter().filter(|worktree| !worktree.is_main).filter_map(row).collect();
-        Self { rows, main: commits.main }
+        let rows = repository.worktrees.into_iter().filter(|worktree| !worktree.is_main && worktree.is_there).filter_map(row).collect();
+        Some(Self { rows, main: repository.main_branch, shared: repository.shared.to_path_buf()? })
     }
 }
 
 pub(super) struct WorktreesPage {
     /// The project whose repository it is.
     root: PathBuf,
-    repository: Option<Repository>,
-    /// The folder that the worktrees share, by which they are trusted.
+    /// The folder that the worktrees share, by which they are trusted. Empty until it is known.
     shared: PathBuf,
     sidebar: Entity<ProjectSidebar>,
     /// The table's.
@@ -198,7 +187,6 @@ impl WorktreesPage {
             field.claim_keys(&["up", "down"]);
             field
         });
-        let repository = Repository::locate(&root);
         let scroll = UniformListScrollHandle::new();
         let bar = scrollbar::for_handle(&scroll.0.borrow().base_handle, cx);
         let subscriptions = vec![
@@ -215,8 +203,7 @@ impl WorktreesPage {
             }),
         ];
         let mut this = Self {
-            shared: repository.as_ref().map(Repository::shared_dir).unwrap_or_default(),
-            repository,
+            shared: sidebar.read(cx).shared_by_worktrees(&root).map(Path::to_owned).unwrap_or_default(),
             root,
             sidebar,
             focus: cx.focus_handle().tab_stop(true),
@@ -247,18 +234,17 @@ impl WorktreesPage {
     }
 
     /// Whether git may run in the repository, and it has a commit.
-    fn can_change(&self) -> bool {
-        trusted_projects::is_trusted(&self.root) && self.repository.as_ref().is_some_and(Repository::has_commits)
+    fn can_change(&self, cx: &App) -> bool {
+        self.sidebar.read(cx).can_have_worktrees(&self.root)
     }
 
     fn read_again(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.repository.clone() else { return };
-        let may_run = trusted_projects::is_trusted(&self.root);
-        let read = cx.background_spawn(async move { Read::new(&repository, may_run) });
+        let read = workers::repository(&self.root, true, cx);
         self.reading = cx.spawn(async move |this, cx| {
-            let read = read.await;
+            let Some(read) = read.await.and_then(Read::of) else { return };
             this.update(cx, |this, cx| {
                 let place = this.selected_at();
+                this.shared = read.shared.clone();
                 this.read = Some(read);
                 this.details.read_again();
                 this.arrange_from(place, cx);
@@ -359,7 +345,7 @@ impl WorktreesPage {
     }
 
     fn delete(&self, root: &Path, cx: &mut App) {
-        if self.can_change() {
+        if self.can_change(cx) {
             worktree_operations::delete_worktree(self.root.clone(), root.to_owned(), cx);
         }
     }
@@ -456,13 +442,13 @@ impl WorktreesPage {
             let stop = LinkLabel::new("stop-sweep", "Stop").action().on_click(move |_, _, cx| merged_worktrees::stop(&shared, cx));
             div().flex_none().flex().items_center().gap(px(BUTTON_GAP)).child(div().text_color(muted).child(sweep.text())).child(stop)
         });
-        let can_change = self.can_change();
+        let can_change = self.can_change(cx);
         let new = {
             let root = self.root.clone();
             let new = Button::new("new-worktree", NEW_WORKTREE_TEXT).enabled(can_change);
             new.on_click(move |_, _, cx| worktree_operations::new_worktree(root.clone(), None, cx))
         };
-        let can_go = |row: &Row| row.is_merged && !row.worktree.is_locked && !Self::is_open(row.root(), cx);
+        let can_go = |row: &Row| row.is_merged && !row.is_locked && !Self::is_open(row.root(), cx);
         let delete = self.rows().iter().any(can_go).then(|| {
             let root = self.root.clone();
             let delete = Button::new("delete-merged", "Delete Merged\u{2026}").enabled(can_change && sweep.is_none());
@@ -532,7 +518,7 @@ impl WorktreesPage {
             .px(px(PADDING))
             .justify_between()
             .child(line().max_w_full().child(field).children(filter))
-            .children(self.repository.is_some().then_some(trust))
+            .children((!self.shared.as_os_str().is_empty()).then_some(trust))
     }
 
     /// The table, `room` wide.
@@ -596,7 +582,7 @@ impl WorktreesPage {
         let closed = close.clone();
         let close_button =
             is_open.then(|| ActionButton::new(("worktree-close", at), general::CLOSE).tooltip("Close").on_click(move |_, _, cx| close(cx)));
-        let delete = self.can_change().then(|| {
+        let delete = self.can_change(cx).then(|| {
             let (this, root) = (cx.weak_entity(), root.clone());
             let delete = ActionButton::new(("worktree-delete", at), general::DELETE).tooltip("Delete Worktree\u{2026}");
             delete.on_click(move |_, _, cx| _ = this.update(cx, |this, cx| this.delete(&root, cx)))

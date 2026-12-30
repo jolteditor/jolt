@@ -1,7 +1,8 @@
 # Remote projects
 
-How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. Of
-its [steps](#steps), the first is being built: a worker inside Jolt reads the branch and the changes of local projects.
+How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
+first of its [steps](#steps) is done: a worker inside Jolt reads the branch and the changes of local projects. The second is
+under way, with Git.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -121,7 +122,7 @@ what changed, and the UI reads the copy that it has.
   lost connection can't leave one half done.
 - **What changes something says what it expects.** Saving has the content last seen. If the file has other content by now,
   nothing is written and Jolt asks, as it does for local files. Saving the same text twice does no harm.
-- **Long work can be cancelled**, and has progress.
+- **Long work can be cancelled**, and has progress. A request that only reads is cancelled once nobody waits for the answer.
 - **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
   file or a noisy terminal doesn't hold up completion.
 - **Messages are compressed** above a small size.
@@ -376,7 +377,7 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** the rest of Git, files and saving, the list of files and watching, search, language servers
+2. **Features, one at a time:** the rest of Git (worktrees so far, but for making and deleting them), files and saving, the list of files and watching, search, language servers
    and plugins. Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
 4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the

@@ -11,7 +11,7 @@ use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Window, div, px, size,
 };
-use jolt_git::LinkedWorktree;
+use jolt_protocol::{Origin, WorkerPath, WorktreeOf};
 use jolt_settings::trusted_projects;
 use jolt_ui::button::{self, Button};
 use jolt_ui::checkbox::{self, CheckBox};
@@ -108,11 +108,11 @@ fn short_name(path: &Path, length: usize) -> String {
 }
 
 impl Others {
-    fn new(root: &Path) -> Option<Self> {
-        match LinkedWorktree::at(root) {
-            Some(worktree) => {
-                let folder = worktree.main_folder();
-                let shared = worktree.shared?;
+    fn new(root: &Path, worktree_of: Option<&WorktreeOf>) -> Option<Self> {
+        match worktree_of {
+            Some(WorktreeOf { shared, main }) => {
+                let folder = main.as_ref().and_then(WorkerPath::to_path_buf);
+                let shared = shared.as_ref()?.to_path_buf()?;
                 // Those of a bare repository are often in the same folder as a hidden one with it.
                 let is_hidden = shared.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
                 let bare = if is_hidden { shared.parent().unwrap_or(&shared) } else { &shared };
@@ -194,18 +194,16 @@ impl Focusable for TrustPopup {
 }
 
 impl TrustPopup {
-    pub fn new(root: PathBuf, by_itself: bool, cx: &mut Context<Self>) -> Self {
-        let is_worktree = LinkedWorktree::at(&root).is_some();
-        let repository = jolt_git::Repository::locate(&root);
-        let branch = repository.as_ref().filter(|_| is_worktree).and_then(|repository| repository.current_branch());
-        // The folder's own settings say so: nobody has looked whether it is true.
-        let remote = repository.as_ref().and_then(|repository| shown_remote(&repository.written_remote()?));
+    pub fn new(root: PathBuf, origin: Origin, by_itself: bool, cx: &mut Context<Self>) -> Self {
+        let is_worktree = origin.worktree_of.is_some();
+        let branch = origin.branch.filter(|_| is_worktree);
+        let remote = origin.remote.and_then(|remote| shown_remote(&remote));
         let mut facts: Vec<(_, SharedString)> = branch.map(|branch| ("Branch", branch.into())).into_iter().collect();
         facts.push(("Folder", path_to_display(&root).into()));
         facts.extend(remote.map(|remote| ("Git remote", remote.into())));
         Self {
             texts: if is_worktree { &WORKTREE } else { &PROJECT },
-            others: Others::new(&root),
+            others: Others::new(&root, origin.worktree_of.as_ref()),
             root,
             facts,
             trust_all: false,
@@ -381,25 +379,18 @@ mod tests {
 
     #[test]
     fn a_worktree_offers_the_others_of_its_repository() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let folder = dunce::canonicalize(folder.path()).expect("its path");
-        for (bare, side, name) in [(false, "app", "app"), (true, "store/.bare", "store"), (true, "lib.git", "lib.git")] {
-            let repository = folder.join(side);
-            let shared = if bare { repository } else { repository.join(".git") };
-            let own = shared.join("worktrees/side");
-            std::fs::create_dir_all(&own).expect("a folder");
-            let worktree = folder.join(format!("{name}-side"));
-            std::fs::create_dir(&worktree).expect("a folder");
-            let write = |path: PathBuf, text: String| std::fs::write(path, text).expect("it is written");
-            write(shared.join("config"), format!("[core]\n\tbare = {bare}\n"));
-            write(own.join("commondir"), "../..\n".into());
-            write(own.join("gitdir"), format!("{}\n", worktree.join(".git").display()));
-            write(worktree.join(".git"), format!("gitdir: {}\n", own.display()));
-            let others = Others::new(&worktree).expect("its repository");
+        let folder = std::env::temp_dir().join("work");
+        let here = |path: &Path| WorkerPath::of_this_computer(path);
+        for (shared, main, name) in [("app/.git", Some("app"), "app"), ("store/.bare", None, "store"), ("lib.git", None, "lib.git")] {
+            let shared = folder.join(shared);
+            let worktree_of = WorktreeOf { shared: Some(here(&shared)), main: main.map(|main| here(&folder.join(main))) };
+            let others = Others::new(&folder.join("side"), Some(&worktree_of)).expect("its repository");
             assert_eq!(others.check_box_text().0, format!("Trust all worktrees of '{name}', including new ones"));
             assert!(matches!(others, Others::Worktrees { shared: known, .. } if known == shared));
         }
-        assert_eq!(Others::new(&folder.join("app")), Some(Others::Projects(folder)));
+        // It only claims to be one.
+        assert_eq!(Others::new(&folder.join("side"), Some(&WorktreeOf { shared: None, main: None })), None);
+        assert_eq!(Others::new(&folder.join("app"), None), Some(Others::Projects(folder)));
     }
 
     #[test]

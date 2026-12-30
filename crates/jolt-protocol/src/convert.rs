@@ -2,21 +2,22 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jolt_git::{Change, CheckedOut, FileStatus, Pending, RepositoryState, Status, StatusRecord};
 
-use crate::messages::{Branches, Changes, ChangesByKind, Greeting, ReadBranches, ReadChanges, ReadCheckedOut, ReadPending};
-use crate::{WorkerPath, wire};
+use crate::messages::{
+    Changes, ChangesByKind, FindRepositories, Greeting, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin,
+    ReadPending, ReadRepositories, ReadWorktreePending, Repository, RepositoryAtHome, Worktree, WorktreeOf,
+};
+use crate::wire;
 
-/// What a message lacks, or has that this version doesn't know.
+/// The field that a message lacks, or whose value this version doesn't know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unknown(pub &'static str);
 
-impl From<std::convert::Infallible> for Unknown {
-    fn from(never: std::convert::Infallible) -> Self {
-        match never {}
-    }
-}
+/// A value that isn't known, in a field that the message with it names.
+pub(crate) const NOT_KNOWN: Unknown = Unknown("");
 
 impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -37,264 +38,237 @@ pub(crate) fn path(bytes: Vec<u8>) -> Option<PathBuf> {
     return String::from_utf8(bytes).ok().map(PathBuf::from);
 }
 
-fn known_path(bytes: Vec<u8>) -> Result<PathBuf, Unknown> {
-    path(bytes).ok_or(Unknown("path"))
+/// What a message has as a `Wire`.
+pub(crate) trait Field<Wire>: Sized {
+    fn into_wire(self) -> Wire;
+    fn from_wire(wire: Wire) -> Result<Self, Unknown>;
 }
 
-fn paths(paths: Vec<Vec<u8>>) -> Result<Vec<PathBuf>, Unknown> {
-    paths.into_iter().map(known_path).collect()
+fn read<Wire, T: Field<Wire>>(wire: Wire, name: &'static str) -> Result<T, Unknown> {
+    T::from_wire(wire).map_err(|unknown| if unknown == NOT_KNOWN { Unknown(name) } else { unknown })
 }
 
-fn worker_paths(paths: Vec<wire::Path>) -> Result<Vec<WorkerPath>, Unknown> {
-    paths.into_iter().map(TryInto::try_into).collect()
-}
+/// What messages have as it is.
+macro_rules! as_it_is {
+    ($($own:ty),*) => {$(
+        impl Field<$own> for $own {
+            fn into_wire(self) -> $own {
+                self
+            }
 
-fn wire_paths(paths: Vec<WorkerPath>) -> Vec<wire::Path> {
-    paths.into_iter().map(Into::into).collect()
-}
-
-fn folder(path: Option<wire::Path>) -> Result<WorkerPath, Unknown> {
-    path.ok_or(Unknown("folder"))?.try_into()
-}
-
-/// Both ways between an enum of `worker.proto` and one of Jolt's.
-macro_rules! values {
-    ($wire:ident = $own:ty { $($wire_value:ident = $own_value:ident,)* }) => {
-        impl From<$own> for wire::$wire {
-            fn from(value: $own) -> Self {
-                match value {
-                    $(<$own>::$own_value => Self::$wire_value,)*
-                }
+            fn from_wire(wire: $own) -> Result<Self, Unknown> {
+                Ok(wire)
             }
         }
+    )*};
+}
 
-        impl TryFrom<wire::$wire> for $own {
-            type Error = Unknown;
+as_it_is!(String, bool, u32, u64);
 
-            fn try_from(value: wire::$wire) -> Result<Self, Unknown> {
-                match value {
-                    wire::$wire::Unspecified => Err(Unknown(stringify!($wire))),
-                    $(wire::$wire::$wire_value => Ok(Self::$own_value),)*
-                }
+impl<Wire, T: Field<Wire>> Field<Option<Wire>> for Option<T> {
+    fn into_wire(self) -> Option<Wire> {
+        self.map(T::into_wire)
+    }
+
+    fn from_wire(wire: Option<Wire>) -> Result<Self, Unknown> {
+        wire.map(T::from_wire).transpose()
+    }
+}
+
+impl<Wire, T: Field<Wire>> Field<Vec<Wire>> for Vec<T> {
+    fn into_wire(self) -> Vec<Wire> {
+        self.into_iter().map(T::into_wire).collect()
+    }
+
+    fn from_wire(wire: Vec<Wire>) -> Result<Self, Unknown> {
+        wire.into_iter().map(T::from_wire).collect()
+    }
+}
+
+/// One that is given from a repository's root.
+impl Field<Vec<u8>> for PathBuf {
+    fn into_wire(self) -> Vec<u8> {
+        bytes(&self)
+    }
+
+    fn from_wire(wire: Vec<u8>) -> Result<Self, Unknown> {
+        path(wire).ok_or(NOT_KNOWN)
+    }
+}
+
+impl Field<u64> for usize {
+    fn into_wire(self) -> u64 {
+        self as u64
+    }
+
+    fn from_wire(wire: u64) -> Result<Self, Unknown> {
+        Ok(wire.try_into().unwrap_or(Self::MAX))
+    }
+}
+
+/// In milliseconds since 1970.
+impl Field<u64> for SystemTime {
+    fn into_wire(self) -> u64 {
+        self.duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64)
+    }
+
+    fn from_wire(wire: u64) -> Result<Self, Unknown> {
+        UNIX_EPOCH.checked_add(Duration::from_millis(wire)).ok_or(NOT_KNOWN)
+    }
+}
+
+impl Field<u32> for char {
+    fn into_wire(self) -> u32 {
+        self.into()
+    }
+
+    fn from_wire(wire: u32) -> Result<Self, Unknown> {
+        char::from_u32(wire).ok_or(NOT_KNOWN)
+    }
+}
+
+/// Protobuf leaves out any message that is in another. Where Jolt has no `Option` for it, it has to be there.
+macro_rules! required {
+    ($own:ty = $wire:ident) => {
+        impl $crate::convert::Field<Option<wire::$wire>> for $own {
+            fn into_wire(self) -> Option<wire::$wire> {
+                Some($crate::convert::Field::into_wire(self))
+            }
+
+            fn from_wire(wire: Option<wire::$wire>) -> Result<Self, $crate::convert::Unknown> {
+                $crate::convert::Field::from_wire(wire.ok_or($crate::convert::NOT_KNOWN)?)
             }
         }
     };
 }
+pub(crate) use required;
 
-values!(RepositoryState = RepositoryState {
-    Normal = Normal,
-    Merging = Merging,
-    Rebasing = Rebasing,
-    Detached = Detached,
-    CherryPicking = Grafting,
-    Reverting = Reverting,
-});
-
-values!(FileStatus = FileStatus {
-    Modified = Modified,
-    Added = Added,
-    Deleted = Deleted,
-    Conflict = Conflict,
-});
-
-impl From<Greeting> for wire::Greeting {
-    fn from(Greeting { version, oldest, requests }: Greeting) -> Self {
-        Self { version, oldest, requests }
-    }
-}
-
-impl From<wire::Greeting> for Greeting {
-    fn from(wire::Greeting { version, oldest, requests }: wire::Greeting) -> Self {
-        Self { version, oldest, requests }
-    }
-}
-
-impl From<ReadCheckedOut> for wire::ReadCheckedOut {
-    fn from(ReadCheckedOut { folder }: ReadCheckedOut) -> Self {
-        Self { folder: Some(folder.into()) }
-    }
-}
-
-impl TryFrom<wire::ReadCheckedOut> for ReadCheckedOut {
-    type Error = Unknown;
-
-    fn try_from(request: wire::ReadCheckedOut) -> Result<Self, Unknown> {
-        Ok(Self { folder: folder(request.folder)? })
-    }
-}
-
-impl From<Option<CheckedOut>> for wire::ReadCheckedOutAnswer {
-    fn from(answer: Option<CheckedOut>) -> Self {
-        let checked_out = answer.map(|CheckedOut { state, branch, detached_hash, tag }| wire::CheckedOut {
-            state: wire::RepositoryState::from(state).into(),
-            branch,
-            detached_hash,
-            tag,
-        });
-        Self { checked_out }
-    }
-}
-
-impl TryFrom<wire::ReadCheckedOutAnswer> for Option<CheckedOut> {
-    type Error = Unknown;
-
-    fn try_from(answer: wire::ReadCheckedOutAnswer) -> Result<Self, Unknown> {
-        let Some(checked_out) = answer.checked_out else { return Ok(None) };
-        let state = checked_out.state().try_into()?;
-        let wire::CheckedOut { branch, detached_hash, tag, .. } = checked_out;
-        Ok(Some(CheckedOut { state, branch, detached_hash, tag }))
-    }
-}
-
-impl From<ReadBranches> for wire::ReadBranches {
-    fn from(ReadBranches { folders }: ReadBranches) -> Self {
-        Self { folders: wire_paths(folders) }
-    }
-}
-
-impl TryFrom<wire::ReadBranches> for ReadBranches {
-    type Error = Unknown;
-
-    fn try_from(request: wire::ReadBranches) -> Result<Self, Unknown> {
-        Ok(Self { folders: worker_paths(request.folders)? })
-    }
-}
-
-impl From<Branches> for wire::ReadBranchesAnswer {
-    fn from(Branches(branches): Branches) -> Self {
-        Self { branches: branches.into_iter().map(|name| wire::Branch { name }).collect() }
-    }
-}
-
-impl From<wire::ReadBranchesAnswer> for Branches {
-    fn from(answer: wire::ReadBranchesAnswer) -> Self {
-        Self(answer.branches.into_iter().map(|branch| branch.name).collect())
-    }
-}
-
-impl From<ReadPending> for wire::ReadPending {
-    fn from(ReadPending { folder }: ReadPending) -> Self {
-        Self { folder: Some(folder.into()) }
-    }
-}
-
-impl TryFrom<wire::ReadPending> for ReadPending {
-    type Error = Unknown;
-
-    fn try_from(request: wire::ReadPending) -> Result<Self, Unknown> {
-        Ok(Self { folder: folder(request.folder)? })
-    }
-}
-
-impl From<Option<Pending>> for wire::ReadPendingAnswer {
-    fn from(answer: Option<Pending>) -> Self {
-        let pending = |Pending { changed, to_push }| wire::Pending { changed: changed as u64, to_push: to_push as u64 };
-        Self { pending: answer.map(pending) }
-    }
-}
-
-impl From<wire::ReadPendingAnswer> for Option<Pending> {
-    fn from(answer: wire::ReadPendingAnswer) -> Self {
-        let count = |count| usize::try_from(count).unwrap_or(usize::MAX);
-        answer.pending.map(|wire::Pending { changed, to_push }| Pending { changed: count(changed), to_push: count(to_push) })
-    }
-}
-
-impl From<ReadChanges> for wire::ReadChanges {
-    fn from(ReadChanges { folder, by_stage, unsaved, unsaved_staged }: ReadChanges) -> Self {
-        Self { folder: Some(folder.into()), by_stage, unsaved: wire_paths(unsaved), unsaved_staged: wire_paths(unsaved_staged) }
-    }
-}
-
-impl TryFrom<wire::ReadChanges> for ReadChanges {
-    type Error = Unknown;
-
-    fn try_from(request: wire::ReadChanges) -> Result<Self, Unknown> {
-        Ok(Self {
-            folder: folder(request.folder)?,
-            by_stage: request.by_stage,
-            unsaved: worker_paths(request.unsaved)?,
-            unsaved_staged: worker_paths(request.unsaved_staged)?,
-        })
-    }
-}
-
-impl From<Option<Changes>> for wire::ReadChangesAnswer {
-    fn from(answer: Option<Changes>) -> Self {
-        let changes = answer.map(|Changes { changes, prepared_message, commit_template }| {
-            let kind = match changes {
-                Err(error) => wire::changes::Kind::Error(error),
-                Ok(ChangesByKind::Status(status)) => wire::changes::Kind::Status(status.into()),
-                Ok(ChangesByKind::Records(records)) => {
-                    wire::changes::Kind::Records(wire::StatusRecords { records: records.into_iter().map(Into::into).collect() })
-                }
-            };
-            wire::Changes { kind: Some(kind), prepared_message, commit_template }
-        });
-        Self { changes }
-    }
-}
-
-impl TryFrom<wire::ReadChangesAnswer> for Option<Changes> {
-    type Error = Unknown;
-
-    fn try_from(answer: wire::ReadChangesAnswer) -> Result<Self, Unknown> {
-        let Some(wire::Changes { kind, prepared_message, commit_template }) = answer.changes else { return Ok(None) };
-        let changes = match kind.ok_or(Unknown("changes"))? {
-            wire::changes::Kind::Error(error) => Err(error),
-            wire::changes::Kind::Status(status) => Ok(ChangesByKind::Status(status.try_into()?)),
-            wire::changes::Kind::Records(records) => {
-                Ok(ChangesByKind::Records(records.records.into_iter().map(TryInto::try_into).collect::<Result<_, _>>()?))
+/// Messages that have the same fields as a type of Jolt's. One that either gets doesn't compile until the other has it.
+macro_rules! messages {
+    ($($own:ident = $wire:ident { $($field:ident),* $(,)? })*) => {$(
+        impl Field<wire::$wire> for $own {
+            fn into_wire(self) -> wire::$wire {
+                let Self { $($field),* } = self;
+                wire::$wire { $($field: Field::into_wire($field)),* }
             }
-        };
-        Ok(Some(Changes { changes, prepared_message, commit_template }))
+
+            fn from_wire(wire: wire::$wire) -> Result<Self, Unknown> {
+                let wire::$wire { $($field),* } = wire;
+                Ok(Self { $($field: read($field, stringify!($field))?),* })
+            }
+        }
+
+        required!($own = $wire);
+    )*};
+}
+
+/// Messages that have a single field, for a type that can't be one itself: a list, or what may be missing.
+macro_rules! wrapped {
+    ($($own:ty = $wire:ident { $field:ident })*) => {$(
+        impl Field<wire::$wire> for $own {
+            fn into_wire(self) -> wire::$wire {
+                wire::$wire { $field: Field::into_wire(self) }
+            }
+
+            fn from_wire(wire: wire::$wire) -> Result<Self, Unknown> {
+                read(wire.$field, stringify!($field))
+            }
+        }
+    )*};
+}
+
+/// Enums that have the same values as one of Jolt's.
+macro_rules! values {
+    ($($wire:ident = $own:ident { $($wire_value:ident = $own_value:ident,)* })*) => {$(
+        impl Field<i32> for $own {
+            fn into_wire(self) -> i32 {
+                match self {
+                    $(Self::$own_value => wire::$wire::$wire_value,)*
+                }
+                .into()
+            }
+
+            fn from_wire(wire: i32) -> Result<Self, Unknown> {
+                match wire::$wire::try_from(wire) {
+                    $(Ok(wire::$wire::$wire_value) => Ok(Self::$own_value),)*
+                    Ok(wire::$wire::Unspecified) | Err(_) => Err(NOT_KNOWN),
+                }
+            }
+        }
+    )*};
+}
+
+values! {
+    RepositoryState = RepositoryState {
+        Normal = Normal,
+        Merging = Merging,
+        Rebasing = Rebasing,
+        Detached = Detached,
+        CherryPicking = Grafting,
+        Reverting = Reverting,
+    }
+    FileStatus = FileStatus {
+        Modified = Modified,
+        Added = Added,
+        Deleted = Deleted,
+        Conflict = Conflict,
     }
 }
 
-impl From<Status> for wire::Status {
-    fn from(Status { changes, unversioned, ignored }: Status) -> Self {
-        let change = |Change { path, status, old_path }: Change| wire::Change {
-            path: bytes(&path),
-            status: wire::FileStatus::from(status).into(),
-            old_path: old_path.as_deref().map(bytes),
-        };
-        let paths = |paths: Vec<PathBuf>| paths.iter().map(|path| bytes(path)).collect();
-        Self { changes: changes.into_iter().map(change).collect(), unversioned: paths(unversioned), ignored: paths(ignored) }
-    }
+messages! {
+    Greeting = Greeting { version, oldest, requests }
+
+    ReadCheckedOut = ReadCheckedOut { folder }
+    CheckedOut = CheckedOut { state, branch, detached_hash, tag }
+    ReadBranches = ReadBranches { folders }
+    ReadPending = ReadPending { folder }
+    Pending = Pending { changed, to_push }
+    ReadRepositories = ReadRepositories { folders, with_commits }
+    Repository = Repository { root, branch, is_worktree, has_commits, shared, main_branch, worktrees }
+    Worktree = Worktree { folder, branch, detached_hash, is_main, is_locked, is_there, message, last_used, is_merged }
+    ReadWorktreePending = ReadWorktreePending { folder, worktree }
+    MeasureWorktree = MeasureWorktree { folder }
+    ReadOrigin = ReadOrigin { folder }
+    Origin = Origin { branch, remote, worktree_of }
+    WorktreeOf = WorktreeOf { shared, main }
+    FindRepositories = FindRepositories {}
+    RepositoryAtHome = RepositoryAtHome { folder, branch, last_used }
+    ReadChanges = ReadChanges { folder, by_stage, unsaved, unsaved_staged }
+    Changes = Changes { changes, prepared_message, commit_template }
+    Status = Status { changes, unversioned, ignored }
+    Change = Change { path, status, old_path }
+    StatusRecord = StatusRecord { index, work_tree, path, orig_path }
 }
 
-impl TryFrom<wire::Status> for Status {
-    type Error = Unknown;
+wrapped! {
+    Option<CheckedOut> = ReadCheckedOutAnswer { checked_out }
+    Vec<Option<String>> = ReadBranchesAnswer { branches }
+    Option<String> = Branch { name }
+    Option<Pending> = ReadPendingAnswer { pending }
+    Option<Pending> = ReadWorktreePendingAnswer { pending }
+    Option<u64> = MeasureWorktreeAnswer { size }
+    Vec<Option<Repository>> = ReadRepositoriesAnswer { repositories }
+    Option<Repository> = FoundRepository { repository }
+    Origin = ReadOriginAnswer { origin }
+    Vec<RepositoryAtHome> = FindRepositoriesAnswer { repositories }
+    Option<Changes> = ReadChangesAnswer { changes }
+    Vec<StatusRecord> = StatusRecords { records }
+}
 
-    fn try_from(status: wire::Status) -> Result<Self, Unknown> {
-        let change = |change: wire::Change| -> Result<Change, Unknown> {
-            let status = change.status().try_into()?;
-            Ok(Change { path: known_path(change.path)?, status, old_path: change.old_path.map(known_path).transpose()? })
-        };
-        Ok(Self {
-            changes: status.changes.into_iter().map(change).collect::<Result<_, _>>()?,
-            unversioned: paths(status.unversioned)?,
-            ignored: paths(status.ignored)?,
+impl Field<Option<wire::changes::Changes>> for Result<ChangesByKind, String> {
+    fn into_wire(self) -> Option<wire::changes::Changes> {
+        Some(match self {
+            Err(error) => wire::changes::Changes::Error(error),
+            Ok(ChangesByKind::Status(status)) => wire::changes::Changes::Status(status.into_wire()),
+            Ok(ChangesByKind::Records(records)) => wire::changes::Changes::Records(records.into_wire()),
         })
     }
-}
 
-impl From<StatusRecord> for wire::StatusRecord {
-    fn from(StatusRecord { index, work_tree, path, orig_path }: StatusRecord) -> Self {
-        Self { index: index.into(), work_tree: work_tree.into(), path: bytes(&path), orig_path: orig_path.as_deref().map(bytes) }
-    }
-}
-
-impl TryFrom<wire::StatusRecord> for StatusRecord {
-    type Error = Unknown;
-
-    fn try_from(record: wire::StatusRecord) -> Result<Self, Unknown> {
-        let letter = |letter| char::from_u32(letter).ok_or(Unknown("status"));
-        Ok(Self {
-            index: letter(record.index)?,
-            work_tree: letter(record.work_tree)?,
-            path: known_path(record.path)?,
-            orig_path: record.orig_path.map(known_path).transpose()?,
+    fn from_wire(wire: Option<wire::changes::Changes>) -> Result<Self, Unknown> {
+        Ok(match wire.ok_or(NOT_KNOWN)? {
+            wire::changes::Changes::Error(error) => Err(error),
+            wire::changes::Changes::Status(status) => Ok(ChangesByKind::Status(Field::from_wire(status)?)),
+            wire::changes::Changes::Records(records) => Ok(ChangesByKind::Records(Field::from_wire(records)?)),
         })
     }
 }
@@ -331,7 +305,7 @@ mod tests {
 
     #[test]
     fn lists_keep_what_is_missing() {
-        let branches = Branches(vec![Some("main".into()), None, Some(String::new())]);
+        let branches = vec![Some("main".into()), None, Some(String::new())];
         let Some(Response::ReadBranches(arrived)) = received(Response::ReadBranches(branches.clone())) else { panic!("another answer") };
         assert_eq!(arrived, branches);
         let pending = Some(Pending { changed: 0, to_push: 2 });
@@ -341,9 +315,9 @@ mod tests {
 
     #[test]
     fn incomplete_messages_are_refused() {
-        assert_eq!(ReadCheckedOut::try_from(wire::ReadCheckedOut::default()), Err(Unknown("folder")));
+        assert_eq!(ReadCheckedOut::from_wire(wire::ReadCheckedOut::default()), Err(Unknown("folder")));
         // A state that a newer version has.
         let checked_out = Some(wire::CheckedOut { state: 99, ..Default::default() });
-        assert_eq!(Option::<CheckedOut>::try_from(wire::ReadCheckedOutAnswer { checked_out }), Err(Unknown("RepositoryState")));
+        assert_eq!(Option::<CheckedOut>::from_wire(wire::ReadCheckedOutAnswer { checked_out }), Err(Unknown("state")));
     }
 }

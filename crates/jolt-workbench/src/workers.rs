@@ -1,13 +1,13 @@
 //! The connections to the workers, which have the projects' files and run their programs (`docs/remote.md`). The one for this
 //! computer's projects runs in Jolt.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::task::Poll;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gpui::{App, BackgroundExecutor, Global};
-use jolt_protocol::{Ask, Client, MachinePath, WorkerPath, pipe};
+use jolt_protocol::{Ask, Client, MachinePath, ReadRepositories, Repository, WorkerPath, pipe};
 
 struct Workers {
     local: Client,
@@ -22,7 +22,23 @@ const IN_TIME: Duration = Duration::from_millis(20);
 /// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
 /// answer if the connection ends.
 pub(crate) fn ask<R: Ask>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
-    ask_local(request(MachinePath::local(root).on_machine().clone()), cx)
+    ask_local(request(folder(root)), cx)
+}
+
+/// The folder of a project, or of another worktree, as its worker has it.
+pub(crate) fn folder(root: &Path) -> WorkerPath {
+    MachinePath::local(root).on_machine().clone()
+}
+
+/// The folders of projects on this computer as its worker has them.
+pub(crate) fn folders(roots: &[PathBuf]) -> Vec<WorkerPath> {
+    roots.iter().map(|root| folder(root)).collect()
+}
+
+/// The repository that the project at `root` is in, with its worktrees.
+pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFuture<'static, Option<Repository>> {
+    let answer = ask(root, |folder| ReadRepositories { folders: vec![folder], with_commits }, cx);
+    Box::pin(async move { answer.await?.pop()? })
 }
 
 /// Asks the worker for this computer's projects.

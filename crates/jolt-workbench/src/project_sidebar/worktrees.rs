@@ -4,14 +4,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use gpui::{AppContext as _, Context, Pixels, Point, SharedString, Window};
+use gpui::{Context, Pixels, Point, SharedString, Window};
+use jolt_protocol::ReadRepositories;
 use jolt_settings::AppProperties;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuItem};
 use jolt_ui::tree::TreeNode;
 
 use super::ProjectSidebar;
 use super::listing::{Item, Row, name_of};
-use crate::{context_menus, projects_window, worktree_operations};
+use crate::{context_menus, projects_window, workers, worktree_operations};
 
 /// How many worktrees show below a project, the open ones first and then those that were used last.
 const SHOWN: usize = 3;
@@ -23,6 +24,8 @@ const EXPANDED: &str = "projects.expanded";
 pub(super) struct Repository {
     pub branch: Option<SharedString>,
     pub has_commits: bool,
+    /// The folder with what the worktrees share, by which they are trusted.
+    pub shared: PathBuf,
     /// Those beside its own folder, the one used last first.
     pub worktrees: Vec<Worktree>,
 }
@@ -37,30 +40,34 @@ pub(crate) struct Worktree {
 }
 
 impl Repository {
-    /// The repository whose own folder is `folder`. The worktrees of another are listed with that.
-    fn read(folder: &Path) -> Option<Self> {
-        let repository = jolt_git::Repository::locate(folder).filter(|repository| repository.root() == folder)?;
-        let branch = repository.current_branch().map(SharedString::from);
-        let worktrees = if folder.join(".git").is_dir() { Worktree::read_all(repository.worktrees()) } else { Vec::new() };
-        Some(Self { branch, has_commits: repository.has_commits(), worktrees })
+    /// The one that was read for the project in `folder`, if that is its top folder. The worktrees of another are listed with that.
+    fn of(folder: &Path, read: jolt_protocol::Repository) -> Option<Self> {
+        if read.root.to_path_buf()? != folder {
+            return None;
+        }
+        Some(Self {
+            branch: read.branch.map(Into::into),
+            has_commits: read.has_commits,
+            shared: read.shared.to_path_buf()?,
+            worktrees: if read.is_worktree { Vec::new() } else { Worktree::beside(read.worktrees) },
+        })
     }
 }
 
 impl Worktree {
     /// Those beside the repository's own folder, the one used last first.
-    fn read_all(all: Vec<jolt_git::Worktree>) -> Vec<Self> {
-        let linked = all.into_iter().filter(|worktree| !worktree.is_main);
-        // One on a drive that isn't there can't be opened.
-        let mut read: Vec<_> = linked.filter_map(|worktree| Self::read(worktree.path, worktree.branch)).collect();
-        read.sort_by(|a, b| b.used.cmp(&a.used));
-        read
+    fn beside(all: Vec<jolt_protocol::Worktree>) -> Vec<Self> {
+        let linked = all.into_iter().filter(|worktree| !worktree.is_main && worktree.is_there);
+        let mut linked: Vec<_> = linked.filter_map(Self::of).collect();
+        linked.sort_by(|a, b| b.used.cmp(&a.used));
+        linked
     }
 
-    fn read(root: PathBuf, branch: Option<String>) -> Option<Self> {
-        let repository = jolt_git::Repository::locate(&root).filter(|repository| repository.root() == root)?;
-        let head = branch.clone().unwrap_or_else(|| name_of(&root).to_string());
-        let name = if is_generated(&head) { repository.last_committed().unwrap_or(head) } else { head };
-        Some(Self { root, name: name.into(), branch: branch.map(Into::into), used: repository.last_used() })
+    fn of(read: jolt_protocol::Worktree) -> Option<Self> {
+        let root = read.folder.to_path_buf()?;
+        let head = read.branch.clone().unwrap_or_else(|| name_of(&root).to_string());
+        let name = if is_generated(&head) { read.message.unwrap_or(head) } else { head };
+        Some(Self { root, name: name.into(), branch: read.branch.map(Into::into), used: read.last_used })
     }
 }
 
@@ -74,16 +81,15 @@ pub(crate) struct Folder {
 }
 
 /// The folders of the repository, its own first and then the one used last first; none when it has no other.
-pub(crate) fn folders(repository: &jolt_git::Repository) -> Vec<Folder> {
-    let all = repository.worktrees();
-    let main = all.iter().find(|worktree| worktree.is_main).cloned();
-    let linked = Worktree::read_all(all);
+pub(crate) fn folders(repository: jolt_protocol::Repository) -> Vec<Folder> {
+    let main = repository.worktrees.iter().find(|worktree| worktree.is_main).cloned();
+    let linked = Worktree::beside(repository.worktrees);
     if linked.is_empty() {
         return Vec::new();
     }
-    let main = main.map(|main| {
-        let name = main.branch.map_or_else(|| name_of(&main.path), SharedString::from);
-        Folder { root: main.path, name, is_main: true }
+    let main = main.and_then(|main| {
+        let root = main.folder.to_path_buf()?;
+        Some(Folder { name: main.branch.map_or_else(|| name_of(&root), SharedString::from), root, is_main: true })
     });
     main.into_iter().chain(linked.into_iter().map(|worktree| Folder { root: worktree.root, name: worktree.name, is_main: false })).collect()
 }
@@ -113,12 +119,11 @@ impl ProjectSidebar {
     pub(super) fn read_repositories(&mut self, cx: &mut Context<Self>) {
         let projects = self.members().into_iter().filter_map(|item| if let Item::Project(root) = item { Some(root) } else { None });
         let projects: Vec<PathBuf> = projects.chain(self.closed.iter().cloned()).collect();
-        let read = cx.background_spawn(async move {
-            let read = projects.into_iter().filter_map(|root| Some((Repository::read(&root)?, root)));
-            read.map(|(repository, root)| (root, repository)).collect::<HashMap<_, _>>()
-        });
+        let read = workers::ask_local(ReadRepositories { folders: workers::folders(&projects), with_commits: false }, cx);
         self.reading = cx.spawn(async move |this, cx| {
-            let repositories = read.await;
+            let Some(read) = read.await else { return };
+            let read = projects.into_iter().zip(read).filter_map(|(root, read)| Some((Repository::of(&root, read?)?, root)));
+            let repositories: HashMap<_, _> = read.map(|(repository, root)| (root, repository)).collect();
             this.update(cx, |this, cx| {
                 if this.repositories != repositories {
                     this.repositories = repositories;
@@ -140,8 +145,13 @@ impl ProjectSidebar {
         self.repositories.contains_key(root)
     }
 
+    /// The folder that the worktrees of the project's repository share.
+    pub(crate) fn shared_by_worktrees(&self, root: &Path) -> Option<&Path> {
+        self.repositories.get(root).map(|repository| repository.shared.as_path())
+    }
+
     /// Whether worktrees can be made of the project's repository: git may run in it, and it has a commit.
-    pub(super) fn can_have_worktrees(&self, root: &Path) -> bool {
+    pub(crate) fn can_have_worktrees(&self, root: &Path) -> bool {
         self.repositories.get(root).is_some_and(|repository| repository.has_commits) && jolt_settings::trusted_projects::is_trusted(root)
     }
 

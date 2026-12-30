@@ -11,9 +11,10 @@ mod path;
 mod pipe;
 mod server;
 
-pub use client::{Client, NoAnswer};
+pub use client::{Asked, Client, NoAnswer};
 pub use messages::{
-    Answers, Ask, Branches, Changes, ChangesByKind, Greeting, ReadBranches, ReadChanges, ReadCheckedOut, ReadPending, Request,
+    Answers, Ask, Changes, ChangesByKind, FindRepositories, Greeting, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut,
+    ReadOrigin, ReadPending, ReadRepositories, ReadWorktreePending, Repository, RepositoryAtHome, Request, Worktree, WorktreeOf,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};

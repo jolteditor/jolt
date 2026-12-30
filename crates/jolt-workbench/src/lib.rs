@@ -144,7 +144,6 @@ mod refactor_this;
 mod refactoring;
 mod remotes_dialog;
 mod rename_dialog;
-mod repositories;
 mod repository_browser;
 mod repository_colors;
 mod reset_dialog;

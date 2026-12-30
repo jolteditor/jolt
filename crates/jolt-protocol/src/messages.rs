@@ -1,10 +1,12 @@
 //! The requests and their answers. A request says what is wanted, such as the changes of a project, and leaves how to the
 //! worker. There is none to run any program or to read any file.
 
-use jolt_git::{CheckedOut, Pending, Status, StatusRecord};
+use std::time::SystemTime;
+
+use jolt_git::{CheckedOut, Pending, Progress, Status, StatusRecord};
 
 use crate::WorkerPath;
-use crate::convert::Unknown;
+use crate::convert::{Field, Unknown};
 use crate::wire;
 
 /// A request, with the type of its answer.
@@ -16,11 +18,6 @@ pub trait Ask: Into<Request> + 'static {
     /// Its answer in a response. `None` for the answer to another request.
     #[doc(hidden)]
     fn answer(response: Response) -> Option<Self::Answer>;
-}
-
-/// Some messages have nothing that could be unknown.
-fn known<T, E: Into<Unknown>>(converted: Result<T, E>) -> Result<T, Unknown> {
-    converted.map_err(Into::into)
 }
 
 macro_rules! requests {
@@ -44,13 +41,13 @@ macro_rules! requests {
 
             pub(crate) fn encoded(self) -> wire::request::Kind {
                 match self {
-                    $(Self::$name(request) => wire::request::Kind::$name(request.into()),)*
+                    $(Self::$name(request) => wire::request::Kind::$name(request.into_wire()),)*
                 }
             }
 
             pub(crate) fn decoded(kind: wire::request::Kind) -> Result<Self, Unknown> {
                 Ok(match kind {
-                    $(wire::request::Kind::$name(request) => Self::$name(known(request.try_into())?),)*
+                    $(wire::request::Kind::$name(request) => Self::$name(Field::from_wire(request)?),)*
                 })
             }
         }
@@ -58,30 +55,43 @@ macro_rules! requests {
         impl Response {
             pub(crate) fn encoded(self) -> wire::response::Kind {
                 match self {
-                    $(Self::$name(answer) => wire::response::Kind::$name(answer.into()),)*
+                    $(Self::$name(answer) => wire::response::Kind::$name(answer.into_wire()),)*
                 }
             }
 
             /// `None` for what is no answer.
             pub(crate) fn decoded(kind: wire::response::Kind) -> Result<Option<Self>, Unknown> {
                 Ok(match kind {
-                    $(wire::response::Kind::$name(answer) => Some(Self::$name(known(answer.try_into())?)),)*
+                    $(wire::response::Kind::$name(answer) => Some(Self::$name(Field::from_wire(answer)?)),)*
                     wire::response::Kind::NotSupported(_) | wire::response::Kind::Invalid(_) => None,
                 })
             }
         }
 
-        /// How a worker answers. A request without an answer doesn't compile. The functions have the names of the requests.
+        /// How a worker answers. A request without an answer doesn't compile. The functions have the names of the requests. They may
+        /// give any answer once the request is cancelled.
         #[allow(non_snake_case)]
         pub trait Answers: Send + Sync + 'static {
-            $(fn $name(&self, request: $name) -> $answer;)*
+            $(fn $name(&self, request: $name, progress: &Progress) -> $answer;)*
 
             #[doc(hidden)]
-            fn answer(&self, request: Request) -> Response {
+            fn answer(&self, request: Request, progress: &Progress) -> Response {
                 match request {
-                    $(Request::$name(request) => Response::$name(self.$name(request)),)*
+                    $(Request::$name(request) => Response::$name(self.$name(request, progress)),)*
                 }
             }
+        }
+
+        /// A worker that is asked for nothing.
+        #[cfg(test)]
+        pub(crate) struct Unasked;
+
+        #[cfg(test)]
+        #[allow(non_snake_case)]
+        impl Answers for Unasked {
+            $(fn $name(&self, request: $name, _: &Progress) -> $answer {
+                panic!("{request:?}")
+            })*
         }
 
         $(
@@ -110,8 +120,13 @@ macro_rules! requests {
 requests! {
     ReadCheckedOut = "read_checked_out" -> Option<CheckedOut>;
     ReadChanges = "read_changes" -> Option<Changes>;
-    ReadBranches = "read_branches" -> Branches;
+    ReadBranches = "read_branches" -> Vec<Option<String>>;
     ReadPending = "read_pending" -> Option<Pending>;
+    ReadRepositories = "read_repositories" -> Vec<Option<Repository>>;
+    ReadOrigin = "read_origin" -> Origin;
+    FindRepositories = "find_repositories" -> Vec<RepositoryAtHome>;
+    ReadWorktreePending = "read_worktree_pending" -> Option<Pending>;
+    MeasureWorktree = "measure_worktree" -> Option<u64>;
 }
 
 /// What the project's repository has checked out. `None` without a repository, or in a project that isn't trusted.
@@ -132,20 +147,113 @@ pub struct ReadChanges {
     pub unsaved_staged: Vec<WorkerPath>,
 }
 
-/// The branches that projects have checked out. No git runs for it, so projects that aren't trusted have one, too.
+/// The branches that projects have checked out: for each folder, in the same order. `None` without a repository or without a
+/// branch. No git runs for it, so projects that aren't trusted have one, too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadBranches {
     pub folders: Vec<WorkerPath>,
 }
 
-/// For each folder, in the same order. `None` without a repository or without a branch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Branches(pub Vec<Option<String>>);
-
 /// How much there is to commit and to push in a project. `None` as for [`ReadCheckedOut`], or if git has an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadPending {
     pub folder: WorkerPath,
+}
+
+/// The repositories that projects are in, with their worktrees: for each folder, in the same order. It is read from their
+/// files, so projects that aren't trusted have it, too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRepositories {
+    pub folders: Vec<WorkerPath>,
+    /// Whether git runs to tell which worktrees are merged. It doesn't in projects that aren't trusted.
+    pub with_commits: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    /// The top folder of its files, which the project may be in.
+    pub root: WorkerPath,
+    pub branch: Option<String>,
+    /// Whether `root` is another worktree, not the repository's own folder.
+    pub is_worktree: bool,
+    /// Whether it has a commit that a worktree can start from.
+    pub has_commits: bool,
+    /// The folder with what all worktrees share, such as the branches.
+    pub shared: WorkerPath,
+    /// The branch that others are merged into. Only with commits, and if that can be told.
+    pub main_branch: Option<String>,
+    /// Its own folder first, and the others by their paths.
+    pub worktrees: Vec<Worktree>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub folder: WorkerPath,
+    pub branch: Option<String>,
+    /// Without a branch: the start of the commit's hash.
+    pub detached_hash: Option<String>,
+    /// Whether it is the repository's own folder.
+    pub is_main: bool,
+    /// Git keeps it though its folder isn't there, and doesn't delete it.
+    pub is_locked: bool,
+    /// Whether it can be opened. One on a drive that isn't connected can't.
+    pub is_there: bool,
+    /// The first line of the message of its last commit. Without git, of what was committed there last.
+    pub message: Option<String>,
+    /// When files were last checked out, added or committed.
+    pub last_used: Option<SystemTime>,
+    /// Whether the main branch has all its commits. Only with commits.
+    pub is_merged: bool,
+}
+
+/// How much there is to commit, new files too, and to push in another worktree of the project's repository. The project is
+/// trusted, but the worktree need not be: git runs nothing of its own there then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadWorktreePending {
+    pub folder: WorkerPath,
+    pub worktree: WorkerPath,
+}
+
+/// How many bytes of the disk the files of a worktree take, without those of other worktrees in its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasureWorktree {
+    pub folder: WorkerPath,
+}
+
+/// What the files of a project say about where it is from, for the question whether to trust it. Nobody has looked whether it
+/// is true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadOrigin {
+    pub folder: WorkerPath,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub branch: Option<String>,
+    /// The address of the remote repository.
+    pub remote: Option<String>,
+    /// `None` for a repository's own folder, and without a repository.
+    pub worktree_of: Option<WorktreeOf>,
+}
+
+/// The repository that a folder is another worktree of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeOf {
+    /// As in [`Repository`]. `None` if the folder only claims to be a worktree.
+    pub shared: Option<WorkerPath>,
+    /// The repository's own folder. A bare one has none.
+    pub main: Option<WorkerPath>,
+}
+
+/// Looks for repositories below the user's home folder, which takes seconds. The last changed is the first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindRepositories {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryAtHome {
+    pub folder: WorkerPath,
+    pub branch: Option<String>,
+    pub last_used: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
