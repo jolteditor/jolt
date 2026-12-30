@@ -308,21 +308,23 @@ mod tests {
     fn each_gets_the_answer_to_its_own_request() {
         let (here, there) = pipe();
         let (client, read_answers) = Client::new(here);
-        let (first, second) = (client.ask(request("/first")), client.ask(request("/second")));
+        let asked = ["/first", "/second"].map(request);
+        let (first, second) = (client.ask(asked[0].clone()), client.ask(asked[1].clone()));
         let mut requests = Vec::new();
         while let Ok(message) = there.incoming.try_recv() {
             match wire::decoded(&message).unwrap().unwrap() {
                 wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from_wire(greeting), Ok(Greeting::of_client())),
                 wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadGitCheckedOut(request)) }) => {
-                    requests.push((number, String::from_utf8(request.folder.unwrap().text).unwrap()));
+                    requests.push((number, ReadGitCheckedOut::from_wire(request).unwrap()));
                 }
                 other => panic!("{other:?}"),
             }
         }
-        assert_eq!(requests.iter().map(|(_, folder)| folder.as_str()).collect::<Vec<_>>(), ["/first", "/second"]);
+        let numbers: Vec<u64> = requests.iter().map(|(number, _)| *number).collect();
+        assert_eq!(requests.into_iter().map(|(_, request)| request).collect::<Vec<_>>(), asked);
         // The second is answered first.
-        for (number, folder) in requests.iter().rev() {
-            respond(&there, *number, Response::ReadGitCheckedOut(checked_out(folder)).encoded());
+        for (number, branch) in numbers.iter().zip(["/first", "/second"]).rev() {
+            respond(&there, *number, Response::ReadGitCheckedOut(checked_out(branch)).encoded());
         }
         // One that nobody waits for.
         respond(&there, 99, Response::ReadGitCheckedOut(None).encoded());
