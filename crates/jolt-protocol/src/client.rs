@@ -314,8 +314,9 @@ mod tests {
         while let Ok(message) = there.incoming.try_recv() {
             match wire::decoded(&message).unwrap().unwrap() {
                 wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from_wire(greeting), Ok(Greeting::of_client())),
-                wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadGitCheckedOut(request)) }) => {
-                    requests.push((number, ReadGitCheckedOut::from_wire(request).unwrap()));
+                wire::envelope::Kind::Request(wire::Request { number, kind: Some(request) }) => {
+                    let Ok(Some(Request::ReadGitCheckedOut(request))) = Request::decoded(request) else { panic!("another request") };
+                    requests.push((number, request));
                 }
                 other => panic!("{other:?}"),
             }
@@ -434,11 +435,13 @@ mod tests {
     #[test]
     fn a_worker_answers_a_newer_jolt() {
         let (here, there) = pipe();
-        // A kind of message and a kind of request that are unknown, the latter with the number 7.
+        // A kind of message, a feature and a request about Git that are unknown, the latter two with the numbers 6 and 7.
         here.outgoing.try_send(vec![0xc2, 0x3e, 0x00]).unwrap();
-        here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x07, 0xc2, 0x3e, 0x00]).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x06, 0xc2, 0x3e, 0x00]).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x07, 0x08, 0x07, 0x12, 0x03, 0xc2, 0x3e, 0x00]).unwrap();
         // One without its folder.
-        let incomplete = wire::request::Kind::ReadGitCheckedOut(wire::ReadGitCheckedOut::default());
+        let incomplete = wire::git_request::Kind::ReadGitCheckedOut(wire::ReadGitCheckedOut::default());
+        let incomplete = wire::request::Kind::Git(wire::GitRequest { kind: Some(incomplete) });
         let incomplete = wire::Request { number: 8, kind: Some(incomplete) };
         here.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(incomplete))).unwrap();
         here.outgoing.close();
@@ -450,6 +453,7 @@ mod tests {
             }
         }
         let invalid = wire::response::Kind::Invalid(wire::Invalid { what: "folder".to_owned() });
-        assert_eq!(kinds, [(7, wire::response::Kind::NotSupported(wire::NotSupported {})), (8, invalid)]);
+        let not_supported = || wire::response::Kind::NotSupported(wire::NotSupported {});
+        assert_eq!(kinds, [(6, not_supported()), (7, not_supported()), (8, invalid)]);
     }
 }

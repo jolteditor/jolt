@@ -4,17 +4,14 @@
 // - A new request is answered with `NotSupported` by an older worker.
 // - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
 //
-// This file has what every connection needs. A feature has a file for its messages, with its name in theirs, and a hundred numbers
-// for its requests: those of Git are in the files that start with `git` and start at 100.
+// This file has what every connection needs. A feature has a message with all of its requests and one with all of its answers, in a
+// file with its name, such as `git.proto`. It numbers its requests itself, and has its name in those of its messages.
 
 syntax = "proto3";
 
 package jolt.worker;
 
 import "git.proto";
-import "git_commits.proto";
-import "git_file_history.proto";
-import "git_log.proto";
 
 message Envelope {
   oneof kind {
@@ -31,7 +28,7 @@ message Greeting {
   uint32 version = 1;
   // The oldest version that this side still works with.
   uint32 oldest = 2;
-  // The requests that it answers, by their names in `Request`.
+  // The requests that it answers, by their names in the messages of the features.
   repeated string requests = 3;
 }
 
@@ -40,36 +37,7 @@ message Request {
   // The responses have the same.
   uint64 number = 1;
   oneof kind {
-    ReadGitCheckedOut read_git_checked_out = 100;
-    ReadGitChanges read_git_changes = 101;
-    ReadGitCurrentBranches read_git_current_branches = 102;
-    ReadGitPending read_git_pending = 103;
-    ReadGitRepositories read_git_repositories = 104;
-    ReadGitOrigin read_git_origin = 105;
-    FindGitRepositories find_git_repositories = 106;
-    ReadGitWorktreePending read_git_worktree_pending = 107;
-    MeasureGitWorktree measure_git_worktree = 108;
-    ReadGitRefs read_git_refs = 109;
-    AddGitWorktree add_git_worktree = 110;
-    ReadGitWorktreeLoss read_git_worktree_loss = 111;
-    DeleteGitWorktree delete_git_worktree = 112;
-    DeleteUnchangedGitWorktree delete_unchanged_git_worktree = 113;
-    ReadGitFileState read_git_file_state = 114;
-    FindGitRoots find_git_roots = 115;
-    WatchGitLog watch_git_log = 116;
-    RefreshGitLog refresh_git_log = 117;
-    ShowGitLog show_git_log = 118;
-    ReadGitLogRows read_git_log_rows = 119;
-    ChangeGitLogView change_git_log_view = 120;
-    FindGitLogFragment find_git_log_fragment = 121;
-    FindGitLogCommit find_git_log_commit = 122;
-    ReadGitLogHashes read_git_log_hashes = 123;
-    FollowGitLogRows follow_git_log_rows = 124;
-    ReadGitLogUsers read_git_log_users = 125;
-    ReadGitCommits read_git_commits = 126;
-    ReadGitContainingBranches read_git_containing_branches = 127;
-    CheckGitLinearHistory check_git_linear_history = 128;
-    ReadGitFileHistory read_git_file_history = 129;
+    GitRequest git = 2;
   }
 }
 
@@ -79,37 +47,7 @@ message Response {
     NotSupported not_supported = 2;
     // The request lacks something, or has what the worker doesn't know.
     Invalid invalid = 3;
-    // The answers have the numbers of their requests.
-    ReadGitCheckedOutAnswer read_git_checked_out = 100;
-    ReadGitChangesAnswer read_git_changes = 101;
-    ReadGitCurrentBranchesAnswer read_git_current_branches = 102;
-    ReadGitPendingAnswer read_git_pending = 103;
-    ReadGitRepositoriesAnswer read_git_repositories = 104;
-    ReadGitOriginAnswer read_git_origin = 105;
-    FindGitRepositoriesAnswer find_git_repositories = 106;
-    ReadGitWorktreePendingAnswer read_git_worktree_pending = 107;
-    MeasureGitWorktreeAnswer measure_git_worktree = 108;
-    ReadGitRefsAnswer read_git_refs = 109;
-    AddGitWorktreeAnswer add_git_worktree = 110;
-    ReadGitWorktreeLossAnswer read_git_worktree_loss = 111;
-    DeleteGitWorktreeAnswer delete_git_worktree = 112;
-    DeleteUnchangedGitWorktreeAnswer delete_unchanged_git_worktree = 113;
-    ReadGitFileStateAnswer read_git_file_state = 114;
-    FindGitRootsAnswer find_git_roots = 115;
-    WatchGitLogAnswer watch_git_log = 116;
-    RefreshGitLogAnswer refresh_git_log = 117;
-    ShowGitLogAnswer show_git_log = 118;
-    ReadGitLogRowsAnswer read_git_log_rows = 119;
-    ChangeGitLogViewAnswer change_git_log_view = 120;
-    FindGitLogFragmentAnswer find_git_log_fragment = 121;
-    FindGitLogCommitAnswer find_git_log_commit = 122;
-    ReadGitLogHashesAnswer read_git_log_hashes = 123;
-    FollowGitLogRowsAnswer follow_git_log_rows = 124;
-    ReadGitLogUsersAnswer read_git_log_users = 125;
-    ReadGitCommitsAnswer read_git_commits = 126;
-    ReadGitContainingBranchesAnswer read_git_containing_branches = 127;
-    CheckGitLinearHistoryAnswer check_git_linear_history = 128;
-    ReadGitFileHistoryAnswer read_git_file_history = 129;
+    GitResponse git = 4;
   }
 }
 

@@ -153,10 +153,12 @@ first, about 5 MB for 100,000.
 Messages are Protobuf, defined in `crates/jolt-protocol/proto`. `prost` makes Rust types from them, and `protox` compiles
 the files, so building Jolt needs no other program. Requests, streams and taking up a dropped connection are Jolt's own.
 
-- **`connection.proto`** has what every connection needs, and the list of all requests.
+- **`connection.proto`** has what every connection needs, and the list of features.
 - **`shared.proto`** has what several features use, such as paths.
-- **Each feature has a file**, such as `git.proto`. Its requests and messages have the feature in their names, as
-  `ReadGitChanges`, and it has a hundred numbers for its requests. Those of Git start at 100.
+- **Each feature has a file with the list of its requests**, such as `git.proto`, and numbers them itself. One message has any
+  request of the feature, `GitRequest`, and one has any answer, `GitResponse`.
+- **The messages of a feature** are in files that start with its name, such as `git_log.proto`, and have it in their own
+  names, as `ReadGitChanges`.
 
 | Not chosen | Because |
 |---|---|

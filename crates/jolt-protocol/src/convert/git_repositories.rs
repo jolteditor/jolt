@@ -1,4 +1,4 @@
-//! Those of `proto/git.proto`.
+//! Those of `proto/git_repositories.proto`.
 
 use jolt_git::{Change, CheckedOut, Error, FileStatus, Pending, RepositoryState, Status, StatusRecord};
 

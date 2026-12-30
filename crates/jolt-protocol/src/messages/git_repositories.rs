@@ -1,4 +1,4 @@
-//! What Jolt asks about Git, and to do with it: `proto/git.proto`.
+//! What Jolt asks about Git, and to do with it: `proto/git_repositories.proto`.
 
 use std::path::PathBuf;
 use std::time::SystemTime;

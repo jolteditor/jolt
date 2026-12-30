@@ -193,10 +193,10 @@ macro_rules! values {
     )*};
 }
 
-mod git;
 mod git_commits;
 mod git_file_history;
 mod git_log;
+mod git_repositories;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }

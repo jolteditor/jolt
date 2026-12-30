@@ -136,8 +136,8 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
         };
         let number = request.number;
         let refuse = |kind| drop(outgoing.try_send(response(number, kind)));
-        match request.kind.map(Request::decoded) {
-            Some(Ok(request)) => {
+        match request.kind.map_or(Ok(None), Request::decoded) {
+            Ok(Some(request)) => {
                 let progress = Progress::default();
                 let reports = outgoing.clone();
                 progress.on_line(move |line| {
@@ -162,11 +162,11 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                     }
                 }));
             }
-            Some(Err(unknown)) => {
+            Err(unknown) => {
                 log::error!("a request has no valid {unknown}");
                 refuse(wire::response::Kind::Invalid(wire::Invalid { what: unknown.to_string() }));
             }
-            None => refuse(wire::response::Kind::NotSupported(wire::NotSupported {})),
+            Ok(None) => refuse(wire::response::Kind::NotSupported(wire::NotSupported {})),
         }
     }
 }
