@@ -9,7 +9,8 @@ use jolt_git::Repository;
 use jolt_protocol::{CheckSearchScope, FindSharedNames, SearchScope, SearchedFiles, WorkerPath};
 
 use crate::exclusions::Exclusions;
-use crate::{parallel, path_buf, path_bufs, read_exclusions};
+use crate::folders::read_exclusions;
+use crate::{parallel, path_buf, path_bufs};
 
 pub struct Scope {
     /// The folder that is searched.

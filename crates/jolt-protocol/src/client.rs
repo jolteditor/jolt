@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, ready};
@@ -11,7 +12,7 @@ use futures::channel::oneshot;
 use jolt_git::Progress;
 
 use crate::convert::Field as _;
-use crate::messages::{Ask, Greeting, Request, Response, Watch};
+use crate::messages::{Ask, Greeting, Request, Response, Talk, Watch};
 use crate::pipe::{Message, Pipe};
 use crate::wire;
 
@@ -183,6 +184,13 @@ impl Client {
         Watching { told, open: number.map(|number| (self.clone(), number)) }
     }
 
+    /// The same for a request that is told more later.
+    pub fn talk<R: Talk>(&self, request: R) -> (Watching<R>, Speaker<R>) {
+        let watching = self.watch(request);
+        let speaker = Speaker { open: watching.open.clone(), request: PhantomData };
+        (watching, speaker)
+    }
+
     /// Sends a request that is waited for, with its number. `None` if there will be no answer.
     fn wait_for(&self, request: Request, waiting: Waiting) -> Option<u64> {
         let number = self.wait(waiting)?;
@@ -264,6 +272,24 @@ impl<R: Watch> Drop for Watching<R> {
         if let Some((client, number)) = self.open.take() {
             client.cancel(number);
             lock(&client.connection).waiting.remove(&number);
+        }
+    }
+}
+
+/// Tells a request more, for as long as its answers are heard.
+pub struct Speaker<R: Talk> {
+    /// The request's number, unless there is no connection.
+    open: Option<(Client, u64)>,
+    request: PhantomData<fn(R)>,
+}
+
+impl<R: Talk> Speaker<R> {
+    /// This is sent at once, so that all arrives in its order.
+    pub fn say(&self, said: R::Said) {
+        let Some((client, number)) = &self.open else { return };
+        if lock(&client.connection).waiting.contains_key(number) {
+            let said = wire::Said { number: *number, kind: Some(said.into().encoded()) };
+            drop(client.outgoing.try_send(wire::encoded(wire::envelope::Kind::Said(said))));
         }
     }
 }
@@ -411,6 +437,25 @@ mod tests {
         drop(there);
         block_on(read_answers);
         assert_eq!(block_on(last.next()), None, "the connection has ended");
+    }
+
+    #[test]
+    fn a_request_is_talked_to_until_nobody_hears_it() {
+        let (here, there) = pipe();
+        let (client, _read_answers) = Client::new(here);
+        let server = crate::LanguageServerId { plugin: "rust".into(), server: "a".into() };
+        let request = crate::RunLanguageServer { folder: request("/a").folder, server, default_exclusions: Vec::new() };
+        let (told, speaker) = client.talk(request);
+        speaker.say(crate::ToLanguageServer(b"one".to_vec()));
+        speaker.say(crate::ToLanguageServer(b"two".to_vec()));
+        let sent = || std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+        let said = |text: &[u8]| {
+            wire::envelope::Kind::Said(wire::Said { number: 1, kind: Some(wire::said::Kind::ToLanguageServer(text.to_vec())) })
+        };
+        assert_eq!(sent().skip(2).collect::<Vec<_>>(), [said(b"one"), said(b"two")]);
+        drop(told);
+        speaker.say(crate::ToLanguageServer(b"three".to_vec()));
+        assert_eq!(sent().collect::<Vec<_>>(), [wire::envelope::Kind::Cancel(wire::Cancel { number: 1 })]);
     }
 
     #[test]

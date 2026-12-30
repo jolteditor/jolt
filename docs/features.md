@@ -5307,7 +5307,7 @@ project's worker lists folders, watches them and marks what is excluded (`docs/r
 
 - **Works:** the Project view with its scopes and options, folders in Bookmarks, the navigation bar's popups, colors of excluded files,
   Mark as Excluded and Cancel Exclusion.
-- **Missing:** a "loading…" row in a folder that is read over a slow connection (`LoadingNode`).
+- **Missing:** a "loading…" row in a folder that is read over a slow connection.
 - **Checked:** all of it in an app built before the change and after it: the same rows and pixels, also with a slow worker. Files
   that changed in the same millisecond are now sorted by name, as in IntelliJ. Expand All takes 0.4 s for 5,900 rows, as before.
 
@@ -5327,6 +5327,20 @@ plans replacements (`docs/remote.md`).
   worker. Completion of paths, malformed replacements and the usages popup, without a slow worker. Results take as long as before in
   Jolt's own repository.
 - **Not checked** on screen: Reformat Code on folders.
+
+#### Language servers through the worker
+
+`language_servers.rs` in `jolt-workbench` and in `jolt-worker`, `client.rs` and `server.rs` in `jolt-lsp`. The project's worker finds,
+installs and runs the servers, and Jolt speaks with them through it (`docs/remote.md`).
+
+- **Works:** all that the servers did before, the notification for one that isn't installed, installing it with progress and Stop, a
+  restart after a crash, and the memory of each project's servers on This Mac's home.
+- **Differs from before:** the text on the disk of a file with recovered changes is told to the server a moment after the file opens.
+- **Missing:** the error output of a server opens as a file of this computer, also for a project on a server.
+- **Checked** with rust-analyzer in an app built before the change and after it: problems, completion, documentation, Go to Declaration,
+  a file that another program changes, Reformat Code, Rename, the list of servers in the status bar, a crash, and a made-up installer
+  that fails, is stopped and works. The same pixels and texts, also with a slow worker. Completion takes 90 ms, as before.
+- **Not checked** on screen: other servers, files that a server asks to show, links to files in documents (these have a test).
 
 #### Advanced Settings page
 

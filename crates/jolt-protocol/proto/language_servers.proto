@@ -1,0 +1,128 @@
+// All requests about language servers, and their answers. The plugins of the worker say which servers there are and find them.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+message LanguageServerRequest {
+  oneof kind {
+    ListLanguageServers list_language_servers = 1;
+    RunLanguageServer run_language_server = 2;
+    InstallLanguageServer install_language_server = 3;
+  }
+}
+
+message LanguageServerResponse {
+  oneof kind {
+    ListLanguageServersAnswer list_language_servers = 1;
+    RunLanguageServerAnswer run_language_server = 2;
+    InstallLanguageServerAnswer install_language_server = 3;
+  }
+}
+
+message LanguageServerId {
+  string plugin = 1;
+  // Within the plugin.
+  string server = 2;
+}
+
+message ListLanguageServers {}
+
+message ListLanguageServersAnswer {
+  repeated LanguageServer servers = 1;
+}
+
+message LanguageServer {
+  LanguageServerId id = 1;
+  string name = 2;
+  // What to install for it, if that has another name.
+  optional string installed_as = 3;
+  // The languages of its files, for the user to read.
+  string languages = 4;
+  // Such as `*.rs`.
+  repeated string file_patterns = 5;
+  LanguageServerDocumentation documentation = 6;
+  // The sources of its diagnostics that come from checking the files on the disk.
+  repeated string saved_text_sources = 7;
+  // What the token of the progress of such a check starts with.
+  optional string check_progress = 8;
+  bool formats_on_typing = 9;
+  bool switches_source_and_header = 10;
+  repeated LanguageServerActionKind action_kinds = 11;
+}
+
+// Where a server's documentation has the symbol's signature.
+enum LanguageServerDocumentation {
+  LANGUAGE_SERVER_DOCUMENTATION_UNSPECIFIED = 0;
+  LANGUAGE_SERVER_DOCUMENTATION_SIGNATURE_FIRST = 1;
+  LANGUAGE_SERVER_DOCUMENTATION_PATH_AND_SIGNATURE = 2;
+  LANGUAGE_SERVER_DOCUMENTATION_SIGNATURE_LAST = 3;
+}
+
+// The kind of code actions that the server only gives a wider kind.
+message LanguageServerActionKind {
+  // What the `id` in the action's `data` starts with.
+  string id_start = 1;
+  string kind = 2;
+}
+
+// Runs a server for a project until this is cancelled. It may run programs of the project, so only for one that the user trusts.
+//
+// Once the server runs, both sides send messages of the Language Server Protocol, as JSON without its headers. The worker is the
+// server's client. It initializes and ends the server, answers what the server asks about settings, folders and registrations, and
+// tells it which files have changed on the disk. Jolt numbers its requests from 1.
+message RunLanguageServer {
+  Path folder = 1;
+  LanguageServerId server = 2;
+  // As in `FolderOptions`.
+  repeated string default_exclusions = 3;
+}
+
+message RunLanguageServerAnswer {
+  oneof kind {
+    // The server isn't there. This is the last answer.
+    LanguageServerSource missing = 1;
+    // It was found.
+    Nothing starting = 2;
+    // It runs. Its answer to `initialize`.
+    bytes running = 3;
+    // What it says.
+    bytes message = 4;
+    // What it writes to its error stream.
+    string errors = 5;
+    // It has ended by itself, and why. This is the last answer.
+    string ended = 6;
+    // It can't be looked for, and why. This is the last answer.
+    string failed = 7;
+  }
+}
+
+// Where to get a server.
+message LanguageServerSource {
+  oneof kind {
+    // `InstallLanguageServer` installs it by running this command, which is for the user to read.
+    string command = 1;
+    // The address of a file to download.
+    string download = 2;
+    // Why it isn't available.
+    string unavailable = 3;
+  }
+}
+
+// Installs a server with the command that its plugin gives, if the user wants that. Only for a project that the user trusts.
+message InstallLanguageServer {
+  Path folder = 1;
+  LanguageServerId server = 2;
+  repeated string default_exclusions = 3;
+}
+
+message InstallLanguageServerAnswer {
+  oneof kind {
+    Nothing installed = 1;
+    // By the user.
+    Nothing stopped = 2;
+    string failed = 3;
+  }
+}

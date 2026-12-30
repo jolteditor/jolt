@@ -26,15 +26,16 @@ impl request::Request for WillRename {
 
 impl Client {
     /// Asks what else to change before files or folders are renamed or moved, each from the first path to the second; none
-    /// if the server doesn't want to know of any.
+    /// if the server doesn't want to know of any. `is_folder` says which are folders.
     pub fn will_rename(
         &self,
         files: &[(PathBuf, PathBuf)],
+        is_folder: &dyn Fn(&Path) -> bool,
     ) -> Option<impl Future<Output = Result<Vec<FileChange>, String>> + Send + use<>> {
         let filters = self.capabilities().workspace?.file_operations?.will_rename?.filters;
         let is_wanted = |old: &Path| {
             let is_inside = self.config().roots.iter().any(|root| old.starts_with(root));
-            is_inside && filters.iter().any(|filter| wants(filter, old, old.is_dir()))
+            is_inside && filters.iter().any(|filter| wants(filter, old, is_folder(old)))
         };
         let uri = |path: &Path| Some(path_to_uri(path).ok()?.to_string());
         let files = files.iter().filter(|(old, _)| is_wanted(old));

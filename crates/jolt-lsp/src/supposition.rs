@@ -17,8 +17,9 @@ use lsp_types::{
     VersionedTextDocumentIdentifier,
 };
 
-use crate::client::{Client, Failure, Shared, State, uri_of};
+use crate::client::{Client, Failure, Shared, State};
 use crate::documents::OpenDocument;
+use crate::uri::uri_of;
 
 /// Versions from this one on are of supposed texts.
 const SUPPOSED: i32 = 1 << 30;

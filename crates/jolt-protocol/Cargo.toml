@@ -10,6 +10,7 @@ publish.workspace = true
 async-channel = "2"
 futures = "0.3"
 jolt-git.workspace = true
+jolt-lsp.workspace = true
 jolt-syntax.workspace = true
 jolt-text.workspace = true
 jolt-vcs-log.workspace = true

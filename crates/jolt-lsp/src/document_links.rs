@@ -49,24 +49,20 @@ impl Request for ResolveLink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkTarget {
     Web(String),
-    /// A file or a folder, and the place in it.
-    File(PathBuf, Position),
+    /// A file or a folder, and the place in it: the first of these that is there.
+    File(Vec<(PathBuf, Position)>),
 }
 
 impl LinkTarget {
-    /// None for a file that isn't there.
     fn new(uri: &str) -> Option<Self> {
         if is_web(uri) {
             return Some(Self::Web(uri.to_owned()));
         }
         let (address, fragment) = uri.split_once('#').unwrap_or((uri, ""));
         let path = uri_to_path(&address.parse().ok()?)?;
-        if path.exists() {
-            return Some(Self::File(path, place(fragment)));
-        }
         // Some servers escape the sign before the fragment too.
-        let (path, _) = path.to_str()?.rsplit_once('#')?;
-        Path::new(path).exists().then(|| Self::File(path.into(), Position::default()))
+        let without_fragment = path.to_str().and_then(|path| path.rsplit_once('#')).map(|(path, _)| (path.into(), Position::default()));
+        Some(Self::File([(path, place(fragment))].into_iter().chain(without_fragment).collect()))
     }
 }
 
@@ -148,19 +144,17 @@ mod tests {
 
     #[test]
     fn targets() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let file = folder.join("Cargo.toml");
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let uri = path_to_uri(&file).unwrap().as_str().to_owned();
         let target = |end: &str| LinkTarget::new(&format!("{uri}{end}"));
-        let place = |line, character| Some(LinkTarget::File(file.clone(), Position::new(line, character)));
+        let place = |line, character| Some(LinkTarget::File(vec![(file.clone(), Position::new(line, character))]));
         assert_eq!(target(""), place(0, 0));
         assert_eq!(target("#5,18"), place(4, 17));
         assert_eq!(target("#two"), place(0, 0));
-        assert_eq!(target("%23two"), place(0, 0));
-        assert_eq!(target("x"), None);
+        let whole = file.with_file_name("Cargo.toml#two");
+        let either = [whole, file.clone()].map(|path| (path, Position::default()));
+        assert_eq!(target("%23two"), Some(LinkTarget::File(either.to_vec())));
         assert_eq!(LinkTarget::new("https://example.com/#a"), Some(LinkTarget::Web("https://example.com/#a".into())));
         assert_eq!(LinkTarget::new("{{ page }}"), None);
-        let folder_uri = path_to_uri(folder).unwrap();
-        assert_eq!(LinkTarget::new(folder_uri.as_str()), Some(LinkTarget::File(folder.into(), Position::default())));
     }
 }

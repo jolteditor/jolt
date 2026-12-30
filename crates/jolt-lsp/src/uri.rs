@@ -97,6 +97,10 @@ fn bytes_path(bytes: Vec<u8>) -> Option<PathBuf> {
     Some(path.replace('/', "\\").into())
 }
 
+pub(crate) fn uri_of(path: &Path) -> Option<Uri> {
+    path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

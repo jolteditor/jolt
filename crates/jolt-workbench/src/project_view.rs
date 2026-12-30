@@ -107,11 +107,6 @@ impl Focusable for ProjectView {
     }
 }
 
-/// What the project excludes, read again.
-pub(crate) fn exclusions(root: &Path) -> std::sync::Arc<jolt_worker::exclusions::Exclusions> {
-    jolt_worker::read_exclusions(root, crate::project_files::default_lines()).into()
-}
-
 impl ProjectView {
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let location = location(&root);

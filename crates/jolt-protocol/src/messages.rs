@@ -13,7 +13,7 @@ use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
 use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
-use crate::server::{Answering, Updates};
+use crate::server::{Answering, Heard, Updates};
 use crate::wire;
 
 mod file_commands;
@@ -34,6 +34,8 @@ mod git_repositories;
 mod git_rewriting;
 mod git_stashes;
 mod git_tags;
+mod language_servers;
+mod machine;
 mod search;
 
 pub use file_commands::*;
@@ -54,6 +56,8 @@ pub use git_repositories::*;
 pub use git_rewriting::*;
 pub use git_stashes::*;
 pub use git_tags::*;
+pub use language_servers::*;
+pub use machine::*;
 pub use search::*;
 
 /// A request, with the type of its answer.
@@ -81,11 +85,48 @@ pub trait Watch: Into<Request> + 'static {
     fn state(response: Response) -> Option<Self::State>;
 }
 
-/// How a request is answered: `changes` for one that changes something, `watches` for one that has several answers.
+/// A request that is told more after it was sent.
+pub trait Talk: Watch {
+    type Said: Into<Said>;
+
+    /// `None` for what is said to another request.
+    #[doc(hidden)]
+    fn said(said: Said) -> Option<Self::Said>;
+}
+
+/// What is said to requests that [`Talk`] is for.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Said {
+    ToLanguageServer(Vec<u8>),
+}
+
+impl Said {
+    pub(crate) fn encoded(self) -> wire::said::Kind {
+        match self {
+            Self::ToLanguageServer(message) => wire::said::Kind::ToLanguageServer(message),
+        }
+    }
+
+    pub(crate) fn decoded(kind: wire::said::Kind) -> Self {
+        match kind {
+            wire::said::Kind::ToLanguageServer(message) => Self::ToLanguageServer(message),
+        }
+    }
+}
+
+/// How a request is answered: `changes` for one that changes something, `watches` for one that has several answers, and `talks` for one
+/// that is also told more after it was sent.
 macro_rules! by_kind {
     (changes: ) => { false };
     (changes: changes) => { true };
     (changes: watches) => { false };
+    (changes: talks) => { false };
+
+    (talks: ) => { false };
+    (talks: changes) => { false };
+    (talks: watches) => { false };
+    (talks: talks) => { true };
 
     (function: $name:ident -> $answer:ty) => {
         fn $name(&self, request: $name, progress: &Progress) -> $answer;
@@ -96,6 +137,9 @@ macro_rules! by_kind {
     (function: $name:ident -> $answer:ty, watches) => {
         fn $name(&self, request: $name, updates: Updates<$answer>);
     };
+    (function: $name:ident -> $answer:ty, talks) => {
+        fn $name(&self, request: $name, updates: Updates<$answer>, heard: Heard<$name>);
+    };
 
     (answer: $self:ident, $request:ident, $answering:ident, $name:ident) => {
         Some(Response::$name($self.$name($request, $answering.progress())))
@@ -105,6 +149,10 @@ macro_rules! by_kind {
     };
     (answer: $self:ident, $request:ident, $answering:ident, $name:ident, watches) => {{
         $self.$name($request, $answering.updates(Response::$name));
+        None
+    }};
+    (answer: $self:ident, $request:ident, $answering:ident, $name:ident, talks) => {{
+        $self.$name($request, $answering.updates(Response::$name), $answering.heard());
         None
     }};
 
@@ -120,6 +168,11 @@ macro_rules! by_kind {
     };
     (unasked: $name:ident -> $answer:ty, watches) => {
         fn $name(&self, request: $name, _: Updates<$answer>) {
+            panic!("{request:?}")
+        }
+    };
+    (unasked: $name:ident -> $answer:ty, talks) => {
+        fn $name(&self, request: $name, _: Updates<$answer>, _: Heard<$name>) {
             panic!("{request:?}")
         }
     };
@@ -143,6 +196,9 @@ macro_rules! by_kind {
                 }
             }
         }
+    };
+    (ask: $name:ident = $wire_name:literal -> $answer:ty, talks) => {
+        by_kind!(ask: $name = $wire_name -> $answer, watches);
     };
     (ask: $name:ident = $wire_name:literal -> $answer:ty, watches) => {
         impl Watch for $name {
@@ -186,6 +242,13 @@ macro_rules! requests {
             pub(crate) fn changes(&self) -> bool {
                 match self {
                     $($(Self::$name(_) => by_kind!(changes: $($kind)?),)*)*
+                }
+            }
+
+            /// Whether it is one that [`Talk`] is for.
+            pub(crate) fn talks(&self) -> bool {
+                match self {
+                    $($(Self::$name(_) => by_kind!(talks: $($kind)?),)*)*
                 }
             }
 
@@ -320,6 +383,14 @@ requests! {
         ListSearchedFiles = "list_searched_files" -> Vec<WorkerPath>;
         CheckSearchScope = "check_search_scope" -> Vec<bool>;
         FindSharedNames = "find_shared_names" -> Vec<String>;
+    }
+    LanguageServer = (LanguageServerRequest in language_server_request, LanguageServerResponse in language_server_response) {
+        ListLanguageServers = "list_language_servers" -> Vec<LanguageServer>;
+        RunLanguageServer = "run_language_server" -> LanguageServerOutput, talks;
+        InstallLanguageServer = "install_language_server" -> LanguageServerInstallation, changes;
+    }
+    Machine = (MachineRequest in machine_request, MachineResponse in machine_response) {
+        ReadMachineUsage = "read_machine_usage" -> MachineUsage;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;

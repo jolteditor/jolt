@@ -12,7 +12,7 @@ mod path;
 mod pipe;
 mod server;
 
-pub use client::{Asked, Client, NoAnswer, Watching};
+pub use client::{Asked, Client, NoAnswer, Speaker, Watching};
 pub use messages::{
     AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, Ask, BranchFromGitStash, ChangeFiles,
     ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitLinearHistory, CheckGitMergeConflicts,
@@ -33,27 +33,29 @@ pub use messages::{
     GitRebaseOutcome, GitRebaseStart, GitRebaseStep, GitReceivedCommits, GitRefs, GitRemoteBranch, GitRepository, GitRepositoryAtHome,
     GitRepositoryStatus, GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate, GitUpdateMethod, GitUpdateOutcome, GitWorktree,
     GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, HashGitContent, IfFileExists, IncludeModuleFolder, InspectFolders,
-    InspectedFolder, KnownFile, KnownFolder, LinePosition, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs,
-    ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListSearchedFiles, ListedFolder, LocalGitBranch,
-    LookAroundPath, MalformedReplacement, MatchRow, MatchRows, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, MovedPath,
-    OverwriteFile, PathKind, PathSurroundings, PathType, PictureSize, PlaceInFile, PlacesInFile, PlacesToReplace, PlanExclusions,
-    PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit, ReadChangedFiles, ReadFile, ReadFilesAbove,
-    ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails,
-    ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
-    ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
-    ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
-    ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitSigning, ReadGitStagedFile,
-    ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch,
-    ReferenceStart, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, RepeatFileCommand,
-    Request, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits,
-    RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, SearchEnd, SearchPattern, SearchPosition, SearchScope,
-    SearchedFiles, SearchedTexts, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
-    UndoGitRewriting, UnsavedText, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, UsagesFound, Watch, WatchDiskChanges, WatchFolders,
-    WatchGitConsole, WatchGitLog,
+    InspectedFolder, InstallLanguageServer, KnownFile, KnownFolder, LanguageServer, LanguageServerActionKind, LanguageServerId,
+    LanguageServerInstallation, LanguageServerOutput, LanguageServerSource, LinePosition, ListGitCommitsAfter, ListGitFolder,
+    ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers,
+    ListSearchedFiles, ListedFolder, LocalGitBranch, LookAroundPath, MachineSpace, MachineUsage, MalformedReplacement, MatchRow, MatchRows,
+    MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, MovedPath, OverwriteFile, PathKind, PathSurroundings, PathType,
+    PictureSize, PlaceInFile, PlacesInFile, PlacesToReplace, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions,
+    PlannedReplacements, PushToGit, ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
+    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits,
+    ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent,
+    ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
+    ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits,
+    ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss,
+    ReadGitWorktreePending, ReadMachineUsage, ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferenceStart, ReferencedFile,
+    RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, RepeatFileCommand, Request, ResetGitPaths,
+    ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges,
+    RunGitOperation, RunLanguageServer, SaveFiles, SaveGitStagedFile, SearchEnd, SearchPattern, SearchPosition, SearchScope, SearchedFiles,
+    SearchedTexts, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, Talk, TellGitOfFiles, TextFound, ToLanguageServer,
+    ToggleFilesReadOnly, UndoGitRewriting, UnsavedText, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, UsagesFound, Watch,
+    WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};
-pub use server::{Updates, serve};
+pub use server::{Heard, Updates, serve};
 
 /// The types made from the files in `proto`.
 mod wire {

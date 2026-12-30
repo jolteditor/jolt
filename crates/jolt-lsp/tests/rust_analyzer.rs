@@ -3,10 +3,10 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use jolt_lsp::{Client, DocumentationLayout, Event, FileChange, ServerCommand, ServerConfig, State};
+use jolt_lsp::{Client, ClientConfig, DocumentationLayout, Event, FileChange, Output, RunningServer, ServerCommand, ServerConfig, State};
 use ropey::Rope;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -24,12 +24,16 @@ fn errors_come_and_go() {
     let start = Instant::now();
     let (sender, events) = mpsc::channel();
     let command = ServerCommand { program: "rust-analyzer".into(), args: Vec::new(), env: Vec::new(), folder: root.clone() };
-    let config = ServerConfig {
+    let server = ServerConfig {
         name: "rust-analyzer".into(),
         command,
-        roots: vec![root],
+        roots: vec![root.clone()],
         initialization_options: None,
         configuration: None,
+    };
+    let config = ClientConfig {
+        name: "rust-analyzer".into(),
+        roots: vec![root],
         documentation_layout: DocumentationLayout::PathAndSignature,
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),
@@ -37,7 +41,20 @@ fn errors_come_and_go() {
         switches_source_and_header: false,
         action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
     };
-    let client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
+    // The worker is between the two in Jolt.
+    let running = Arc::new(OnceLock::<RunningServer>::new());
+    let outgoing = running.clone();
+    let send = move |message| outgoing.wait().send(message);
+    let client = Client::new(config, Box::new(move |event| drop(sender.send(event))), Box::new(send));
+    let told = client.clone();
+    let listener = move |output| match output {
+        Output::Running(answer) => told.started(&answer),
+        Output::Message(message) => told.received(&message),
+        Output::Errors(text) => told.wrote_errors(&text),
+        Output::Ended(reason) => told.ended(&reason),
+    };
+    let server = RunningServer::start(server, Box::new(listener));
+    assert!(running.set(server.clone()).is_ok());
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
         while let Ok(event) = events.recv_timeout(WAIT) {
             println!("{:.2?} {event:?}", start.elapsed());
@@ -128,5 +145,6 @@ fn errors_come_and_go() {
     wait_for("the error to go", &|event| matches!(event, Event::Diagnostics(_)) && mismatch().is_none());
 
     client.stop();
+    server.stop();
     wait_for("the stop", &|event| *event == Event::StateChanged(State::ShutdownNormally));
 }

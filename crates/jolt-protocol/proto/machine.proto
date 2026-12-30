@@ -1,0 +1,38 @@
+// All requests about the computer that a worker runs on, and their answers.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+message MachineRequest {
+  oneof kind {
+    ReadMachineUsage read_machine_usage = 1;
+  }
+}
+
+message MachineResponse {
+  oneof kind {
+    ReadMachineUsageAnswer read_machine_usage = 1;
+  }
+}
+
+// How much memory and disk space is in use.
+message ReadMachineUsage {
+  repeated Path projects = 1;
+}
+
+message ReadMachineUsageAnswer {
+  MachineSpace memory = 1;
+  // The disk with the user's home folder.
+  MachineSpace disk = 2;
+  // The memory of what runs for each of the projects, in bytes.
+  repeated uint64 projects = 3;
+}
+
+// In bytes.
+message MachineSpace {
+  uint64 used = 1;
+  uint64 total = 2;
+}

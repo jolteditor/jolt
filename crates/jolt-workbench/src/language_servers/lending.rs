@@ -9,14 +9,15 @@ use std::sync::Arc;
 use gpui::{App, Context};
 use jolt_editor::Document;
 use jolt_lsp::{Client, State};
+use jolt_protocol::LanguageServerId;
 
-use super::{LanguageServers, Server, ServerKey, language_id};
+use super::{LanguageServers, Server, language_id};
 
 impl LanguageServers {
     /// Whether a server can do something to a file of the project, or may be able to: one that isn't running can't be asked.
     pub(crate) fn may_change(&self, path: &Path, can: impl Fn(&Client) -> bool, cx: &App) -> bool {
         self.lenders(path, cx).any(|server| {
-            let running = self.running.iter().find(|running| running.server.key() == server.key());
+            let running = self.running.iter().find(|running| running.server.id == server.id);
             running.is_none_or(|running| running.client.state() != State::Running || can(&running.client))
         })
     }
@@ -24,41 +25,40 @@ impl LanguageServers {
     /// Whether a server that runs can do something to a file of the project.
     pub(crate) fn can_change(&self, path: &Path, can: impl Fn(&Client) -> bool, cx: &App) -> bool {
         self.lenders(path, cx).any(|server| {
-            let mut running = self.running.iter().filter(|running| running.server.key() == server.key());
+            let mut running = self.running.iter().filter(|running| running.server.id == server.id);
             running.any(|running| running.client.state() == State::Running && can(&running.client))
         })
     }
 
     /// The servers for a file, but for those that aren't there.
-    fn lenders(&self, path: &Path, cx: &App) -> impl Iterator<Item = Server> {
+    fn lenders(&self, path: &Path, cx: &App) -> impl Iterator<Item = &Server> {
         let is_known = path.starts_with(&self.root)
             && jolt_settings::trusted_projects::is_trusted(&self.root)
             && !self.editors.read(cx).is_excluded(path);
-        self.servers.iter().copied().filter(move |server| is_known && server.supports(path) && !self.blocked.contains(&server.key()))
+        self.servers.iter().filter(move |server| is_known && server.supports(path) && !self.blocked.contains(&server.id))
     }
 
     /// Starts the servers for some files that don't run yet, and gives all of them.
-    pub(crate) fn start_for(&mut self, files: &[PathBuf], cx: &mut Context<Self>) -> Vec<ServerKey> {
-        let servers = self.servers.iter().copied().filter(|server| !self.blocked.contains(&server.key()));
-        let servers: Vec<_> = servers.filter(|server| files.iter().any(|path| server.supports(path))).collect();
+    pub(crate) fn start_for(&mut self, files: &[PathBuf], cx: &mut Context<Self>) -> Vec<LanguageServerId> {
+        let servers = self.servers.iter().filter(|server| !self.blocked.contains(&server.id));
+        let servers: Vec<_> = servers.filter(|server| files.iter().any(|path| server.supports(path))).cloned().collect();
         for server in &servers {
-            self.halted.remove(&server.key());
-            if !self.running.iter().any(|running| running.server.key() == server.key()) {
-                self.locate(*server, cx);
+            self.halted.remove(&server.id);
+            if !self.running.iter().any(|running| running.server.id == server.id) {
+                self.run(server.clone(), cx);
             }
         }
-        servers.into_iter().map(Server::key).collect()
+        servers.iter().map(|server| server.id.clone()).collect()
     }
 
     /// One of these servers that is starting, or still reads the project: it could give wrong answers.
-    pub(crate) fn busy(&self, servers: &[ServerKey]) -> Option<&'static str> {
-        let name = |key: &ServerKey| self.servers.iter().find(|server| server.key() == *key).map(|server| server.server.name.as_str());
-        let is_busy = |key: &&ServerKey| {
-            let is_check =
-                |server: Server, token: &str| server.server.check_progress.as_deref().is_some_and(|check| token.starts_with(check));
-            self.pending.contains(*key)
-                || self.running.iter().filter(|running| running.server.key() == **key).any(|running| {
-                    running.client.state() != State::Running || running.progress.keys().any(|token| !is_check(running.server, token))
+    pub(crate) fn busy(&self, servers: &[LanguageServerId]) -> Option<String> {
+        let name = |id: &LanguageServerId| self.servers.iter().find(|server| server.id == *id).map(|server| server.name.clone());
+        let is_busy = |id: &&LanguageServerId| {
+            let is_check = |server: &Server, token: &str| server.check_progress.as_deref().is_some_and(|check| token.starts_with(check));
+            self.pending.contains(*id)
+                || self.running.iter().filter(|running| running.server.id == **id).any(|running| {
+                    running.client.state() != State::Running || running.progress.keys().any(|token| !is_check(&running.server, token))
                 })
         };
         servers.iter().find(is_busy).and_then(name)

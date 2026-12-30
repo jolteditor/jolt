@@ -2720,7 +2720,7 @@ impl EditorArea {
     /// Shows the popup, searching in the folder of `context`, the file or folder it is asked for on
     /// outside an editor (`FindInProjectUtil.setDirectoryName`), or in the project.
     pub(crate) fn find_in(&mut self, context: Option<PathBuf>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let directory = context.and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(std::path::Path::to_path_buf) });
+        let directory = context.and_then(|path| crate::files::folder_of(&path, cx));
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
         let mut model = self.find_model.clone();
         let text = current.and_then(|tab| match &tab.content {

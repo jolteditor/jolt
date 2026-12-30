@@ -23,7 +23,6 @@ jolt-env.workspace = true
 jolt-git.workspace = true
 jolt-icons.workspace = true
 jolt-lsp.workspace = true
-jolt-plugins.workspace = true
 jolt-protocol.workspace = true
 jolt-settings.workspace = true
 jolt-theme.workspace = true

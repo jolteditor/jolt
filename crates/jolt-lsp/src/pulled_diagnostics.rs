@@ -13,7 +13,8 @@ use lsp_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::client::{Client, Event, Failure, uri_of};
+use crate::client::{Client, Event, Failure};
+use crate::uri::uri_of;
 
 /// The protocol's `ContentModified` and `ServerCancelled`: the server would answer if asked again.
 const ASK_AGAIN: [i64; 2] = [-32801, -32802];

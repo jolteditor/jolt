@@ -1,6 +1,7 @@
 //! The worker's side of a connection.
 
 use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::Sender;
@@ -10,7 +11,7 @@ use futures::future::{BoxFuture, Shared};
 use jolt_git::Progress;
 
 use crate::convert::Field as _;
-use crate::messages::{Answers, Greeting, Request, Response};
+use crate::messages::{Answers, Greeting, Request, Response, Said, Talk};
 use crate::pipe::{Message, Pipe};
 use crate::wire;
 
@@ -29,14 +30,35 @@ struct Requests {
     /// Those that aren't answered, and those that watch something, by their numbers.
     running: HashMap<u64, Progress>,
     watching: HashSet<u64>,
+    /// Of those that are talked to.
+    ears: HashMap<u64, Arc<Mutex<Ear>>>,
     /// Whether the connection has ended.
     is_ended: bool,
 }
 
+/// Where what is said to a request goes.
+enum Ear {
+    /// Nobody listens. This was said meanwhile.
+    Waiting(Vec<Said>),
+    Listening(Box<dyn FnMut(Said) + Send>),
+}
+
+impl Ear {
+    fn hear(&mut self, said: Said) {
+        match self {
+            Self::Waiting(waiting) => waiting.push(said),
+            Self::Listening(listen) => listen(said),
+        }
+    }
+}
+
 impl Requests {
-    fn remove(&mut self, number: u64) {
+    /// What this gives must be dropped once the requests aren't locked any more: who listens may have the request's [`Updates`].
+    #[must_use]
+    fn remove(&mut self, number: u64) -> Option<Arc<Mutex<Ear>>> {
         self.running.remove(&number);
         self.watching.remove(&number);
+        self.ears.remove(&number)
     }
 }
 
@@ -57,6 +79,36 @@ impl Answering {
         }
         let (number, progress) = (self.number, self.progress.clone());
         Updates { number, progress, outgoing: self.outgoing.clone(), requests: self.requests.clone(), response }
+    }
+
+    /// For a request that is talked to.
+    pub(crate) fn heard<R: Talk>(&self) -> Heard<R> {
+        Heard { ear: lock(&self.requests).ears.get(&self.number).cloned(), request: PhantomData }
+    }
+}
+
+/// What is said to a request after it was sent.
+pub struct Heard<R: Talk> {
+    /// `None` once the request is over.
+    ear: Option<Arc<Mutex<Ear>>>,
+    request: PhantomData<fn() -> R>,
+}
+
+impl<R: Talk> Heard<R> {
+    /// Has `listen` called for all that is said, in its order and one after the other, until the request is over. It is on the thread
+    /// that reads messages, so it must not take long.
+    pub fn each(self, mut listen: impl FnMut(R::Said) + Send + 'static) {
+        let Some(ear) = self.ear else { return };
+        let mut listen = move |said| {
+            if let Some(said) = R::said(said) {
+                listen(said);
+            }
+        };
+        let mut ear = lock(&ear);
+        if let Ear::Waiting(waiting) = &mut *ear {
+            std::mem::take(waiting).into_iter().for_each(&mut listen);
+        }
+        *ear = Ear::Listening(Box::new(listen));
     }
 }
 
@@ -89,7 +141,8 @@ impl<T> Updates<T> {
 
 impl<T> Drop for Updates<T> {
     fn drop(&mut self) {
-        lock(&self.requests).remove(self.number);
+        let ear = lock(&self.requests).remove(self.number);
+        drop(ear);
     }
 }
 
@@ -98,11 +151,13 @@ struct EndWatching(Arc<Mutex<Requests>>);
 
 impl Drop for EndWatching {
     fn drop(&mut self) {
-        let watching: Vec<Progress> = {
+        let (watching, ears): (Vec<Progress>, _) = {
             let mut requests = lock(&self.0);
             requests.is_ended = true;
-            requests.watching.iter().filter_map(|number| requests.running.get(number)).cloned().collect()
+            let watching = requests.watching.iter().filter_map(|number| requests.running.get(number)).cloned().collect();
+            (watching, std::mem::take(&mut requests.ears))
         };
+        drop(ears);
         watching.iter().for_each(Progress::cancel);
     }
 }
@@ -127,9 +182,21 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                 _ => continue,
             },
             Ok(Some(wire::envelope::Kind::Cancel(wire::Cancel { number }))) => {
-                let progress = lock(&requests).running.get(&number).cloned();
+                let (progress, ear) = {
+                    let mut requests = lock(&requests);
+                    (requests.running.get(&number).cloned(), requests.ears.remove(&number))
+                };
                 if let Some(progress) = progress {
                     progress.cancel();
+                }
+                drop(ear);
+                continue;
+            }
+            Ok(Some(wire::envelope::Kind::Said(wire::Said { number, kind }))) => {
+                let ear = lock(&requests).ears.get(&number).cloned();
+                // A newer Jolt may say what this version doesn't know.
+                if let (Some(ear), Some(said)) = (ear, kind) {
+                    lock(&ear).hear(Said::decoded(said));
                 }
                 continue;
             }
@@ -148,7 +215,13 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                     let line = wire::Progress { number, line: line.to_owned() };
                     drop(reports.try_send(wire::encoded(wire::envelope::Kind::Progress(line))));
                 });
-                lock(&requests).running.insert(number, progress.clone());
+                {
+                    let mut requests = lock(&requests);
+                    requests.running.insert(number, progress.clone());
+                    if request.talks() {
+                        requests.ears.insert(number, Arc::new(Mutex::new(Ear::Waiting(Vec::new()))));
+                    }
+                }
                 let worker = worker.clone();
                 let before = saved.clone().filter(|saved| saved.peek().is_none());
                 let ends = request.goes_first().then(|| {
@@ -168,10 +241,10 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                     // It may be cancelled before it starts.
                     let answer = if is_wanted() { worker.answer(request, &answering) } else { None };
                     let mut requests = lock(&answering.requests);
-                    if answer.is_some() || !requests.watching.contains(&number) {
-                        requests.remove(number);
-                    }
+                    let is_over = answer.is_some() || !requests.watching.contains(&number);
+                    let ear = if is_over { requests.remove(number) } else { None };
                     drop(requests);
+                    drop(ear);
                     if let Some(answer) = answer.filter(|_| is_wanted()) {
                         drop(answering.outgoing.try_send(response(number, answer.encoded())));
                     }

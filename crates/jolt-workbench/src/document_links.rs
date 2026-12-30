@@ -12,9 +12,11 @@ use std::rc::Rc;
 use gpui::{App, Task, WeakEntity, Window};
 use jolt_editor::{ColorProvider, LinkProvider, TextLink};
 use jolt_lsp::{Client, DocumentLink, LinkTarget};
+use jolt_protocol::{PathType, ReadPathKinds};
 
 use crate::editor_area::{EditorArea, EditorAreaEvent};
 use crate::language_servers::{LanguageServers, answers_of};
+use crate::workers;
 
 pub(crate) struct Links {
     pub servers: WeakEntity<LanguageServers>,
@@ -47,14 +49,24 @@ impl LinkProvider for Links {
         let asked = self.found.borrow().get(id).map(|(client, link)| client.link_target(link));
         let (Some(asked), editors) = (asked, self.editors.clone()) else { return Task::ready(false) };
         window.spawn(cx, async move |cx| {
-            let Some(target) = asked.await else { return false };
-            let followed = editors.update_in(cx, |editors, window, cx| match target {
-                LinkTarget::Web(address) => cx.open_url(&address),
-                LinkTarget::File(path, _) if crate::files::is_folder(&path, cx) => cx.emit(EditorAreaEvent::SelectInProject(path)),
-                LinkTarget::File(path, place) => {
-                    let range = jolt_lsp::types::Range::new(place, place);
-                    editors.navigate_to_target(&jolt_lsp::Target { path, range }, window, cx);
+            let targets = match asked.await {
+                Some(LinkTarget::Web(address)) => return cx.update(|_, cx| cx.open_url(&address)).is_ok(),
+                Some(LinkTarget::File(targets)) => targets,
+                None => return false,
+            };
+            let paths: Vec<_> = targets.iter().map(|(path, _)| workers::folder(path)).collect();
+            let kinds = editors.update(cx, |editors, cx| workers::ask(editors.root(), |_| ReadPathKinds { paths }, cx));
+            let Ok(kinds) = kinds else { return false };
+            let kinds = kinds.await.unwrap_or_default();
+            let Some(((path, place), kind)) = targets.into_iter().zip(kinds).find(|(_, kind)| kind.r#type != PathType::Missing) else {
+                return false;
+            };
+            let followed = editors.update_in(cx, |editors, window, cx| {
+                if kind.is_folder() {
+                    return cx.emit(EditorAreaEvent::SelectInProject(path));
                 }
+                let range = jolt_lsp::types::Range::new(place, place);
+                editors.navigate_to_target(&jolt_lsp::Target { path, range }, window, cx);
             });
             followed.is_ok()
         })
@@ -67,4 +79,94 @@ pub(crate) fn colors(servers: WeakEntity<LanguageServers>, path: PathBuf) -> Col
         let answers = answers_of(&servers, &path, Client::document_colors, cx)?;
         Some(cx.spawn(async move |_| Some(answers.await?.into_iter().map(|(_, color)| (color.offset, color.rgba)).collect())))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures::executor::block_on;
+    use gpui::TestAppContext;
+    use jolt_lsp::{ClientConfig, DocumentationLayout};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A server's links to `targets`, each a line of its own.
+    fn links_to(targets: &[String]) -> Vec<(Client, DocumentLink)> {
+        let config = ClientConfig {
+            name: "test".into(),
+            roots: Vec::new(),
+            documentation_layout: DocumentationLayout::SignatureFirst,
+            saved_text_sources: Vec::new(),
+            check_progress: None,
+            formats_on_typing: false,
+            switches_source_and_header: false,
+            action_kinds: Vec::new(),
+        };
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let outgoing = sent.clone();
+        let client = Client::new(config, Box::new(|_| ()), Box::new(move |message| outgoing.lock().unwrap().push(message)));
+        client.started(json!({"capabilities": {"documentLinkProvider": {}}}).to_string().as_bytes());
+        let path = std::env::temp_dir().join("links");
+        client.open(&path, "json", &"link\n".repeat(targets.len()).as_str().into());
+        let asked = client.document_links(&path).unwrap();
+        let request: Value = serde_json::from_slice(sent.lock().unwrap().last().unwrap()).unwrap();
+        let link = |(line, target)| {
+            let place = |character: u32| json!({"line": line, "character": character});
+            json!({"range": {"start": place(0), "end": place(4)}, "target": target})
+        };
+        let found: Vec<_> = targets.iter().enumerate().map(link).collect();
+        client.received(json!({"id": request["id"], "result": found}).to_string().as_bytes());
+        block_on(asked).unwrap().into_iter().map(|link| (client.clone(), link)).collect()
+    }
+
+    #[gpui::test]
+    fn links_to_files_and_folders(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(folder.path()).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("schema.json"), "{\n  \"a\": 1\n}\n").unwrap();
+        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        cx.update(|cx| jolt_ui::init("Islands Dark", cx).unwrap());
+        let area = cx.add_window(|_, cx| EditorArea::new(root.clone(), cx));
+        let editors = area.root(cx).unwrap();
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let events = selected.clone();
+        cx.update(|cx| {
+            cx.subscribe(&editors, move |_, event: &EditorAreaEvent, _| {
+                if let EditorAreaEvent::SelectInProject(path) = event {
+                    events.borrow_mut().push(path.clone());
+                }
+            })
+            .detach();
+        });
+
+        let uri = |name: &str| url_of(&root.join(name));
+        let targets = [uri("no.json"), uri("sub"), uri("schema.json") + "%23a", uri("schema.json") + "#2,3"];
+        let links = Links {
+            servers: WeakEntity::new_invalid(),
+            editors: editors.downgrade(),
+            path: root.join("links"),
+            found: Rc::new(RefCell::new(links_to(&targets))),
+        };
+        let mut follow = |id: usize| {
+            let followed = area.update(cx, |_, window, cx| links.open(id, window, cx)).unwrap();
+            cx.run_until_parked();
+            let followed = cx.foreground_executor().block_on(followed);
+            (followed, editors.read_with(cx, |editors, _| editors.tab_paths()))
+        };
+        assert_eq!(follow(0), (false, Vec::new()));
+        assert_eq!(follow(1), (true, Vec::new()));
+        assert_eq!(*selected.borrow(), [root.join("sub")]);
+        let schema = vec![root.join("schema.json")];
+        assert_eq!(follow(2), (true, schema.clone()));
+        assert_eq!(follow(3), (true, schema.clone()));
+        let caret = editors.read_with(cx, |editors, cx| editors.cached_editor(&schema[0]).unwrap().read(cx).caret_offset());
+        assert_eq!(caret, 4);
+    }
+
+    fn url_of(path: &std::path::Path) -> String {
+        jolt_lsp::path_to_uri(path).unwrap().as_str().to_owned()
+    }
 }

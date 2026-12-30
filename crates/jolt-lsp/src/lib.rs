@@ -5,6 +5,7 @@
 //! It has no gpui dependency and does its reading and writing on threads of its own, so all of
 //! [`Client`] can be called from the UI thread.
 
+mod capabilities;
 mod checked_text;
 mod client;
 mod code_actions;
@@ -19,12 +20,14 @@ mod file_operations;
 mod folding_ranges;
 mod hierarchy;
 mod inlay_hints;
+mod json;
 mod navigation;
 mod position;
 mod process;
 mod pulled_diagnostics;
 mod refactoring;
 mod semantic_tokens;
+mod server;
 mod signature_help;
 mod supposition;
 mod transport;
@@ -33,7 +36,7 @@ mod watched_files;
 mod workspace_edit;
 mod workspace_symbols;
 
-pub use client::{Client, Event, Failure, Handler, Hover, Progress, Response, ServerConfig, ServerRequest, ShownDocument, State};
+pub use client::{Client, ClientConfig, Event, Failure, Handler, Hover, Progress, Response, Sender, ServerRequest, ShownDocument, State};
 pub use code_actions::{Action, ActionsOfKind, SourceAction};
 pub use code_lens::{CodeLens, LensAction};
 pub use completion::{Suggestion, SuggestionDetails, Suggestions};
@@ -52,6 +55,7 @@ pub use position::{to_offset, to_position, to_range};
 pub use process::ServerCommand;
 pub use pulled_diagnostics::Pulled;
 pub use refactoring::message;
+pub use server::{Listener, Output, RunningServer, ServerConfig, WeakServer};
 pub use signature_help::{Signature, Signatures};
 pub use supposition::Supposition;
 pub use uri::{path_to_uri, uri_to_path};

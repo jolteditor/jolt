@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Task, div, px};
-use jolt_env::resources::{self, Processes, Space};
+use jolt_env::resources::Processes;
+use jolt_protocol::{MachineSpace, MachineUsage, ReadMachineUsage};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::current_theme::window as window_theme;
 use jolt_ui::progress_bar::ProgressBar;
 
 use super::{NoProject, PADDING};
-use crate::OpenProjects;
+use crate::{OpenProjects, workers};
 
 /// How often it is read while the home or a group shows and Jolt is active.
 const INTERVAL: Duration = Duration::from_secs(3);
@@ -41,18 +42,13 @@ struct Shown {
 }
 
 impl Shown {
-    /// Reads it, with the language servers of each project.
-    fn read(projects: Vec<(PathBuf, Vec<u32>)>) -> Self {
-        let processes = Processes::now();
-        let own = processes.memory(std::process::id());
-        let memory = resources::memory();
-        let disk = std::env::home_dir().and_then(|home| resources::disk(&home));
-        let of_project = |(root, servers): (PathBuf, Vec<u32>)| {
-            let used: u64 = servers.into_iter().map(|server| processes.memory(server)).sum();
-            (used > 0).then(|| (root, amount(used).into()))
-        };
-        let share = |space: Option<Space>| space.map_or(0, |space| (space.used * 100 / space.total) as i32);
-        let jolt = memory.map(|memory| Space { used: own, ..memory });
+    /// `own` is what Jolt uses, with all that it started.
+    fn new(own: u64, usage: MachineUsage, projects: Vec<PathBuf>) -> Self {
+        let MachineUsage { memory, disk, projects: used } = usage;
+        let share =
+            |space: Option<MachineSpace>| space.filter(|space| space.total > 0).map_or(0, |space| (space.used * 100 / space.total) as i32);
+        let jolt = memory.map(|memory| MachineSpace { used: own, ..memory });
+        let projects = projects.into_iter().zip(used).filter(|(_, used)| *used > 0);
         Self {
             texts: [
                 (own > 0).then(|| amount(own).into()),
@@ -60,7 +56,7 @@ impl Shown {
                 disk.map(|disk| of_total(disk, DISK_UNIT).into()),
             ],
             values: [jolt, memory, disk].map(share),
-            projects: projects.into_iter().filter_map(of_project).collect(),
+            projects: projects.map(|(root, used)| (root, amount(used).into())).collect(),
         }
     }
 }
@@ -91,7 +87,7 @@ fn amount_of(bytes: u64, unit: f64, megabytes: f64) -> String {
     if size < 0.95 { format!("{:.0} MB", size * megabytes) } else { format!("{} GB", digits(size)) }
 }
 
-fn of_total(space: Space, unit: f64) -> String {
+fn of_total(space: MachineSpace, unit: f64) -> String {
     format!("{} of {} GB", digits(space.used as f64 / unit), digits(space.total as f64 / unit))
 }
 
@@ -113,22 +109,22 @@ impl Usage {
     }
 }
 
-/// The processes of the language servers that the open projects have.
-fn servers(cx: &App) -> Vec<(PathBuf, Vec<u32>)> {
+/// The folders of the projects that are loaded.
+fn projects(cx: &App) -> Vec<PathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
-    let servers = projects.iter().filter_map(|project| {
-        let workbench = project.workbench.upgrade()?;
-        Some((project.root.clone(), workbench.read(cx).server_processes(cx)))
-    });
-    servers.collect()
+    projects.iter().filter(|project| project.workbench.upgrade().is_some()).map(|project| project.root.clone()).collect()
 }
 
 impl NoProject {
     /// Reads how much is used while the home or a group shows, once if Jolt isn't active.
     pub(super) fn read_usage(&mut self, cx: &mut Context<Self>) {
         self.usage.reading = Some(cx.spawn(async move |this, cx| {
-            while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_projects().then(|| servers(cx))) {
-                let shown = cx.background_spawn(async move { Shown::read(projects) }).await;
+            while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_projects().then(|| projects(cx))) {
+                let request = ReadMachineUsage { projects: workers::folders(&projects) };
+                let usage = cx.update(|cx| workers::ask_local(request, cx));
+                let own = cx.background_spawn(async { Processes::now().memory(std::process::id()) });
+                let (usage, own) = futures::join!(usage, own);
+                let shown = Shown::new(own, usage.unwrap_or_default(), projects);
                 let goes_on = this.update(cx, |this, cx| {
                     for (bar, value) in this.usage.bars.iter().zip(shown.values) {
                         bar.update(cx, |bar, cx| bar.set_value(Some(value), cx));
@@ -181,7 +177,7 @@ mod tests {
         for (size, text) in files {
             assert_eq!(disk_amount(size).replace("3.2", "3"), text);
         }
-        assert_eq!(of_total(Space { used: gib(21.3), total: gib(36.) }, GIB), "21 of 36 GB");
-        assert_eq!(of_total(Space { used: 610_400_000_000, total: 994_000_000_000 }, 1e9), "610 of 994 GB");
+        assert_eq!(of_total(MachineSpace { used: gib(21.3), total: gib(36.) }, GIB), "21 of 36 GB");
+        assert_eq!(of_total(MachineSpace { used: 610_400_000_000, total: 994_000_000_000 }, 1e9), "610 of 994 GB");
     }
 }

@@ -1296,11 +1296,6 @@ impl Workbench {
         self.repository_changes
     }
 
-    /// The processes of the language servers.
-    pub(crate) fn server_processes(&self, cx: &App) -> Vec<u32> {
-        self.language_servers.read(cx).clients().filter_map(|client| client.process()).collect()
-    }
-
     /// How many files have changed in the project.
     pub(crate) fn changed_files(&self, cx: &App) -> usize {
         self.commit_view.read(cx).changed_count()
@@ -2331,7 +2326,6 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.changed_on_disk(&changes, window, cx));
         self.add_external_files(&changes, cx);
-        self.language_servers.update(cx, |servers, cx| servers.files_changed(changes.clone(), cx));
         if changes.repository {
             self.refresh_branch(cx);
             self.editors.update(cx, |editors, cx| editors.reload_line_status_bases(cx));

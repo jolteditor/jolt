@@ -60,10 +60,14 @@ struct Project {
 struct Watches {
     of_folders: Vec<FolderWatch>,
     of_changes: Vec<(Vec<String>, Updates<DiskChanges>)>,
+    listeners: Vec<Listener>,
     watching: Option<Watching>,
     /// Nobody watched any more. The project is another one from then on.
     is_over: bool,
 }
+
+/// Told what has changed, or only asked. Whether it still wants to know.
+type Listener = Box<dyn Fn(Option<&DiskChanges>) -> bool + Send>;
 
 struct FolderWatch {
     options: FolderOptions,
@@ -95,8 +99,17 @@ impl Projects {
         });
     }
 
+    /// For the worker's own parts: has `listener` told what changes in a project until it says that it doesn't want to know any more.
+    /// It is asked that when [`Watching::look_who_watches`] is called.
+    pub fn on_changes(&self, root: &Path, listener: impl Fn(Option<&DiskChanges>) -> bool + Send + 'static) -> Watching {
+        self.watch(root, |_, watches, watching| {
+            watches.listeners.push(Box::new(listener));
+            watching
+        })
+    }
+
     /// `add` adds a watch. No change is told meanwhile.
-    fn watch(&self, root: &Path, add: impl FnOnce(&Project, &mut Watches, Watching)) {
+    fn watch<T>(&self, root: &Path, add: impl FnOnce(&Project, &mut Watches, Watching) -> T) -> T {
         loop {
             let project = lock(&self.open).entry(root.to_owned()).or_insert_with(|| Arc::new(Project::new(root))).clone();
             let mut watches = lock(&project.watches);
@@ -182,7 +195,8 @@ impl Project {
         let mut watches = lock(&self.watches);
         watches.of_folders.retain(|watch| watch.updates.are_wanted());
         watches.of_changes.retain(|(_, updates)| updates.are_wanted());
-        if watches.of_folders.is_empty() && watches.of_changes.is_empty() {
+        watches.listeners.retain(|listener| listener(changes.as_ref()));
+        if watches.of_folders.is_empty() && watches.of_changes.is_empty() && watches.listeners.is_empty() {
             watches.is_over = true;
             drop(watches);
             lock(projects).remove(&self.root);

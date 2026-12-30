@@ -1,8 +1,8 @@
 # Remote projects
 
 How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
-first of its [steps](#steps) is done: a worker inside Jolt reads the branch and the changes of local projects. The second is
-under way: Git, files, folders and search go through the worker, language servers don't.
+first two of its [steps](#steps) are done: all work on the files of local projects goes through a worker inside Jolt, which also runs
+Git and the language servers.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -102,8 +102,8 @@ it would change the local file, without an error. So the compiler has to find th
 - **Copying between machines names both.**
 - **Jolt's settings, logs, updates and recovery files** are always local and keep `PathBuf`. What is stored for a project
   (recent projects, trust, tabs, recovery) has the machine in its key.
-- **CI rejects `std::fs`, `Path::exists` and `Command::new`** in the crates that are for the UI, but for a list of
-  exceptions.
+- **A test rejects `std::fs`, `Path::exists` and `process::Command`** in the crates that are for the UI, but for a list of
+  exceptions: `only_the_worker_uses_the_disk.rs` in `jolt-worker`.
 
 This is the largest part of the work. In `jolt-workbench` about 340 lines use the disk directly and about 1,950 mention a
 path.
@@ -128,6 +128,8 @@ what changed, and the UI reads the copy that it has.
   nothing is written and Jolt asks, as it does for local files. Saving the same text twice does no harm.
 - **Long work can be cancelled**, and has progress. A request that only reads is cancelled once nobody waits for the
   answer. One that changes something is only cancelled by the user, and says what has become of it.
+- **A request can be told more after it was sent**, as a language server and later a terminal need. `Said` has the number of the
+  request, and arrives in the order that it was sent in, also before the first answer.
 - **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
   file or a noisy terminal doesn't hold up completion.
 - **Messages are compressed** above a small size.
@@ -387,13 +389,21 @@ client, and that client is the worker. Each Jolt speaks the protocol with the wo
 - answers questions of the server itself where it can, such as for settings, and passes those that change files to the Jolt
   whose request led to them.
 
-**Jolt has the whole implementation.** `jolt-lsp` gets a second half for the worker, beside the client that the UI uses, which
-needs few changes. No other program or library for sharing servers is used. [lspmux](https://codeberg.org/p2502/lspmux) shows
+**Jolt has the whole implementation.** `jolt-lsp` has a half for the worker (`RunningServer`) and one for the UI (`Client`). No other program or library for sharing servers is used. [lspmux](https://codeberg.org/p2502/lspmux) shows
 that sharing works, but drops the questions of the server, and its code is not a source for ours.
 
-This is designed in from the start: messages go through the worker's part for language servers when that feature is moved.
-At first it serves one Jolt and ends the servers when that quits. Keeping them for 30 minutes and sharing them follows
-later, without a change to the UI. Local projects don't profit from it as long as their worker is inside Jolt.
+**What is there now** serves one Jolt:
+
+- `ListLanguageServers` gives what the plugins know of their servers, such as the patterns of their files.
+- `RunLanguageServer` finds a server and runs it until Jolt cancels the request or the connection ends. Messages of the protocol go
+  both ways as they are, without being read but for their number and method. If the server isn't there, the answer says how to get it.
+- `InstallLanguageServer` runs the command that the plugin gives. Jolt names the server, never a command.
+- The worker initializes and ends the server, answers its questions about settings and folders, keeps the files that it wants to hear
+  of, and tells it of changes on the disk from its own watching of the project.
+- Jolt decides when a server starts, whether it starts again after a crash, and what the user is told.
+
+Keeping servers for 30 minutes after Jolt left and sharing them follows later, without a change to the UI. Local projects don't
+profit from it as long as their worker is inside Jolt.
 
 ## Several Jolts on one project
 
@@ -431,7 +441,7 @@ Later, for several people:
 
 ## Plugins
 
-A plugin gets a `plugin.toml`, with what Jolt has to know before it runs any of the plugin:
+The plugins run in the project's worker, which starts what they find. A plugin gets a `plugin.toml` with step 4, with what Jolt has to know before it runs any of the plugin:
 
 ```toml
 id = "rust"
@@ -454,6 +464,7 @@ worker = "worker.wasm"
 - **Settings and file types may join the file** when there is a use for them.
 
 The nine compiled plugins are about 2 MB. What running them adds to the worker is to be measured.
+
 
 ## Security
 
@@ -487,10 +498,10 @@ Each step, and each feature in the second, is merged once it works.
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
 2. **Features, one at a time:** Git, reading and saving files, commands on files and patches, the list of files and
-   watching, and search are done. Language servers and plugins are left.
-   Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
+   watching, search, and language servers with their plugins. Done: the UI crates no longer use the disk or start programs for projects,
+   and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
-4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the
+4. **SSH.** The workers for Linux in each package, `plugin.toml` and sending plugins, connecting, questions in dialogs, Add Server, choosing a folder, and the
    states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,
    and sleep and a change of network go unnoticed.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.

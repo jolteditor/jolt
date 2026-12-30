@@ -1,25 +1,19 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/lsp-impl/src/impl/LspClientImpl.kt
-// - platform/lsp-impl/src/impl/LspDynamicCapabilities.kt
 // - platform/lsp-impl/src/impl/LspRequestExecutorBase.kt
 // - platform/lsp-impl/src/impl/LspServerNotificationsHandlerImpl.kt
-// - platform/lsp-impl/src/impl/connector/Lsp4jServerConnector.kt
 // - platform/lsp-impl/src/impl/documentSync/LspDocumentSyncManager.kt
-// - platform/lsp/src/api/LspClientCapabilities.kt
 
-//! One running server.
+//! One running server, for the UI. The project's worker has the server itself ([`crate::RunningServer`]).
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader};
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use lsp_types::notification::{self, Notification};
@@ -31,16 +25,12 @@ use serde_json::{Value, json};
 
 use crate::documentation::{Documentation, DocumentationLayout};
 use crate::documents::{Highlighting, OpenDocument};
-use crate::process::{Connection, ServerCommand, terminate};
+use crate::json::{from_value, message, to_value};
 use crate::supposition::Supposed;
-use crate::watched_files::{FileEvent, FileWatch};
+use crate::uri::uri_of;
 use crate::workspace_edit::{ServerEdit, file_changes};
-use crate::{path_to_uri, to_position, to_range, transport, uri_to_path};
+use crate::{to_position, to_range, uri_to_path};
 
-/// The registry's `lsp.server.connect.timeout`.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(100);
-/// `gracefulShutdownAndExit`.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `LspClientImpl.MAX_ERROR_OUTPUT_SIZE`.
 const MAX_ERROR_OUTPUT: usize = 1024 * 1024;
 /// JSON-RPC's `MethodNotFound`.
@@ -61,16 +51,13 @@ impl State {
     }
 }
 
+/// What the UI knows of a server.
 #[derive(Debug, Clone)]
-pub struct ServerConfig {
+pub struct ClientConfig {
     /// The server's name for the user.
     pub name: String,
-    pub command: ServerCommand,
     /// The folders it serves.
     pub roots: Vec<PathBuf>,
-    pub initialization_options: Option<Value>,
-    /// The settings that it may ask for, by their sections.
-    pub configuration: Option<Value>,
     pub documentation_layout: DocumentationLayout,
     /// The `source`s of diagnostics that come from a check of the saved files: their places, and those
     /// of their fixes, are of the text last saved.
@@ -145,7 +132,10 @@ pub enum ShownDocument {
     },
 }
 
-/// Told what happens, on one of the client's threads.
+/// Sends a message to the server, as JSON. It must not wait.
+pub type Sender = Box<dyn Fn(Vec<u8>) + Send>;
+
+/// Told what happens, on the thread that calls the client.
 pub type Handler = Box<dyn Fn(Event) + Send + Sync>;
 
 /// Why a request has no result.
@@ -176,17 +166,15 @@ impl std::error::Error for Failure {}
 type Callback = Box<dyn FnOnce(Result<Value, Failure>) + Send>;
 
 struct Inner {
-    config: ServerConfig,
+    config: ClientConfig,
     handler: Handler,
     shared: Mutex<Shared>,
 }
 
 pub(crate) struct Shared {
     pub state: State,
-    /// To the thread that writes to the server, so that a server that doesn't read can't block
-    /// the caller. Without it nothing can be sent.
-    outgoing: Option<mpsc::Sender<Value>>,
-    process: Option<std::process::Child>,
+    /// Without it nothing can be sent.
+    outgoing: Option<Sender>,
     next_id: i64,
     pub pending: HashMap<i64, Callback>,
     pub capabilities: ServerCapabilities,
@@ -202,30 +190,21 @@ pub(crate) struct Shared {
     published: HashMap<PathBuf, Vec<Diagnostic>>,
     /// By the token as text, with the token as the server sent it.
     progress: HashMap<String, (NumberOrString, Progress)>,
-    /// By the registration's id (`LspDynamicCapabilities`).
-    watches: HashMap<String, Vec<FileWatch>>,
     error_output: String,
 }
 
-/// A server and the connection to it (`LspClientImpl`). Clones are for the same server. It runs
-/// until [`Client::stop`].
+/// A server and what is known of it (`LspClientImpl`). Clones are for the same server.
 #[derive(Clone)]
 pub struct Client(Arc<Inner>, pub(crate) Option<i32>);
 
 impl Client {
-    /// Starts the server in the background. It runs the project's code, more or less, so only for
-    /// a project the user trusts.
-    pub fn start(config: ServerConfig, handler: Handler) -> Self {
-        let command = config.command.clone();
-        Self::connect(config, handler, move || command.connect())
-    }
-
-    fn connect(config: ServerConfig, handler: Handler, connect: impl FnOnce() -> std::io::Result<Connection> + Send + 'static) -> Self {
+    /// For a server that starts. It has to be told what the server says.
+    pub fn new(config: ClientConfig, handler: Handler, outgoing: Sender) -> Self {
         let shared = Shared {
             state: State::Initializing,
-            outgoing: None,
-            process: None,
-            next_id: 0,
+            outgoing: Some(outgoing),
+            // 0 is the worker's.
+            next_id: 1,
             pending: HashMap::new(),
             capabilities: ServerCapabilities::default(),
             type_hierarchy: false,
@@ -235,26 +214,17 @@ impl Client {
             last_supposed: 0,
             published: HashMap::new(),
             progress: HashMap::new(),
-            watches: HashMap::new(),
             error_output: String::new(),
         };
-        let client = Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }), None);
-        let this = client.clone();
-        thread::spawn(move || this.run(connect));
-        client
+        Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }), None)
     }
 
-    pub fn config(&self) -> &ServerConfig {
+    pub fn config(&self) -> &ClientConfig {
         &self.0.config
     }
 
     pub fn state(&self) -> State {
         self.lock().state
-    }
-
-    /// The server's process, while it runs.
-    pub fn process(&self) -> Option<u32> {
-        self.lock().process.as_ref().map(|process| process.id())
     }
 
     /// What the server can do; nothing before it runs.
@@ -468,18 +438,6 @@ impl Client {
         &self.0.config.saved_text_sources
     }
 
-    /// Tells the server about those of the changes on the disk that it wants to know of
-    /// (`processFileEvents`).
-    pub fn files_changed(&self, events: &[FileEvent]) {
-        let shared = self.lock();
-        let watches: Vec<&FileWatch> = shared.watches.values().flatten().collect();
-        let wanted = events.iter().filter(|event| watches.iter().any(|watch| watch.wants(event)));
-        let changes: Vec<_> = wanted.filter_map(|event| Some(lsp_types::FileEvent::new(uri_of(&event.path)?, event.kind))).collect();
-        if !changes.is_empty() && shared.state == State::Running {
-            shared.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes });
-        }
-    }
-
     /// Tells the server whether its edit was made, or why not.
     pub fn edit_applied(&self, request: ServerRequest, result: Result<(), String>) {
         let answer = ApplyWorkspaceEditResponse { applied: result.is_ok(), failure_reason: result.err(), failed_change: None };
@@ -491,27 +449,9 @@ impl Client {
         self.lock().send(json!({"jsonrpc": "2.0", "id": request.0, "result": to_value(ShowDocumentResult { success })}));
     }
 
-    /// Stops the server in the background: asks it to, and kills it if it doesn't.
+    /// The server is being stopped, and isn't asked anything any more.
     pub fn stop(&self) {
-        let running = self.state() == State::Running;
-        if !self.set_stopped(State::ShutdownNormally) {
-            return;
-        }
-        let this = self.clone();
-        thread::spawn(move || {
-            if running {
-                let (sender, receiver) = mpsc::channel();
-                let answered = Box::new(move |_| {
-                    let _ = sender.send(());
-                });
-                let sent = this.lock().request(request::Shutdown::METHOD, Value::Null, answered);
-                if sent.is_some() && receiver.recv_timeout(SHUTDOWN_TIMEOUT).is_err() {
-                    log::warn!("{this}: no answer to `shutdown`");
-                }
-                this.lock().notify::<notification::Exit>(());
-            }
-            this.disconnect();
-        });
+        self.set_stopped(State::ShutdownNormally);
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
@@ -531,130 +471,40 @@ impl Client {
         (self.0.handler)(event);
     }
 
-    /// Connects, then reads messages until the connection ends.
-    fn run(self, connect: impl FnOnce() -> std::io::Result<Connection>) {
-        let start = Instant::now();
-        let Connection { mut input, output, errors, process } = match connect() {
-            Ok(connection) => connection,
-            Err(error) => return self.fail(&format!("The server did not start: {error}")),
+    /// The server runs, and has answered this to `initialize`.
+    pub fn started(&self, answer: &[u8]) {
+        let result = serde_json::from_slice::<Value>(answer).map_err(|error| error.to_string());
+        let is_there = |value: &Value| !matches!(value, Value::Null | Value::Bool(false));
+        let type_hierarchy = result.as_ref().is_ok_and(|result| is_there(&result["capabilities"]["typeHierarchyProvider"]));
+        let result = match result.and_then(|result| from_value::<InitializeResult>(result).map_err(|error| error.to_string())) {
+            Ok(result) => result,
+            Err(error) => return self.ended(&format!("The server failed to initialize: {error}")),
         };
-        let (outgoing, messages) = mpsc::channel::<Value>();
-        thread::spawn(move || {
-            for message in messages {
-                if transport::write(&mut input, &message).is_err() {
-                    // The reader finds out that the server is gone.
-                    break;
-                }
-            }
-        });
-        let stopped = {
-            let mut shared = self.lock();
-            shared.outgoing = Some(outgoing);
-            shared.process = process;
-            shared.state.is_stopped()
-        };
-        if stopped {
-            return self.disconnect();
-        }
-
-        let this = self.clone();
-        thread::spawn(move || {
-            let mut errors = BufReader::new(errors);
-            let mut line = Vec::new();
-            while errors.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
-                let text = String::from_utf8_lossy(&line);
-                log::info!("{this}: {}", text.trim_end());
-                this.lock().append_error_output(&text);
-                line.clear();
-            }
-        });
-
-        let this = self.clone();
-        thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            let error = loop {
-                match transport::read(&mut output) {
-                    Ok(Some(message)) => this.received(message),
-                    Ok(None) => break "The server closed the connection".to_string(),
-                    Err(error) => break format!("The connection to the server failed: {error}"),
-                }
-            };
-            this.fail(&error);
-        });
-
-        let (sender, receiver) = mpsc::channel();
-        let this = self.clone();
-        // On the reader's thread, so that the server's next messages find it running.
-        let initialized = Box::new(move |result: Result<Value, Failure>| {
-            let type_hierarchy = result
-                .as_ref()
-                .is_ok_and(|result| !matches!(result["capabilities"]["typeHierarchyProvider"], Value::Null | Value::Bool(false)));
-            let result = result.and_then(from_value::<InitializeResult>);
-            this.lock().type_hierarchy = type_hierarchy;
-            drop(sender.send(result.map(|result| this.initialized(result, start.elapsed()))));
-        });
-        let mut params = to_value(self.initialize_params());
-        crate::pulled_diagnostics::add_capabilities(&mut params["capabilities"]);
-        self.lock().request(request::Initialize::METHOD, params, initialized);
-        match receiver.recv_timeout(CONNECT_TIMEOUT) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => self.fail(&format!("The server failed to initialize: {error}")),
-            Err(_) => self.fail("The server did not initialize in time"),
-        }
-    }
-
-    fn initialized(&self, result: InitializeResult, elapsed: Duration) {
         {
             let mut shared = self.lock();
             if shared.state != State::Initializing {
                 return;
             }
             shared.state = State::Running;
+            shared.type_hierarchy = type_hierarchy;
             shared.capabilities = result.capabilities;
             shared.version = result.server_info.as_ref().and_then(|info| info.version.clone());
-            shared.notify::<notification::Initialized>(InitializedParams {});
-            // Some servers ask for their settings, others wait until they are told, and a few do both.
-            if let Some(settings) = self.0.config.configuration.clone() {
-                shared.notify::<notification::DidChangeConfiguration>(DidChangeConfigurationParams { settings });
-            }
         }
         let version = result.server_info.map(|info| format!("{} {}", info.name, info.version.unwrap_or_default()));
-        log::info!("{self}: initialized in {elapsed:.3?} ({})", version.unwrap_or_default().trim_end());
+        log::info!("{self}: runs ({})", version.unwrap_or_default().trim_end());
         self.emit(Event::StateChanged(State::Running));
     }
 
-    fn initialize_params(&self) -> InitializeParams {
-        #[allow(deprecated)]
-        InitializeParams {
-            process_id: Some(std::process::id()),
-            // Some old servers know only this one.
-            root_uri: self.0.config.roots.first().filter(|_| self.0.config.roots.len() == 1).and_then(|root| uri_of(root)),
-            initialization_options: self.0.config.initialization_options.clone(),
-            capabilities: client_capabilities(),
-            workspace_folders: Some(self.workspace_folders()),
-            client_info: Some(ClientInfo { name: "Jolt".into(), version: Some(env!("CARGO_PKG_VERSION").into()) }),
-            ..InitializeParams::default()
-        }
+    /// The server has written this to its error stream.
+    pub fn wrote_errors(&self, text: &str) {
+        self.lock().append_error_output(text);
     }
 
-    fn workspace_folders(&self) -> Vec<WorkspaceFolder> {
-        let folder = |root: &PathBuf| {
-            let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
-            Some(WorkspaceFolder { uri: uri_of(root)?, name })
-        };
-        self.0.config.roots.iter().filter_map(folder).collect()
-    }
-
-    /// Ends in `ShutdownUnexpectedly`, unless it has stopped already.
-    fn fail(&self, error: &str) {
+    /// The server has ended by itself, for this reason. Ends in `ShutdownUnexpectedly`, unless it has stopped already.
+    pub fn ended(&self, reason: &str) {
+        self.lock().append_error_output(reason);
         if self.set_stopped(State::ShutdownUnexpectedly) {
-            log::warn!("{self}: {error}");
-            self.lock().append_error_output(error);
-            self.disconnect();
-        } else {
-            // It was being stopped, and won't answer `shutdown` any more.
-            let pending = std::mem::take(&mut self.lock().pending);
-            pending.into_values().for_each(|callback| callback(Err(Failure::NotRunning)));
+            log::warn!("{self}: {reason}");
         }
     }
 
@@ -666,6 +516,7 @@ impl Client {
                 return false;
             }
             shared.state = state;
+            shared.outgoing = None;
             shared.supposed = None;
             shared.documents.clear();
             (std::mem::take(&mut shared.pending), std::mem::take(&mut shared.progress))
@@ -676,19 +527,15 @@ impl Client {
         true
     }
 
-    fn disconnect(&self) {
-        let process = {
-            let mut shared = self.lock();
-            // Ends the writer, which closes the server's input.
-            shared.outgoing = None;
-            shared.process.take()
-        };
-        if let Some(process) = process {
-            terminate(process);
+    /// The server has sent a message, as JSON.
+    pub fn received(&self, message: &[u8]) {
+        match serde_json::from_slice(message) {
+            Ok(message) => self.take(message),
+            Err(error) => log::warn!("{self}: a message can't be read: {error}"),
         }
     }
 
-    fn received(&self, mut message: Value) {
+    fn take(&self, mut message: Value) {
         let id = message.get("id").cloned();
         let method = message.get("method").and_then(Value::as_str).map(str::to_string);
         let mut params = message.get_mut("params").map(Value::take).unwrap_or_default();
@@ -751,35 +598,6 @@ impl Client {
     /// The result of a request from the server; none for one that isn't supported.
     fn answer(&self, method: &str, params: Value) -> Option<Value> {
         match method {
-            request::WorkspaceConfiguration::METHOD => {
-                let params: ConfigurationParams = from_value(params).ok()?;
-                let configuration = self.0.config.configuration.as_ref();
-                let settings = params.items.iter().map(|item| match (configuration, item.section.as_deref()) {
-                    (Some(configuration), Some(section)) => settings_of(configuration, section),
-                    (Some(configuration), None) => configuration.clone(),
-                    (None, _) => Value::Null,
-                });
-                Some(settings.collect())
-            }
-            request::WorkspaceFoldersRequest::METHOD => Some(to_value(self.workspace_folders())),
-            request::WorkDoneProgressCreate::METHOD => Some(Value::Null),
-            request::RegisterCapability::METHOD => {
-                let params: RegistrationParams = from_value(params).ok()?;
-                for registration in params.registrations {
-                    if registration.method == notification::DidChangeWatchedFiles::METHOD
-                        && let Some(options) = registration.register_options.and_then(|options| from_value(options).ok())
-                    {
-                        self.lock().watches.insert(registration.id, FileWatch::all(options));
-                    }
-                }
-                Some(Value::Null)
-            }
-            request::UnregisterCapability::METHOD => {
-                let params: UnregistrationParams = from_value(params).ok()?;
-                let mut shared = self.lock();
-                params.unregisterations.iter().for_each(|registration| drop(shared.watches.remove(&registration.id)));
-                Some(Value::Null)
-            }
             request::SemanticTokensRefresh::METHOD => {
                 self.emit(Event::NamesChanged);
                 Some(Value::Null)
@@ -904,7 +722,7 @@ impl std::fmt::Display for Client {
 
 impl Shared {
     fn send(&self, message: Value) -> bool {
-        self.outgoing.as_ref().is_some_and(|outgoing| outgoing.send(message).is_ok())
+        self.outgoing.as_ref().inspect(|send| send(message.to_string().into_bytes())).is_some()
     }
 
     /// The request's ID, if it was sent; else the callback has been told.
@@ -985,168 +803,22 @@ impl<R: Request> Drop for Response<R> {
     }
 }
 
-fn message(mut message: Value, params: Value) -> Value {
-    // JSON-RPC allows no `null` parameters.
-    if !params.is_null() {
-        message["params"] = params;
-    }
-    message
-}
-
-/// The settings of a section, which is a name or, with dots, a way through nested ones; null if there are none.
-fn settings_of(configuration: &Value, section: &str) -> Value {
-    let whole = configuration.get(section);
-    whole.or_else(|| section.split('.').try_fold(configuration, |settings, name| settings.get(name))).cloned().unwrap_or_default()
-}
-
-pub(crate) fn uri_of(path: &Path) -> Option<Uri> {
-    path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
-}
-
-fn to_value(value: impl serde::Serialize) -> Value {
-    serde_json::to_value(value).expect("LSP's types have string keys")
-}
-
-fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Failure> {
-    serde_json::from_value(value).map_err(|error| Failure::Invalid(error.to_string()))
-}
-
-/// `createClientCapabilities`, for what Jolt has so far: servers act on what they read here.
-fn client_capabilities() -> ClientCapabilities {
-    let link_support = GotoCapability { dynamic_registration: Some(false), link_support: Some(true) };
-    ClientCapabilities {
-        workspace: Some(WorkspaceClientCapabilities {
-            configuration: Some(true),
-            workspace_folders: Some(true),
-            apply_edit: Some(true),
-            file_operations: Some(WorkspaceFileOperationsClientCapabilities {
-                dynamic_registration: Some(false),
-                will_rename: Some(true),
-                ..WorkspaceFileOperationsClientCapabilities::default()
-            }),
-            did_change_watched_files: Some(DidChangeWatchedFilesClientCapabilities {
-                dynamic_registration: Some(true),
-                relative_pattern_support: Some(true),
-            }),
-            symbol: Some(WorkspaceSymbolClientCapabilities {
-                symbol_kind: Some(SymbolKindCapability { value_set: Some(crate::workspace_symbols::KINDS.to_vec()) }),
-                tag_support: Some(TagSupport { value_set: vec![SymbolTag::DEPRECATED] }),
-                ..WorkspaceSymbolClientCapabilities::default()
-            }),
-            semantic_tokens: Some(SemanticTokensWorkspaceClientCapabilities { refresh_support: Some(true) }),
-            inlay_hint: Some(InlayHintWorkspaceClientCapabilities { refresh_support: Some(true) }),
-            code_lens: Some(CodeLensWorkspaceClientCapabilities { refresh_support: Some(true) }),
-            workspace_edit: Some(WorkspaceEditClientCapabilities {
-                document_changes: Some(true),
-                resource_operations: Some(vec![
-                    ResourceOperationKind::Create,
-                    ResourceOperationKind::Rename,
-                    ResourceOperationKind::Delete,
-                ]),
-                failure_handling: Some(FailureHandlingKind::Abort),
-                ..WorkspaceEditClientCapabilities::default()
-            }),
-            ..WorkspaceClientCapabilities::default()
-        }),
-        text_document: Some(TextDocumentClientCapabilities {
-            synchronization: Some(TextDocumentSyncClientCapabilities {
-                dynamic_registration: Some(false),
-                will_save: Some(false),
-                will_save_wait_until: Some(false),
-                did_save: Some(true),
-            }),
-            publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
-                related_information: Some(true),
-                tag_support: Some(TagSupport { value_set: vec![DiagnosticTag::UNNECESSARY, DiagnosticTag::DEPRECATED] }),
-                version_support: Some(true),
-                code_description_support: Some(true),
-                data_support: Some(true),
-            }),
-            completion: Some(crate::completion::capabilities()),
-            signature_help: Some(crate::signature_help::capabilities()),
-            definition: Some(link_support),
-            type_definition: Some(link_support),
-            implementation: Some(link_support),
-            references: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            document_highlight: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            document_symbol: Some(crate::document_symbols::capabilities()),
-            document_link: Some(crate::document_links::capabilities()),
-            color_provider: Some(DocumentColorClientCapabilities { dynamic_registration: Some(false) }),
-            hover: Some(HoverClientCapabilities {
-                dynamic_registration: Some(false),
-                content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
-            }),
-            code_action: Some(CodeActionClientCapabilities {
-                dynamic_registration: Some(false),
-                code_action_literal_support: Some(CodeActionLiteralSupport {
-                    code_action_kind: CodeActionKindLiteralSupport {
-                        value_set: [
-                            CodeActionKind::EMPTY,
-                            CodeActionKind::QUICKFIX,
-                            CodeActionKind::REFACTOR,
-                            CodeActionKind::REFACTOR_EXTRACT,
-                            CodeActionKind::REFACTOR_INLINE,
-                            CodeActionKind::REFACTOR_REWRITE,
-                            CodeActionKind::SOURCE,
-                        ]
-                        .map(|kind| kind.as_str().to_string())
-                        .to_vec(),
-                    },
-                }),
-                is_preferred_support: Some(true),
-                disabled_support: Some(true),
-                data_support: Some(true),
-                resolve_support: Some(CodeActionCapabilityResolveSupport { properties: vec!["edit".into(), "command".into()] }),
-                honors_change_annotations: Some(false),
-            }),
-            semantic_tokens: Some(crate::semantic_tokens::capabilities()),
-            inlay_hint: Some(crate::inlay_hints::capabilities()),
-            code_lens: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            folding_range: Some(crate::folding_ranges::capabilities()),
-            call_hierarchy: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            type_hierarchy: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            range_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            on_type_formatting: Some(DynamicRegistrationClientCapabilities { dynamic_registration: Some(false) }),
-            rename: Some(RenameClientCapabilities {
-                dynamic_registration: Some(false),
-                prepare_support: Some(true),
-                prepare_support_default_behavior: Some(PrepareSupportDefaultBehavior::IDENTIFIER),
-                honors_change_annotations: Some(false),
-            }),
-            ..TextDocumentClientCapabilities::default()
-        }),
-        window: Some(WindowClientCapabilities {
-            work_done_progress: Some(true),
-            show_document: Some(ShowDocumentClientCapabilities { support: true }),
-            ..WindowClientCapabilities::default()
-        }),
-        general: Some(GeneralClientCapabilities {
-            position_encodings: Some(vec![PositionEncodingKind::UTF16]),
-            ..GeneralClientCapabilities::default()
-        }),
-        // rust-analyzer's own: edits that are snippets, and the commands it may use, without which it tells nothing about code.
-        experimental: Some(json!({
-            "snippetTextEdit": true,
-            "commands": {"commands": [crate::code_lens::SHOW_REFERENCES, crate::code_lens::GO_TO_LOCATION]},
-        })),
-        ..ClientCapabilities::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use super::*;
+    use crate::FileChange;
     use futures::executor::block_on;
-    use std::io::{PipeWriter, empty, pipe};
 
     const WAIT: Duration = Duration::from_secs(10);
 
     /// The server's end of a connection.
     struct Server {
-        /// What the client sends. A thread reads it, so that a message that doesn't come fails the test.
+        client: Client,
+        /// What the client sends.
         input: mpsc::Receiver<Value>,
-        output: PipeWriter,
         events: mpsc::Receiver<Event>,
     }
 
@@ -1156,7 +828,7 @@ mod tests {
         }
 
         fn write(&mut self, message: Value) {
-            transport::write(&mut self.output, &message).unwrap();
+            self.client.received(message.to_string().as_bytes());
         }
 
         fn event(&self) -> Event {
@@ -1164,29 +836,16 @@ mod tests {
         }
 
         fn initialize(&mut self, capabilities: Value) {
-            let initialize = self.read();
-            assert_eq!(initialize["method"], "initialize");
-            assert_eq!(initialize["params"]["rootUri"], "file:///project");
-            self.write(json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {"capabilities": capabilities}}));
-            assert_eq!(self.read()["method"], "initialized");
-            let settings = self.read();
-            assert_eq!(settings["method"], "workspace/didChangeConfiguration");
-            assert_eq!(settings["params"]["settings"]["x/y"], true);
+            self.client.started(json!({"capabilities": capabilities}).to_string().as_bytes());
             assert_eq!(self.event(), Event::StateChanged(State::Running));
         }
     }
 
     fn start() -> (Client, Server) {
-        let (server_input, client_output) = pipe().unwrap();
-        let (client_input, server_output) = pipe().unwrap();
         let (sender, events) = mpsc::channel();
-        let command = ServerCommand { program: "server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
-        let config = ServerConfig {
+        let config = ClientConfig {
             name: "test".into(),
-            command,
             roots: vec!["/project".into()],
-            initialization_options: None,
-            configuration: Some(json!({"a": {"b": 1}, "x/y": true})),
             documentation_layout: DocumentationLayout::SignatureFirst,
             saved_text_sources: vec!["rustc".into()],
             check_progress: Some("check/".into()),
@@ -1194,19 +853,10 @@ mod tests {
             switches_source_and_header: false,
             action_kinds: vec![("extract_variable:".into(), "refactor.extract.variable".into())],
         };
-        let connection =
-            Connection { input: Box::new(client_output), output: Box::new(client_input), errors: Box::new(empty()), process: None };
-        let client = Client::connect(config, Box::new(move |event| drop(sender.send(event))), move || Ok(connection));
-        let (sender, input) = mpsc::channel();
-        thread::spawn(move || {
-            let mut messages = BufReader::new(server_input);
-            while let Ok(Some(message)) = transport::read(&mut messages) {
-                if sender.send(message).is_err() {
-                    break;
-                }
-            }
-        });
-        (client, Server { input, output: server_output, events })
+        let (outgoing, input) = mpsc::channel();
+        let send = move |message: Vec<u8>| drop(outgoing.send(serde_json::from_slice(&message).unwrap()));
+        let client = Client::new(config, Box::new(move |event| drop(sender.send(event))), Box::new(send));
+        (client.clone(), Server { client, input, events })
     }
 
     fn started(sync: Value) -> (Client, Server) {
@@ -1339,7 +989,7 @@ mod tests {
             let place = |action: crate::Action| {
                 let title = action.title.clone();
                 let Ok((changes, None)) = block_on(client.resolve_action(action)) else { panic!("{title}") };
-                let [crate::FileChange::Edit { version, edits, .. }] = &changes[..] else { panic!("{changes:?}") };
+                let [FileChange::Edit { version, edits, .. }] = &changes[..] else { panic!("{changes:?}") };
                 assert_eq!(*version, client.version(path));
                 edits[0].range.start.character
             };
@@ -1566,17 +1216,7 @@ mod tests {
 
     #[test]
     fn the_servers_requests() {
-        let (client, mut server) = started(json!(2));
-        server.write(json!({"jsonrpc": "2.0", "id": "x", "method": "workspace/configuration", "params": {"items": [{"section": "a.b"}, {"section": "x/y"}, {"section": "c.d"}]}}));
-        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": "x", "result": [1, true, null]}));
-        let watch = json!({"watchers": [{"globPattern": "**/*.py"}]});
-        let registration = json!({"registrations": [{"id": "w", "method": "workspace/didChangeWatchedFiles", "registerOptions": watch}]});
-        server.write(json!({"jsonrpc": "2.0", "id": 2, "method": "client/registerCapability", "params": registration}));
-        assert_eq!(server.read(), json!({"jsonrpc": "2.0", "id": 2, "result": null}));
-        let changed = |path: &str| FileEvent { path: path.into(), kind: FileChangeType::CHANGED };
-        client.files_changed(&[changed("/p/a.txt")]);
-        client.files_changed(&[changed("/p/a.txt"), changed("/p/a.py")]);
-        assert_eq!(server.read()["params"], json!({"changes": [{"uri": "file:///p/a.py", "type": 2}]}));
+        let (_client, mut server) = started(json!(2));
         server.write(json!({"jsonrpc": "2.0", "id": 1, "method": "no/such"}));
         assert_eq!(server.read()["error"]["code"], METHOD_NOT_FOUND);
     }
@@ -1603,80 +1243,48 @@ mod tests {
     }
 
     #[test]
-    fn stopping_asks_the_server() {
+    fn a_stopped_server_is_not_asked() {
         let (client, mut server) = started(json!(2));
         let response = client.request::<request::Shutdown>(());
-        server.read();
+        assert_eq!(server.read()["id"], 1);
         client.stop();
         assert_eq!(server.event(), Event::StateChanged(State::ShutdownNormally));
         assert_eq!(block_on(response), Err(Failure::NotRunning));
-        let shutdown = server.read();
-        assert_eq!(shutdown["method"], "shutdown");
-        server.write(json!({"jsonrpc": "2.0", "id": shutdown["id"], "result": null}));
-        assert_eq!(server.read()["method"], "exit");
-        assert_eq!(server.input.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected));
-        drop(server.output);
-        assert!(server.events.recv_timeout(Duration::from_millis(100)).is_err());
+        // Its end is no surprise.
+        client.ended("gone");
+        assert!(server.events.try_recv().is_err());
         assert_eq!(client.state(), State::ShutdownNormally);
+        assert_eq!(block_on(client.request::<request::Shutdown>(())), Err(Failure::NotRunning));
+        assert_eq!(server.input.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
-    fn a_server_that_goes_away_while_stopping() {
+    fn a_save_is_told_if_the_server_asked_for_it() {
         let (client, mut server) = started(json!({"change": 2}));
         let path = Path::new("/project/a");
         client.open(path, "", &Rope::new());
         server.read();
-        // It didn't ask for `didSave`: `shutdown` is the next message.
         client.save(path);
-        let start = Instant::now();
-        client.stop();
-        assert_eq!(server.read()["method"], "shutdown");
-        drop(server.output);
-        while client.lock().outgoing.is_some() {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(start.elapsed() < SHUTDOWN_TIMEOUT / 2);
+        assert!(server.input.try_recv().is_err());
     }
 
     #[test]
     fn a_server_that_goes_away() {
         let (client, server) = started(json!(2));
-        drop(server.output);
-        assert_eq!(server.events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
+        client.wrote_errors("one\n");
+        client.ended("closed");
+        assert_eq!(server.event(), Event::StateChanged(State::ShutdownUnexpectedly));
+        assert_eq!(client.error_output(), "one\nclosed");
         assert_eq!(block_on(client.request::<request::Shutdown>(())), Err(Failure::NotRunning));
         client.open(Path::new("/project/a"), "", &Rope::new());
         assert!(!client.is_open(Path::new("/project/a")));
     }
 
     #[test]
-    fn a_server_that_fails_to_initialize() {
-        let (client, mut server) = start();
-        let id = server.read()["id"].clone();
-        server.write(json!({"jsonrpc": "2.0", "id": id, "error": {"code": 1, "message": "broken"}}));
+    fn an_answer_to_initialize_that_is_not_valid() {
+        let (client, server) = start();
+        client.started(b"{}");
         assert_eq!(server.event(), Event::StateChanged(State::ShutdownUnexpectedly));
-        while !client.error_output().contains("broken") {
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn a_program_that_does_not_exist() {
-        let (sender, events) = mpsc::channel();
-        let command = ServerCommand { program: "/no/such/server".into(), args: Vec::new(), env: Vec::new(), folder: "/".into() };
-        let config = ServerConfig {
-            name: "test".into(),
-            command,
-            roots: Vec::new(),
-            initialization_options: None,
-            configuration: None,
-            documentation_layout: DocumentationLayout::SignatureFirst,
-            saved_text_sources: Vec::new(),
-            check_progress: None,
-            formats_on_typing: false,
-            switches_source_and_header: false,
-            action_kinds: Vec::new(),
-        };
-        let _client = Client::start(config, Box::new(move |event| drop(sender.send(event))));
-        assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::StateChanged(State::ShutdownUnexpectedly));
+        assert!(client.error_output().starts_with("The server failed to initialize"));
     }
 }

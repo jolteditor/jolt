@@ -13,6 +13,8 @@ package jolt.worker;
 
 import "file.proto";
 import "git.proto";
+import "language_servers.proto";
+import "machine.proto";
 import "search.proto";
 
 message Envelope {
@@ -22,6 +24,7 @@ message Envelope {
     Response response = 3;
     Cancel cancel = 4;
     Progress progress = 5;
+    Said said = 6;
   }
 }
 
@@ -42,6 +45,8 @@ message Request {
     GitRequest git = 2;
     FileRequest file = 3;
     SearchRequest search = 4;
+    LanguageServerRequest language_server = 5;
+    MachineRequest machine = 6;
   }
 }
 
@@ -54,6 +59,8 @@ message Response {
     GitResponse git = 4;
     FileResponse file = 5;
     SearchResponse search = 6;
+    LanguageServerResponse language_server = 7;
+    MachineResponse machine = 8;
   }
 }
 
@@ -63,6 +70,15 @@ message NotSupported {}
 // there need not be an answer, as nobody waits for it.
 message Cancel {
   uint64 number = 1;
+}
+
+// Something that is said to a request after it was sent, such as a message to the language server that it runs. It arrives in the order
+// that it was said in, also before the first answer. What is said to a request that is over is ignored.
+message Said {
+  uint64 number = 1;
+  oneof kind {
+    bytes to_language_server = 2;
+  }
 }
 
 // What the program that runs for a request reported last.

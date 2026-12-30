@@ -285,6 +285,8 @@ mod git_repositories;
 mod git_rewriting;
 mod git_stashes;
 mod git_tags;
+mod language_servers;
+mod machine;
 mod search;
 
 messages! {

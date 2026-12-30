@@ -3,7 +3,7 @@
 
 mod disk_changes;
 mod disk_usage;
-pub mod exclusions;
+mod exclusions;
 mod file_changes;
 mod file_commands;
 mod file_copies;
@@ -14,9 +14,11 @@ mod folders;
 mod git;
 mod git_log;
 mod ignored;
+mod language_servers;
+mod machine;
 mod module_files;
 mod operations;
-pub mod parallel;
+mod parallel;
 mod repositories;
 mod search;
 mod trash;
@@ -24,7 +26,7 @@ mod unsaved;
 mod worktrees;
 
 use exclusions::Cancel;
-pub use folders::{ChangesOnDisk, read_exclusions};
+pub use folders::ChangesOnDisk;
 pub use ignored::is_ignored;
 pub use trash::use_test_trash;
 
@@ -53,21 +55,23 @@ use jolt_protocol::{
     ForgetFileCommands, FoundFiles, GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory,
     GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase,
     GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate,
-    GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, IncludeModuleFolder, InspectFolders, InspectedFolder, ListGitCommitsAfter,
-    ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches,
-    ListSearchedFiles, LookAroundPath, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile, PathKind,
-    PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit,
+    GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, Heard, IncludeModuleFolder, InspectFolders, InspectedFolder,
+    InstallLanguageServer, LanguageServer, LanguageServerInstallation, LanguageServerOutput, ListGitCommitsAfter, ListGitFolder,
+    ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers,
+    ListSearchedFiles, LookAroundPath, MachineUsage, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile,
+    PathKind, PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit,
     ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
     ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween,
     ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
     ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
     ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories,
-    ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadPathKinds,
-    ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
-    RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
-    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, SourceFolder,
-    StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit,
-    UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
+    ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadMachineUsage,
+    ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit,
+    RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
+    RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
+    SaveGitStagedFile, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
+    UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders,
+    WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -95,6 +99,7 @@ pub async fn serve(pipe: Pipe, changes_on_disk: ChangesOnDisk, spawn: impl Fn(Bo
 struct Worker {
     file_commands: file_commands::FileCommands,
     git_logs: git_log::GitLogs,
+    language_servers: language_servers::Running,
     projects: folders::Projects,
     searched: search::scopes::Listings,
     stashed_for_rebase: operations::StashedForRebase,
@@ -102,6 +107,22 @@ struct Worker {
 
 #[allow(non_snake_case)]
 impl Answers for Worker {
+    fn ListLanguageServers(&self, _: ListLanguageServers, _: &Progress) -> Vec<LanguageServer> {
+        language_servers::list()
+    }
+
+    fn RunLanguageServer(&self, request: RunLanguageServer, updates: Updates<LanguageServerOutput>, heard: Heard<RunLanguageServer>) {
+        self.language_servers.run(request, updates, heard, &self.projects);
+    }
+
+    fn InstallLanguageServer(&self, request: InstallLanguageServer, progress: &Progress) -> LanguageServerInstallation {
+        language_servers::install(request, progress)
+    }
+
+    fn ReadMachineUsage(&self, request: ReadMachineUsage, _: &Progress) -> MachineUsage {
+        machine::usage(&request, &self.language_servers)
+    }
+
     fn FindText(&self, request: FindText, updates: Updates<TextFound>) {
         search::text::find(request, &self.searched, &updates);
     }

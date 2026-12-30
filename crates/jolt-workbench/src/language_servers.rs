@@ -14,7 +14,7 @@
 // - platform/lang-impl/src/com/intellij/codeInsight/daemon/impl/ShowIntentionsPass.java (getActionsToShow)
 
 //! A project window's language servers. One starts when a file it supports opens in a trusted
-//! project, and runs until the window closes. The plugins say which servers there are.
+//! project, and runs until the window closes. The project's worker has them, and says which there are.
 
 mod lending;
 mod pulling;
@@ -23,7 +23,6 @@ pub(crate) use lending::Loans;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -34,14 +33,19 @@ use jolt_editor::{
     Severity,
 };
 use jolt_lsp::types::{CompletionItemKind, MessageType};
-use jolt_lsp::{Action, Client, DocumentationLayout, Event, FileChange, Progress, ServerCommand, ServerConfig, ShownDocument, State};
-use jolt_plugins::{Command, Plugin, Project, ServerSource};
+use jolt_lsp::{Action, Client, ClientConfig, Event, FileChange, Progress, ShownDocument, State};
+use jolt_protocol::{
+    InstallLanguageServer, LanguageServer, LanguageServerId, LanguageServerInstallation, LanguageServerOutput, LanguageServerSource,
+    ListLanguageServers, RunLanguageServer, Speaker, ToLanguageServer, Watching,
+};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
-use crate::editor_area::EditorArea;
+use crate::editor_area::{EditorArea, disk};
+use crate::project_files::default_lines;
 use crate::read_only_status::{self, ReadonlyStatusHandler};
+use crate::workers;
 
 /// The registry's `lsp.max.clients` (`LspClientManagerImpl.MAX_LSP_CLIENTS`).
 const MAX_SERVERS: usize = 10;
@@ -49,8 +53,6 @@ const MAX_SERVERS: usize = 10;
 const MAX_RESTARTS: usize = 3;
 const RESTART_WINDOW: Duration = Duration::from_secs(3 * 60);
 const RESTART_DELAY: Duration = Duration::from_secs(1);
-/// How often to look whether an installation has ended.
-const INSTALL_POLL: Duration = Duration::from_millis(100);
 /// `SHOW_MESSAGE_NOTIFICATION_GROUP`.
 pub(crate) const MESSAGES: &str = "LSP window/showMessage";
 /// The notifications about servers that aren't there, which have no counterpart in IntelliJ's LSP
@@ -61,29 +63,27 @@ const STOPPED: &str = "Language service stopped or restarted";
 /// The project property with the files' levels.
 const HIGHLIGHT_LEVELS_KEY: &str = "highlighting.levels";
 
-/// A plugin's server.
-#[derive(Clone, Copy)]
-struct Server {
-    plugin: &'static Plugin,
-    server: &'static jolt_plugins::Server,
+/// A server that a plugin of the worker's knows.
+#[derive(Clone)]
+struct Server(Rc<LanguageServer>);
+
+impl std::ops::Deref for Server {
+    type Target = LanguageServer;
+
+    fn deref(&self) -> &LanguageServer {
+        &self.0
+    }
 }
 
-/// The names of the plugin and its server.
-pub(crate) type ServerKey = (&'static str, &'static str);
-
 impl Server {
-    fn key(self) -> ServerKey {
-        (self.plugin.name(), &self.server.id)
-    }
-
     /// What the user has to install for it.
-    fn installed_as(self) -> &'static str {
-        self.server.installed_as.as_ref().unwrap_or(&self.server.name)
+    fn installed_as(&self) -> &str {
+        self.installed_as.as_deref().unwrap_or(&self.name)
     }
 
-    fn supports(self, path: &Path) -> bool {
+    fn supports(&self, path: &Path) -> bool {
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
-        self.server.file_patterns.iter().any(|pattern| matches_pattern(pattern, &name))
+        self.file_patterns.iter().any(|pattern| matches_pattern(pattern, &name))
     }
 }
 
@@ -104,13 +104,6 @@ pub(crate) fn lang_message(key: &str, args: &[&str], cx: &App) -> gpui::SharedSt
     jolt_ui::popup_menu::ActionTexts::message("messages.LangBundle", key, args, cx).unwrap_or_default()
 }
 
-/// What a plugin gives its server.
-#[derive(Default)]
-struct Options {
-    initialization: Option<serde_json::Value>,
-    configuration: Option<serde_json::Value>,
-}
-
 struct Running {
     /// Which run its events are from.
     run: usize,
@@ -119,6 +112,8 @@ struct Running {
     open: HashSet<PathBuf>,
     progress: HashMap<String, ProcessId>,
     questions: pulling::Questions,
+    /// Hears what the server says. The worker ends the server when this is dropped.
+    _listening: Task<()>,
 }
 
 /// What the servers found in some file has changed.
@@ -131,20 +126,20 @@ pub(crate) struct LanguageServers {
     window: AnyWindowHandle,
     editors: Entity<EditorArea>,
     processes: Entity<BackgroundProcesses>,
-    /// Empty until the plugins are loaded.
+    /// Empty until the worker has said which there are.
     servers: Vec<Server>,
     running: Vec<Running>,
     /// Those that stopped unexpectedly, until they start again.
     terminated: Vec<(usize, Server, Client)>,
     /// Stopped by the user while these files were open: one starts again when another opens.
-    halted: HashMap<ServerKey, HashSet<PathBuf>>,
+    halted: HashMap<LanguageServerId, HashSet<PathBuf>>,
     /// Being looked for, or about to be restarted.
-    pending: HashSet<ServerKey>,
+    pending: HashSet<LanguageServerId>,
     /// Not there, or crashed too often: these don't start by themselves.
-    blocked: HashSet<ServerKey>,
+    blocked: HashSet<LanguageServerId>,
     /// What the user has been asked to install: one package can have several servers.
-    offered: HashSet<&'static str>,
-    crashes: HashMap<ServerKey, Vec<Instant>>,
+    offered: HashSet<String>,
+    crashes: HashMap<LanguageServerId, Vec<Instant>>,
     last_run: usize,
     /// The files that are open in servers for a while ([`Self::lend`]), each with the runs that opened it for that.
     lent: HashMap<PathBuf, lending::Lent>,
@@ -199,11 +194,11 @@ impl LanguageServers {
             }
         })
         .detach();
+        let servers = workers::ask(&root, |_| ListLanguageServers {}, cx);
         cx.spawn(async move |this, cx| {
-            let plugins = cx.background_spawn(async { jolt_plugins::bundled() }).await;
+            let Some(servers) = servers.await else { return };
             this.update(cx, |this, cx| {
-                let servers = plugins.iter().flat_map(|plugin| plugin.servers().iter().map(move |server| Server { plugin, server }));
-                this.servers = servers.collect();
+                this.servers = servers.into_iter().map(|server| Server(Rc::new(server))).collect();
                 this.sync(cx);
             })
             .ok();
@@ -264,6 +259,7 @@ impl LanguageServers {
         let mut missing = Vec::new();
         let mut opened = Vec::new();
         let mut new_files = Vec::new();
+        let mut restored = Vec::new();
         self.halted.retain(|_, files| {
             files.retain(|file| wanted.contains(file));
             !files.is_empty()
@@ -273,10 +269,10 @@ impl LanguageServers {
             if files.peek().is_none() {
                 continue;
             }
-            let Some(running) = self.running.iter_mut().find(|running| running.server.key() == server.key()) else {
-                let halted = self.halted.get(&server.key());
+            let Some(running) = self.running.iter_mut().find(|running| running.server.id == server.id) else {
+                let halted = self.halted.get(&server.id);
                 if files.any(|file| halted.is_none_or(|halted| !halted.contains(file))) {
-                    missing.push(*server);
+                    missing.push(server.clone());
                 }
                 continue;
             };
@@ -288,10 +284,8 @@ impl LanguageServers {
                 if let Some(editor) = editors.cached_editor(&path) {
                     running.client.open(&path, language_id(&path).as_str(), editor.read(cx).document().rope());
                     // Such as one restored after a crash.
-                    if unsaved.contains(&path)
-                        && let Some(saved) = std::fs::read(&path).ok().and_then(|bytes| jolt_editor::document::decode(&bytes, &path))
-                    {
-                        running.client.set_saved_text(&path, saved.rope().clone());
+                    if unsaved.contains(&path) {
+                        restored.push(path.clone());
                     }
                     opened.push(editor.clone());
                     new.push(path.clone());
@@ -379,23 +373,43 @@ impl LanguageServers {
             self.show_diagnostics(path, cx);
         }
         for server in missing {
-            self.locate(server, cx);
+            self.run(server, cx);
         }
+        if !restored.is_empty() {
+            self.tell_saved_texts(restored, cx);
+        }
+    }
+
+    /// Tells the servers what files with changes that aren't saved have on the disk.
+    fn tell_saved_texts(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let texts = disk::texts(&self.root, paths, cx);
+        cx.spawn(async move |this, cx| {
+            let texts = texts.await;
+            this.update(cx, |this, cx| {
+                // One that has been saved meanwhile has its editor's text.
+                let unsaved = this.editors.read(cx).unsaved_paths();
+                for (path, saved) in texts.iter().filter(|(path, _)| unsaved.contains(path)) {
+                    this.clients_of(path).for_each(|client| client.set_saved_text(path, saved.rope().clone()));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The servers that run or crashed, for the status bar (`LspWidgetItemsProvider`): those for
     /// `file` come before the others.
     pub(crate) fn services(&self, file: Option<&Path>) -> Vec<Service> {
-        let running = self.running.iter().map(|running| (running.run, running.server, &running.client));
-        let terminated = self.terminated.iter().map(|(run, server, client)| (*run, *server, client));
+        let running = self.running.iter().map(|running| (running.run, &running.server, &running.client));
+        let terminated = self.terminated.iter().map(|(run, server, client)| (*run, server, client));
         let mut services: Vec<_> = running.chain(terminated).collect();
         // As the plugins list them, whichever started first.
-        services.sort_by_key(|(_, server, _)| self.servers.iter().position(|listed| listed.key() == server.key()));
+        services.sort_by_key(|(_, server, _)| self.servers.iter().position(|listed| listed.id == server.id));
         let services = services.into_iter().map(|(run, server, client)| Service {
             run,
             name: match client.server_version() {
-                Some(version) => format!("{} {version}", server.server.name),
-                None => server.server.name.clone(),
+                Some(version) => format!("{} {version}", server.name),
+                None => server.name.clone(),
             },
             state: client.state(),
             for_file: file.is_some_and(|file| file.starts_with(&self.root) && server.supports(file)),
@@ -409,18 +423,18 @@ impl LanguageServers {
     /// Stops a server and starts it anew (`restartClient`).
     pub(crate) fn restart(&mut self, run: usize, cx: &mut Context<Self>) {
         let Some(server) = self.halt(run, cx) else { return };
-        self.halted.remove(&server.key());
-        self.crashes.remove(&server.key());
-        self.blocked.remove(&server.key());
-        self.locate(server, cx);
-        let title = lang_message("language.services.0.server.restarted.notification.title", &[&server.server.name], cx);
+        self.halted.remove(&server.id);
+        self.crashes.remove(&server.id);
+        self.blocked.remove(&server.id);
+        self.run(server.clone(), cx);
+        let title = lang_message("language.services.0.server.restarted.notification.title", &[&server.name], cx);
         self.notify_user(Notification::new(STOPPED, title, "", NotificationType::Information), cx);
     }
 
     /// Stops a server until a file needs it (`stopRunningServer`).
     pub(crate) fn stop(&mut self, run: usize, cx: &mut Context<Self>) {
         let Some(server) = self.halt(run, cx) else { return };
-        let title = lang_message("language.services.0.server.stopped.notification.title", &[&server.server.name], cx);
+        let title = lang_message("language.services.0.server.stopped.notification.title", &[&server.name], cx);
         let content = lang_message("language.services.server.stopped.notification.content", &[], cx);
         self.notify_user(Notification::new(STOPPED, title, content, NotificationType::Information), cx);
     }
@@ -432,11 +446,11 @@ impl LanguageServers {
         let index = self.running.iter().position(|running| running.run == run)?;
         let running = self.running.remove(index);
         running.client.stop();
-        let (server, client) = (running.server, running.client.clone());
+        let (server, client) = (running.server.clone(), running.client.clone());
         self.forget(running, cx);
         log::info!("{client}: stopped by the user");
         let open = self.editors.read(cx).open_text_files(cx).into_iter().filter(|path| server.supports(path));
-        self.halted.insert(server.key(), open.collect());
+        self.halted.insert(server.id.clone(), open.collect());
         Some(server)
     }
 
@@ -457,7 +471,7 @@ impl LanguageServers {
         let terminated = self.terminated.iter().map(|(run, server, client)| (*run, server, client));
         let mut all = self.running.iter().map(|running| (running.run, &running.server, &running.client)).chain(terminated);
         let (_, server, client) = all.find(|(found, ..)| *found == run)?;
-        Some((server.server.name.clone(), client.error_output()))
+        Some((server.name.clone(), client.error_output()))
     }
 
     /// Those that run, whatever files are open.
@@ -476,7 +490,7 @@ impl LanguageServers {
     /// Whether a server for files of a type can do something, or may be able to: one that isn't running can't be asked.
     pub(crate) fn may_serve(&self, file_type: &crate::file_type::FileType, can: impl Fn(&Client) -> bool) -> bool {
         self.servers.iter().filter(|server| file_type.sample_names().any(|name| server.supports(Path::new(&name)))).any(|server| {
-            let running = self.running.iter().find(|running| running.server.key() == server.key());
+            let running = self.running.iter().find(|running| running.server.id == server.id);
             running.is_none_or(|running| running.client.state() != State::Running || can(&running.client))
         })
     }
@@ -518,7 +532,9 @@ impl LanguageServers {
     ) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
         /// `WILL_RENAME_FILES_TIMEOUT`.
         const PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
-        let asked = self.running.iter().filter_map(|running| Some((running.client.clone(), running.client.will_rename(files)?)));
+        let asked = self.running.iter().filter_map(|running| {
+            Some((running.client.clone(), running.client.will_rename(files, &|path| crate::files::is_folder(path, cx))?))
+        });
         let asked: Vec<_> = asked.map(|(client, answer)| (client, answer, cx.background_executor().timer(PATIENCE))).collect();
         (!asked.is_empty()).then(|| async move {
             let one = |(client, answer, patience): (Client, _, _)| async move {
@@ -849,84 +865,68 @@ impl LanguageServers {
             && editors.cached_editor(path).is_some_and(|editor| editor.read(cx).document().language_features)
     }
 
-    fn locate(&mut self, server: Server, cx: &mut Context<Self>) {
-        let key = server.key();
-        if self.blocked.contains(&key) || !self.pending.insert(key) {
+    /// Has the worker run a server, unless that isn't there.
+    fn run(&mut self, server: Server, cx: &mut Context<Self>) {
+        if self.blocked.contains(&server.id) || !self.pending.insert(server.id.clone()) {
             return;
         }
         if self.running.len() + self.pending.len() > MAX_SERVERS {
-            log::warn!("Not starting {}: {MAX_SERVERS} language servers run already", server.server.name);
-            self.pending.remove(&key);
-            self.blocked.insert(key);
+            log::warn!("Not starting {}: {MAX_SERVERS} language servers run already", server.name);
+            self.pending.remove(&server.id);
+            self.blocked.insert(server.id.clone());
             return;
         }
-        let root = self.root.clone();
-        let found = cx.background_spawn(async move {
-            let folder = root.clone();
-            let find_files = std::sync::Arc::new(move |name: &str| {
-                let mut files = jolt_worker::parallel::walk_files(&folder, Some(&crate::project_view::exclusions(&folder)));
-                files.retain(|file| file.file_name().is_some_and(|file| file == name));
-                files
-            });
-            let project = Project { root, find_files };
-            let id = &server.server.id;
-            let source = server.plugin.locate(id, &project)?;
-            let mut options = Options::default();
-            if matches!(source, ServerSource::Installed(_)) {
-                // A server without its options still does most of its work.
-                let parsed = |what: &str, text: anyhow::Result<Option<String>>| -> Option<serde_json::Value> {
-                    let value = text.and_then(|text| Ok(text.map(|text| serde_json::from_str(&text)).transpose()?));
-                    value.inspect_err(|error| log::error!("{}: no {what}: {error:#}", server.server.name)).ok()?
-                };
-                options.initialization = parsed("initialization options", server.plugin.initialization_options(id, &project));
-                options.configuration = parsed("configuration", server.plugin.configuration(id, &project));
-            }
-            anyhow::Ok((source, options))
-        });
+        let id = server.id.clone();
+        let request = |folder| RunLanguageServer { folder, server: id, default_exclusions: default_lines() };
+        let (mut told, speaker) = workers::talk(&self.root, request, cx);
         cx.spawn(async move |this, cx| {
-            let found = found.await;
+            let first = told.next().await;
             this.update(cx, |this, cx| {
-                this.pending.remove(&key);
-                match found {
-                    Ok((ServerSource::Installed(command), options)) => this.start(server, command, options, cx),
-                    Ok((source, _)) => {
-                        this.blocked.insert(key);
-                        this.offer(server, source, cx);
+                this.pending.remove(&server.id);
+                let error = match first {
+                    Some(LanguageServerOutput::Starting) => return this.start(server, told, speaker, cx),
+                    Some(LanguageServerOutput::Missing(source)) => {
+                        this.blocked.insert(server.id.clone());
+                        return this.offer(server, source, cx);
                     }
-                    Err(error) => {
-                        this.blocked.insert(key);
-                        log::error!("{}: {error:#}", server.server.name);
-                    }
-                }
+                    Some(LanguageServerOutput::Failed(error)) => error,
+                    _ => "no answer from the project's worker".into(),
+                };
+                log::error!("{}: {error}", server.name);
+                this.blocked.insert(server.id.clone());
             })
             .ok();
         })
         .detach();
     }
 
-    fn start(&mut self, server: Server, command: Command, options: Options, cx: &mut Context<Self>) {
-        let config = ServerConfig {
-            name: server.server.name.clone(),
-            command: ServerCommand { program: command.program.into(), args: command.args, env: command.env, folder: self.root.clone() },
+    /// Hears a server that the worker starts.
+    fn start(&mut self, server: Server, told: Watching<RunLanguageServer>, speaker: Speaker<RunLanguageServer>, cx: &mut Context<Self>) {
+        let config = ClientConfig {
+            name: server.name.clone(),
             roots: vec![self.root.clone()],
-            initialization_options: options.initialization,
-            configuration: options.configuration,
-            documentation_layout: match server.server.documentation_layout {
-                jolt_plugins::DocumentationLayout::SignatureFirst => DocumentationLayout::SignatureFirst,
-                jolt_plugins::DocumentationLayout::PathAndSignature => DocumentationLayout::PathAndSignature,
-                jolt_plugins::DocumentationLayout::SignatureLast => DocumentationLayout::SignatureLast,
-            },
-            saved_text_sources: server.server.saved_text_sources.clone(),
-            check_progress: server.server.check_progress.clone(),
-            formats_on_typing: server.server.formats_on_typing,
-            switches_source_and_header: server.server.switches_source_and_header,
-            action_kinds: server.server.action_kinds.clone(),
+            documentation_layout: server.documentation,
+            saved_text_sources: server.saved_text_sources.clone(),
+            check_progress: server.check_progress.clone(),
+            formats_on_typing: server.formats_on_typing,
+            switches_source_and_header: server.switches_source_and_header,
+            action_kinds: server.action_kinds.iter().map(|action| (action.id_start.clone(), action.kind.clone())).collect(),
         };
-        self.terminated.retain(|(_, terminated, _)| terminated.key() != server.key());
+        self.terminated.retain(|(_, terminated, _)| terminated.id != server.id);
         self.last_run += 1;
         let (run, events) = (self.last_run, self.events.clone());
-        let client = Client::start(config, Box::new(move |event| drop(events.try_send((run, event)))));
-        self.running.push(Running { run, server, client, open: HashSet::new(), progress: HashMap::new(), questions: Default::default() });
+        let handler = Box::new(move |event| drop(events.try_send((run, event))));
+        let client = Client::new(config, handler, Box::new(move |message| speaker.say(ToLanguageServer(message))));
+        let listening = cx.background_spawn(listen(client.clone(), told));
+        self.running.push(Running {
+            run,
+            server,
+            client,
+            open: HashSet::new(),
+            progress: HashMap::new(),
+            questions: Default::default(),
+            _listening: listening,
+        });
         cx.notify();
     }
 
@@ -939,10 +939,10 @@ impl LanguageServers {
             }
             Event::StateChanged(state) if state.is_stopped() => {
                 let running = self.running.remove(index);
-                let (server, client) = (running.server, running.client.clone());
+                let (server, client) = (running.server.clone(), running.client.clone());
                 self.forget(running, cx);
                 if state == State::ShutdownUnexpectedly {
-                    self.terminated.push((run, server, client));
+                    self.terminated.push((run, server.clone(), client));
                     self.crashed(server, cx);
                 }
             }
@@ -957,8 +957,7 @@ impl LanguageServers {
                 cx.defer(move |cx| {
                     let answered = window.update(cx, |_, window, cx| {
                         this.update(cx, |this, cx| {
-                            let server =
-                                this.running.iter().find(|running| running.run == run).map_or("", |running| &running.server.server.name);
+                            let server = this.running.iter().find(|running| running.run == run).map_or("", |running| &running.server.name);
                             // `LspServerNotificationsHandlerImpl.applyEdit`, a `WriteCommandAction`, which is undone without asking.
                             let named = || {
                                 jolt_ui::popup_menu::ActionTexts::message("messages.LspBundle", "code.change.from.server", &[server], cx)
@@ -986,7 +985,7 @@ impl LanguageServers {
                                     true
                                 }
                                 ShownDocument::File { path, takes_focus, selection } => {
-                                    path.is_file()
+                                    crate::files::is_file(&path, cx)
                                         && this
                                             .editors
                                             .update(cx, |editors, cx| editors.show_document(path, selection, takes_focus, window, cx))
@@ -1024,7 +1023,7 @@ impl LanguageServers {
             Event::Progress(token, progress) => self.progressed(index, token, progress, cx),
             Event::Message(kind, message) => {
                 // `createNotification`.
-                let message = format!("{}: {}", self.running[index].server.server.name, without_escapes(&message));
+                let message = format!("{}: {}", self.running[index].server.name, without_escapes(&message));
                 let kind = match kind {
                     MessageType::ERROR => NotificationType::Error,
                     MessageType::WARNING => NotificationType::Warning,
@@ -1037,17 +1036,16 @@ impl LanguageServers {
 
     /// `onUnexpectedStop`: starts it again a little later, unless it crashes all the time.
     fn crashed(&mut self, server: Server, cx: &mut Context<Self>) {
-        let key = server.key();
-        if !may_restart(self.crashes.entry(key).or_default(), Instant::now()) {
-            log::warn!("{} crashed more than {MAX_RESTARTS} times in {RESTART_WINDOW:?}: not restarting it", server.server.name);
-            self.blocked.insert(key);
+        if !may_restart(self.crashes.entry(server.id.clone()).or_default(), Instant::now()) {
+            log::warn!("{} crashed more than {MAX_RESTARTS} times in {RESTART_WINDOW:?}: not restarting it", server.name);
+            self.blocked.insert(server.id.clone());
             return;
         }
-        self.pending.insert(key);
+        self.pending.insert(server.id.clone());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESTART_DELAY).await;
             this.update(cx, |this, cx| {
-                this.pending.remove(&key);
+                this.pending.remove(&server.id);
                 this.sync(cx);
             })
             .ok();
@@ -1070,8 +1068,7 @@ impl LanguageServers {
             // The user may have cancelled it, which ends it here at once.
             return self.processes.update(cx, |processes, cx| processes.set_status(*id, status, cx));
         }
-        let title =
-            jolt_ui::popup_menu::ActionTexts::message("messages.LspBundle", "progress.title.progress", &[&running.server.server.name], cx);
+        let title = jolt_ui::popup_menu::ActionTexts::message("messages.LspBundle", "progress.title.progress", &[&running.server.name], cx);
         let cancel = progress.cancellable.then(|| -> Rc<dyn Fn(&mut App)> {
             let (this, client, token, run) = (cx.weak_entity(), running.client.clone(), token.clone(), running.run);
             Rc::new(move |cx| {
@@ -1090,30 +1087,25 @@ impl LanguageServers {
     }
 
     /// Asks whether to install a server that isn't there.
-    fn offer(&mut self, server: Server, source: ServerSource, cx: &mut Context<Self>) {
-        if !self.offered.insert(server.installed_as()) {
+    fn offer(&mut self, server: Server, source: LanguageServerSource, cx: &mut Context<Self>) {
+        if !self.offered.insert(server.installed_as().to_owned()) {
             return;
         }
         let title = format!("{} is not installed", server.installed_as());
-        let purpose = format!("Jolt needs it for language features in {} files.", server.server.languages);
+        let purpose = format!("Jolt needs it for language features in {} files.", server.languages);
         let (content, action) = match source {
-            ServerSource::Installed(_) | ServerSource::Npm(_) => return,
-            ServerSource::Install(command) => {
-                let this = cx.weak_entity();
-                let line =
-                    std::iter::once(program_name(&command.program)).chain(command.args.iter().cloned()).collect::<Vec<_>>().join(" ");
+            LanguageServerSource::Command(line) => {
+                let (this, server) = (cx.weak_entity(), server.clone());
                 let install = NotificationAction::expiring("Install", move |_, cx| {
-                    let command = command.clone();
-                    this.update(cx, |this, cx| this.install(server, command, cx)).ok();
+                    this.update(cx, |this, cx| this.install(server.clone(), cx)).ok();
                 });
                 (format!("{purpose} To install it, Jolt runs “{line}”."), Some(install))
             }
-            ServerSource::Download(download) => {
-                let url = download.url;
+            LanguageServerSource::Download(url) => {
                 let open = NotificationAction::expiring("Download", move |_, cx| cx.open_url(&url));
                 (format!("{purpose} Download it and put it on your PATH."), Some(open))
             }
-            ServerSource::Unavailable(reason) => (reason, None),
+            LanguageServerSource::Unavailable(reason) => (reason, None),
         };
         let mut notification = Notification::new(INSTALLATION, title, escape_html(&content), NotificationType::Information);
         notification.display_id = Some(format!("language.server.missing.{}", server.installed_as()).into());
@@ -1123,40 +1115,38 @@ impl LanguageServers {
         self.notify_user(notification, cx);
     }
 
-    fn install(&mut self, server: Server, command: Command, cx: &mut Context<Self>) {
-        let key = server.key();
-        if !self.pending.insert(key) {
+    fn install(&mut self, server: Server, cx: &mut Context<Self>) {
+        if !self.pending.insert(server.id.clone()) {
             return;
         }
         let name = server.installed_as().to_owned();
-        let (stop, stopped) = async_channel::bounded::<()>(1);
-        let cancel: Rc<dyn Fn(&mut App)> = Rc::new(move |_| {
-            let _ = stop.try_send(());
-        });
+        let progress = jolt_git::Progress::default();
+        let stopped = progress.clone();
+        let cancel: Rc<dyn Fn(&mut App)> = Rc::new(move |_| stopped.cancel());
         let title = format!("Installing {name}");
         let process = self.processes.update(cx, |processes, cx| processes.start(title, Some(cancel), Status::default(), cx));
-        let root = self.root.clone();
-        let installed = cx.background_spawn(async move { run_installer(&command, &root, || stopped.try_recv().is_ok()) });
+        let id = server.id.clone();
+        let request = |folder| InstallLanguageServer { folder, server: id, default_exclusions: default_lines() };
+        let installed = workers::change(&self.root, request, &progress, cx);
         cx.spawn(async move |this, cx| {
             let installed = installed.await;
             this.update(cx, |this, cx| {
                 this.processes.update(cx, |processes, cx| processes.finish(process, cx));
-                this.pending.remove(&key);
-                match installed {
-                    Ok(true) => {
-                        for other in this.servers.iter().filter(|other| other.installed_as() == server.installed_as()) {
-                            this.blocked.remove(&other.key());
+                this.pending.remove(&server.id);
+                let error = match installed {
+                    Ok(LanguageServerInstallation::Installed) => {
+                        for other in this.servers.iter().filter(|other| other.installed_as() == name) {
+                            this.blocked.remove(&other.id);
                         }
-                        this.offered.remove(server.installed_as());
-                        this.sync(cx);
+                        this.offered.remove(&name);
+                        return this.sync(cx);
                     }
-                    Ok(false) => {}
-                    Err(error) => {
-                        let error = escape_html(&format!("{error:#}"));
-                        let title = format!("Cannot install {name}");
-                        this.notify_user(Notification::new(INSTALLATION, title, error, NotificationType::Error), cx);
-                    }
-                }
+                    Ok(LanguageServerInstallation::Stopped) => return,
+                    Ok(LanguageServerInstallation::Failed(error)) => error,
+                    Err(error) => error.to_string(),
+                };
+                let title = format!("Cannot install {name}");
+                this.notify_user(Notification::new(INSTALLATION, title, escape_html(&error), NotificationType::Error), cx);
             })
             .ok();
         })
@@ -1197,13 +1187,6 @@ impl LanguageServers {
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.set_saved_text(path, editor.read(cx).document().rope().clone());
         }
-    }
-
-    /// Files changed on the disk.
-    pub(crate) fn files_changed(&self, changes: Rc<crate::file_watcher::Changes>, cx: &mut Context<Self>) {
-        let clients: Vec<Client> = self.clients().cloned().collect();
-        let files = changes.files.clone();
-        cx.background_spawn(async move { clients.iter().for_each(|client| client.files_changed(&files)) }).detach();
     }
 
     pub fn document_saved(&self, path: &Path) {
@@ -1456,36 +1439,18 @@ fn may_restart(crashes: &mut Vec<Instant>, now: Instant) -> bool {
     crashes.len() <= MAX_RESTARTS
 }
 
-/// Runs a command that installs a server. False if the user stopped it.
-fn run_installer(command: &Command, root: &Path, stopped: impl Fn() -> bool) -> anyhow::Result<bool> {
-    let output = tempfile::NamedTempFile::new()?;
-    let mut process = std::process::Command::new(&command.program);
-    process.args(&command.args).envs(jolt_env::variables()).envs(command.env.iter().map(|(name, value)| (name, value)));
-    process.current_dir(root).stdin(Stdio::null()).stdout(output.reopen()?).stderr(output.reopen()?);
-    let mut process = jolt_env::without_console(&mut process).spawn()?;
-    let status = loop {
-        if let Some(status) = process.try_wait()? {
-            break status;
+/// Tells the client what its server says, until that ends.
+async fn listen(client: Client, mut told: Watching<RunLanguageServer>) {
+    while let Some(output) = told.next().await {
+        match output {
+            LanguageServerOutput::Running(answer) => client.started(&answer),
+            LanguageServerOutput::Message(message) => client.received(&message),
+            LanguageServerOutput::Errors(text) => client.wrote_errors(&text),
+            LanguageServerOutput::Ended(reason) => return client.ended(&reason),
+            LanguageServerOutput::Starting | LanguageServerOutput::Missing(_) | LanguageServerOutput::Failed(_) => {}
         }
-        if stopped() {
-            jolt_env::kill_tree(&mut process)?;
-            process.wait()?;
-            return Ok(false);
-        }
-        std::thread::sleep(INSTALL_POLL);
-    };
-    if status.success() {
-        return Ok(true);
     }
-    let text = std::fs::read(output.path()).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
-    log::warn!("{} ended with {status}: {text}", command.program);
-    let last = text.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-    anyhow::bail!("{} ended with {status}: {last}", program_name(&command.program))
-}
-
-fn program_name(program: &str) -> String {
-    Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    client.ended("The connection to the project's worker has ended");
 }
 
 /// Whether a file name fits a pattern like `*.rs`, in which `*` stands for any text.
@@ -1602,18 +1567,5 @@ mod tests {
     fn messages_lose_their_colors() {
         assert_eq!(without_escapes("a \u{1b}[1;31mred\u{1b}[0m b"), "a red b");
         assert_eq!(without_escapes("cut \u{1b}[1"), "cut ");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn installers() {
-        let run = |script: &str, stop: bool| {
-            let command = Command { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], env: Vec::new() };
-            run_installer(&command, Path::new("/"), || stop)
-        };
-        assert!(run("exit 0", false).unwrap());
-        assert!(!run("exec sleep 30", true).unwrap());
-        let error = run("echo one; echo two >&2; exit 3", false).unwrap_err().to_string();
-        assert!(error.starts_with("sh ended with") && error.ends_with(": two"), "{error}");
     }
 }

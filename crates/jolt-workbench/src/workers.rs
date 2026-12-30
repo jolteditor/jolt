@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Watch, Watching, WorkerPath, pipe};
+use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Speaker, Talk, Watch, Watching, WorkerPath, pipe};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_worker::ChangesOnDisk;
 
@@ -56,6 +56,11 @@ pub(crate) fn of_project(root: &Path, cx: &mut App) -> ProjectWorker {
 /// Watches something of the project at `root`, for as long as what this gives is kept.
 pub(crate) fn watch<R: Watch>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> Watching<R> {
     client(cx).watch(request(folder(root)))
+}
+
+/// The same for what is also told more later.
+pub(crate) fn talk<R: Talk>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> (Watching<R>, Speaker<R>) {
+    client(cx).talk(request(folder(root)))
 }
 
 /// The folder of a project, or of another worktree, as its worker has it.
