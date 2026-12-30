@@ -31,6 +31,8 @@ mod bookmarks;
 mod closed_tabs;
 mod commands;
 pub(crate) use file_steps::{Done, FileStep, Kinds, back_in};
+use jolt_protocol::{ListSearchedFiles, SearchedFiles};
+use jolt_util::strings::system_independent;
 pub(crate) use patching::Contents;
 pub(crate) use patching::{ContentChange, FilePatch, Patched};
 pub(crate) mod breadcrumbs;
@@ -61,7 +63,7 @@ mod scratches;
 mod stage_changes;
 mod staged_documents;
 mod sticky_lines;
-pub(crate) use line_status::{Base, FileChanges, line_status_ranges};
+pub(crate) use line_status::{Base, FileChanges};
 pub(crate) use partial_commits::PartialTexts;
 mod storage;
 pub(crate) mod tab_drag;
@@ -97,6 +99,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::context_menus::{FileContext, FileInfo};
 use crate::file_statuses::FileStatuses;
+use crate::find_files::{SearchSource, scope_of};
 use crate::line_status_popup::ChunkCommitState;
 use crate::problem_files::ProblemFiles;
 use crate::project_files::{Folders, ProjectFiles};
@@ -984,12 +987,17 @@ impl EditorArea {
             let Some((root, editor)) = area.read_with(cx, |area, _| area.root.clone()).ok().zip(editor.upgrade()) else { return };
             let (listed, recent) = (root.clone(), area.clone());
             let finding = workers::of_project(&root, cx);
-            let measuring = finding.clone();
+            let (measuring, listing) = (finding.clone(), finding.clone());
             let files = jolt_editor::ProjectFiles {
                 root,
                 list: std::sync::Arc::new(move || {
-                    let root = listed.clone();
-                    Box::pin(async move { crate::search_everywhere::project_files(&root) })
+                    let (worker, root) = (listing.clone(), listed.clone());
+                    let scope = scope_of(&root, &root, SearchedFiles::Project);
+                    Box::pin(async move {
+                        let files = worker.ask(ListSearchedFiles { scope }).await.unwrap_or_default().into_iter();
+                        let files = files.map(|path| workers::path(&path));
+                        files.filter_map(|path| Some(system_independent(path.strip_prefix(&root).ok()?))).collect()
+                    })
                 }),
                 find: std::sync::Arc::new(move |asked| crate::files::referenced(&finding, asked)),
                 measure: std::sync::Arc::new(move |paths| crate::files::picture_sizes(&measuring, paths)),
@@ -1841,7 +1849,7 @@ impl EditorArea {
     /// The name of a tab's file, told apart from the other open files'.
     fn unique_name(&self, tab: &EditorTab) -> String {
         let files = self.tabs.iter().filter(|tab| tab.has_file()).map(EditorTab::file_path);
-        crate::unique_names::unique_name_among(&self.root, tab.file_path(), files)
+        jolt_text::unique_names::unique_name_among(&self.root, tab.file_path(), files)
     }
 
     /// The selected tab's part of the frame's title (`PlatformFrameTitleBuilder.getFileTitle`): its
@@ -2735,7 +2743,7 @@ impl EditorArea {
 
     /// What Search Everywhere searches, the search in files' model it shares, and the text it starts
     /// with (`GotoActionBase.getInitialText`: a selection within a line).
-    pub(crate) fn search_everywhere(&self, cx: &App) -> (crate::find_files::SearchSource, crate::find_files::FindModel, Option<String>) {
+    pub(crate) fn search_everywhere(&self, cx: &App) -> (SearchSource, crate::find_files::FindModel, Option<String>) {
         let editors = self.tabs.iter().filter(|tab| tab.is_file() && matches!(tab.content, TabContent::Editor(_)));
         let open = editors.map(|tab| tab.path.clone()).collect();
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
@@ -2745,9 +2753,8 @@ impl EditorArea {
         });
         let initial = selection.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty() && !text.contains('\n'));
         let current = current.filter(|tab| tab.is_file()).map(|tab| tab.path.as_path());
-        let documents = self.all_documents(cx);
         let recent: Vec<_> = self.history.files().cloned().collect();
-        let source = crate::find_files::SearchSource::new(self.root.clone(), open, documents, &recent, current);
+        let source = SearchSource::new(self.root.clone(), open, self.buffers(cx), &recent, current, self.has_repository(cx));
         (source, self.find_model.clone(), initial)
     }
 
@@ -2770,16 +2777,7 @@ impl EditorArea {
     fn show_find(&mut self, model: crate::find_files::FindModel, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::find_files::{FindEvent, FindFiles};
 
-        let open: Vec<_> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.is_file())
-            .filter_map(|t| match &t.content {
-                TabContent::Editor(e) => Some((t.path.clone(), e.read(cx).document().clone())),
-                _ => None,
-            })
-            .collect();
-        let documents = self.cached_documents(cx);
+        let (open, buffers, has_repository) = (self.open_text_files(cx), self.buffers(cx), self.has_repository(cx));
         let area = cx.weak_entity();
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
         let current = current.filter(|tab| tab.is_file());
@@ -2789,7 +2787,7 @@ impl EditorArea {
             popup.update(cx, |popup, cx| popup.init_by_model(&model, replace, cx));
             return;
         }
-        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), model, open, documents, area, viewed, replace, window, cx));
+        let popup = cx.new(|cx| FindFiles::new(self.root.clone(), model, open, buffers, area, viewed, has_repository, replace, window, cx));
         cx.subscribe_in(&popup, window, |this, popup, event, window, cx| {
             if let FindEvent::Mode(replace) = event {
                 popup.update(cx, |popup, cx| {

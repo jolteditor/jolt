@@ -639,7 +639,7 @@ impl SearchBar {
         in_selection.shortcut = ActionShortcuts::text(if self.replace_mode { "Replace" } else { IN_SELECTION }, cx).map(Into::into);
         let in_selection = in_selection.toggle(self.in_selection(cx));
         let mut entries = vec![ListEntry::Item(in_selection), ListEntry::Header(caption)];
-        entries.extend(self.options.context.entries(cx));
+        entries.extend(crate::search_context::entries(self.options.context, cx));
         entries
     }
 
@@ -651,7 +651,7 @@ impl SearchBar {
         let chosen = |this: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| {
             if id == IN_SELECTION {
                 this.toggle_in_selection(cx);
-            } else if let Some(context) = SearchContext::from_entry(&id) {
+            } else if let Some(context) = crate::search_context::from_entry(&id) {
                 this.options.context = context;
                 this.run_search(true, cx);
             }

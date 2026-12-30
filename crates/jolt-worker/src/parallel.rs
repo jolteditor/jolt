@@ -1,10 +1,12 @@
-//! Work over many files on several threads, for searches off the main thread.
+//! Work over many files on several threads, for searches.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use jolt_worker::exclusions::{Exclusions, FILE_NAME, Rules};
+use jolt_git::Progress;
+
+use crate::exclusions::{Exclusions, FILE_NAME, Rules};
 
 /// The items a thread takes at a time, between looks at whether the work is cancelled.
 const BATCH: usize = 64;
@@ -15,12 +17,12 @@ fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().saturating_sub(2).clamp(1, MAX_THREADS))
 }
 
-/// What `f` makes of each item, in the items' order. Once `cancel` is set the rest are left out.
-pub(crate) fn filter_map<T: Sync, R: Send>(items: &[T], cancel: &AtomicBool, f: impl Fn(usize, &T) -> Option<R> + Sync) -> Vec<R> {
+/// What `f` makes of each item, in the items' order. Once it is cancelled the rest are left out.
+pub fn filter_map<T: Sync, R: Send>(items: &[T], progress: &Progress, f: impl Fn(usize, &T) -> Option<R> + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
-        while !cancel.load(Ordering::Relaxed) {
+        while !progress.is_cancelled() {
             let start = next.fetch_add(BATCH, Ordering::Relaxed);
             let Some(batch) = items.get(start..items.len().min(start.saturating_add(BATCH))).filter(|batch| !batch.is_empty()) else {
                 break;
@@ -44,7 +46,7 @@ pub(crate) fn filter_map<T: Sync, R: Send>(items: &[T], cancel: &AtomicBool, f: 
 
 /// The files under `root`, sorted; hidden files and folders, links and what `exclusions` exclude
 /// are left out.
-pub(crate) fn walk_files(root: &Path, exclusions: Option<&Exclusions>) -> Vec<PathBuf> {
+pub fn walk_files(root: &Path, exclusions: Option<&Exclusions>) -> Vec<PathBuf> {
     /// The folders to read, and how many are being read, which may add some.
     struct Queue<'a> {
         /// With the rules of the folders they are in.
@@ -112,10 +114,12 @@ mod tests {
     #[test]
     fn keeps_the_items_order_and_stops_when_cancelled() {
         let items: Vec<usize> = (0..1000).collect();
+        let cancelled = Progress::default();
+        cancelled.cancel();
         let even = |_, item: &usize| (item % 2 == 0).then_some(*item);
-        assert_eq!(filter_map(&items, &AtomicBool::new(false), even), (0..1000).step_by(2).collect::<Vec<_>>());
-        assert_eq!(filter_map(&items, &AtomicBool::new(true), even), Vec::<usize>::new());
-        assert_eq!(filter_map(&[] as &[usize], &AtomicBool::new(false), even), Vec::<usize>::new());
+        assert_eq!(filter_map(&items, &Progress::default(), even), (0..1000).step_by(2).collect::<Vec<_>>());
+        assert_eq!(filter_map(&items, &cancelled, even), Vec::<usize>::new());
+        assert_eq!(filter_map(&[] as &[usize], &Progress::default(), even), Vec::<usize>::new());
     }
 
     #[test]

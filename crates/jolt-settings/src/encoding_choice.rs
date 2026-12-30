@@ -21,10 +21,7 @@ use crate::encodings;
 /// The name of the type of properties files (`PropertiesBundle`'s `filetype.properties.description`).
 const PROPERTIES: &str = "Properties";
 
-/// Whether a file's type is the one of properties files.
-pub fn is_properties(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("properties"))
-}
+pub use jolt_text::file_types::is_properties;
 
 /// What comes of an encoding (`EncodingUtil.Magic8`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

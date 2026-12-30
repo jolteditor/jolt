@@ -13,6 +13,7 @@ package jolt.worker;
 
 import "file.proto";
 import "git.proto";
+import "search.proto";
 
 message Envelope {
   oneof kind {
@@ -40,6 +41,7 @@ message Request {
   oneof kind {
     GitRequest git = 2;
     FileRequest file = 3;
+    SearchRequest search = 4;
   }
 }
 
@@ -51,6 +53,7 @@ message Response {
     Invalid invalid = 3;
     GitResponse git = 4;
     FileResponse file = 5;
+    SearchResponse search = 6;
   }
 }
 

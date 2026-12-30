@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use jolt_ui::strings::{common_prefix_length, file_name_compare};
+use jolt_util::strings::system_independent;
 
 const SLASH: u16 = b'/' as u16;
 
@@ -57,12 +58,6 @@ fn hierarchical_compare(path1: &str, is_directory1: bool, path2: &str, is_direct
         let name2 = String::from_utf16_lossy(&s2[start..end2.unwrap_or(s2.len())]);
         file_name_compare(&name1, &name2)
     }
-}
-
-/// `FilePath.getPath`: separated by '/' on every system.
-pub(crate) fn system_independent(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if std::path::MAIN_SEPARATOR == '/' { text.into_owned() } else { text.replace(std::path::MAIN_SEPARATOR, "/") }
 }
 
 #[cfg(test)]

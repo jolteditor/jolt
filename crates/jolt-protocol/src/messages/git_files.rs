@@ -59,13 +59,6 @@ pub struct CheckGitTracked {
     pub path: WorkerPath,
 }
 
-/// Whether git ignores a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckGitIgnored {
-    pub folder: WorkerPath,
-    pub path: WorkerPath,
-}
-
 /// The modes that files have at a revision, as the index writes them: `100755` for one that can be run, `120000` for a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadGitFileModes {
@@ -86,13 +79,6 @@ pub struct HashGitContent {
 pub struct ListGitTrackedFiles {
     pub folder: WorkerPath,
     pub path: WorkerPath,
-}
-
-/// Which files at or under paths git neither tracks nor ignores, from the repository's root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListGitUntrackedFiles {
-    pub folder: WorkerPath,
-    pub paths: Vec<WorkerPath>,
 }
 
 /// The files and folders that git ignores, from the repository's root.

@@ -3,14 +3,19 @@
 // - platform/lang-impl/src/com/intellij/ide/actions/GotoFileItemProvider.java
 // - platform/lang-impl/src/com/intellij/ide/util/gotoByName/ChooseByNamePopup.java (getTransformedPattern, getLineOrColumn)
 
-//! The files Search Everywhere finds.
+//! Files and folders found by their names.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::sync::atomic::AtomicBool;
 
-use jolt_ui::name_matcher::MatcherBuilder;
+use jolt_git::Progress;
+use jolt_protocol::{FindFiles, FoundFile, FoundFiles, SearchedFiles, WorkerPath};
+use jolt_text::file_types::{self, FileType};
+use jolt_util::name_and_line;
+use jolt_util::name_matcher::MatcherBuilder;
+
+use super::scopes::{Listings, Scope};
+use crate::parallel;
 
 /// `GotoFileItemProvider.EXACT_MATCH_DEGREE`.
 const EXACT_MATCH_DEGREE: i32 = 5000;
@@ -18,16 +23,10 @@ const EXACT_MATCH_DEGREE: i32 = 5000;
 /// `GotoFileItemProvider.DIRECTORY_MATCH_DEGREE`.
 const DIRECTORY_MATCH_DEGREE: i32 = 0;
 
-/// `patternToDetectLinesAndColumns`: a name, a separator, then a line and a column.
-static LINES_AND_COLUMNS: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(.+?)(?::|@|,| |#|#L|\?l=| on line | at line |:line |:?\(|:?\[)(\d+)?(?:\W(\d+)?)?[)\]]?$")
-        .expect("a valid expression")
-});
-
 /// A file or folder that matches the pattern: its path, its name, how well it matches, and the name's
 /// matched ranges.
 #[derive(Clone)]
-pub(super) struct FileItem {
+struct FileItem {
     pub path: PathBuf,
     pub name: String,
     pub folder: bool,
@@ -35,62 +34,76 @@ pub(super) struct FileItem {
     pub fragments: Vec<std::ops::Range<usize>>,
 }
 
-/// `getTransformedPattern`: the pattern without the line and column after the name.
-pub(super) fn transformed(pattern: &str) -> &str {
-    LINES_AND_COLUMNS.captures(pattern).and_then(|found| found.get(1)).map_or(pattern, |name| name.as_str())
-}
-
-/// `getLinePosition` and `getColumnPosition`: the line and column after the name, from 0.
-pub(super) fn line_and_column(pattern: &str) -> Option<(usize, usize)> {
-    let found = LINES_AND_COLUMNS.captures(pattern.trim())?;
-    let number = |group| found.get(group).and_then(|number| number.as_str().parse::<usize>().ok()).map(|number| number.saturating_sub(1));
-    Some((number(2)?, number(3).unwrap_or(0)))
-}
-
 /// What a scope searches: its files, and the project's folders if they are in it.
-#[derive(Default)]
-pub(super) struct Listed {
-    pub files: Vec<PathBuf>,
-    pub folders: Vec<PathBuf>,
-    /// Whether the project's configuration files are found too (`DefaultFileNavigationContributor`:
-    /// only where libraries are searched, which is in all places).
-    pub project_files: bool,
+struct Listed<'a> {
+    files: &'a [PathBuf],
+    folders: Vec<PathBuf>,
+    /// Whether the project's configuration files are found too (`DefaultFileNavigationContributor`: only where libraries are
+    /// searched, which is in all places).
+    configuration: bool,
 }
 
-impl Listed {
-    /// With the folders under `root` that hold the files, and itself.
-    pub fn with_folders(files: Vec<PathBuf>, root: &Path) -> Self {
-        let mut folders = BTreeSet::new();
-        for file in &files {
-            for folder in file.ancestors().skip(1).take_while(|folder| folder.starts_with(root)) {
-                if folders.contains(folder) {
-                    break;
-                }
-                folders.insert(folder.to_path_buf());
+/// The folders under `root` that hold the files, and itself.
+fn folders_of(files: &[PathBuf], root: &Path) -> Vec<PathBuf> {
+    let mut folders = BTreeSet::new();
+    for file in files {
+        for folder in file.ancestors().skip(1).take_while(|folder| folder.starts_with(root)) {
+            if folders.contains(folder) {
+                break;
             }
+            folders.insert(folder);
         }
-        Self { files, folders: folders.into_iter().collect(), project_files: false }
+    }
+    folders.into_iter().map(Path::to_path_buf).collect()
+}
+
+/// `GotoFileModel.acceptItem`: whether an item's type isn't one of those left out. Only what is found is asked for its type,
+/// which can take a look into the file.
+fn is_accepted(item: &FileItem, hidden: &[String]) -> bool {
+    hidden.is_empty() || {
+        let file_type = if item.folder { &file_types::DIRECTORY } else { type_of(&item.path) };
+        !hidden.iter().any(|name| name == file_type.name)
     }
 }
 
-/// `GotoFileModel.acceptItem`: leaves out the items of these types. Only those found are asked for
-/// their type, which can take a look into the file.
-pub(super) fn leave_out(items: &mut Vec<FileItem>, hidden: &BTreeSet<String>) {
-    if !hidden.is_empty() {
-        items.retain(|item| {
-            let file_type = if item.folder { &crate::file_type::DIRECTORY } else { crate::file_type::of_file(&item.path) };
-            !hidden.contains(file_type.name)
-        });
-    }
+/// By the name, or for a name without a known type by the content.
+fn type_of(path: &Path) -> &'static FileType {
+    let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    let of_content =
+        || if crate::file_info::holds_text(&WorkerPath::of_this_computer(path)) { &file_types::PLAIN_TEXT } else { &file_types::UNKNOWN };
+    file_types::of_name(&name).unwrap_or_else(of_content)
+}
+
+/// The best of the files and folders that a request asks for.
+pub fn find(request: &FindFiles, listings: &Listings, progress: &Progress) -> FoundFiles {
+    let scope = Scope::of(&request.scope);
+    let files = listings.files(&scope);
+    // The scopes of single files don't hold their folders.
+    let has_folders = matches!(scope.files, SearchedFiles::Project | SearchedFiles::Everything);
+    let listed = Listed {
+        folders: if has_folders { folders_of(&files, &scope.folder) } else { Vec::new() },
+        files: &files,
+        configuration: scope.files == SearchedFiles::Everything,
+    };
+    let found = search(&request.pattern, &scope.folder, &listed, progress);
+    let mut found = found.into_iter().filter(|item| is_accepted(item, &request.hidden_types));
+    let files = found.by_ref().take(request.limit).map(|item| FoundFile {
+        path: WorkerPath::of_this_computer(&item.path),
+        name: item.name,
+        is_folder: item.folder,
+        weight: item.weight,
+        matches: item.fragments,
+    });
+    FoundFiles { files: files.collect(), has_more: found.next().is_some() }
 }
 
 /// `GotoFileItemProvider.filterElementsWithWeights`: the files whose names match the pattern's
 /// last part and whose folders match what is before it, the best first, then such folders
 /// (`moveDirectoriesToEnd`); an existing path that the pattern spells out comes before them.
-pub(super) fn search(pattern: &str, root: &Path, listed: &Listed, cancel: &AtomicBool) -> Vec<FileItem> {
+fn search(pattern: &str, root: &Path, listed: &Listed, progress: &Progress) -> Vec<FileItem> {
     let pattern = pattern.trim();
     let complete = pattern.strip_prefix('.').filter(|rest| rest.starts_with(['/', '\\'])).unwrap_or(pattern);
-    let sanitized = transformed(complete).replace('\\', "/");
+    let sanitized = name_and_line::transformed(complete).replace('\\', "/");
     let sanitized = sanitized.trim_matches('/');
     let (folder, name_pattern) = sanitized.rsplit_once('/').map_or(("", sanitized), |(folder, name)| (folder, name));
     if name_pattern.is_empty() {
@@ -115,7 +128,7 @@ pub(super) fn search(pattern: &str, root: &Path, listed: &Listed, cancel: &Atomi
             return None;
         }
         let fragments = matcher.matching_fragments(&name)?;
-        if !listed.project_files && crate::file_type::is_project_or_workspace_file(path) {
+        if !listed.configuration && file_types::is_project_or_workspace_file(path) {
             return None;
         }
         let degree = matcher.matching_degree(&name);
@@ -152,8 +165,8 @@ pub(super) fn search(pattern: &str, root: &Path, listed: &Listed, cancel: &Atomi
             },
         })
     };
-    let mut found: Vec<Found> = crate::parallel::filter_map(&listed.files, cancel, |_, path| find(path, false));
-    found.extend(crate::parallel::filter_map(&listed.folders, cancel, |_, path| find(path, true)));
+    let mut found: Vec<Found> = parallel::filter_map(listed.files, progress, |_, path| find(path, false));
+    found.extend(parallel::filter_map(&listed.folders, progress, |_, path| find(path, true)));
     found.sort_by(|a, b| {
         // `matchingDegreeComparator`: names starting with the pattern are alike.
         let degrees = || if a.prefix && b.prefix { std::cmp::Ordering::Equal } else { b.start.cmp(&a.start).then(b.degree.cmp(&a.degree)) };
@@ -206,7 +219,7 @@ fn file_by_path(pattern: &str, root: &Path) -> Option<PathBuf> {
     if !pattern.contains(['/', '\\']) {
         return None;
     }
-    let path = transformed(pattern);
+    let path = name_and_line::transformed(pattern);
     let path = match path.strip_prefix("~/").zip(std::env::home_dir()) {
         Some((rest, home)) => home.join(rest),
         None if Path::new(path).is_absolute() => PathBuf::from(path),
@@ -219,11 +232,15 @@ fn file_by_path(pattern: &str, root: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    fn names(pattern: &str) -> Vec<String> {
-        let files = ["src/long.rs", "src/a/long.rs", "docs/lo.md", "src/hello.rs", "Cargo.toml"].map(|file| Path::new("/p").join(file));
-        let listed = Listed::with_folders(files.to_vec(), Path::new("/p"));
-        let found = search(pattern, Path::new("/p"), &listed, &AtomicBool::new(false));
+    fn found(pattern: &str, files: &[&str], configuration: bool) -> Vec<String> {
+        let files: Vec<_> = files.iter().map(|file| Path::new("/p").join(file)).collect();
+        let listed = Listed { files: &files, folders: folders_of(&files, Path::new("/p")), configuration };
+        let found = search(pattern, Path::new("/p"), &listed, &Progress::default());
         found.iter().map(|item| item.path.strip_prefix("/p").unwrap().display().to_string()).collect()
+    }
+
+    fn names(pattern: &str) -> Vec<String> {
+        found(pattern, &["src/long.rs", "src/a/long.rs", "docs/lo.md", "src/hello.rs", "Cargo.toml"], false)
     }
 
     #[test]
@@ -234,13 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn finds_project_files_in_all_places_only() {
-        let files = [".idea/misc.xml", "app.iml", "src/misc.rs"].map(|path| PathBuf::from("/p").join(path)).to_vec();
-        let mut listed = Listed::with_folders(files, Path::new("/p"));
-        let count = |listed: &Listed, pattern| search(pattern, Path::new("/p"), listed, &AtomicBool::new(false)).len();
-        assert_eq!([count(&listed, "misc"), count(&listed, "app"), count(&listed, "idea")], [1, 0, 0]);
-        listed.project_files = true;
-        assert_eq!([count(&listed, "misc"), count(&listed, "app"), count(&listed, "idea")], [2, 1, 1]);
+    fn finds_configuration_files_in_all_places_only() {
+        let count = |pattern, configuration| found(pattern, &[".idea/misc.xml", "app.iml", "src/misc.rs"], configuration).len();
+        assert_eq!([count("misc", false), count("app", false), count("idea", false)], [1, 0, 0]);
+        assert_eq!([count("misc", true), count("app", true), count("idea", true)], [2, 1, 1]);
     }
 
     #[test]
@@ -254,18 +268,17 @@ mod tests {
 
     #[test]
     fn leaves_out_hidden_types() {
+        let hidden = ["Rust".to_owned(), "Directory".to_owned()];
         let item = |path: &str, folder| FileItem { path: path.into(), name: path.into(), folder, weight: 0, fragments: Vec::new() };
-        let mut items = vec![item("a.rs", false), item("a.toml", false), item("a", true)];
-        leave_out(&mut items, &["Rust".to_owned(), "Directory".to_owned()].into());
-        assert_eq!(items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["a.toml"]);
+        assert_eq!(
+            [("a.rs", false), ("a.toml", false), ("a", true)].map(|(path, folder)| is_accepted(&item(path, folder), &hidden)),
+            [false, true, false]
+        );
     }
 
     #[test]
     fn matches_folders_and_leaves_the_line_out() {
         assert_eq!(names("a/long"), ["src/a/long.rs"]);
         assert_eq!(names("long.rs:12"), ["src/long.rs", "src/a/long.rs"]);
-        assert_eq!(line_and_column("long.rs:12"), Some((11, 0)));
-        assert_eq!(line_and_column("long.rs:12:3"), Some((11, 2)));
-        assert_eq!(line_and_column("long.rs"), None);
     }
 }

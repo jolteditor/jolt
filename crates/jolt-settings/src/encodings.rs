@@ -12,6 +12,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use gpui::{App, Global};
 use jolt_editor::charset::Charset;
+use jolt_text::encodings::ProjectEncodings;
 use serde_json::{Map, Value, json};
 
 use crate::{AppProperties, ProjectProperties};
@@ -225,6 +226,18 @@ pub fn change(root: &Path, change: impl FnOnce(&mut Encodings)) {
         }
         projects.push((root.to_owned(), encodings));
     }
+}
+
+/// What the files of the project in `root` are expected to be in, for who reads many. Those that `.editorconfig` asked for count
+/// only if it `is_active`.
+pub fn of_files(root: &Path, is_active: bool) -> ProjectEncodings {
+    let encodings = of_project(root);
+    let mut files = encodings.files;
+    if is_active {
+        files.extend(encodings.asked.into_iter().filter_map(|(path, charset)| Some((path, charset?))));
+    }
+    let usual = encodings.project.or_else(global).unwrap_or_else(system);
+    ProjectEncodings { files, usual, properties: encodings.properties.unwrap_or(Charset::UTF_8) }
 }
 
 /// The encoding of properties files, whose type has one (`PropertiesFileType.getCharset`).

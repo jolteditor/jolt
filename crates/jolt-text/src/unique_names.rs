@@ -12,7 +12,7 @@ use std::{
     path::{MAIN_SEPARATOR, Path},
 };
 
-use crate::changes_comparator::system_independent;
+use jolt_util::strings::system_independent;
 
 /// A part of a path in the trie of paths from their ends, with its leading separator.
 struct Node {
@@ -114,7 +114,7 @@ impl UniqueNameBuilder {
 
 /// `getUniqueNameAmongFiles`: the name of the file at `path`, with folders where others of
 /// `files` have the same name. `root` is the project's folder.
-pub(crate) fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
+pub fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
     let mut same: Vec<&Path> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
     same.push(path);
     same.sort_unstable();
@@ -123,7 +123,7 @@ pub(crate) fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoItera
 }
 
 /// The same where `files` has the file itself, and others of the same path (a file and its revisions) count as others.
-pub(crate) fn unique_name_among<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
+pub fn unique_name_among<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
     let same: Vec<&Path> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
     if same.len() < 2 {
         return path.file_name().unwrap_or_default().to_string_lossy().into_owned();

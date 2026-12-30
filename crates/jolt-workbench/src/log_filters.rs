@@ -21,7 +21,7 @@ use jolt_git::{Ref, RefKind};
 use jolt_vcs_log::filters::{ME, branch_names, is_full_hash, plain_path};
 use jolt_vcs_log::{BranchFilter, DateFilter, Filters};
 
-use crate::changes_comparator::system_independent;
+use jolt_util::strings::system_independent;
 
 /// VcsLogBundle `vcs.log.user.filter.me`.
 pub(crate) const ME_TEXT: &str = "me";

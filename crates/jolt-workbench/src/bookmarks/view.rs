@@ -29,7 +29,6 @@ use super::model::{Bookmark, GroupId};
 use super::tree::{Known, NodeId, Row, Rows};
 use super::{BookmarksEvent, dragging};
 use crate::editor_area::EditorArea;
-use crate::find_files::Buffers;
 use crate::main_menu::message;
 use crate::project_files::{Entry, ProjectFiles};
 use crate::project_view::{ProjectView, Sort};
@@ -410,11 +409,9 @@ impl BookmarksView {
             _ => Previewed::Nothing,
         };
         self.previews = previewed != Previewed::Nothing;
-        let buffers: Buffers = match self.rows.area.upgrade() {
-            Some(area) if self.previews => area.read(cx).all_documents(cx).into_iter().collect(),
-            _ => Default::default(),
-        };
-        self.preview.update(cx, |preview, cx| preview.show(previewed, Arc::new(buffers), cx));
+        let area = self.rows.area.upgrade().filter(|_| self.previews);
+        let buffers = area.map(|area| area.read(cx).buffers(cx)).unwrap_or_default();
+        self.preview.update(cx, |preview, cx| preview.show(previewed, buffers, cx));
         cx.notify();
         let preview = cx.try_global::<jolt_settings::PreviewTabs>().is_some_and(|tabs| tabs.0);
         let auto_scroll = auto_scroll && (preview || self.manager().read(cx).bookmarks().view.autoscroll_to_source);

@@ -56,11 +56,9 @@ message GitRequest {
     FindGitCommittedPath find_git_committed_path = 33;
     FindGitLastRevision find_git_last_revision = 34;
     CheckGitTracked check_git_tracked = 35;
-    CheckGitIgnored check_git_ignored = 36;
     ReadGitFileModes read_git_file_modes = 37;
     HashGitContent hash_git_content = 38;
     ListGitTrackedFiles list_git_tracked_files = 39;
-    ListGitUntrackedFiles list_git_untracked_files = 40;
     ListGitIgnoredPaths list_git_ignored_paths = 41;
     ListGitFolder list_git_folder = 42;
     AnnotateGitFile annotate_git_file = 43;
@@ -181,11 +179,9 @@ message GitResponse {
     FindGitCommittedPathAnswer find_git_committed_path = 33;
     FindGitLastRevisionAnswer find_git_last_revision = 34;
     CheckGitTrackedAnswer check_git_tracked = 35;
-    CheckGitIgnoredAnswer check_git_ignored = 36;
     ReadGitFileModesAnswer read_git_file_modes = 37;
     HashGitContentAnswer hash_git_content = 38;
     ListGitTrackedFilesAnswer list_git_tracked_files = 39;
-    ListGitUntrackedFilesAnswer list_git_untracked_files = 40;
     ListGitIgnoredPathsAnswer list_git_ignored_paths = 41;
     ListGitFolderAnswer list_git_folder = 42;
     AnnotateGitFileAnswer annotate_git_file = 43;

@@ -125,7 +125,9 @@ fn applicable_types(root: &Path, action: TypedAction, cx: &App) -> Vec<FileTypeC
     let project = crate::OpenProjects::at(root, cx).and_then(|project| project.parts.as_ref()?.language_servers.upgrade());
     let Some(servers) = project.as_ref().map(|servers| servers.read(cx)) else { return Vec::new() };
     let types = file_type::all().into_iter().filter(|file_type| servers.may_serve(file_type, |client| step.can(client)));
-    types.map(|found| FileTypeChoice { name: found.name, text: found.display_name.into(), icon: found.icon.into() }).collect()
+    types
+        .map(|found| FileTypeChoice { name: found.name, text: found.display_name.into(), icon: crate::file_type::icon_of(found).into() })
+        .collect()
 }
 
 /// Tells the settings which types of files there are to choose from.

@@ -14,7 +14,7 @@ use jolt_settings::LogProperties;
 use jolt_settings::log_properties::LogProperty;
 use jolt_vcs_log::{AppliedText, DateFilter, Filters};
 
-use crate::changes_comparator::system_independent;
+use jolt_util::strings::system_independent;
 
 /// `TextFilterSettings`.
 const REGEX: LogProperty = ("TEXT_FILTER_SETTINGS.REGEX", false);

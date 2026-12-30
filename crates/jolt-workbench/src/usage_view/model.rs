@@ -26,25 +26,7 @@ use jolt_ui::tree::TreeNode;
 use super::settings::ViewSettings;
 use super::snippet::Snippet;
 
-/// `UsageType`, those plain text searches tell apart (`UsageTypeGroupingRule.getUsageType`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum UsageKind {
-    Unclassified,
-    Comment,
-    Literal,
-}
-
-impl UsageKind {
-    /// UsageViewBundle `usage.type.unclassified`, `usage.type.comment` and
-    /// `usage.type.string.constant`.
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Unclassified => "Unclassified",
-            Self::Comment => "Usage in comments",
-            Self::Literal => "Usage in string constants",
-        }
-    }
-}
+pub(crate) use jolt_text::usages::UsageKind;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Usage {

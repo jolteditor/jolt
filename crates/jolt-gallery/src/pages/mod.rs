@@ -215,7 +215,6 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("mnemonic", "is on the pages of buttons and check boxes"),
     ("press", "which presses count on buttons and links, and how buttons look meanwhile"),
     ("mouse_drag", "scrolls texts, lists and tables while something is dragged out of them"),
-    ("name_matcher", "matches names with what is typed"),
     ("owned_window", "keeps a window over its owner"),
     ("random_input", "input for tests"),
     ("shares", "shares out a row that is too narrow for its parts"),

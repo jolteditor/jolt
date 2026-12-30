@@ -24,27 +24,25 @@
 //! selected one is below them.
 
 mod actions;
-mod files;
 mod filter;
 mod find_window;
+mod found_files;
 mod history;
 mod rows;
 mod shortener;
 mod symbols;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use futures::FutureExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Render, SharedString, Styled, Task, WeakEntity, Window, div, px,
 };
+use jolt_protocol::{CheckSearchScope, FindFiles};
 use jolt_settings::SearchEverywherePreview;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
@@ -60,16 +58,18 @@ use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
+use jolt_util::name_and_line;
 
 use crate::documentation_popup::{Request, SearchDocumentation};
 use crate::editor_area::EditorArea;
-use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextScan};
+use crate::find_files::{ALL_PLACES, FindModel, FindRequest, PROJECT_FILES, SearchSource, TextSearch};
 use crate::language_servers::LanguageServers;
 use crate::usage_preview::{Previewed, UsagePreview, WHOLE_FILE};
+use crate::workers;
 use actions::ActionItem;
-use files::Listed;
 use filter::{Hidden, OpenFilter};
 pub(crate) use find_window::TabResults;
+use found_files::FileItem;
 use history::HistoryIterator;
 use rows::Row;
 pub(crate) use rows::user_home_relative;
@@ -287,10 +287,6 @@ struct Info {
     action: bool,
 }
 
-/// A scope's files, listed once while the popup shows: a search that is cancelled doesn't take the
-/// listing with it.
-type Listing = futures::future::Shared<Task<Arc<Listed>>>;
-
 pub(crate) struct SearchEverywhere {
     tabs: Vec<Tab>,
     selected: usize,
@@ -305,8 +301,6 @@ pub(crate) struct SearchEverywhere {
     source: SearchSource,
     servers: WeakEntity<LanguageServers>,
     model: FindModel,
-    /// The scopes' files, once listed.
-    lists: HashMap<usize, Listing>,
     /// Whether the field shows that a search runs (`HintHelper.setSearchInProgress`): until it has
     /// results, or has none.
     in_progress: bool,
@@ -316,7 +310,7 @@ pub(crate) struct SearchEverywhere {
     results: Rc<RefCell<Results>>,
     table: Entity<Table>,
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
-    /// The search under way, and a flag that stops its background part.
+    /// The search under way.
     search: Option<Task<()>>,
     /// The search for all but symbols goes on.
     searching: bool,
@@ -326,11 +320,12 @@ pub(crate) struct SearchEverywhere {
     fresh: bool,
     /// Loads the file a symbol to preview is in.
     placing: Option<Task<()>>,
-    cancel: Arc<AtomicBool>,
     /// The search has ended, though more text may be loaded (`isSearchCompleted`).
     completed: bool,
     /// Where the text search goes on.
-    scan: Option<TextScan>,
+    scan: Option<TextSearch>,
+    /// The search for files if there are more than it was asked for.
+    more_files: Option<FindFiles>,
     info: Option<Info>,
     /// The selected result's preview, under the results.
     preview: Entity<UsagePreview>,
@@ -453,7 +448,6 @@ impl SearchEverywhere {
             source,
             servers,
             model,
-            lists: HashMap::new(),
             results,
             table,
             loading_icon: cx.new(|_| Default::default()),
@@ -465,9 +459,9 @@ impl SearchEverywhere {
             symbols: None,
             fresh: false,
             placing: None,
-            cancel: Arc::default(),
             completed: true,
             scan: None,
+            more_files: None,
             info: None,
             preview: cx.new(|_| UsagePreview::renderer(area)),
             proportion: jolt_settings::AppProperties::get(SPLITTER_SERVICE_KEY)
@@ -528,9 +522,7 @@ impl SearchEverywhere {
 
     /// Searches for the field's text on the tab. The rows before stay until the first results.
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
-        (self.search, self.symbols, self.scan) = (None, None, None);
+        (self.search, self.symbols, self.scan, self.more_files) = (None, None, None, None);
         (self.searching, self.fresh) = (false, false);
         let query = self.query(cx);
         self.in_progress = !query.is_empty();
@@ -551,32 +543,27 @@ impl SearchEverywhere {
         } else {
             Vec::new()
         };
-        let root = self.source.root().to_owned();
-        let listing = (find_files || find_text).then(|| self.listing(scope, cx));
         self.model.set_query(query.clone());
         let job = find_text
             .then(|| {
                 // `SeTextItemsProvider.createSearchModel`: All searches for the plain text.
                 let model = if tab == ALL { self.model.plain() } else { self.model.clone() };
-                self.source.text_job(&model, scope)
+                self.source.text_search(&model, scope)
             })
             .flatten();
         let symbols = self.ask_for_symbols(&query, scope, cx);
-        let (cancel, text_cancel) = (self.cancel.clone(), self.cancel.clone());
-        let pattern = query.clone();
-        let hidden = self.hidden.file_types.clone();
-        let found = cx.background_spawn(async move {
-            let listed: Arc<Listed> = match listing {
-                Some(listing) => listing.await,
+        let hidden = self.hidden.file_types.iter().cloned().collect();
+        let file_search = find_files.then(|| self.source.file_search(query.clone(), hidden, scope, found_files::PAGE));
+        let found = file_search.clone().map(|request| workers::ask(self.source.root(), |_| request, cx));
+        let buffers = self.source.buffers();
+        self.search = Some(cx.spawn(async move |this, cx| {
+            let found = match found {
+                Some(found) => found.await.unwrap_or_default(),
                 None => Default::default(),
             };
-            let mut files = if find_files { files::search(&pattern, &root, &listed, &cancel) } else { Vec::new() };
-            files::leave_out(&mut files, &hidden);
-            (files, listed)
-        });
-        self.search = Some(cx.spawn(async move |this, cx| {
-            let (files, listed) = found.await;
-            let mut rows: Vec<Row> = files.into_iter().map(Row::File).collect();
+            let more_files = file_search.filter(|_| found.has_more);
+            let files = found.files.into_iter().map(FileItem::from);
+            let mut rows: Vec<Row> = files.map(Row::File).collect();
             rows.extend(found_actions.into_iter().map(Row::Action));
             if let Some(symbols) = symbols {
                 // On All, what is there shows without them.
@@ -613,14 +600,15 @@ impl SearchEverywhere {
                 })
                 .ok();
             }
-            let text = cx.background_spawn(async move {
-                let mut scan = job.map(|job| job.start(&listed.files));
-                let text = scan.as_mut().map(|scan| scan.page(TEXT_PAGE, &[], &text_cancel));
-                (text.unwrap_or_default(), scan)
-            });
-            let (text, scan) = text.await;
+            let (mut text, mut scan) = (Vec::new(), job);
+            if let Some(search) = &mut scan {
+                let page = cx.update(|cx| search.page(&buffers, TEXT_PAGE, |_| Vec::new(), cx));
+                let (hits, end) = TextSearch::whole_page(page).await;
+                (text, search.after) = (hits, end.after);
+            }
             this.update(cx, |this, cx| {
                 this.searching = false;
+                this.more_files = more_files;
                 // Symbols may have come before it.
                 if early || this.fresh {
                     this.in_progress = false;
@@ -636,10 +624,10 @@ impl SearchEverywhere {
     }
 
     /// More lines of text after the results, and where the search goes on.
-    fn add_text(&mut self, hits: Vec<crate::find_files::Hit>, scan: Option<TextScan>, cx: &mut Context<Self>) {
+    fn add_text(&mut self, hits: Vec<crate::find_files::Hit>, scan: Option<TextSearch>, cx: &mut Context<Self>) {
         let count = hits.len();
         self.results.borrow_mut().rows.extend(hits.into_iter().map(Row::Text));
-        self.scan = scan.filter(|scan| !scan.exhausted());
+        self.scan = scan.filter(|scan| scan.after.is_some());
         self.update_completed(cx);
         self.table.update(cx, |table, cx| {
             table.append_rows(count, cx);
@@ -650,7 +638,7 @@ impl SearchEverywhere {
 
     /// Whether there is more to come, which the loading row says.
     fn update_completed(&mut self, cx: &mut Context<Self>) {
-        self.completed = !self.searching && self.symbols.is_none() && self.scan.is_none();
+        self.completed = !self.searching && self.symbols.is_none() && self.scan.is_none() && self.more_files.is_none();
         self.set_loading_row(!self.completed, cx);
     }
 
@@ -667,13 +655,15 @@ impl SearchEverywhere {
         if asked_classes.is_empty() && asked_symbols.is_empty() {
             return None;
         }
-        let listing = (!libraries).then(|| self.listing(scope, cx));
+        let (worker, scope) = (workers::of_project(self.source.root(), cx), (!libraries).then(|| self.source.searched(scope)));
         let hidden = self.hidden.languages.clone();
         Some(cx.background_spawn(async move {
             let (classes, symbols) = futures::join!(futures::future::join_all(asked_classes), futures::future::join_all(asked_symbols));
             let mut found = pattern.matching(classes.concat(), symbols.concat());
-            if let Some(listing) = listing {
-                symbols::keep_listed(&mut found, &listing.await.files);
+            if let Some(scope) = scope.filter(|_| !found.is_empty()) {
+                let paths = found.iter().map(|item| workers::folder(&item.symbol.path)).collect();
+                let mut are_in = worker.ask(CheckSearchScope { scope, paths }).await.into_iter().flatten();
+                found.retain(|_| are_in.next().unwrap_or_default());
             }
             found.retain(|item| !hidden.contains(crate::file_type::of_file(&item.symbol.path).name));
             found
@@ -695,27 +685,33 @@ impl SearchEverywhere {
             }
             return self.update_completed(cx);
         }
-        if found.len() > 0 {
-            let lead = self.table.read(cx).selection().lead().filter(|lead| *lead > 0);
-            let mut rows: Vec<_> = std::mem::take(&mut self.results.borrow_mut().rows).into_iter().enumerate().collect();
-            rows.extend(found.map(|row| (usize::MAX, row)));
-            rows.sort_by_key(|(_, row)| row.order());
-            let selected = lead.and_then(|lead| rows.iter().position(|(index, _)| *index == lead)).unwrap_or(0);
-            let count = rows.len();
-            self.results.borrow_mut().rows = rows.into_iter().map(|(_, row)| row).collect();
-            self.table.update(cx, |table, cx| {
-                table.set_row_count(count, cx);
-                table.select(Some(selected), cx);
-                table.report_view(cx);
-            });
-        }
+        self.merge_rows(found, cx);
         self.update_completed(cx);
         cx.notify();
     }
 
+    /// Puts more rows in their places among the others.
+    fn merge_rows(&mut self, found: impl ExactSizeIterator<Item = Row>, cx: &mut Context<Self>) {
+        if found.len() == 0 {
+            return;
+        }
+        let lead = self.table.read(cx).selection().lead().filter(|lead| *lead > 0);
+        let mut rows: Vec<_> = std::mem::take(&mut self.results.borrow_mut().rows).into_iter().enumerate().collect();
+        rows.extend(found.map(|row| (usize::MAX, row)));
+        rows.sort_by_key(|(_, row)| row.order());
+        let selected = lead.and_then(|lead| rows.iter().position(|(index, _)| *index == lead)).unwrap_or(0);
+        let count = rows.len();
+        self.results.borrow_mut().rows = rows.into_iter().map(|(_, row)| row).collect();
+        self.table.update(cx, |table, cx| {
+            table.set_row_count(count, cx);
+            table.select(Some(selected), cx);
+            table.report_view(cx);
+        });
+    }
+
     /// The first results are there, or none are: then the tab looks everywhere, once
     /// (`autoToggle`).
-    fn found(&mut self, rows: Vec<Row>, query: String, scan: Option<TextScan>, cx: &mut Context<Self>) {
+    fn found(&mut self, rows: Vec<Row>, query: String, scan: Option<TextSearch>, cx: &mut Context<Self>) {
         if rows.is_empty() && self.symbols.is_some() {
             // They say whether anything is found.
             return;
@@ -730,7 +726,7 @@ impl SearchEverywhere {
             return self.search(cx);
         }
         self.in_progress = false;
-        self.scan = scan.filter(|scan| !scan.exhausted());
+        self.scan = scan.filter(|scan| scan.after.is_some());
         self.update_completed(cx);
         self.set_rows(rows, query, cx);
     }
@@ -763,9 +759,9 @@ impl SearchEverywhere {
         self.table.update(cx, |table, cx| table.set_footer(visible.then_some((height, footer)), cx));
     }
 
-    /// Loads more text when the view comes near the rows' end.
+    /// Loads more files, or else more text, when the view comes near the rows' end.
     fn view_changed(&mut self, cx: &mut Context<Self>) {
-        if self.scan.is_none() {
+        if self.scan.is_none() && self.more_files.is_none() {
             return;
         }
         let (range, _) = self.table.read(cx).view(cx);
@@ -773,24 +769,35 @@ impl SearchEverywhere {
         if rest >= (f32::from(range.viewport) / 2.).max(LOAD_MORE_REST) {
             return;
         }
+        if let Some(mut search) = self.more_files.take() {
+            let shown = search.limit;
+            search.limit += found_files::PAGE;
+            let found = workers::ask(self.source.root(), |_| search.clone(), cx);
+            self.search = Some(cx.spawn(async move |this, cx| {
+                let found = found.await.unwrap_or_default();
+                let more = found.files.into_iter().skip(shown).map(|file| Row::File(file.into()));
+                this.update(cx, |this, cx| {
+                    this.more_files = found.has_more.then_some(search);
+                    this.merge_rows(more, cx);
+                    this.update_completed(cx);
+                    cx.notify();
+                })
+                .ok();
+            }));
+            return;
+        }
         let Some(mut scan) = self.scan.take() else { return };
-        let cancel = self.cancel.clone();
-        let shown: Vec<_> = self
-            .results
-            .borrow()
-            .rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Text(hit) => Some(hit.clone()),
-                _ => None,
-            })
-            .collect();
-        let page = cx.background_spawn(async move {
-            let hits = scan.page(TEXT_PAGE, &shown, &cancel);
-            (hits, scan)
-        });
+        let page = {
+            let results = self.results.borrow();
+            let shown = |path: &std::path::Path| {
+                let hits = results.rows.iter().filter_map(|row| if let Row::Text(hit) = row { Some(hit) } else { None });
+                hits.filter(|hit| *hit.path == path).flat_map(|hit| hit.matches()).map(|(start, end)| start..end).collect()
+            };
+            scan.page(&self.source.buffers(), TEXT_PAGE, shown, cx)
+        };
         self.search = Some(cx.spawn(async move |this, cx| {
-            let (hits, scan) = page.await;
+            let (hits, end) = TextSearch::whole_page(page).await;
+            scan.after = end.after;
             this.update(cx, |this, cx| this.add_text(hits, Some(scan), cx)).ok();
         }));
     }
@@ -855,16 +862,12 @@ impl SearchEverywhere {
             Row::File(file) => of_file(&file.path, cx),
             Row::Text(hit) => of_file(&hit.path, cx),
             Row::Symbol(SymbolItem { symbol, .. }) => {
-                let (symbol, buffers, servers) = (symbol.clone(), self.source.buffers(), self.servers.clone());
+                let (symbol, servers) = (symbol.clone(), self.servers.clone());
+                let document = self.source.buffers().load(&symbol.path, cx);
                 cx.spawn(async move |_, cx| {
-                    let path = symbol.path.clone();
-                    let place = cx.background_spawn(async move {
-                        let range = symbol.range?;
-                        let document = crate::find_files::load(&symbol.path, &buffers);
-                        Some(document.and_then(|document| symbols::name_place(&symbol, document.rope())).unwrap_or(range.start))
-                    });
-                    let place = place.await?;
-                    servers.update(cx, |servers, cx| servers.documentation_at(&path, place, cx)).ok()?.await
+                    let range = symbol.range?;
+                    let place = document.await.and_then(|document| symbols::name_place(&symbol, document.rope())).unwrap_or(range.start);
+                    servers.update(cx, |servers, cx| servers.documentation_at(&symbol.path, place, cx)).ok()?.await
                 })
             }
             Row::Action(_) => return None,
@@ -902,13 +905,10 @@ impl SearchEverywhere {
                 Some(Row::File(file)) => Previewed::new([(Arc::new(file.path.clone()), WHOLE_FILE)]),
                 Some(Row::Symbol(SymbolItem { symbol, .. })) => {
                     let (path, range) = (Arc::new(symbol.path.clone()), symbol.range.unwrap_or_default());
+                    let document = buffers.load(&path, cx);
                     self.placing = Some(cx.spawn(async move |this, cx| {
-                        let (of, open) = (path.clone(), buffers.clone());
-                        let place = cx.background_spawn(async move {
-                            let document = crate::find_files::load(&of, &open)?;
-                            jolt_lsp::to_range(document.rope(), range)
-                        });
-                        let place = place.await.map_or(WHOLE_FILE, |place| (place.start, place.end));
+                        let place = document.await.and_then(|document| jolt_lsp::to_range(document.rope(), range));
+                        let place = place.map_or(WHOLE_FILE, |place| (place.start, place.end));
                         this.update(cx, |this, cx| {
                             this.preview.update(cx, |preview, cx| preview.show(Previewed::new([(path, place)]), buffers, cx));
                         })
@@ -964,7 +964,7 @@ impl SearchEverywhere {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        self.cancel.store(true, Ordering::Relaxed);
+        self.search = None;
         self.close_filter(cx);
         self.close_documentation(cx);
         let query = self.query(cx);
@@ -1059,7 +1059,7 @@ impl SearchEverywhere {
         if let [Row::Action(ActionItem { id, switch: Some(_), .. })] = selected.as_slice() {
             return self.choose(Choice::Perform(id.clone()), cx);
         }
-        let line = files::line_and_column(&self.query(cx));
+        let line = name_and_line::line_and_column(&self.query(cx));
         self.close(window, cx);
         for row in selected {
             let choice = match row {
@@ -1115,8 +1115,7 @@ impl SearchEverywhere {
         if self.searches(FILES) {
             results.sources.push(ide_message("search.everywhere.group.name.files", cx).into());
             results.files = Some(find_window::FileResults {
-                listing: self.listing(scope, cx),
-                hidden: self.hidden.file_types.clone(),
+                search: self.source.file_search(results.query.clone(), self.hidden.file_types.iter().cloned().collect(), scope, usize::MAX),
                 usages: FindRequest::whole_files(root, cx),
             });
         }
@@ -1139,23 +1138,6 @@ impl SearchEverywhere {
         }
         self.close(window, cx);
         self.choose(Choice::ShowResults(results), cx);
-    }
-
-    /// The scope's files, listed in the background once.
-    fn listing(&mut self, scope: usize, cx: &App) -> Listing {
-        let list = || {
-            let list = self.source.list(scope);
-            let root = self.source.root().to_owned();
-            // The scopes of single files don't hold their folders.
-            let folders = matches!(scope, PROJECT_FILES | ALL_PLACES);
-            cx.background_spawn(async move {
-                let files = list();
-                let listed = if folders { Listed::with_folders(files, &root) } else { Listed { files, ..Default::default() } };
-                Arc::new(Listed { project_files: scope == ALL_PLACES, ..listed })
-            })
-            .shared()
-        };
-        self.lists.entry(scope).or_insert_with(list).clone()
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1867,42 +1849,6 @@ fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<
     table.set_square_hints(move |row| !matches!(shown.borrow().rows.get(row), Some(Row::Text(_))));
     table.set_multiple_selection();
     table
-}
-
-/// The project's files from `root`: what git tracks and what it doesn't ignore, or, outside a
-/// repository, every file under the root but hidden folders.
-pub(crate) fn project_files(root: &std::path::Path) -> Vec<String> {
-    if jolt_git::Repository::discover(root).is_none() {
-        return folder_files(root);
-    }
-    let mut command = std::process::Command::new(jolt_git::executable());
-    command.args(["-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard"]).current_dir(root);
-    if let Ok(output) = jolt_env::without_console(&mut command).output()
-        && output.status.success()
-    {
-        // A repository in the project, such as another worktree, is told of as a folder.
-        return String::from_utf8_lossy(&output.stdout).lines().filter(|path| !path.ends_with('/')).map(str::to_owned).collect();
-    }
-    folder_files(root)
-}
-
-/// The files under `root` that git tracks.
-pub(crate) fn tracked_files(root: &std::path::Path) -> Vec<String> {
-    if jolt_git::Repository::discover(root).is_none() {
-        return Vec::new();
-    }
-    let mut command = std::process::Command::new(jolt_git::executable());
-    command.args(["-c", "core.quotepath=false", "ls-files"]).current_dir(root);
-    match jolt_env::without_console(&mut command).output() {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Every file under `root` but those in hidden folders.
-pub(crate) fn folder_files(root: &std::path::Path) -> Vec<String> {
-    let files = crate::parallel::walk_files(root, None);
-    files.iter().filter_map(|path| path.strip_prefix(root).ok()).map(|path| path.to_string_lossy().replace('\\', "/")).collect()
 }
 
 impl Render for SearchEverywhere {

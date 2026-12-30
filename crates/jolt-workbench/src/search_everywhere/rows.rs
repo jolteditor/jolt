@@ -20,7 +20,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::CellPainter;
 
 use super::actions::ActionItem;
-use super::files::FileItem;
+use super::found_files::FileItem;
 use super::symbols::{self, SymbolItem};
 use crate::find_files::Hit;
 

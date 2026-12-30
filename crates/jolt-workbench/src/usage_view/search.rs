@@ -48,10 +48,10 @@ impl UsageSearch {
     }
 
     /// Whether what it is about is still there (`UsageTarget.isValid`).
-    pub fn is_valid(&self) -> bool {
+    pub fn is_valid(&self, cx: &App) -> bool {
         match self {
             Self::Find(_) | Self::Everywhere(_) => true,
-            Self::Language(usages) => usages.path.exists(),
+            Self::Language(usages) => crate::files::exists(&usages.path, cx),
         }
     }
 

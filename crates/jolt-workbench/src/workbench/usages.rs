@@ -95,7 +95,7 @@ impl Workbench {
     /// `ShowRecentFindUsagesGroup`: the last searches, the newest first.
     pub(super) fn show_recent_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = ActionTexts::text(history::ACTION, None, cx).map(Into::into);
-        let entries = self.usage_views.read(cx).history().group_entries();
+        let entries = self.usage_views.read(cx).history().group_entries(cx);
         let place = self.file_popup_place(window, cx);
         let style = jolt_ui::list_popup::ListStyle { above: place.above, speed_search: true, ..Default::default() };
         let choose = |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| this.run_recent(&id, window, cx);

@@ -864,7 +864,7 @@ impl LanguageServers {
         let found = cx.background_spawn(async move {
             let folder = root.clone();
             let find_files = std::sync::Arc::new(move |name: &str| {
-                let mut files = crate::parallel::walk_files(&folder, Some(&crate::project_view::exclusions(&folder)));
+                let mut files = jolt_worker::parallel::walk_files(&folder, Some(&crate::project_view::exclusions(&folder)));
                 files.retain(|file| file.file_name().is_some_and(|file| file == name));
                 files
             });

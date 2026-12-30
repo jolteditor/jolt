@@ -15,6 +15,7 @@ use crate::changes_tree::ChangesTree;
 use crate::files;
 use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
+use crate::project_files::Reader;
 use jolt_editor::document::FileFormat;
 use jolt_ui::notification_balloon::NotificationType;
 use jolt_ui::speed_search::SpeedSearchHost as _;
@@ -213,8 +214,10 @@ impl Workbench {
             }
             "AddBom" => self.change_formats(paths, |format| FileFormat { bom: format.bom || format.can_have_bom(), ..format }, window, cx),
             "RemoveBom" => {
-                let files = self.files_under(paths);
-                self.editors.update(cx, |editors, cx| editors.remove_boms(files, window, cx));
+                let files = self.files_under(paths, cx);
+                workers::detach(workers::then_in(files, self, window, cx, |this, files, window, cx| {
+                    this.editors.update(cx, |editors, cx| editors.remove_boms(files, window, cx));
+                }));
             }
             select_in::ACTION | crate::file_path_popup::ACTION => {
                 let Some(path) = self.current_file(&paths, window, cx) else { return false };
@@ -313,25 +316,29 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = self.files_under(paths);
-        self.editors.update(cx, |editors, cx| editors.change_formats(files, change, window, cx, |_, _, _, _| {}));
+        let files = self.files_under(paths, cx);
+        workers::detach(workers::then_in(files, self, window, cx, move |this, files, window, cx| {
+            this.editors.update(cx, |editors, cx| editors.change_formats(files, change, window, cx, |_, _, _, _| {}));
+        }));
     }
 
     /// The files of `paths` and those in its folders, without what is ignored.
-    fn files_under(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    fn files_under(&self, paths: Vec<PathBuf>, cx: &mut App) -> impl Future<Output = Vec<PathBuf>> + use<> {
         let settings = self.root.join(".idea");
-        let is_skipped =
-            |path: &Path| *path == settings || path.file_name().is_some_and(|name| jolt_worker::is_ignored(&name.to_string_lossy()));
-        let mut files = Vec::new();
-        let mut left = paths;
-        while let Some(path) = left.pop() {
-            if !path.is_dir() {
-                files.push(path);
-            } else if !path.is_symlink() {
-                let children = std::fs::read_dir(&path).into_iter().flatten().flatten().map(|entry| entry.path());
-                left.extend(children.filter(|child| !is_skipped(child)));
+        let reader = Reader::new(&self.root, cx);
+        let (mut folders, mut files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| files::is_folder(path, cx));
+        async move {
+            while !folders.is_empty() {
+                let entries = reader.read_all(std::mem::take(&mut folders)).await.into_iter().flat_map(|(_, entries)| entries);
+                for entry in entries.filter(|entry| entry.path != settings) {
+                    match (entry.is_folder, entry.is_link) {
+                        (true, false) => folders.push(entry.path),
+                        (true, true) => {}
+                        (false, _) => files.push(entry.path),
+                    }
+                }
             }
+            files
         }
-        files
     }
 }

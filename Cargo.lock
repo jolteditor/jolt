@@ -3613,6 +3613,8 @@ dependencies = [
  "async-channel",
  "futures",
  "jolt-git",
+ "jolt-syntax",
+ "jolt-text",
  "jolt-vcs-log",
  "log",
  "prost",
@@ -3634,6 +3636,7 @@ dependencies = [
  "jolt-git",
  "jolt-icons",
  "jolt-syntax",
+ "jolt-text",
  "jolt-theme",
  "jolt-ui",
  "jolt-util",
@@ -3683,7 +3686,11 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "image",
+ "jolt-syntax",
+ "jolt-util",
+ "rand 0.9.5",
  "regex",
+ "ropey",
 ]
 
 [[package]]
@@ -3758,6 +3765,9 @@ dependencies = [
 [[package]]
 name = "jolt-util"
 version = "0.1.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "jolt-vcs-log"
@@ -3813,14 +3823,18 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "futures",
+ "jolt-diff",
  "jolt-git",
+ "jolt-lsp",
  "jolt-protocol",
+ "jolt-syntax",
  "jolt-text",
  "jolt-util",
  "jolt-vcs-log",
  "log",
  "notify",
  "regex",
+ "ropey",
  "roxmltree",
  "rustix",
  "tempfile",

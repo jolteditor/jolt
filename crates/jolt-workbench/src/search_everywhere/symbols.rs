@@ -11,12 +11,12 @@
 //! The classes and symbols Search Everywhere finds, which language servers know.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use jolt_lsp::Symbol;
 use jolt_lsp::types::SymbolKind;
 use jolt_ui::icons::{file_types, nodes};
 use jolt_ui::name_matcher::{MatcherBuilder, MinusculeMatcher};
+use jolt_util::name_and_line;
 use ropey::Rope;
 
 /// `DefaultChooseByNameItemProvider.EXACT_MATCH_BONUS`.
@@ -81,7 +81,7 @@ impl Pattern {
         let text = text.trim();
         // `patternToDetectMembers` and `removeModelSpecificMarkup`.
         let text = text.strip_prefix('@').unwrap_or(text);
-        let text = super::files::transformed(text);
+        let text = name_and_line::transformed(text);
         // `buildNamePattern`: what is after the last separator, but for one at the end.
         let ended = SEPARATORS.iter().find_map(|separator| text.strip_suffix(separator)).unwrap_or(text);
         let start = SEPARATORS.iter().filter_map(|separator| Some(ended.rfind(separator)? + separator.len())).max().unwrap_or(0);
@@ -162,13 +162,6 @@ pub(super) fn name_place(symbol: &Symbol, text: &Rope) -> Option<jolt_lsp::types
     Some(jolt_lsp::to_position(text, range.start + source[..at].chars().count()))
 }
 
-/// Leaves out what isn't in a scope's files.
-pub(super) fn keep_listed(symbols: &mut Vec<SymbolItem>, files: &[PathBuf]) {
-    let mut paths: HashSet<PathBuf> = symbols.iter().map(|item| item.symbol.path.clone()).collect();
-    let listed: HashSet<PathBuf> = files.iter().filter_map(|file| paths.take(file)).collect();
-    symbols.retain(|item| listed.contains(&item.symbol.path));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,15 +213,5 @@ mod tests {
         assert_eq!(names("shapes::area"), ["shapes::Circle area", "shapes area_of"]);
         assert_eq!(Pattern::new("Circle::ar ea*").unwrap().query(), "area");
         assert_eq!(Pattern::new("shapes::").unwrap().query(), "shapes");
-    }
-
-    #[test]
-    fn only_a_scope_s_files() {
-        let mut found = Pattern::new("area").unwrap().matching(Vec::new(), vec![symbol("area", "", SymbolKind::FUNCTION)]);
-        let path = found[0].symbol.path.clone();
-        keep_listed(&mut found, &["/p/x".into(), path]);
-        assert_eq!(found.len(), 1);
-        keep_listed(&mut found, &["/p/x".into()]);
-        assert!(found.is_empty());
     }
 }

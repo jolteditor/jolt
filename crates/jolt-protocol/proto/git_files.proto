@@ -85,16 +85,6 @@ message CheckGitTrackedAnswer {
   bool is_tracked = 1;
 }
 
-// Whether git ignores a file.
-message CheckGitIgnored {
-  Path folder = 1;
-  Path path = 2;
-}
-
-message CheckGitIgnoredAnswer {
-  bool is_ignored = 1;
-}
-
 // The modes that files have at a revision, as the index writes them: `100755` for one that can be run, `120000` for a link.
 message ReadGitFileModes {
   Path folder = 1;
@@ -127,18 +117,6 @@ message ListGitTrackedFiles {
 }
 
 message ListGitTrackedFilesAnswer {
-  // What git says if it fails.
-  optional string error = 1;
-  repeated bytes files = 2;
-}
-
-// Which files at or under paths git neither tracks nor ignores, from the repository's root.
-message ListGitUntrackedFiles {
-  Path folder = 1;
-  repeated Path paths = 2;
-}
-
-message ListGitUntrackedFilesAnswer {
   // What git says if it fails.
   optional string error = 1;
   repeated bytes files = 2;

@@ -37,6 +37,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, action_toolbar::Act
 use crate::editor_area::EditorArea;
 use crate::language_servers::{LanguageServers, ProblemsChanged};
 use crate::usage_preview::{Previewed, UsagePreview};
+use crate::workers;
 use model::{FileProblems, NodeId, Place, Problem, State};
 
 /// `OnePixelSplitter(false, .5f, .1f, .9f)`.
@@ -131,6 +132,9 @@ pub(crate) struct ProblemsView {
     fixes: Option<(NodeId, Vec<ContextAction>)>,
     asking: Option<Task<()>>,
     selection: Option<Task<()>>,
+    /// The file without an editor whose document was read last, for the places of its problems, and the reading of the next one.
+    read: Option<(PathBuf, Arc<Document>)>,
+    reading: Option<Task<()>>,
 }
 
 /// A tab's tree (`ProblemsViewPanel`).
@@ -188,6 +192,8 @@ impl ProblemsView {
             fixes: None,
             asking: None,
             selection: None,
+            read: None,
+            reading: None,
         };
         view.update_status(cx);
         view
@@ -370,11 +376,29 @@ impl ProblemsView {
         self.panel_of(tab).tree.read(cx).selected().cloned()
     }
 
-    /// The document of a file, from its editor or the disk.
+    /// The document of a file, from its editor or as it was read last.
     fn document(&self, path: &Path, cx: &App) -> Option<Arc<Document>> {
-        let area = self.area.upgrade()?;
-        let open = area.read(cx).cached_editor(path).map(|editor| editor.read(cx).document().clone());
-        open.or_else(|| crate::find_files::load(path, &Default::default()))
+        let open = self.area.upgrade()?.read(cx).cached_editor(path).map(|editor| editor.read(cx).document().clone());
+        open.or_else(|| self.read.as_ref().filter(|(of, _)| of == path).map(|(_, document)| document.clone()))
+    }
+
+    /// Goes on once the document of the row's file is known, if the row's place depends on it.
+    fn with_document(
+        &mut self,
+        tab: Tab,
+        id: &NodeId,
+        cx: &mut Context<Self>,
+        go_on: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let is_needed = matches!(self.panel_of(tab).problem(id), Some(Problem { place: Place::Positions(_), .. }));
+        let path = (**id.path()).clone();
+        let area = self.area.upgrade().filter(|area| is_needed && area.read(cx).cached_editor(&path).is_none());
+        let Some(area) = area else { return go_on(self, cx) };
+        let document = area.read(cx).buffers(cx).load(&path, cx);
+        self.reading = workers::then(document, self, cx, |this, document, cx| {
+            this.read = document.map(|document| (path, document));
+            go_on(this, cx);
+        });
     }
 
     /// Where a row leads in its file (`Node.getDescriptor`): a file's nowhere in it.
@@ -386,7 +410,10 @@ impl ProblemsView {
     }
 
     fn open(&mut self, tab: Tab, id: &NodeId, focus: bool, cx: &mut Context<Self>) {
-        cx.emit(ProblemsViewEvent::Open((**id.path()).clone(), self.offset(tab, id, cx), focus));
+        let of = id.clone();
+        self.with_document(tab, id, cx, move |this, cx| {
+            cx.emit(ProblemsViewEvent::Open((**of.path()).clone(), this.offset(tab, &of, cx), focus));
+        });
     }
 
     fn opens_in_preview_tab(cx: &App) -> bool {
@@ -397,8 +424,14 @@ impl ProblemsView {
         self.selection = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SELECTION_DELAY).await;
             this.update(cx, |this, cx| {
-                this.scroll_to_source(tab, cx);
-                this.update_preview(tab, cx);
+                let show = move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.scroll_to_source(tab, cx);
+                    this.update_preview(tab, cx);
+                };
+                match this.lead(tab, cx) {
+                    Some(lead) => this.with_document(tab, &lead, cx, show),
+                    None => show(this, cx),
+                }
             })
             .ok();
         }));
@@ -430,9 +463,8 @@ impl ProblemsView {
         let shows = previewed != Previewed::Nothing;
         let panel = if tab == Tab::CurrentFile { &mut self.file } else { &mut self.project };
         panel.previews = shows;
-        let buffers: crate::find_files::Buffers =
-            self.area.upgrade().map(|area| area.read(cx).all_documents(cx).into_iter().collect()).unwrap_or_default();
-        panel.preview.update(cx, |preview, cx| preview.show(previewed, Arc::new(buffers), cx));
+        let buffers = self.area.upgrade().map(|area| area.read(cx).buffers(cx)).unwrap_or_default();
+        panel.preview.update(cx, |preview, cx| preview.show(previewed, buffers, cx));
         if shows {
             self.show_problems_in_preview(tab, cx);
         }

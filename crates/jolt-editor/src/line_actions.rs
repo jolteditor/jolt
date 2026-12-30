@@ -16,6 +16,7 @@
 //! Single-caret editing commands. Each returns one replacement and the selection after it,
 //! so undo and redo can use the same history as typing.
 
+pub(crate) use jolt_text::{advance, visual_column};
 use std::ops::Range;
 
 use crate::editor::caret_state::CaretState;
@@ -163,15 +164,6 @@ pub(crate) fn delete(doc: &Document, (first, last): (usize, usize), visual: usiz
             .count()
     };
     Replacement { start, end, text: String::new(), after: CaretState::at(Position { line, column }) }
-}
-
-/// The column after a character at `column`, with tabs of `tab` columns.
-pub(crate) fn advance(column: usize, ch: char, tab: usize) -> usize {
-    column + if ch == '\t' { tab - column % tab } else { 1 }
-}
-
-pub(crate) fn visual_column(text: &str, tab: usize) -> usize {
-    text.chars().fold(0, |column, ch| advance(column, ch, tab))
 }
 
 pub(crate) fn permutation_range(doc: &Document, selection: Selection) -> Option<(usize, usize)> {

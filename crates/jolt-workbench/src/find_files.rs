@@ -11,39 +11,34 @@
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Focusable as _, Window, div, prelude::*, px};
 use jolt_editor::{
-    Document, Opened, SearchOptions,
+    SearchOptions,
     search::{Search, SearchContext},
 };
+use jolt_protocol::{ConfigurationFiles, ContentHash, MatchRows, PlannedReplacements, SearchPattern, SearchedFiles};
 use jolt_ui::focus_order::FocusOrder;
 use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 mod find_model;
 mod in_project;
 mod search_state;
+mod searching;
 mod text_tab;
 mod validation;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
 use crate::usage_view::snippet::{self, Snippet};
+use crate::workers;
 use find_model::FilesSettings;
 pub(crate) use find_model::{FindModel, load_settings, project_opened, save};
-pub(crate) use in_project::{FindRequest, UsageScope, follow_change, usages_at};
+pub(crate) use in_project::{FindRequest, UsageScope, follow_change};
 use search_state::SearchState;
-pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, TextScan, recent_masks};
-pub(crate) use validation::FileMask;
+use searching::found_meanwhile;
+pub(crate) use searching::{Buffers, Place, TextSearch, plan_replacements, scope_of, take_usages};
+pub(crate) use text_tab::{ALL_PLACES, PROJECT_FILES, SearchSource, recent_masks};
 use validation::{Part, track};
 
-pub(crate) type Buffers = HashMap<PathBuf, Arc<Document>>;
 pub(crate) enum FindEvent {
     Close,
     /// Replace in Files' shortcut (true) or Find in Files' in the popup.
@@ -60,7 +55,8 @@ impl EventEmitter<FindEvent> for FindFiles {}
 #[derive(Clone)]
 pub(crate) struct FileChange {
     pub path: PathBuf,
-    pub stamp: u64,
+    /// That of the text that this is a change of.
+    pub stamp: ContentHash,
     pub start: usize,
     pub end: usize,
     pub text: String,
@@ -120,64 +116,6 @@ pub(crate) fn confirm_replace_all(
     );
 }
 
-/// Where a usage to replace is, and the stamp of the text it was found in; without one it is found
-/// again.
-pub(crate) struct Place {
-    pub path: Arc<PathBuf>,
-    pub range: std::ops::Range<usize>,
-    pub stamp: Option<u64>,
-}
-
-/// The replacements for `places`, one per file. A usage no longer found in its file's text at
-/// its place has none (`ReplaceInProjectManager.getStringToReplace` finds each again).
-/// An error for a malformed replacement, with the changes before it.
-pub(crate) fn changes(
-    places: &[Place],
-    buffers: &Buffers,
-    search: &Search,
-    replacement: &str,
-) -> (Vec<FileChange>, Result<(), (usize, String)>) {
-    let mut changes = Vec::new();
-    let mut index = 0;
-    for group in places.chunk_by(|a, b| a.path == b.path) {
-        let first = index;
-        index += group.len();
-        let Some(doc) = load(&group[0].path, buffers) else { continue };
-        let stamp = stamp(&doc);
-        let found = group.iter().any(|place| place.stamp != Some(stamp)).then(|| search.find_all(&doc, usize::MAX));
-        let mut change: Option<FileChange> = None;
-        let replacer = search.replacer(&doc);
-        for (i, place) in group.iter().enumerate() {
-            let (start, end) = (place.range.start, place.range.end);
-            if start == end || found.as_ref().is_some_and(|found| found.binary_search(&(start, end)).is_err()) {
-                continue;
-            }
-            let text = match replacer.replacement(start, end, replacement) {
-                Ok(Some(text)) => text,
-                Ok(None) => continue,
-                Err(error) => {
-                    changes.extend(change);
-                    return (changes, Err((first + i, error)));
-                }
-            };
-            let change =
-                change.get_or_insert_with(|| FileChange { path: (*place.path).clone(), stamp, start, end: start, text: String::new() });
-            change.text.push_str(&doc.text(change.end, start));
-            change.text.push_str(&text);
-            change.end = end;
-        }
-        changes.extend(change);
-    }
-    (changes, Ok(()))
-}
-
-pub(crate) fn stamp(doc: &Document) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    doc.contents().hash(&mut hash);
-    hash.finish()
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Hit {
     pub path: Arc<PathBuf>,
@@ -188,7 +126,7 @@ pub(crate) struct Hit {
     end: usize,
     /// The line's further matches, in the same row (`UsageInfo2UsageAdapter.merge`).
     merged: Vec<(usize, usize)>,
-    stamp: u64,
+    stamp: ContentHash,
     pub snippet: Snippet,
 }
 
@@ -200,20 +138,6 @@ impl Hit {
 
     fn place(&self) -> Place {
         Place { path: self.path.clone(), range: self.start..self.end, stamp: Some(self.stamp) }
-    }
-}
-
-pub(crate) fn load(path: &std::path::Path, buffers: &Buffers) -> Option<Arc<Document>> {
-    if let Some(open) = buffers.get(path) {
-        return Some(open.clone());
-    }
-    let kind = std::fs::symlink_metadata(path).ok()?.file_type();
-    if !kind.is_file() {
-        return None;
-    }
-    match jolt_editor::document::open(path) {
-        Opened::Text(doc) => Some(doc),
-        _ => None,
     }
 }
 
@@ -242,128 +166,24 @@ const SPLITTER_SERVICE_KEY: &str = "find.popup.splitter";
 /// `FindHistory`'s list of the directories searched (`FindInProjectSettings.getRecentDirectories`).
 pub(crate) const RECENT_DIRECTORIES: usize = 2;
 
-/// Which files under a folder are searched.
-#[derive(Clone, PartialEq, Eq)]
-enum Files {
-    /// The project's.
-    Project,
-    /// Everything in the folder, what the project ignores too (`EverythingGlobalScope`).
-    Everything,
-    /// The Directory scope's: what the project ignores too when it is a folder the project ignores.
-    Subdirectories,
-    /// The files right in the folder (`FindModel.isWithSubdirectories` off).
-    Directory,
-    /// The project's files Git tracks (`GitTrackedSearchScope`).
-    Tracked,
-    /// These files (`GlobalSearchScope.filesScope`, `LocalSearchScope`).
-    These(Vec<PathBuf>),
-    /// The files changed since the last commit (`ChangeListScope`).
-    Changed,
-    /// The changed lines of the files changed since the last commit, or of this one, which counts
-    /// whole when it isn't in Git yet (`VcsChangesLocalSearchScope`).
-    ChangedLines(Option<PathBuf>),
-}
-
-/// The project's files in a folder and those under it: also what the project ignores where the folder is ignored.
-pub(crate) fn files_under(folder: &std::path::Path, project: &std::path::Path) -> Vec<PathBuf> {
-    Files::Subdirectories.list(folder, project)
-}
-
-/// The files under a folder that are tracked and changed since the last commit.
-pub(crate) fn changed_files(folder: &std::path::Path) -> Vec<PathBuf> {
-    Files::Changed.list(folder, folder)
-}
-
-/// The names among `names` that more than one of the project's files has.
-pub(crate) fn names_used_twice(project: &std::path::Path, names: &HashSet<std::ffi::OsString>) -> HashSet<std::ffi::OsString> {
-    let mut seen = HashSet::new();
-    let files = Files::Project.list(project, project);
-    let named = files.iter().filter_map(|path| path.file_name()).filter(|name| names.contains(*name));
-    named.filter(|name| !seen.insert(name.to_owned())).map(ToOwned::to_owned).collect()
-}
-
-impl Files {
-    /// `project` is the project's folder, whose excluded folders are in no scope (IntelliJ doesn't
-    /// index them), but for a directory scope in one.
-    fn list(&self, root: &std::path::Path, project: &std::path::Path) -> Vec<PathBuf> {
-        let excluded = || crate::project_view::exclusions(project);
-        match self {
-            Self::These(files) => return files.clone(),
-            Self::ChangedLines(Some(file)) => return vec![file.clone()],
-            Self::Changed | Self::ChangedLines(None) => {
-                let Some(repository) = jolt_git::Repository::discover(root) else { return Vec::new() };
-                let changes = repository.status(false).map(|status| status.changes).unwrap_or_default();
-                let files = changes.into_iter().map(|change| repository.root().join(change.path));
-                return files.filter(|file| file.starts_with(root) && file.is_file()).collect();
-            }
-            Self::Tracked => {
-                let excluded = excluded();
-                let files = crate::search_everywhere::tracked_files(root).into_iter().map(|path| root.join(path));
-                return files.filter(|path| !excluded.is_excluded(path, false)).collect();
-            }
-            Self::Everything => {
-                // The walk leaves hidden folders out, and the project's files may be in one.
-                let hidden = |path: &String| path.split('/').any(|part| part.starts_with('.'));
-                let excluded = excluded();
-                let mut files = crate::parallel::walk_files(root, Some(&excluded));
-                let project = crate::search_everywhere::project_files(root).into_iter().filter(hidden).map(|path| root.join(path));
-                files.extend(project.filter(|path| !excluded.is_excluded(path, false)));
-                return files;
-            }
-            _ => {}
-        }
-        if *self == Self::Directory {
-            let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
-            return entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())).map(|entry| entry.path()).collect();
-        }
-        let mut files = crate::search_everywhere::project_files(root);
-        if files.is_empty() && *self == Self::Subdirectories {
-            files = crate::search_everywhere::folder_files(root);
-        }
-        let mut files: Vec<PathBuf> = files.into_iter().map(|path| root.join(path)).collect();
-        let excluded = excluded();
-        if !excluded.is_excluded(root, true) {
-            files.retain(|path| !excluded.is_excluded(path, false));
-        }
-        files
-    }
-
-    /// Whether an open file under the folder is searched, whatever `list` finds (a new file too).
-    fn takes_open(&self, path: &std::path::Path, root: &std::path::Path, listed: &[PathBuf]) -> bool {
-        match self {
-            Self::Project | Self::Everything | Self::Subdirectories => path.starts_with(root),
-            Self::Directory => path.parent() == Some(root),
-            _ => listed.iter().any(|file| file == path),
-        }
-    }
-}
-
-/// The lines of the file at `path` that differ from the last commit's, or none for a file Git
-/// doesn't have.
-fn changed_lines(path: &std::path::Path, doc: &Document) -> Option<Vec<std::ops::Range<usize>>> {
-    let ranges = crate::editor_area::line_status_ranges(path, &doc.contents())?;
-    Some(ranges.into_iter().map(|marked| marked.range.line1..marked.range.line2).collect())
-}
-
-/// Whether the file at `path`, which the last commit doesn't have, is new to Git rather than
-/// ignored or outside it.
-fn is_new(path: &std::path::Path) -> bool {
-    jolt_git::Repository::discover(path).is_some_and(|repository| !repository.is_ignored(path))
-}
-
 /// A scope of the scope chooser (`ScopeDescriptor`): its name, its icon and what it searches.
 struct NamedScope {
     name: String,
     icon: Option<&'static str>,
-    files: Files,
+    files: SearchedFiles,
 }
 
 impl NamedScope {
     /// Whether it is a `GlobalSearchScope`; the current file and the changed lines are
     /// `LocalSearchScope`s.
     fn is_global(&self) -> bool {
-        !matches!(self.files, Files::ChangedLines(_)) && self.name != CURRENT_FILE
+        !matches!(self.files, SearchedFiles::ChangedLines { .. }) && self.name != CURRENT_FILE
     }
+}
+
+/// `GlobalSearchScope.filesScope`, `LocalSearchScope`.
+fn these(paths: Vec<PathBuf>) -> SearchedFiles {
+    SearchedFiles::These { paths: crate::workers::folders(&paths) }
 }
 
 /// IdeBundle `scope.current.file`.
@@ -374,49 +194,52 @@ const CURRENT_FILE: &str = "Current File";
 /// start. Jolt has no libraries, scratch files or class hierarchies to search.
 fn scopes(
     root: &std::path::Path,
+    has_repository: bool,
     recent: &[PathBuf],
     open: &[PathBuf],
     current: Option<&std::path::Path>,
 ) -> (Vec<NamedScope>, Option<usize>) {
     let scope = |name: &str, files| NamedScope { name: name.to_owned(), icon: None, files };
     // EverythingGlobalScope's name and CoreBundle `psi.search.scope.project`.
-    let mut scopes = vec![scope("All Places", Files::Everything), scope("Project Files", Files::Project)];
-    let git = jolt_git::Repository::discover(root).is_some();
-    if git {
+    let mut scopes = vec![scope("All Places", SearchedFiles::Everything), scope("Project Files", SearchedFiles::Project)];
+    if has_repository {
         // GitBundle `search.scope.project.git.exclude.ignored` and `search.scope.project.git.tracked`.
-        scopes.push(scope("Project Files Excluding Git-ignored", Files::Project));
-        scopes.push(scope("Project Files Tracked by Git", Files::Tracked));
+        scopes.push(scope("Project Files Excluding Git-ignored", SearchedFiles::Project));
+        scopes.push(scope("Project Files Tracked by Git", SearchedFiles::Tracked));
     }
     // IdeBundle `scope.recent.files` (`recentFilesScope`: the open files too) and `scope.open.files`.
     let mut viewed = recent.to_vec();
     viewed.extend(open.iter().filter(|path| !recent.contains(path)).cloned());
     if !viewed.is_empty() {
-        scopes.push(scope("Recently Viewed Files", Files::These(viewed)));
+        scopes.push(scope("Recently Viewed Files", these(viewed)));
     }
     if !open.is_empty() {
-        scopes.push(scope("Open Files", Files::These(open.to_vec())));
+        scopes.push(scope("Open Files", these(open.to_vec())));
     }
     if let Some(current) = current {
         // IndexingBundle `search.scope.module` and IdeBundle `scope.current.file`.
         let module = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        scopes.push(scope(&format!("Module '{module}'"), Files::Project));
-        scopes.push(scope(CURRENT_FILE, Files::These(vec![current.to_path_buf()])));
+        scopes.push(scope(&format!("Module '{module}'"), SearchedFiles::Project));
+        scopes.push(scope(CURRENT_FILE, these(vec![current.to_path_buf()])));
     }
-    if !git {
+    if !has_repository {
         return (scopes, None);
     }
     let local_changes = scopes.len();
     // VcsBundle `scope.name.changelist.all.changed.files`, `change.list.scope.provider.only.changes`
     // and `change.list.scope.provider.only.changes.in.file`.
-    scopes.push(NamedScope { icon: Some("expui/fileTypes/changedFiles.svg"), ..scope("All Changed Files", Files::Changed) });
-    scopes.push(scope("Only changes uncommitted to VCS in all files", Files::ChangedLines(None)));
+    scopes.push(NamedScope { icon: Some("expui/fileTypes/changedFiles.svg"), ..scope("All Changed Files", SearchedFiles::Changed) });
+    scopes.push(scope("Only changes uncommitted to VCS in all files", SearchedFiles::ChangedLines { file: None }));
     if let Some(current) = current {
         // `displayUrlRelativeToProject`.
         let shown = match current.strip_prefix(root) {
             Ok(relative) => format!("...{}{}", std::path::MAIN_SEPARATOR, relative.display()),
             Err(_) => current.display().to_string(),
         };
-        scopes.push(scope(&format!("Only changes uncommitted to VCS in file {shown}"), Files::ChangedLines(Some(current.to_path_buf()))));
+        scopes.push(scope(
+            &format!("Only changes uncommitted to VCS in file {shown}"),
+            SearchedFiles::ChangedLines { file: Some(crate::workers::folder(current)) },
+        ));
     }
     (scopes, Some(local_changes))
 }
@@ -440,248 +263,6 @@ fn scope_chooser(
     })
 }
 
-/// `FindInProjectTask.findUsages`: the open files first (its priority phase, in their tabs'
-/// order), then the scope's other files, a page of matches at a time.
-#[derive(Clone)]
-struct FileScan {
-    files: Files,
-    paths: Arc<Vec<PathBuf>>,
-    /// The project's configuration files left out of them (`FileScanner`'s `skipProjectFile`).
-    skipped: Vec<PathBuf>,
-    /// The scope's files, those the file mask leaves out too, and their names once needed.
-    /// `project` is the folder the names are relative to.
-    scope: Arc<Vec<PathBuf>>,
-    names: std::collections::HashMap<Arc<PathBuf>, Arc<str>>,
-    project: PathBuf,
-    /// The file the next page starts in, the matches already taken from it, and its document's
-    /// stamp then.
-    next: usize,
-    taken: usize,
-    stamp: u64,
-    /// How far the files have been looked at for whether they match at all, and those that do.
-    checked: usize,
-    matching: std::collections::VecDeque<usize>,
-}
-
-impl FileScan {
-    fn new(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, mask: &str) -> Self {
-        let mut scope = files.list(root, project);
-        scope.sort();
-        scope.dedup();
-        Self::over(root, project, open, files, &scope, mask)
-    }
-
-    /// The scan of `scope`, the files of `files`, sorted and each once.
-    fn over(root: &std::path::Path, project: &std::path::Path, open: &[PathBuf], files: Files, scope: &[PathBuf], mask: &str) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        let excluded = matches!(files, Files::Project | Files::Everything).then(|| crate::project_view::exclusions(project));
-        let excluded = |path: &std::path::Path| excluded.as_ref().is_some_and(|excluded| excluded.is_excluded(path, false));
-        let first = open.iter().filter(|path| files.takes_open(path, root, scope) && !excluded(path) && seen.insert(*path)).cloned();
-        let mut paths: Vec<PathBuf> = first.collect();
-        paths.extend(scope.iter().filter(|path| !seen.contains(path)).cloned());
-        let all = paths.clone();
-        let mask = FileMask::new(mask);
-        paths.retain(|path| mask.takes(&path.file_name().unwrap_or_default().to_string_lossy()));
-        Self {
-            files,
-            paths: Arc::new(paths),
-            skipped: Vec::new(),
-            scope: Arc::new(all),
-            names: Default::default(),
-            project: project.to_owned(),
-            next: 0,
-            taken: 0,
-            stamp: 0,
-            checked: 0,
-            matching: Default::default(),
-        }
-    }
-
-    /// The scan without the project's configuration files (`FindModel.isSearchInProjectFiles` off).
-    fn without_project_files(mut self) -> Self {
-        let paths = std::mem::take(&mut self.paths);
-        let paths = Arc::unwrap_or_clone(paths).into_iter();
-        let (skipped, paths) = paths.partition(|path| crate::file_type::is_project_or_workspace_file(path));
-        (self.skipped, self.paths) = (skipped, Arc::new(paths));
-        self
-    }
-
-    /// Whether there is a match in the files left out (`projectFileUsagesFound`).
-    fn finds_in_skipped(self, buffers: &Buffers, search: Option<&Search>, cancel: &AtomicBool) -> bool {
-        let mut found = false;
-        let mut scan = Self {
-            paths: Arc::new(self.skipped),
-            skipped: Vec::new(),
-            next: 0,
-            taken: 0,
-            checked: 0,
-            matching: Default::default(),
-            ..self
-        };
-        scan.page(buffers, search, 1, false, &[], cancel, |_, _, _| found = true);
-        found
-    }
-
-    /// Goes on to the next file with a match, looking at many at once.
-    fn skip_unmatched(&mut self, buffers: &Buffers, search: &Search, cancel: &AtomicBool) {
-        const FILES: usize = 512;
-        while self.next < self.paths.len() && !cancel.load(Ordering::Relaxed) {
-            while self.matching.front().is_some_and(|index| *index < self.next) {
-                self.matching.pop_front();
-            }
-            if let Some(index) = self.matching.front() {
-                self.next = *index;
-                return;
-            }
-            self.next = self.next.max(self.checked);
-            let end = self.paths.len().min(self.next + FILES);
-            let matches = |index: usize, path: &PathBuf| {
-                let doc = load(path, buffers)?;
-                (!search.find_all(&doc, 1).is_empty()).then_some(self.next + index)
-            };
-            let matching = crate::parallel::filter_map(&self.paths[self.next..end], cancel, matches);
-            // A look that was cut short tells nothing.
-            if !cancel.load(Ordering::Relaxed) {
-                self.matching = matching.into();
-                self.checked = end;
-            }
-        }
-    }
-
-    /// Whether the next page starts within the file.
-    fn goes_on_in(&self, path: &std::path::Path) -> bool {
-        self.taken > 0 && self.paths.get(self.next).is_some_and(|next| next == path)
-    }
-
-    /// The next `limit` matches, in as many rows, or with `merge` one per line. Each file's rows go
-    /// to `report` with the number of matches as it has been searched. `shown` are the rows of the pages before. Without a search the files themselves are
-    /// found (`processUsagesInFile`, `new UsageInfo(psiFile)`).
-    fn page(
-        &mut self,
-        buffers: &Buffers,
-        search: Option<&Search>,
-        limit: usize,
-        merge: bool,
-        shown: &[Hit],
-        cancel: &AtomicBool,
-        mut report: impl FnMut(Vec<Hit>, usize, &Document),
-    ) {
-        let mut count = 0;
-        while count < limit && !cancel.load(Ordering::Relaxed) {
-            if let Some(search) = search.filter(|_| self.taken == 0) {
-                self.skip_unmatched(buffers, search, cancel);
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-            }
-            let Some(path) = self.paths.get(self.next) else { break };
-            let Some(doc) = load(path, buffers) else {
-                (self.next, self.taken) = (self.next + 1, 0);
-                continue;
-            };
-            let stamp = stamp(&doc);
-            // The file was changed since its last matches were taken: those shown are left out by
-            // their places, which follow the changes.
-            let changed: Option<std::collections::HashSet<usize>> = (self.taken > 0 && self.stamp != stamp)
-                .then(|| shown.iter().filter(|hit| *hit.path == *path).flat_map(Hit::matches).map(|(start, _)| start).collect());
-            let wanted = if changed.is_some() { usize::MAX } else { self.taken.saturating_add(limit - count) };
-            let mut matches = if let Some(search) = search
-                && matches!(self.files, Files::ChangedLines(_))
-            {
-                let mut matches = search.find_all(&doc, usize::MAX);
-                if !matches.is_empty() {
-                    match changed_lines(path, &doc) {
-                        Some(changed) => matches.retain(|&(start, end)| {
-                            let (first, last) = (doc.position_of(start).0, doc.position_of(end).0);
-                            changed.iter().any(|lines| lines.contains(&first) && lines.contains(&last))
-                        }),
-                        // A new file is changed throughout (`Change.Type.NEW`, `isUnversioned`).
-                        None if !is_new(path) => matches.clear(),
-                        None => {}
-                    }
-                }
-                matches
-            } else {
-                search.map_or_else(|| vec![(0, doc.len_chars())], |search| search.find_all(&doc, wanted))
-            };
-            let skipped = if changed.is_some() { 0 } else { self.taken.min(matches.len()) };
-            let mut taken = skipped;
-            let mut found = Vec::new();
-            for (index, range) in matches.drain(..).enumerate().skip(skipped) {
-                if count + found.len() == limit {
-                    break;
-                }
-                taken = index + 1;
-                if changed.as_ref().is_none_or(|shown| !shown.contains(&range.0)) {
-                    found.push(range);
-                }
-            }
-            let matches = found.len();
-            count += matches;
-            if matches > 0 {
-                snippet::parse(&doc);
-            }
-            let mut hits: Vec<Hit> = Vec::new();
-            let path = Arc::new(path.clone());
-            let lines: Vec<_> = found.into_iter().map(|range| (doc.position_of(range.0).0, range)).collect();
-            for row in lines.chunk_by(|a, b| merge && a.0 == b.0) {
-                let line = row[0].0;
-                let ranges: Vec<_> = row.iter().map(|(_, range)| *range).collect();
-                hits.push(Hit {
-                    name: Default::default(),
-                    stamp,
-                    path: path.clone(),
-                    line,
-                    start: ranges[0].0,
-                    end: ranges[0].1,
-                    snippet: snippet::extract(&doc, line, &ranges),
-                    merged: ranges[1..].to_vec(),
-                });
-            }
-            // A row that is there already (`containsRowKey`): the page before ended within its line.
-            if merge && self.taken > 0 {
-                hits.retain(|hit| !shown.iter().any(|shown| shown.line == hit.line && *shown.path == *hit.path));
-            }
-            if count < limit {
-                (self.next, self.taken) = (self.next + 1, 0);
-            } else {
-                (self.taken, self.stamp) = (taken, stamp);
-            }
-            if matches > 0 {
-                self.name_files(&mut hits);
-                report(hits, matches, &doc);
-            }
-        }
-    }
-
-    /// `UniqueVFilePathBuilder.getUniqueVirtualFilePath(project, file, scope)` for the files of
-    /// `hits`: a name used more than once in the scope shows the folders that differ.
-    fn name_files(&mut self, hits: &mut [Hit]) {
-        let mut same: std::collections::HashMap<_, Vec<&std::path::Path>> = Default::default();
-        for hit in hits.iter().filter(|hit| !self.names.contains_key(&hit.path)) {
-            same.entry(hit.path.file_name().unwrap_or_default().to_owned()).or_default();
-        }
-        if !same.is_empty() {
-            for file in self.scope.iter() {
-                if let Some(files) = file.file_name().and_then(|name| same.get_mut(name)) {
-                    files.push(file);
-                }
-            }
-        }
-        for hit in hits.iter_mut() {
-            hit.name = match self.names.get(&hit.path) {
-                Some(name) => name.clone(),
-                None => {
-                    let files = same.get(hit.path.file_name().unwrap_or_default()).into_iter().flatten().copied();
-                    let name: Arc<str> = crate::unique_names::unique_name(&self.project, &hit.path, files).into();
-                    self.names.insert(hit.path.clone(), name.clone());
-                    name
-                }
-            };
-        }
-    }
-}
-
 /// `FindPopupResultsAutoloadHandler.rowComparator`: the first result's file first, the others by
 /// path, then line and offset.
 fn compare_rows(a: &Hit, b: &Hit, first: Option<&Arc<PathBuf>>) -> std::cmp::Ordering {
@@ -690,31 +271,6 @@ fn compare_rows(a: &Hit, b: &Hit, first: Option<&Arc<PathBuf>>) -> std::cmp::Ord
         .then_with(|| a.path.cmp(&b.path))
         .then(a.line.cmp(&b.line))
         .then(a.start.cmp(&b.start))
-}
-
-/// Every match in the scope, each in a row of its own.
-fn scan(
-    root: &std::path::Path,
-    buffers: &Buffers,
-    open: &[PathBuf],
-    search: &Search,
-    files: Files,
-    mask: &str,
-    cancel: &AtomicBool,
-) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    FileScan::new(root, root, open, files, mask).without_project_files().page(
-        buffers,
-        Some(search),
-        usize::MAX,
-        false,
-        &[],
-        cancel,
-        |rows, _, _| hits.extend(rows),
-    );
-    let first = hits.first().map(|hit: &Hit| hit.path.clone());
-    hits.sort_by(|a, b| compare_rows(a, b, first.as_ref()));
-    hits
 }
 
 /// `REPLACE_ALL`'s keystroke text (`KeymapUtil.getKeystrokeText`).
@@ -955,14 +511,13 @@ pub(crate) struct FindFiles {
     selection: ListSelection,
     /// `myUsagePreviewPanel`.
     preview: Entity<UsagePreview>,
-    cancel: Arc<AtomicBool>,
     /// The search in progress: what loads, how far it has got, and where it goes on.
     pass: Pass,
     /// The matches the page being looked for has found, and whether it has started again.
     page_matches: usize,
     repeats_page: bool,
     search_state: SearchState,
-    scan: Option<(FileScan, Option<Arc<Search>>)>,
+    scan: Option<(TextSearch, Option<Arc<Search>>)>,
     /// The spinning icons in the header and under the rows.
     loading_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
     loading_row_icon: Entity<jolt_ui::spinning_icon::SpinningIcon>,
@@ -997,20 +552,15 @@ fn set_items(combo: &Entity<jolt_ui::combo_box::ComboBox>, items: Vec<String>, t
     });
 }
 
-impl Drop for FindFiles {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-    }
-}
-
 impl FindFiles {
     pub fn new(
         root: PathBuf,
         model: FindModel,
-        open: Vec<(PathBuf, Arc<Document>)>,
-        documents: Vec<(PathBuf, Arc<Document>)>,
+        opened: Vec<PathBuf>,
+        buffers: Arc<Buffers>,
         area: gpui::WeakEntity<crate::editor_area::EditorArea>,
         (recent, current): (Vec<PathBuf>, Option<PathBuf>),
+        has_repository: bool,
         replace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1032,8 +582,7 @@ impl FindFiles {
             combo.set_width(SCOPE_COMBO_WIDTH);
             combo
         });
-        let opened: Vec<PathBuf> = open.iter().map(|(path, _)| path.clone()).collect();
-        let (scopes, local_changes) = scopes(&root, &recent, &opened, current.as_deref());
+        let (scopes, local_changes) = scopes(&root, has_repository, &recent, &opened, current.as_deref());
         let last = FilesSettings::get(cx).scope.and_then(|last| scopes.iter().position(|scope| scope.name == last));
         let custom_scope = scope_chooser(&scopes, local_changes, last.unwrap_or(0), cx);
         // Each searches again when it is the scope selected.
@@ -1146,7 +695,7 @@ impl FindFiles {
             info: String::new(),
             root,
             open: Arc::new(opened),
-            buffers: Arc::new(open.into_iter().chain(documents).collect()),
+            buffers,
             field,
             mask,
             mask_on: false,
@@ -1173,7 +722,6 @@ impl FindFiles {
             has_results: false,
             selection: ListSelection::new(),
             preview,
-            cancel: Arc::default(),
             pass: Pass::Idle,
             page_matches: 0,
             repeats_page: false,
@@ -1214,8 +762,6 @@ impl FindFiles {
     /// `scheduleResultsUpdate`: a new search in 100 ms, the results so far staying until its first
     /// ones.
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
         self.pass = Pass::Scheduled;
         // `MySwitchStateToggleAction.setSelected`: no hint once the option has been used.
         self.suggest_regex &= !self.options.regex;
@@ -1252,10 +798,23 @@ impl FindFiles {
         let Some(root) = self.search_root(cx) else { return };
         let search = Search::new(self.field.read(cx).text(), self.options).and_then(Result::ok).map(Arc::new);
         self.status = SEARCHING.into();
-        let (files, open, mask) = (self.searched_files(cx), self.open.clone(), self.file_mask(cx));
-        let project = self.root.clone();
-        let scan = move || (FileScan::new(&root, &project, &open, files, &mask).without_project_files(), search);
-        self.run_pass(scan, false, cx);
+        let rows = if self.replace { MatchRows::PerMatch } else { MatchRows::PerLine };
+        let scan = self.text_search(&root, rows, cx);
+        self.run_pass((scan, search), false, cx);
+    }
+
+    /// The search that the popup describes.
+    fn text_search(&self, root: &std::path::Path, rows: MatchRows, cx: &App) -> TextSearch {
+        let text = self.field.read(cx).text().to_owned();
+        TextSearch {
+            scope: scope_of(root, &self.root, self.searched_files(cx)),
+            pattern: (!text.is_empty()).then_some(SearchPattern { text, options: self.options }),
+            mask: self.file_mask(cx),
+            open: self.open.to_vec(),
+            configuration: ConfigurationFiles::LeftOut,
+            rows,
+            after: None,
+        }
     }
 
     /// `tryLoadMore`: the next page, unless one is loading or there is none.
@@ -1265,48 +824,39 @@ impl FindFiles {
         }
         let Some(scan) = self.scan.clone() else { return };
         self.set_loading_row(true, cx);
-        self.run_pass(move || scan, true, cx);
+        self.run_pass(scan, true, cx);
     }
 
     /// `runPass`: a page of the search `scan` is at.
-    fn run_pass(
-        &mut self,
-        scan: impl FnOnce() -> (FileScan, Option<Arc<Search>>) + Send + 'static,
-        load_more: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_pass(&mut self, (mut scan, search): (TextSearch, Option<Arc<Search>>), load_more: bool, cx: &mut Context<Self>) {
         self.pass = if load_more { Pass::More } else { Pass::First };
-        let (buffers, cancel, merge) = (self.buffers.clone(), self.cancel.clone(), !self.replace);
-        let shown = if load_more { self.hits.clone() } else { Arc::default() };
         cx.notify();
         self.page_matches = 0;
-        let (sender, found) = async_channel::unbounded();
+        let shown = |path: &std::path::Path| {
+            let hits = self.hits.iter().filter(|hit| *hit.path == path);
+            hits.flat_map(Hit::matches).map(|(start, end)| start..end).collect()
+        };
+        let mut page = scan.page(&self.buffers, SearchState::page_limit(load_more), shown, cx);
+        // A further page's rows go after those before it, which keep their places.
+        let frozen = if load_more { self.hits.len() } else { 0 };
         self.job = Some(cx.spawn(async move |this, cx| {
-            let pass = cx.background_spawn(async move {
-                let (mut scan, search) = scan();
-                let limit = SearchState::page_limit(load_more);
-                scan.page(&buffers, search.as_deref(), limit, merge, &shown, &cancel, |rows, matches, _| {
-                    sender.try_send((rows, matches)).ok();
-                });
-                (scan, search)
-            });
             let (mut count, mut added) = (0, 0);
-            // A further page's rows go after those before it, which keep their places.
-            let frozen = if load_more { this.read_with(cx, |this, _| this.hits.len()).unwrap_or(0) } else { 0 };
-            while let Ok((mut rows, mut matches)) = found.recv().await {
-                while let Ok((more, more_matches)) = found.try_recv() {
-                    rows.extend(more);
-                    matches += more_matches;
-                }
+            loop {
+                let (files, end) = found_meanwhile(&mut page).await;
+                let matches = files.iter().map(|file| file.count).sum();
+                let rows: Vec<_> = files.into_iter().flat_map(Hit::of_file).collect();
                 count += matches;
                 added += rows.len();
-                if this.update(cx, |this, cx| this.add_rows(rows, matches, frozen, cx)).is_err() {
+                if matches > 0 && this.update(cx, |this, cx| this.add_rows(rows, matches, frozen, cx)).is_err() {
                     return;
                 }
+                if let Some(end) = end {
+                    scan.after = end.after;
+                    break;
+                }
             }
-            let scan = pass.await;
             this.update(cx, |this, cx| {
-                this.scan = Some(scan);
+                this.scan = Some((scan, search));
                 this.finish_pass(count, added, load_more, cx);
             })
             .ok();
@@ -1446,12 +996,14 @@ impl FindFiles {
     }
 
     /// Which files under the scope's folder are searched.
-    fn searched_files(&self, cx: &App) -> Files {
+    fn searched_files(&self, cx: &App) -> SearchedFiles {
         match self.scope {
-            Scope::Custom => self.scopes.get(self.custom_scope.read(cx).selected()).map_or(Files::Project, |scope| scope.files.clone()),
-            Scope::Directory if !self.recursive => Files::Directory,
-            Scope::Directory => Files::Subdirectories,
-            _ => Files::Project,
+            Scope::Custom => {
+                self.scopes.get(self.custom_scope.read(cx).selected()).map_or(SearchedFiles::Project, |scope| scope.files.clone())
+            }
+            Scope::Directory if !self.recursive => SearchedFiles::Directory,
+            Scope::Directory => SearchedFiles::Subdirectories,
+            _ => SearchedFiles::Project,
         }
     }
 
@@ -1711,7 +1263,7 @@ impl FindFiles {
         cx: &mut Context<Self>,
     ) {
         let doc = source.read(cx).document().clone();
-        Arc::make_mut(&mut self.buffers).insert(path.to_path_buf(), doc.clone());
+        Arc::make_mut(&mut self.buffers).add(path.to_path_buf(), doc, true);
         if self.hits.iter().any(|hit| *hit.path == path) {
             for hit in Arc::make_mut(&mut self.hits).iter_mut().filter(|hit| *hit.path == path) {
                 // A usage whose text is gone has no place left: it finds nothing to replace.
@@ -1843,20 +1395,32 @@ impl FindFiles {
         }
         // `getMinSelectionIndex`.
         let Some(row) = self.selection.min() else { return };
-        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
+        if !matches!(Search::new(self.field.read(cx).text(), self.options), Some(Ok(_))) {
+            return;
+        }
         let replacement = self.replacement.read(cx).text().to_owned();
-        let (changes, result) = changes(&self.selected_hits().map(Hit::place).collect::<Vec<_>>(), &self.buffers, &search, &replacement);
-        if let Err((_, message)) = result {
-            return jolt_editor::replacement::show_error(jolt_editor::replacement::ERROR_TITLE, message, window, cx);
+        let places: Vec<_> = self.selected_hits().map(Hit::place).collect();
+        let pattern = SearchPattern { text: self.field.read(cx).text().to_owned(), options: self.options };
+        let planned = plan_replacements(&places, &self.buffers, pattern, replacement, cx);
+        let planned = workers::then_in(planned, self, window, cx, move |this, planned, window, cx| {
+            if let Some(planned) = planned {
+                this.replace_planned(row, &places, planned, window, cx);
+            }
+        });
+        workers::detach(planned);
+    }
+
+    /// The first of the usages was in `row`.
+    fn replace_planned(&mut self, row: usize, places: &[Place], planned: PlannedReplacements, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(malformed) = planned.malformed.into_iter().next() {
+            return jolt_editor::replacement::show_error(jolt_editor::replacement::ERROR_TITLE, malformed.message, window, cx);
         }
         self.remember(cx);
         let mut hits = (*self.hits).clone();
-        for row in self.selection.rows().rev() {
-            hits.remove(row);
-        }
+        hits.retain(|hit| !places.iter().any(|place| place.path == hit.path && place.range.start == hit.start));
         // The info label keeps its counts (`onRowRemoved` only forgets the row).
         self.set_hits(Arc::new(hits), cx);
-        cx.emit(FindEvent::Replace(changes, false));
+        cx.emit(FindEvent::Replace(planned.files.into_iter().map(Into::into).collect(), false));
         // The next usage shows once the document has the replacement.
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| {
@@ -1900,18 +1464,21 @@ impl FindFiles {
     }
 
     fn do_replace_all(&mut self, cx: &mut Context<Self>) {
-        let Some(Ok(search)) = Search::new(self.field.read(cx).text(), self.options) else { return };
         let Some(root) = self.search_root(cx) else { return };
         let replacement = self.replacement.read(cx).text().to_owned();
-        let (buffers, open, mask, files) = (self.buffers.clone(), self.open.clone(), self.file_mask(cx), self.searched_files(cx));
         self.remember(cx);
+        let search = self.text_search(&root, MatchRows::PerMatch, cx);
+        let Some(pattern) = search.pattern.clone() else { return };
+        let page = search.page(&self.buffers, usize::MAX, |_| Vec::new(), cx);
         self.job = Some(cx.spawn(async move |this, cx| {
-            let search = Arc::new(search);
-            let found = search.clone();
-            let hits =
-                cx.background_spawn(async move { scan(&root, &buffers, &open, &found, files, &mask, &AtomicBool::new(false)) }).await;
+            let (hits, _) = TextSearch::whole_page(page).await;
             let places: Vec<_> = hits.iter().map(Hit::place).collect();
-            this.update(cx, |this, cx| cx.emit(FindEvent::Replace(changes(&places, &this.buffers, &search, &replacement).0, true))).ok();
+            let plan = |this: &mut Self, cx: &mut Context<Self>| plan_replacements(&places, &this.buffers, pattern, replacement, cx);
+            let Ok(planned) = this.update(cx, plan) else { return };
+            // Those before a malformed one are replaced.
+            let Some(planned) = planned.await else { return };
+            let changes = planned.files.into_iter().map(Into::into).collect();
+            this.update(cx, |_, cx| cx.emit(FindEvent::Replace(changes, true))).ok();
         }));
     }
 
@@ -2266,19 +1833,25 @@ impl FindFiles {
 
     /// `MyShowFilterPopupAction`: the search contexts under the filter button, the one in use checked.
     fn show_filter_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = self.options.context.entries(cx);
+        let entries = jolt_editor::search_context::entries(self.options.context, cx);
         // `AbstractPopup.defaultPointUnderneathOf`, for an `ActionButton`.
         let button = self.filter_button.get();
         let position = gpui::point(button.left() + px(2.), button.bottom());
         let chosen = |this: &mut Self, id: gpui::SharedString, _: &mut Window, cx: &mut Context<Self>| {
-            if let Some(context) = SearchContext::from_entry(&id) {
+            if let Some(context) = jolt_editor::search_context::from_entry(&id) {
                 this.options.context = context;
                 this.search(cx);
             }
         };
         use jolt_ui::popup_menu::ContextMenu;
         ContextMenu::show_list(self, |this| &mut this.history, None, entries, position, chosen, window, cx);
-        ContextMenu::keep_list_for_toggles(self, |this| &mut this.history, |this, _, cx| this.options.context.entries(cx), window, cx);
+        ContextMenu::keep_list_for_toggles(
+            self,
+            |this| &mut this.history,
+            |this, _, cx| jolt_editor::search_context::entries(this.options.context, cx),
+            window,
+            cx,
+        );
     }
 
     /// The results (`myPreviewSplitter`, vertical at a third): the table in its scroll pane (an
@@ -2927,124 +2500,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_directory_is_searched_with_or_without_its_subdirectories() {
-        let root = std::env::temp_dir().join(format!("jolt-find-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("inner")).unwrap();
-        for file in ["top.txt", "inner/deep.txt"] {
-            std::fs::write(root.join(file), "apple").unwrap();
-        }
-        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
-        // An open file below the folder counts only when its subdirectories do.
-        let open = [root.join("inner/deep.txt")];
-        let found = |files| -> Vec<PathBuf> {
-            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", &AtomicBool::new(false));
-            hits.iter().map(|hit| hit.path.strip_prefix(&root).unwrap().to_path_buf()).collect()
+    fn scopes_of_changes_need_a_repository() {
+        let root = std::path::Path::new("/p");
+        let (open, current) = ([root.join("a.rs")], root.join("b.rs"));
+        let names = |has_repository, current| {
+            let (scopes, local_changes) = scopes(root, has_repository, &[], &open, current);
+            (scopes.into_iter().map(|scope| scope.name).collect::<Vec<_>>(), local_changes)
         };
-        assert_eq!(found(Files::Directory), [PathBuf::from("top.txt")]);
-        assert_eq!(found(Files::Subdirectories), [PathBuf::from("inner/deep.txt"), PathBuf::from("top.txt")]);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-    #[test]
-    fn scopes_search_their_files() {
-        let root = std::env::temp_dir().join(format!("jolt-scopes-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
-        let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
-        let git = |args: &[&str]| {
-            let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
-            let output = std::process::Command::new(jolt_git::executable()).args(identity).args(args).current_dir(&root).output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-        };
-        write(".gitignore", "ignored.txt");
-        write("changed.txt", "apple\nkept apple");
-        write("same.txt", "apple");
-        git(&["init", "-q"]);
-        git(&["add", "."]);
-        git(&["commit", "-qm", "first"]);
-        write("changed.txt", "new apple\nkept apple");
-        for file in ["added.txt", "unversioned.txt", "ignored.txt"] {
-            write(file, "apple\napple");
-        }
-        git(&["add", "added.txt"]);
-
-        let open = [root.join("same.txt")];
-        let current = root.join("unversioned.txt");
-        let (scopes, local_changes) = scopes(&root, &[], &open, Some(&current));
-        assert_eq!(scopes[local_changes.unwrap()].name, "All Changed Files");
-        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
-        let found = |name: &str| {
-            let files = scopes.iter().find(|scope| scope.name.starts_with(name)).unwrap().files.clone();
-            let hits = scan(&root, &Buffers::default(), &open, &search, files, "", &AtomicBool::new(false));
-            let mut lines: Vec<_> =
-                hits.iter().map(|hit| format!("{}:{}", hit.path.strip_prefix(&root).unwrap().display(), hit.line + 1)).collect();
-            lines.sort();
-            lines.join(" ")
-        };
-        let results = [
-            (
-                "All Places",
-                "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 ignored.txt:1 ignored.txt:2 same.txt:1 unversioned.txt:1 unversioned.txt:2",
-            ),
-            ("Project Files Excl", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 same.txt:1 unversioned.txt:1 unversioned.txt:2"),
-            ("Project Files Tracked", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2 same.txt:1"),
-            ("Open Files", "same.txt:1"),
-            ("Current File", "unversioned.txt:1 unversioned.txt:2"),
-            ("All Changed Files", "added.txt:1 added.txt:2 changed.txt:1 changed.txt:2"),
-            ("Only changes uncommitted to VCS in all", "added.txt:1 added.txt:2 changed.txt:1"),
-            ("Only changes uncommitted to VCS in file", "unversioned.txt:1 unversioned.txt:2"),
-        ];
-        let actual = results.map(|(name, _)| (name, found(name)));
-        std::fs::remove_dir_all(&root).unwrap();
-        for ((name, expected), (_, found)) in results.iter().zip(&actual) {
-            assert_eq!(found, expected, "{name}");
-        }
-    }
-    #[test]
-    fn usage_offsets_follow_open_documents_and_file_mask() {
-        let root = std::path::Path::new("/sample");
-        let buffers = Buffers::from([
-            (root.join("one.txt"), Arc::new(Document::from_text("é apple\r\nAPPLE"))),
-            (root.join("two.rs"), Arc::new(Document::from_text("apple"))),
-        ]);
-        let search = Search::new("apple", SearchOptions::default()).unwrap().unwrap();
-        let open: Vec<PathBuf> = buffers.keys().cloned().collect();
-        let hits = scan(root, &buffers, &open, &search, Files::Directory, "*.txt", &AtomicBool::new(false));
-        assert_eq!(hits.len(), 2);
-        assert_eq!((hits[1].line, hits[1].start, hits[1].end), (1, 9, 14));
-        assert_eq!(snippet::marked(&hits[0].snippet), [("é ", false), ("apple", true)]);
-        assert!(scan(root, &buffers, &open, &search, Files::Directory, "", &AtomicBool::new(true)).is_empty());
-    }
-    #[test]
-    fn pages_go_on_where_the_last_ended() {
-        let root = std::path::Path::new("/sample");
-        let files = |text: &str| Buffers::from([(root.join("a.txt"), Arc::new(Document::from_text(text)))]);
-        let search = Search::new("x", SearchOptions::default()).unwrap().unwrap();
-        let go = AtomicBool::new(false);
-        let open = [root.join("a.txt")];
-        let page = |scan: &mut FileScan, buffers: &Buffers, limit, merge, shown: &[Hit]| {
-            let (mut hits, mut count) = (Vec::new(), 0);
-            scan.page(buffers, Some(&search), limit, merge, shown, &go, |rows, matches, _| {
-                hits.extend(rows);
-                count += matches;
-            });
-            (hits, count)
-        };
-        let buffers = files("x x\nx\nx x x\nx");
-        let starts = |hits: &[Hit]| hits.iter().map(|hit| hit.matches().map(|(start, _)| start).collect::<Vec<_>>()).collect::<Vec<_>>();
-        // A line's matches share a row, but count one by one.
-        let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (first, count) = page(&mut scan, &buffers, 4, true, &[]);
-        assert_eq!((starts(&first), count), (vec![vec![0, 2], vec![4], vec![6]], 4));
-        let (second, count) = page(&mut scan, &buffers, 4, true, &first);
-        // The third line has a row already.
-        assert_eq!((starts(&second), count), (vec![vec![12]], 3));
-        assert_eq!(page(&mut scan, &buffers, 4, true, &first).1, 0);
-        // The first line's matches replaced meanwhile: the rest follow, none twice or left out.
-        let mut scan = FileScan::new(root, root, &open, Files::Directory, "");
-        let (mut first, _) = page(&mut scan, &buffers, 3, false, &[]);
-        assert_eq!(starts(&first), [[0], [2], [4]]);
-        first.drain(..2);
-        let (rest, _) = page(&mut scan, &files("- -\nx\nx x x\nx"), 9, false, &first);
-        assert_eq!(starts(&rest), [[6], [8], [10], [12]]);
+        assert_eq!(
+            names(false, None),
+            (["All Places", "Project Files", "Recently Viewed Files", "Open Files"].map(str::to_owned).to_vec(), None)
+        );
+        let (names, local_changes) = names(true, Some(&*current));
+        assert_eq!(names[local_changes.unwrap()], "All Changed Files");
+        assert_eq!((names.len(), &*names[6], &*names[7]), (11, "Module 'p'", "Current File"));
     }
 }

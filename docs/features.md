@@ -5311,6 +5311,23 @@ project's worker lists folders, watches them and marks what is excluded (`docs/r
 - **Checked:** all of it in an app built before the change and after it: the same rows and pixels, also with a slow worker. Files
   that changed in the same millisecond are now sorted by name, as in IntelliJ. Expand All takes 0.4 s for 5,900 rows, as before.
 
+#### Searching through the worker
+
+`find_files/searching.rs` in `jolt-workbench`, `search.rs` in `jolt-worker`. The project's worker searches texts, files and usages and
+plans replacements (`docs/remote.md`).
+
+- **Works:** Find and Replace in Files, the Find tool window, Files and Text in Search Everywhere, Show Usages, previews, bookmarks'
+  lines, Reformat Code on folders, completion of paths, the names in the Switcher that need their folder.
+- **Differs from before:**
+  - Files in Search Everywhere are shown 1,000 at a time. Scrolling to the end shows more.
+  - Symbols in files that Git ignores are now in the scope Project Files, as in IntelliJ.
+  - A replacement that is malformed for one file no longer stops Replace All in the others.
+- **Checked:** Find in Files with many usages, scopes and unsaved text, replacing one and all, in the popup and in the Find tool window,
+  Search Everywhere's tabs and the Switcher, in an app built before the change and after it: the same pixels and files, also with a slow
+  worker. Completion of paths, malformed replacements and the usages popup, without a slow worker. Results take as long as before in
+  Jolt's own repository.
+- **Not checked** on screen: Reformat Code on folders.
+
 #### Advanced Settings page
 
 `pages/advanced.rs` in `jolt-settings` (`AdvancedSettingsConfigurable`); the settings are in `advanced_settings.rs` in `jolt-ui`, and what

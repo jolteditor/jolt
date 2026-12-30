@@ -385,25 +385,27 @@ impl Reader {
 
     /// What several folders of the project have.
     pub async fn read_all(&self, folders: Vec<PathBuf>) -> Vec<(PathBuf, Vec<Entry>)> {
-        let options = FolderOptions { default_exclusions: default_lines(), with_details: false };
-        let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: 0 }).collect();
-        let listings = self.project.ask(RefreshFolders { project: self.project.folder(), folders, options }).await;
-        let listing = |listing: FolderListing| {
-            let folder = workers::path(&listing.folder);
-            let entries = Listing::of(&folder, listing).entries;
-            (folder, entries)
-        };
-        listings.into_iter().flatten().map(listing).collect()
+        read_with(&self.project, folders, false).await
     }
 
     pub async fn read(&self, folder: &Path) -> Vec<Entry> {
-        let options = FolderOptions { default_exclusions: default_lines(), with_details: false };
-        let folders = vec![KnownFolder { folder: workers::folder(folder), version: 0 }];
         let of_scratches = self.scratches.as_ref().filter(|(scratches, _)| folder.starts_with(scratches)).map(|(_, worker)| worker);
-        let worker = of_scratches.unwrap_or(&self.project);
-        let listings = worker.ask(RefreshFolders { project: worker.folder(), folders, options }).await;
-        listings.into_iter().flatten().flat_map(|listing| Listing::of(folder, listing).entries).collect()
+        let read = read_with(of_scratches.unwrap_or(&self.project), vec![folder.to_path_buf()], false).await;
+        read.into_iter().flat_map(|(_, entries)| entries).collect()
     }
+}
+
+/// What `folders` of the worker's project have.
+pub(crate) async fn read_with(worker: &ProjectWorker, folders: Vec<PathBuf>, with_details: bool) -> Vec<(PathBuf, Vec<Entry>)> {
+    let options = FolderOptions { default_exclusions: default_lines(), with_details };
+    let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: 0 }).collect();
+    let listings = worker.ask(RefreshFolders { project: worker.folder(), folders, options }).await;
+    let listing = |listing: FolderListing| {
+        let folder = workers::path(&listing.folder);
+        let entries = Listing::of(&folder, listing).entries;
+        (folder, entries)
+    };
+    listings.into_iter().flatten().map(listing).collect()
 }
 
 #[cfg(test)]

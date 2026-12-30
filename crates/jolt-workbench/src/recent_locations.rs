@@ -267,15 +267,28 @@ impl RecentLocations {
     /// `updateModel`: takes the places anew, with nothing typed and the first one selected.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(area) = self.area.upgrade() else { return };
-        let places = match self.source {
-            Source::History => area.read(cx).recent_places(self.only_edited, cx),
-            Source::Scratches => {
-                let edited = self.only_edited.then(|| area.read(cx).edited_files());
-                let mut files = crate::scratches::files();
-                files.retain(|file| edited.as_ref().is_none_or(|edited| edited.contains(file)));
-                files.into_iter().map(|path| Place { path, line: 0, column: 0, time: None, view: None }).collect()
+        match self.source {
+            Source::History => {
+                let places = area.read(cx).recent_places(self.only_edited, cx);
+                self.load_places(places, window, cx);
             }
-        };
+            Source::Scratches => {
+                let files = crate::scratches::files(cx);
+                self.loading = crate::workers::then_in(files, self, window, cx, |this, files, window, cx| {
+                    let Some(area) = this.area.upgrade() else { return };
+                    let edited = this.only_edited.then(|| area.read(cx).edited_files());
+                    let files = files.into_iter().map(|file| file.path);
+                    let shown = files.filter(|file| edited.as_ref().is_none_or(|edited| edited.contains(file)));
+                    let places = shown.map(|path| Place { path, line: 0, column: 0, time: None, view: None }).collect();
+                    this.load_places(places, window, cx);
+                });
+            }
+        }
+    }
+
+    /// Shows `places` once their files' texts are there.
+    fn load_places(&mut self, places: Vec<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(area) = self.area.upgrade() else { return };
         let mut documents = HashMap::new();
         let mut unread = Vec::new();
         for Place { path, .. } in &places {

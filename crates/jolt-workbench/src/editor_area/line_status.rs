@@ -522,14 +522,6 @@ async fn committed(repository: &Repository, path: &Path) -> Option<Arc<String>> 
     Some(Arc::new(crate::encodings::text_of_revision(repository, &bytes, path).await))
 }
 
-/// A file's markers for the search, which doesn't go through the worker yet.
-pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::MarkedRange>> {
-    let repository = jolt_git::Repository::discover(path).filter(|repository| repository.is_tracked(path))?;
-    let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
-    let base = crate::encodings::revision_in(&bytes, path, None).rope().to_string();
-    Some(jolt_editor::line_status::compute_marked(&base, text))
-}
-
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
 /// (`GitTrackerContentProvider.isTrackedFile`).
 pub(super) async fn load_base(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {

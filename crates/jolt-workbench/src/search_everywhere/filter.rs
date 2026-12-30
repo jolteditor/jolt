@@ -122,7 +122,7 @@ fn choices(tab: &str, cx: &App) -> Vec<(&'static str, Element)> {
         .into_iter()
         .filter(|file_type| !filters_languages || file_type.is_language())
         .map(|file_type| {
-            let icon = Some(file_type.icon.into());
+            let icon = Some(crate::file_type::icon_of(file_type).into());
             (file_type.name, Element { text: file_type.display_name.into(), icon, marked: true, ..Default::default() })
         })
         .collect()

@@ -8,14 +8,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use gpui::App;
-use jolt_editor::Document;
 use jolt_editor::search::{Search, SearchContext, SearchOptions};
+use jolt_protocol::{ConfigurationFiles, FindFiles, MatchRows, SearchPattern, SearchScope, SearchedFiles};
 
 use super::find_model::FilesSettings;
-use super::{Buffers, FileScan, Files, FindModel, FindRequest, Hit, NamedScope, scopes};
+use super::searching::next_listing;
+use super::{Buffers, FindModel, FindRequest, NamedScope, TextSearch, scope_of, scopes};
 
 /// `scopes`' first two: `EverythingGlobalScope` and the project's.
 pub(crate) const ALL_PLACES: usize = 0;
@@ -27,44 +27,29 @@ pub(crate) struct SearchSource {
     open: Vec<PathBuf>,
     buffers: Arc<Buffers>,
     scopes: Vec<NamedScope>,
+    /// The scopes' files are listed once.
+    listing: u64,
     /// Where the scopes of the local changes start.
     pub local_changes: Option<usize>,
 }
 
-/// A text search to run in the background.
-pub(crate) struct TextJob {
-    root: PathBuf,
-    open: Vec<PathBuf>,
-    files: Files,
-    mask: String,
-    search: Search,
-    buffers: Arc<Buffers>,
-}
-
-/// A text search under way.
-pub(crate) struct TextScan {
-    scan: FileScan,
-    search: Search,
-    buffers: Arc<Buffers>,
-}
-
 impl SearchSource {
-    /// `open` are the open files in their tabs' order, `documents` the texts that may differ from
-    /// the disk.
+    /// `open` are the open files in their tabs' order.
     pub fn new(
         root: PathBuf,
         open: Vec<PathBuf>,
-        documents: Vec<(PathBuf, Arc<Document>)>,
+        buffers: Arc<Buffers>,
         recent: &[PathBuf],
         current: Option<&Path>,
+        has_repository: bool,
     ) -> Self {
-        let (scopes, local_changes) = scopes(&root, recent, &open, current);
-        Self { root, open, buffers: Arc::new(documents.into_iter().collect()), scopes, local_changes }
+        let (scopes, local_changes) = scopes(&root, has_repository, recent, &open, current);
+        Self { root, open, buffers, scopes, listing: next_listing(), local_changes }
     }
 
     /// A chooser of these scopes on the whole project (`GlobalSearchScope.projectScope`).
     pub fn scope_chooser(&self, cx: &mut App) -> gpui::Entity<jolt_ui::combo_box::ComboBox> {
-        let project = self.scopes.iter().position(|scope| matches!(scope.files, Files::Project)).unwrap_or(0);
+        let project = self.scopes.iter().position(|scope| scope.files == SearchedFiles::Project).unwrap_or(0);
         self.scope_chooser_on(project, cx)
     }
 
@@ -102,31 +87,31 @@ impl SearchSource {
         super::UsageScope { name: self.scope_name(scope).to_owned(), files: self.files(scope) }
     }
 
-    fn files(&self, scope: usize) -> Files {
-        self.scopes.get(scope).map_or(Files::Project, |scope| scope.files.clone())
+    fn files(&self, scope: usize) -> SearchedFiles {
+        self.scopes.get(scope).map_or(SearchedFiles::Project, |scope| scope.files.clone())
     }
 
-    /// Lists the scope's files, off the main thread.
-    pub fn list(&self, scope: usize) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
-        let (files, root) = (self.files(scope), self.root.clone());
-        move || {
-            let mut list = files.list(&root, &root);
-            list.sort();
-            list.dedup();
-            list
-        }
+    /// The scope as the searches here know it.
+    pub fn searched(&self, scope: usize) -> SearchScope {
+        SearchScope { listing: Some(self.listing), ..scope_of(&self.root, &self.root, self.files(scope)) }
+    }
+
+    /// The search for files and folders by their names, at most `limit`.
+    pub fn file_search(&self, pattern: String, hidden_types: Vec<String>, scope: usize, limit: usize) -> FindFiles {
+        FindFiles { scope: self.searched(scope), pattern, hidden_types, limit }
     }
 
     /// The search for the model's text in a scope; none for a text that can't be searched for.
-    pub fn text_job(&self, model: &FindModel, scope: usize) -> Option<TextJob> {
-        let search = Search::new(model.query.as_deref()?, options(model)).and_then(Result::ok)?;
-        Some(TextJob {
-            root: self.root.clone(),
-            open: self.open.clone(),
-            files: self.files(scope),
+    pub fn text_search(&self, model: &FindModel, scope: usize) -> Option<TextSearch> {
+        let (text, options) = (model.query.as_deref()?, options(model));
+        matches!(Search::new(text, options), Some(Ok(_))).then(|| TextSearch {
+            scope: self.searched(scope),
+            pattern: Some(SearchPattern { text: text.to_owned(), options }),
             mask: model.file_mask.clone().unwrap_or_default(),
-            search,
-            buffers: self.buffers.clone(),
+            open: self.open.clone(),
+            configuration: ConfigurationFiles::LeftOut,
+            rows: MatchRows::PerLine,
+            after: None,
         })
     }
 
@@ -153,28 +138,6 @@ impl SearchSource {
 /// The options the popup's toggles hold; it has no search context to choose.
 fn options(model: &FindModel) -> SearchOptions {
     SearchOptions { context: SearchContext::Any, ..model.options }
-}
-
-impl TextJob {
-    /// The search through the scope's files, as `SearchSource::list` lists them.
-    pub fn start(self, list: &[PathBuf]) -> TextScan {
-        let scan = FileScan::over(&self.root, &self.root, &self.open, self.files, list, &self.mask).without_project_files();
-        TextScan { scan, search: self.search, buffers: self.buffers }
-    }
-}
-
-impl TextScan {
-    /// The next `limit` matches, those of one line in one row; `shown` are the rows before.
-    pub fn page(&mut self, limit: usize, shown: &[Hit], cancel: &AtomicBool) -> Vec<Hit> {
-        let mut found = Vec::new();
-        self.scan.page(&self.buffers, Some(&self.search), limit, true, shown, cancel, |hits, _, _| found.extend(hits));
-        found
-    }
-
-    /// Whether every file has been searched.
-    pub fn exhausted(&self) -> bool {
-        self.scan.next >= self.scan.paths.len()
-    }
 }
 
 impl FindModel {
@@ -204,40 +167,4 @@ impl FindModel {
 /// `getRecentFileMasks`, the newest first.
 pub(crate) fn recent_masks(cx: &App) -> Vec<String> {
     FilesSettings::get(cx).recent_masks.into_iter().rev().collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pages_through_the_matches() {
-        let root = std::env::temp_dir().join(format!("jolt-text-tab-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("a.txt"), "one one\ntwo\none\n").unwrap();
-        std::fs::write(root.join("b.md"), "one\n").unwrap();
-        let source = SearchSource::new(root.clone(), vec![], vec![], &[], None);
-        let mut model = FindModel {
-            query: Some("one".into()),
-            replacement: String::new(),
-            options: SearchOptions::default(),
-            file_mask: None,
-            scope: super::super::Scope::Project,
-            directory: None,
-            recursive: true,
-        };
-        let cancel = AtomicBool::new(false);
-        let mut scan = source.text_job(&model, PROJECT_FILES).unwrap().start(&source.list(PROJECT_FILES)());
-        let first = scan.page(3, &[], &cancel);
-        // The two matches of a line are one row.
-        assert_eq!(first.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 2]);
-        let rest = scan.page(3, &first, &cancel);
-        assert_eq!(rest.len(), 1);
-        assert!(scan.exhausted());
-        model.set_file_mask(Some("*.md".into()));
-        assert_eq!(source.text_job(&model, PROJECT_FILES).unwrap().start(&source.list(PROJECT_FILES)()).page(9, &[], &cancel).len(), 1);
-        model.set_query(String::new());
-        assert!(source.text_job(&model, PROJECT_FILES).is_none());
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }

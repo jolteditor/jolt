@@ -37,7 +37,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::bookmarks::BookmarkState;
-use crate::changes_comparator::system_independent;
 use crate::files;
 use crate::git::Repository;
 use crate::log_filters;
@@ -51,6 +50,7 @@ use jolt_protocol::{FileExclusion, FindExclusion, FindGitRoots, GitFileState, Gi
 use jolt_ui::files::FileKind;
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_util::strings::system_independent;
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
 /// it.

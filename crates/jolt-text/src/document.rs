@@ -14,7 +14,7 @@ use ropey::Rope;
 use crate::charset::{Charset, Detected};
 use crate::code_style::CodeStyle;
 use crate::line_columns::LineColumns;
-use crate::live_templates::Piece;
+use crate::template_text::Piece;
 
 /// Above this size language features are off and the file is not sent to language servers
 /// (`FileUtilRt.DEFAULT_INTELLISENSE_LIMIT`).
@@ -23,6 +23,11 @@ pub const INTELLISENSE_LIMIT: u64 = 2500 * 1024;
 /// Above this size the file is not loaded as a document (`FileUtilRt.LARGE_FOR_CONTENT_LOADING`).
 /// Such files will open in a read-only, paged viewer.
 pub const CONTENT_LOAD_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
+pub const TAB_SIZE: usize = 4;
+/// `CodeStyleSettings.RIGHT_MARGIN`.
+pub const RIGHT_MARGIN: usize = 120;
 
 #[derive(Clone)]
 pub struct Document {
@@ -71,11 +76,11 @@ impl Document {
     }
 
     /// Reads a template's text as another language's.
-    pub(crate) fn set_template_language(&mut self, language: Option<&str>) {
+    pub fn set_template_language(&mut self, language: Option<&str>) {
         self.syntax = language.and_then(Language::named).map(Syntax::new);
     }
 
-    pub(crate) fn is_template(&self) -> bool {
+    pub fn is_template(&self) -> bool {
         self.is_template
     }
 
@@ -124,7 +129,7 @@ impl Document {
     }
 
     /// Whether a line has more than `limit` characters, without its line break.
-    pub(crate) fn has_line_over(&self, limit: usize) -> bool {
+    pub fn has_line_over(&self, limit: usize) -> bool {
         if self.len_chars() <= limit {
             return false;
         }
@@ -147,8 +152,8 @@ impl Document {
     }
 
     /// The column where the character at `column` of a line shows, tabs being wider than others.
-    pub(crate) fn visual_column(&self, line: usize, column: usize) -> usize {
-        crate::line_actions::visual_column(&self.line_slice(line, 0, column), self.tab_size())
+    pub fn visual_column(&self, line: usize, column: usize) -> usize {
+        crate::line_columns::visual_column(&self.line_slice(line, 0, column), self.tab_size())
     }
 
     /// The text between two character indexes.
@@ -204,7 +209,7 @@ impl Document {
 
     /// What to replace so that line breaks of two characters, which a file with mixed ones keeps, go as a whole and none come of
     /// others that meet. A language server couldn't be told of half a break either, as it has no column.
-    pub(crate) fn with_whole_breaks(&self, (start, end): (usize, usize), inserted: String) -> (usize, usize, String) {
+    pub fn with_whole_breaks(&self, (start, end): (usize, usize), inserted: String) -> (usize, usize, String) {
         let is_at = |at: usize, char| self.rope.get_char(at) == Some(char);
         let is_inside = |at: usize| at > 0 && is_at(at - 1, '\r') && is_at(at, '\n');
         let is_empty = start == end;
@@ -246,26 +251,31 @@ impl Document {
     }
 
     /// The columns that each line is indented by; none for a blank line.
-    pub(crate) fn line_indents(&self) -> impl Fn(usize) -> Option<usize> {
+    pub fn line_indents(&self) -> impl Fn(usize) -> Option<usize> {
         self.indents.get(&self.rope, self.tab_size())
     }
 
     /// Goes over how many columns' room each line takes.
-    pub(crate) fn each_line_length(&self, visit: impl FnMut((usize, u32))) {
+    pub fn each_line_length(&self, visit: impl FnMut((usize, u32))) {
         self.lengths.each(&self.rope, self.tab_size(), visit);
+    }
+
+    /// The same without what is asked for the file's code style.
+    pub fn set_file(&mut self, path: &Path) {
+        self.path = Some(path.into());
+        let language = Language::for_path(path).filter(|_| self.language_features);
+        if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
+            self.syntax = language.map(Syntax::new);
+        }
     }
 
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
     pub fn set_language(&mut self, path: &Path) {
-        self.path = Some(path.into());
+        self.set_file(path);
         self.style = crate::code_style::of(path);
         self.indents = LineColumns::indents();
         self.lengths = LineColumns::lengths();
-        let language = Language::for_path(path).filter(|_| self.language_features);
-        if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
-            self.syntax = language.map(Syntax::new);
-        }
     }
 
     /// Takes `other`'s language, for a text compared with it.
@@ -309,7 +319,7 @@ impl Document {
         }
         let variables = variable_ranges(&self.rope).into_iter().filter(|variable| variable.start < range.end && range.start < variable.end);
         let variables: Vec<_> = variables.map(|range| Span::new(range, &["TEMPLATE_VARIABLE_ATTRIBUTES"])).collect();
-        crate::editor::semantic::laid_over(spans, variables.iter(), |_, _| false)
+        jolt_syntax::laid_over(spans, variables.iter(), |_, _| false)
     }
 
     fn syntax_highlights(&self, range: std::ops::Range<usize>) -> Vec<Span> {
@@ -325,7 +335,7 @@ impl Document {
     }
 
     /// The parts of the characters `range` with a background of their own, each where it starts and ends.
-    pub(crate) fn backdrops(&self, range: std::ops::Range<usize>) -> Vec<(jolt_syntax::Backdrop, std::ops::Range<usize>)> {
+    pub fn backdrops(&self, range: std::ops::Range<usize>) -> Vec<(jolt_syntax::Backdrop, std::ops::Range<usize>)> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let len = self.rope.len_chars();
         let bytes = self.rope.char_to_byte(range.start.min(len))..self.rope.char_to_byte(range.end.min(len));
@@ -335,7 +345,7 @@ impl Document {
     }
 
     /// The declarations with a line above them that start in the lines of the characters `range` or the next one.
-    pub(crate) fn separators(&self, range: std::ops::Range<usize>) -> Vec<usize> {
+    pub fn separators(&self, range: std::ops::Range<usize>) -> Vec<usize> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let len = self.rope.len_chars();
         let next = (self.rope.char_to_line(range.end.min(len)) + 1).min(self.rope.len_lines());
@@ -344,7 +354,7 @@ impl Document {
     }
 
     /// The parts over several lines that touch the characters `range`, by their starts.
-    pub(crate) fn scopes(&self, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+    pub fn scopes(&self, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let bytes = self.rope.char_to_byte(range.start)..self.rope.char_to_byte(range.end);
         let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
@@ -352,7 +362,7 @@ impl Document {
     }
 
     /// What the character `offset` is in, the outermost first, with their places in characters.
-    pub(crate) fn crumbs(&self, offset: usize) -> Vec<jolt_syntax::Crumb> {
+    pub fn crumbs(&self, offset: usize) -> Vec<jolt_syntax::Crumb> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let char = |byte: usize| self.rope.byte_to_char(byte.min(self.rope.len_bytes()));
         let mut crumbs = syntax.crumbs(&self.code(), self.rope.char_to_byte(offset.min(self.rope.len_chars())));
@@ -364,33 +374,33 @@ impl Document {
     }
 
     /// The start of what the opening bracket at a character belongs to, if it starts something with a body.
-    pub(crate) fn construct_start(&self, offset: usize) -> usize {
+    pub fn construct_start(&self, offset: usize) -> usize {
         let Some(syntax) = self.syntax.as_ref().filter(|_| offset < self.rope.len_chars()) else { return offset };
         self.byte_to_char(syntax.construct_start(&self.code(), self.rope.char_to_byte(offset))).min(offset)
     }
 
     /// The name of what a range of the text declares.
-    pub(crate) fn declared_name(&self, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+    pub fn declared_name(&self, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
         let bytes = self.char_to_byte(range.start)..self.char_to_byte(range.end);
         let name = self.syntax.as_ref()?.declared_name(&self.code(), bytes)?;
         Some(self.byte_to_char(name.start)..self.byte_to_char(name.end))
     }
 
     /// The path of a file that the text at a place is for, and what it is in, by its characters.
-    pub(crate) fn path_at(&self, offset: usize) -> Option<jolt_syntax::PathPlace> {
+    pub fn path_at(&self, offset: usize) -> Option<jolt_syntax::PathPlace> {
         let place = self.syntax.as_ref()?.path_at(&self.code(), self.char_to_byte(offset))?;
         Some(jolt_syntax::PathPlace { range: self.byte_to_char(place.range.start)..self.byte_to_char(place.range.end), ..place })
     }
 
     /// The start of the element that a fold is a part of.
-    pub(crate) fn folded_start(&self, fold: std::ops::Range<usize>) -> usize {
+    pub fn folded_start(&self, fold: std::ops::Range<usize>) -> usize {
         let Some(syntax) = &self.syntax else { return fold.start };
         let bytes = self.char_to_byte(fold.start)..self.char_to_byte(fold.end);
         self.byte_to_char(syntax.folded_start(&self.code(), bytes)).min(fold.start)
     }
 
     /// The declarations around a character without their bodies, from the innermost out.
-    pub(crate) fn declarations(&self, offset: usize) -> Vec<std::ops::Range<usize>> {
+    pub fn declarations(&self, offset: usize) -> Vec<std::ops::Range<usize>> {
         let Some(syntax) = &self.syntax else { return Vec::new() };
         let found = syntax.declarations(&self.code(), self.char_to_byte(offset)).into_iter();
         found.map(|range| self.byte_to_char(range.start)..self.byte_to_char(range.end)).collect()
@@ -417,7 +427,7 @@ impl Document {
 
     /// The columns of an indentation level, and whether it is a tab, as the text has it.
     pub fn indent_style(&self) -> (usize, bool) {
-        crate::smart_keys::indent_style(self, self.syntax.as_ref().map(|syntax| syntax.language().typing()))
+        crate::indents::indent_style(self, self.syntax.as_ref().map(|syntax| syntax.language().typing()))
     }
 
     /// What is asked for its file.
@@ -426,7 +436,7 @@ impl Document {
     }
 
     /// The document as it is with what is asked for its file now, if that is something else.
-    pub(crate) fn with_new_code_style(&self) -> Option<Self> {
+    pub fn with_new_code_style(&self) -> Option<Self> {
         let style = self.path.as_deref().map(crate::code_style::of).unwrap_or_default();
         (style != self.style).then(|| Self { style, indents: LineColumns::indents(), lengths: LineColumns::lengths(), ..self.clone() })
     }
@@ -438,18 +448,18 @@ impl Document {
 
     /// The columns of a level and whether it is a tab, as most of its text has it, whatever is asked for it.
     pub fn found_indents(&self) -> (usize, bool) {
-        crate::smart_keys::found_indents(self, self.without_found_indents().indent_style())
+        crate::indents::found_indents(self, self.without_found_indents().indent_style())
     }
 
     /// The columns of a tab.
     pub fn tab_size(&self) -> usize {
         let of_language = || self.syntax.as_ref().map(|syntax| syntax.language().typing().tab);
-        self.style.tab_size.or_else(of_language).unwrap_or(crate::editor::TAB_SIZE)
+        self.style.tab_size.or_else(of_language).unwrap_or(TAB_SIZE)
     }
 
     /// The column where long lines are to end (`CodeStyleSettings.getRightMargin`).
     pub fn right_margin(&self) -> usize {
-        self.style.right_margin.unwrap_or(crate::editor::RIGHT_MARGIN)
+        self.style.right_margin.unwrap_or(RIGHT_MARGIN)
     }
 
     /// The format to save it in: `own`, the file's, but for what an empty file or a single line doesn't tell
@@ -523,7 +533,7 @@ impl Document {
 fn variable_ranges(rope: &Rope) -> Vec<std::ops::Range<usize>> {
     let text = rope.to_string();
     let (mut found, mut at) = (Vec::new(), 0);
-    for piece in crate::live_templates::pieces(&text) {
+    for piece in crate::template_text::pieces(&text) {
         let length = match piece {
             // One that is escaped is two.
             Piece::Text("$") if rope.get_char(at) == Some('$') && rope.get_char(at + 1) == Some('$') => 2,
@@ -724,12 +734,25 @@ impl FileFormat {
 /// `LoadTextUtil.getTextByBinaryPresentation`: the text of the file at `path`, or none if it isn't one. Heterogeneous endings
 /// stay until they are converted.
 pub fn decode(bytes: &[u8], path: &Path) -> Option<Document> {
-    let language = Language::for_path(path).map(|language| language.name);
-    let reading = crate::charset::detect(bytes, language, crate::charset::expected(path))?;
-    let mut document = decode_in(bytes, reading.charset);
-    document.detected = reading.detected;
+    let mut document = read(bytes, path, crate::charset::expected(path))?;
     document.set_language(path);
     Some(document)
+}
+
+/// The same for a file of which this is `expected`, without what is asked for its code style.
+pub fn read(bytes: &[u8], path: &Path, expected: crate::charset::Expected) -> Option<Document> {
+    let language = Language::for_path(path).map(|language| language.name);
+    let reading = crate::charset::detect(bytes, language, expected)?;
+    let mut document = decode_in(bytes, reading.charset);
+    document.detected = reading.detected;
+    document.set_file(path);
+    Some(document)
+}
+
+/// The same for the content that the file had in a revision.
+pub fn read_revision(bytes: &[u8], path: &Path, expected: crate::charset::Expected) -> Document {
+    let language = Language::for_path(path).map(|language| language.name);
+    decode_in(bytes, crate::charset::of_revision(bytes, language, expected.charset, expected.of_type))
 }
 
 /// `StringUtil.convertLineSeparators`.
@@ -783,8 +806,12 @@ mod format_tests {
         }
     }
 
-    #[gpui::test(iterations = 100)]
-    fn any_bytes(mut random: StdRng) {
+    #[test]
+    fn any_bytes() {
+        (0..100).for_each(|seed| any_bytes_of(StdRng::seed_from_u64(seed)));
+    }
+
+    fn any_bytes_of(mut random: StdRng) {
         const PIECES: [&[u8]; 14] = [
             b"a",
             b"b\n",

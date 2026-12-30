@@ -1,0 +1,76 @@
+// Which files a search goes through.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+message SearchScope {
+  // The folder that is searched.
+  Path folder = 1;
+  Path project = 2;
+  SearchedFiles files = 3;
+  // The lines that say what every project excludes.
+  repeated string default_exclusions = 4;
+  // The files of scopes with the same number are listed once, as for the searches of a popup while it is open.
+  optional uint64 listing = 5;
+}
+
+message SearchedFiles {
+  oneof kind {
+    // The project's.
+    Nothing project = 1;
+    // What Git ignores, too.
+    Nothing everything = 2;
+    // The project's files in the folder. In a folder that the project excludes, all.
+    Nothing subdirectories = 3;
+    // Those right in the folder.
+    Nothing directory = 4;
+    // Those that Git tracks.
+    Nothing tracked = 5;
+    SearchedPaths these = 6;
+    // Those changed since the last commit.
+    Nothing changed = 7;
+    // Only the lines that were changed since the last commit.
+    SearchedLines changed_lines = 8;
+  }
+}
+
+message SearchedPaths {
+  repeated Path paths = 1;
+}
+
+message SearchedLines {
+  // The file. None for all that were changed.
+  Path file = 1;
+}
+
+// Lists the files of a scope.
+message ListSearchedFiles {
+  SearchScope scope = 1;
+}
+
+message ListSearchedFilesAnswer {
+  repeated Path files = 1;
+}
+
+// Finds out which paths are in a scope. The answers are in the order of the paths.
+message CheckSearchScope {
+  SearchScope scope = 1;
+  repeated Path paths = 2;
+}
+
+message CheckSearchScopeAnswer {
+  repeated bool are_in = 1;
+}
+
+// Finds out which names more than one file of the scope has.
+message FindSharedNames {
+  SearchScope scope = 1;
+  repeated string names = 2;
+}
+
+message FindSharedNamesAnswer {
+  repeated string names = 1;
+}

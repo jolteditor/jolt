@@ -1,0 +1,231 @@
+// All requests of searches, and their answers.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "search_matches.proto";
+import "search_scope.proto";
+import "shared.proto";
+
+message SearchRequest {
+  oneof kind {
+    FindText find_text = 1;
+    FindFiles find_files = 2;
+    FindUsagesAt find_usages_at = 3;
+    PlanReplacements plan_replacements = 4;
+    ListSearchedFiles list_searched_files = 5;
+    CheckSearchScope check_search_scope = 6;
+    FindSharedNames find_shared_names = 7;
+  }
+}
+
+message SearchResponse {
+  oneof kind {
+    FindTextAnswer find_text = 1;
+    FindFilesAnswer find_files = 2;
+    FindUsagesAtAnswer find_usages_at = 3;
+    PlanReplacementsAnswer plan_replacements = 4;
+    ListSearchedFilesAnswer list_searched_files = 5;
+    CheckSearchScopeAnswer check_search_scope = 6;
+    FindSharedNamesAnswer find_shared_names = 7;
+  }
+}
+
+// How the texts of files are read.
+message SearchedTexts {
+  // The encodings of files and folders. A folder's goes for all in it that have none.
+  repeated ChosenEncoding encodings = 1;
+  // The encoding of the other files.
+  string usual_encoding = 2;
+  string properties_encoding = 3;
+  repeated UnsavedText unsaved = 4;
+}
+
+message ChosenEncoding {
+  Path path = 1;
+  string charset = 2;
+}
+
+// What a file's text is in Jolt while it isn't saved.
+message UnsavedText {
+  Path path = 1;
+  string text = 2;
+}
+
+message SearchPattern {
+  string text = 1;
+  SearchOptions options = 2;
+}
+
+message SearchOptions {
+  bool case_sensitive = 1;
+  bool whole_words = 2;
+  bool regex = 3;
+  bool preserve_case = 4;
+  SearchContext context = 5;
+}
+
+enum SearchContext {
+  SEARCH_CONTEXT_UNSPECIFIED = 0;
+  SEARCH_CONTEXT_ANY = 1;
+  SEARCH_CONTEXT_IN_COMMENTS = 2;
+  SEARCH_CONTEXT_IN_STRING_LITERALS = 3;
+  SEARCH_CONTEXT_EXCEPT_COMMENTS = 4;
+  SEARCH_CONTEXT_EXCEPT_STRING_LITERALS = 5;
+  SEARCH_CONTEXT_EXCEPT_COMMENTS_AND_STRING_LITERALS = 6;
+}
+
+// Finds text in the files of a scope. Each file with matches is an answer, and the end of the search is the last one.
+message FindText {
+  SearchScope scope = 1;
+  SearchedTexts texts = 2;
+  // None to find the files themselves.
+  SearchPattern pattern = 3;
+  // Which file names are searched, such as `*.rs, !*_test.rs`. Empty for all.
+  string mask = 4;
+  // The files that are searched first.
+  repeated Path open = 5;
+  // What becomes of the project's configuration files.
+  ConfigurationFiles configuration = 6;
+  // How many matches are found at most.
+  uint64 limit = 7;
+  MatchRows rows = 8;
+  // Where an earlier search ended, to go on there.
+  SearchPosition after = 9;
+  // What was found before in the file that the search goes on in. If its text is another one by now, they are left out.
+  repeated TextRange found_before = 10;
+}
+
+enum ConfigurationFiles {
+  CONFIGURATION_FILES_UNSPECIFIED = 0;
+  CONFIGURATION_FILES_SEARCHED = 1;
+  CONFIGURATION_FILES_LEFT_OUT = 2;
+  // They are left out, but the end of the search tells whether there are matches in them.
+  CONFIGURATION_FILES_CHECKED = 3;
+}
+
+enum MatchRows {
+  MATCH_ROWS_UNSPECIFIED = 0;
+  // One for each line with matches.
+  MATCH_ROWS_PER_LINE = 1;
+  // One for each match.
+  MATCH_ROWS_PER_MATCH = 2;
+  // One for each match, with the kind of usage that it is.
+  MATCH_ROWS_USAGES = 3;
+}
+
+message SearchPosition {
+  Path file = 1;
+  // How many matches of the file were found.
+  uint64 taken = 2;
+  // The SHA-256 hash of the file's text in UTF-8, if matches of it were found.
+  optional bytes hash = 3;
+}
+
+message FindTextAnswer {
+  oneof kind {
+    FileMatches file = 1;
+    SearchEnd end = 2;
+  }
+}
+
+message SearchEnd {
+  // None if all files were searched.
+  SearchPosition after = 1;
+  // Whether there are matches in the project's configuration files, which weren't searched.
+  bool is_in_configuration = 2;
+}
+
+// Finds files and folders by their names, the best matches first.
+message FindFiles {
+  SearchScope scope = 1;
+  string pattern = 2;
+  // The names of the file types that are left out.
+  repeated string hidden_types = 3;
+  uint64 limit = 4;
+}
+
+message FindFilesAnswer {
+  repeated FoundFile files = 1;
+  // Whether more were found than the limit allows.
+  bool has_more = 2;
+}
+
+message FoundFile {
+  Path path = 1;
+  string name = 2;
+  bool is_folder = 3;
+  // How well it matches.
+  int32 weight = 4;
+  // The parts of the name that match.
+  repeated TextRange matches = 5;
+}
+
+// Describes the usages at places that a language server found. Each file with usages in the scope is an answer, and the last
+// one tells how many places are outside of it.
+message FindUsagesAt {
+  SearchScope scope = 1;
+  SearchedTexts texts = 2;
+  repeated PlacesInFile files = 3;
+}
+
+message PlacesInFile {
+  Path path = 1;
+  repeated PlaceInFile places = 2;
+}
+
+message PlaceInFile {
+  LinePosition start = 1;
+  LinePosition end = 2;
+}
+
+// In UTF-16 code units from the start of the line.
+message LinePosition {
+  uint32 line = 1;
+  uint32 character = 2;
+}
+
+message FindUsagesAtAnswer {
+  oneof kind {
+    FileMatches file = 1;
+    uint64 outside = 2;
+  }
+}
+
+// Finds out what matches would be replaced by. Nothing is changed.
+message PlanReplacements {
+  SearchedTexts texts = 1;
+  SearchPattern pattern = 2;
+  string replacement = 3;
+  repeated PlacesToReplace files = 4;
+}
+
+message PlacesToReplace {
+  Path path = 1;
+  // The hash of the text that the places were found in. Without it, or if the text is another one, only what matches still
+  // is replaced.
+  optional bytes hash = 2;
+  repeated TextRange places = 3;
+}
+
+message PlanReplacementsAnswer {
+  repeated FileReplacement files = 1;
+  repeated MalformedReplacement malformed = 2;
+}
+
+// The part of a file's text that is replaced, from the first place to the last one.
+message FileReplacement {
+  Path path = 1;
+  // The SHA-256 hash of the text in UTF-8.
+  bytes hash = 2;
+  TextRange range = 3;
+  string text = 4;
+}
+
+// A place that has no replacement, as the text for it has an error.
+message MalformedReplacement {
+  // Its index among all places of the request.
+  uint64 place = 1;
+  string message = 2;
+}

@@ -15,16 +15,19 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use jolt_editor::Document;
+use jolt_protocol::{ListSearchedFiles, SearchScope, SearchedFiles};
+use jolt_text::file_mask::FileMask;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::edits::{Edits, edits_of};
 use super::{Part, Step, lay_out};
 use crate::editor_area::{EditorArea, FileChanges};
-use crate::find_files::{FileMask, changed_files, files_under};
+use crate::find_files::scope_of;
 use crate::language_servers::{LanguageServers, Loans, MESSAGES};
 use crate::main_menu::message;
 use crate::workbench::Workbench;
 use crate::workbench::modal_progress::ModalProgress;
+use crate::workers::{self, ProjectWorker};
 
 const APPLICATION: &str = "messages.ApplicationBundle";
 /// How many files the servers are asked about at once.
@@ -65,8 +68,8 @@ pub(super) struct Run {
     /// Only what isn't the same in version control.
     pub only_changes: bool,
     pub mask: Option<String>,
-    /// Lists the files of the scope that they have to be in.
-    pub scope: Option<Box<dyn FnOnce() -> Vec<PathBuf> + Send>>,
+    /// The scope that they have to be in.
+    pub scope: Option<SearchScope>,
 }
 
 impl Run {
@@ -93,12 +96,22 @@ impl Run {
         steps.into_iter().filter(|(_, does)| *does).map(|(step, _)| step).collect()
     }
 
-    /// The project's files to look at, off the main thread (`collectFiles`).
-    fn files(self, project: &Path) -> Vec<PathBuf> {
+    /// The project's files to look at (`collectFiles`).
+    async fn files(self, worker: ProjectWorker) -> Vec<PathBuf> {
+        let project = workers::path(&worker.folder());
+        let list = async |scope: SearchScope| {
+            let files = worker.ask(ListSearchedFiles { scope }).await.unwrap_or_default();
+            files.iter().map(workers::path).collect::<Vec<_>>()
+        };
         let (mut files, folder) = match self.target {
             Target::Files(files) => (files, None),
-            Target::Folder(folder) if self.only_changes => (changed_files(&folder), Some(folder)),
-            Target::Folder(folder) => (files_under(&folder, project), Some(folder)),
+            Target::Folder(folder) => {
+                let scope = match self.only_changes {
+                    true => scope_of(&folder, &folder, SearchedFiles::Changed),
+                    false => scope_of(&folder, &project, SearchedFiles::Subdirectories),
+                };
+                (list(scope).await, Some(folder))
+            }
         };
         if let Some(folder) = folder.filter(|_| !self.with_subfolders) {
             files.retain(|file| file.parent() == Some(&folder));
@@ -111,7 +124,7 @@ impl Run {
             files.retain(|file| file.file_name().is_some_and(|name| mask.takes(&name.to_string_lossy())));
         }
         if let Some(scope) = self.scope {
-            let scope: HashSet<PathBuf> = scope().into_iter().collect();
+            let scope: HashSet<PathBuf> = list(scope).await.into_iter().collect();
             files.retain(|file| scope.contains(file));
         }
         files.sort();
@@ -194,10 +207,8 @@ async fn lay_out_all(
     progress.set(preparing.clone(), "", None);
     let (steps, only_changes) = (run.steps(), run.only_changes);
     let Ok(project) = servers.read_with(cx, |servers, _| servers.root().to_path_buf()) else { return Vec::new() };
-    let listed = {
-        let project = project.clone();
-        cx.background_spawn(async move { run.files(&project) })
-    };
+    let Ok(worker) = cx.update(|_, cx| workers::of_project(&project, cx)) else { return Vec::new() };
+    let listed = run.files(worker);
     let Some(mut files) = progress.unless_cancelled(listed).await else { return Vec::new() };
     if !are_ready(&files, servers, progress, &preparing, cx).await {
         return Vec::new();
@@ -332,26 +343,28 @@ async fn lay_out_file(
 mod tests {
     use super::*;
 
-    #[test]
-    fn takes_the_files_asked_for() {
-        let root = std::env::temp_dir().join(format!("jolt-bulk-{}", std::process::id()));
+    #[gpui::test]
+    fn takes_the_files_asked_for(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(folder.path()).unwrap();
         let paths = ["a.rs", "b.py", "sub/c.rs", ".idea/d.rs"].map(|name| root.join(name));
         for path in &paths {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
+        let _files = crate::test_support::know(&root, &[""], cx);
         let run = || Run::of(Step::Reformat, Target::Folder(root.clone()));
         let names = |run: Run| -> Vec<String> {
-            let files = run.files(&root).into_iter();
+            let worker = cx.update(|cx| workers::of_project(&root, cx));
+            let files = crate::test_support::wait(run.files(worker), cx).into_iter();
             files.map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect()
         };
         assert_eq!(names(run()), ["a.rs", "b.py", "sub/c.rs"]);
         assert_eq!(names(Run { with_subfolders: false, ..run() }), ["a.rs", "b.py"]);
         assert_eq!(names(Run { mask: Some("*.rs".into()), ..run() }), ["a.rs", "sub/c.rs"]);
-        let (first, last) = (paths[0].clone(), paths[2].clone());
-        assert_eq!(names(Run { scope: Some(Box::new(move || vec![last])), ..run() }), ["sub/c.rs"]);
-        assert_eq!(names(Run::of(Step::Reformat, Target::Files(vec![first]))), ["a.rs"]);
-        std::fs::remove_dir_all(&root).unwrap();
+        let last = SearchedFiles::These { paths: workers::folders(&paths[2..3]) };
+        assert_eq!(names(Run { scope: Some(scope_of(&root, &root, last)), ..run() }), ["sub/c.rs"]);
+        assert_eq!(names(Run::of(Step::Reformat, Target::Files(paths[..1].to_vec()))), ["a.rs"]);
     }
 
     #[test]

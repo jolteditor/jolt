@@ -1036,6 +1036,15 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|line| !line.is_empty()).map(PathBuf::from).collect())
     }
 
+    /// The files at or under `path` that git tracks or doesn't ignore, relative to the root.
+    pub fn project_files(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
+        let output = self.run(self.git().args(args).arg(literal(path)))?;
+        // A repository in the project, such as another worktree, is told of as a folder.
+        let files = String::from_utf8_lossy(&output.stdout);
+        Ok(files.split('\0').filter(|file| !file.is_empty() && !file.ends_with('/')).map(PathBuf::from).collect())
+    }
+
     /// Which of the files on disk at or under the paths git neither tracks nor ignores (`GitUntrackedFilesHelper`).
     pub fn untracked_files(&self, paths: &[PathBuf]) -> Result<HashSet<PathBuf>> {
         let outputs = self.run_for(paths, || self.command(&["ls-files", "--exclude-standard", "--others", "-z", "--"]))?;

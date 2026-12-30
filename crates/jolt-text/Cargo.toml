@@ -9,4 +9,10 @@ publish.workspace = true
 [dependencies]
 encoding_rs.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+jolt-syntax.workspace = true
+jolt-util.workspace = true
 regex.workspace = true
+ropey.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

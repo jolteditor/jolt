@@ -154,10 +154,6 @@ use crate::search_bar::{FindSettings, SearchBar, SearchBarEvent};
 use crate::selection_outline::{Row, Segment, corner_radius, rounded, shapes, snap};
 use crate::settings::EditorSettings;
 
-/// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
-pub(crate) const TAB_SIZE: usize = 4;
-/// `CodeStyleSettings.RIGHT_MARGIN`.
-pub(crate) const RIGHT_MARGIN: usize = 120;
 /// The `editor.caret.width` registry value.
 const CARET_WIDTH: f32 = 2.;
 /// The text's inset on the left when the vertical bar is there: the bar's width

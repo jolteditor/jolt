@@ -23,14 +23,14 @@ pub(crate) mod snippet;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement as _, Pixels,
-    Point, Render, SharedString, Styled as _, WeakEntity, Window, div, prelude::*, px,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement as _,
+    Pixels, Point, Render, SharedString, Styled as _, WeakEntity, Window, div, prelude::*, px,
 };
 use jolt_editor::{DocumentChange, Editor};
+use jolt_protocol::SearchPattern;
 use jolt_ui::advanced_settings::MANY_RESULTS;
 use jolt_ui::button::Button;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -42,9 +42,10 @@ use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeRow
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action_toolbar::ActionToolbar, splitter::Splitter};
 
 use crate::editor_area::EditorArea;
-use crate::find_files::{Buffers, FileChange, FindRequest, Place, changes, follow_change, usages_at};
+use crate::find_files::{Buffers, FileChange, FindRequest, Place, follow_change, plan_replacements, take_usages};
 use crate::main_menu::control_text;
 use crate::usage_preview::{Previewed, Replacement, UsagePreview};
+use crate::workers;
 use filters::{FILTERS, Filters};
 use history::UsageHistory;
 pub(crate) use language::LanguageUsages;
@@ -126,7 +127,6 @@ pub(crate) struct UsageView {
     tree: Entity<Tree<NodeId>>,
     preview: Entity<UsagePreview>,
     settings: ViewSettings,
-    cancel: Arc<AtomicBool>,
     job: Option<gpui::Task<()>>,
     searching: bool,
     /// The search's answer to the question about too many results.
@@ -142,6 +142,49 @@ impl EventEmitter<UsageViewEvent> for UsageView {}
 
 fn message(key: &str, args: &[&str], cx: &App) -> SharedString {
     ActionTexts::message("messages.UsageViewBundle", key, args, cx).unwrap_or_default()
+}
+
+/// What a search has found so far, as the view takes it.
+struct Taken {
+    view: WeakEntity<UsageView>,
+    count: usize,
+    /// How many results are many, how many there may be before the user is asked about them, and whether that is done.
+    limit: usize,
+    unasked: usize,
+    asked: bool,
+    cx: AsyncApp,
+}
+
+impl Taken {
+    /// Has the view show what was found, and tells whether the search is to go on.
+    async fn take(&mut self, mut usages: Vec<Usage>, targets: Vec<Target>) -> bool {
+        let first = self.count == 0;
+        self.count += targets.len();
+        if !self.asked && self.count + usages.len() > self.unasked {
+            self.asked = true;
+            let rest = usages.split_off(self.limit.saturating_sub(self.count).min(usages.len()));
+            self.count += usages.len();
+            let (sender, answer) = async_channel::bounded(1);
+            let shown = self.view.update(&mut self.cx, |view, cx| {
+                view.add(usages, targets, first, cx);
+                view.go_on = Some(sender);
+                cx.emit(UsageViewEvent::TooMany);
+            });
+            if shown.is_err() || !answer.recv().await.unwrap_or(false) {
+                return false;
+            }
+            self.count += rest.len();
+            return self.view.update(&mut self.cx, |view, cx| view.add(rest, Vec::new(), false, cx)).is_ok();
+        }
+        self.count += usages.len();
+        let started = std::time::Instant::now();
+        if self.view.update(&mut self.cx, |view, cx| view.add(usages, targets, first, cx)).is_err() {
+            return false;
+        }
+        // No more than half the time on updates.
+        self.cx.background_executor().timer(UPDATE_INTERVAL.max(started.elapsed())).await;
+        true
+    }
 }
 
 impl UsageView {
@@ -192,7 +235,6 @@ impl UsageView {
             area,
             tree,
             settings: ViewSettings::get(cx),
-            cancel: Arc::default(),
             job: None,
             searching: false,
             go_on: None,
@@ -215,9 +257,9 @@ impl UsageView {
         self.searching
     }
 
-    /// The files' documents where they may differ from the disk.
+    /// The texts of the open files.
     fn buffers(&self, cx: &App) -> Arc<Buffers> {
-        Arc::new(self.area.upgrade().map(|area| area.read(cx).all_documents(cx).into_iter().collect()).unwrap_or_default())
+        self.area.upgrade().map_or_else(|| Arc::new(Buffers::new(self.root.clone())), |area| area.read(cx).buffers(cx))
     }
 
     /// `MergeSameLineUsagesAction`'s setting, which a replace has no use for
@@ -229,11 +271,9 @@ impl UsageView {
     /// Runs the search (`SearchForUsagesRunnable`), or runs it again (`refreshUsages`): what shows
     /// stays until something is found.
     pub fn search(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
         self.searching = true;
         cx.notify();
-        let (search, cancel, buffers) = (self.search.clone(), self.cancel.clone(), self.buffers(cx));
+        let (search, buffers) = (self.search.clone(), self.buffers(cx));
         let asks = search.find().is_none_or(|request| request.asks);
         // Search Everywhere asks once the limit is reached, the others once it is passed.
         let limit = MANY_RESULTS.most();
@@ -241,66 +281,27 @@ impl UsageView {
         let places = if let UsageSearch::Language(usages) = &search { Some((usages.ask(cx), usages.scope.clone())) } else { None };
         let root = self.root.clone();
         let open = self.area.upgrade().map(|area| area.read(cx).open_text_files(cx)).unwrap_or_default();
-        // The search waits while its results are not taken, as while the user is asked about them.
-        let (sender, found) = async_channel::bounded::<(Vec<Usage>, Vec<Target>)>(64);
         self.job = Some(cx.spawn(async move |this, cx| {
-            let search = cx.background_spawn(async move {
-                let report = |usages: Vec<Usage>, targets: Vec<Target>| {
-                    if !(usages.is_empty() && targets.is_empty()) && sender.send_blocking((usages, targets)).is_err() {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                };
-                match search {
-                    UsageSearch::Find(request) => request.run(&open, &buffers, &cancel, |usages| report(usages, Vec::new())),
-                    UsageSearch::Everywhere(results) => {
-                        results.run(&open, &buffers, &cancel, report).await;
-                        false
-                    }
-                    UsageSearch::Language(_) => {
-                        if let Some((places, scope)) = places {
-                            usages_at(places.await, &root, &scope, &buffers, &cancel, |usages| report(usages, Vec::new()));
-                        }
-                        false
-                    }
+            let mut taken = Taken { view: this.clone(), count: 0, limit, unasked, asked: !asks, cx: cx.clone() };
+            // It looks for no more than this while the user is asked about them.
+            let first = if asks { limit + 1 } else { usize::MAX };
+            let mut take = async |usages| taken.take(usages, Vec::new()).await;
+            let skipped = match search {
+                UsageSearch::Find(request) => request.run(&open, &buffers, first, &mut take, cx).await,
+                UsageSearch::Everywhere(results) => {
+                    results.run(&open, &buffers, first, async |usages, targets| taken.take(usages, targets).await, cx).await;
+                    false
                 }
-            });
-            let (mut count, mut asked) = (0, !asks);
-            while let Ok((mut usages, mut targets)) = found.recv().await {
-                while let Ok((more, others)) = found.try_recv() {
-                    usages.extend(more);
-                    targets.extend(others);
-                }
-                let first = count == 0;
-                count += targets.len();
-                if !asked && count + usages.len() > unasked {
-                    asked = true;
-                    let rest = usages.split_off(limit.saturating_sub(count).min(usages.len()));
-                    count += usages.len();
-                    let (sender, answer) = async_channel::bounded(1);
-                    let shown = this.update(cx, |this, cx| {
-                        this.add(usages, targets, first, cx);
-                        this.go_on = Some(sender);
-                        cx.emit(UsageViewEvent::TooMany);
-                    });
-                    if shown.is_err() || !answer.recv().await.unwrap_or(false) {
-                        break;
+                UsageSearch::Language(_) => {
+                    if let Some((places, scope)) = places {
+                        let places = places.await;
+                        let found = cx.update(|cx| scope.usages_at(places, &root, &buffers, cx));
+                        take_usages(found, &mut take).await;
                     }
-                    count += rest.len();
-                    if this.update(cx, |this, cx| this.add(rest, Vec::new(), false, cx)).is_err() {
-                        return;
-                    }
-                    continue;
+                    false
                 }
-                count += usages.len();
-                let started = std::time::Instant::now();
-                if this.update(cx, |this, cx| this.add(usages, targets, first, cx)).is_err() {
-                    return;
-                }
-                // No more than half the time on updates.
-                cx.background_executor().timer(UPDATE_INTERVAL.max(started.elapsed())).await;
-            }
-            drop(found);
-            let skipped = search.await;
+            };
+            let count = taken.count;
             this.update(cx, |this, cx| this.search_finished(count, skipped, cx)).ok();
         }));
     }
@@ -314,7 +315,6 @@ impl UsageView {
 
     /// `ProgressIndicator.cancel`, as the view closes.
     pub fn cancel(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
         self.job = None;
         self.searching = false;
     }
@@ -603,32 +603,34 @@ impl UsageView {
     }
 
     /// The usages of `rows` replaced (`replaceUsages`): those with a malformed replacement are
-    /// excluded and stay; the view closes once none is left. Returns how many were replaced.
-    pub fn replace(&mut self, rows: &[usize], cx: &mut Context<Self>) -> usize {
-        let Some(request) = self.search.find().cloned() else { return 0 };
-        let Some(search) = request.search() else { return 0 };
-        let rows: Vec<usize> = rows.iter().copied().filter(|row| !self.model.is_excluded(NodeId::Usage(*row))).collect();
-        let buffers = self.buffers(cx);
-        let usage_of = |row: &usize| self.model.row(*row).first().cloned();
-        let mut usages: Vec<(usize, Usage)> = rows.iter().filter_map(|row| Some((*row, usage_of(row)?))).collect();
-        usages.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
-        let mut malformed = Vec::new();
-        let made = loop {
-            let places: Vec<_> =
-                usages.iter().map(|(_, usage)| Place { path: usage.path.clone(), range: usage.range.clone(), stamp: None }).collect();
-            match changes(&places, &buffers, search, request.replacement()) {
-                (made, Ok(())) => break made,
-                (_, Err((index, _))) => malformed.push(usages.remove(index).0),
+    /// excluded and stay; the view closes once none is left.
+    pub fn replace(&mut self, rows: &[usize], cx: &mut Context<Self>) {
+        let Some(request) = self.search.find().cloned() else { return };
+        let Some(search) = request.search() else { return };
+        let rows = rows.iter().copied().filter(|row| !self.model.is_excluded(NodeId::Usage(*row)));
+        let mut usages: Vec<Usage> = rows.filter_map(|row| self.model.row(row).first().cloned()).collect();
+        usages.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start.cmp(&b.range.start)));
+        let places: Vec<_> =
+            usages.iter().map(|usage| Place { path: usage.path.clone(), range: usage.range.clone(), stamp: None }).collect();
+        let pattern = SearchPattern { text: request.query().to_owned(), options: search.options() };
+        let planned = plan_replacements(&places, &self.buffers(cx), pattern, request.replacement().to_owned(), cx);
+        workers::detach(workers::then(planned, self, cx, move |this, planned, cx| {
+            let Some(planned) = planned else { return };
+            // The rows may be others by now.
+            let malformed: HashSet<usize> =
+                planned.malformed.iter().filter_map(|malformed| Some(usages.get(malformed.place)?.id)).collect();
+            let asked: HashSet<usize> = usages.iter().map(|usage| usage.id).collect();
+            let rows = this.model.all_rows().into_iter();
+            let rows = rows.filter(|row| this.model.row(*row).first().is_some_and(|usage| asked.contains(&usage.id)));
+            let is_malformed = |row: &usize| this.model.row(*row).first().is_some_and(|usage| malformed.contains(&usage.id));
+            let (malformed, replaced): (Vec<_>, Vec<_>) = rows.partition(is_malformed);
+            this.model.set_excluded(&malformed, true);
+            this.remove_rows(&replaced, cx);
+            cx.emit(UsageViewEvent::Replace(planned.files.into_iter().map(Into::into).collect()));
+            if this.model.is_empty() {
+                cx.emit(UsageViewEvent::Done);
             }
-        };
-        self.model.set_excluded(&malformed, true);
-        let replaced: Vec<usize> = usages.iter().map(|(row, _)| *row).collect();
-        self.remove_rows(&replaced, cx);
-        cx.emit(UsageViewEvent::Replace(made));
-        if self.model.is_empty() {
-            cx.emit(UsageViewEvent::Done);
-        }
-        replaced.len()
+        }));
     }
 
     /// Replace All: with usages in more than one file the user is asked first
@@ -845,7 +847,7 @@ impl UsageView {
                     return any(true);
                 }
                 "UsageView.Remove" => item.set_enabled(!rows.is_empty() && !selection.is_empty()),
-                history::VIEW_ACTION => item.set_enabled(history.newest_first().nth(1).is_some()),
+                history::VIEW_ACTION => item.set_enabled(history.newest_first(cx).nth(1).is_some()),
                 "ExportToTextFile" => {}
                 _ => return false,
             }

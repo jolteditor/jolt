@@ -5,15 +5,23 @@ use std::sync::{Arc, OnceLock};
 
 use ropey::{Rope, RopeSlice};
 
-use crate::line_actions::{advance, visual_column};
 use crate::special_characters;
+
+/// The column after a character at `column`, with tabs of `tab` columns.
+pub fn advance(column: usize, ch: char, tab: usize) -> usize {
+    column + if ch == '\t' { tab - column % tab } else { 1 }
+}
+
+pub fn visual_column(text: &str, tab: usize) -> usize {
+    text.chars().fold(0, |column, ch| advance(column, ch, tab))
+}
 
 /// Stands for a line with nothing on it.
 const BLANK: u32 = u32::MAX;
 
 /// Something counted in columns for each line, read when it is first asked for.
 #[derive(Clone)]
-pub(crate) struct LineColumns {
+pub struct LineColumns {
     of: fn(RopeSlice, usize) -> u32,
     known: OnceLock<Arc<Known>>,
 }
@@ -25,7 +33,7 @@ struct Known {
 }
 
 /// The lines about to change: where they start, how many there are, and how many the text has.
-pub(crate) struct Changing {
+pub struct Changing {
     first: usize,
     count: usize,
     lines: usize,

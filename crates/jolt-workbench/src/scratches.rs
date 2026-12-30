@@ -11,6 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Entity, SharedString, Window};
 use jolt_settings::ProjectProperties;
 use jolt_ui::ActiveTheme as _;
@@ -19,8 +21,9 @@ use jolt_ui::text_metrics::{FontMetrics, java_string_width};
 
 use crate::file_type::{self, FileType};
 use crate::main_menu::message;
-use crate::project_files::Entry;
+use crate::project_files::{self, Entry};
 use crate::project_view::scratch_dir;
+use crate::workers::{self, ProjectWorker};
 
 /// `ScratchChangeLanguageAction`.
 pub(crate) const CHANGE_LANGUAGE: &str = "Scratch.ChangeLanguage";
@@ -135,7 +138,9 @@ pub(crate) fn languages_popup(
     cx: &mut App,
 ) -> Entity<ListPopup> {
     let item = |language: &FileType| {
-        ListItem::new(language.name, language.language_name()).icon(language.icon).indexed(language.default_extension().unwrap_or_default())
+        ListItem::new(language.name, language.language_name())
+            .icon(crate::file_type::icon_of(language))
+            .indexed(language.default_extension().unwrap_or_default())
     };
     let recent = recent_names(used_names(root, &title));
     let place = |language: &FileType| recent.iter().position(|name| name == language.name);
@@ -238,22 +243,27 @@ pub(crate) fn renamed_for(files: &[PathBuf], language: &'static FileType, is_the
     renamed
 }
 
-/// `ShowFilesPopupAction.getPlaces`: the scratch files, by name.
-pub(crate) fn files() -> Vec<PathBuf> {
+/// `ShowFilesPopupAction.getPlaces`: the scratch files, by name, with the time of their last change.
+pub(crate) fn files(cx: &mut App) -> BoxFuture<'static, Vec<Entry>> {
+    let Some(root) = scratch_dir() else { return async { Vec::new() }.boxed() };
+    let worker = workers::of_project(&root, cx);
+    async move { files_in(root, &worker).await }.boxed()
+}
+
+async fn files_in(root: PathBuf, worker: &ProjectWorker) -> Vec<Entry> {
     /// `getPlaces`.
     const MOST: usize = 1000;
     let mut found = Vec::new();
-    let mut folders: Vec<_> = scratch_dir().into_iter().collect();
-    while let Some(folder) = folders.pop() {
-        for path in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
-            if path.is_dir() {
-                folders.push(path);
-            } else if found.len() < MOST {
-                found.push(path);
-            }
+    let mut folders = vec![root];
+    while !folders.is_empty() && found.len() < MOST {
+        for (_, entries) in project_files::read_with(worker, std::mem::take(&mut folders), true).await {
+            let (inner, files): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| entry.is_folder);
+            folders.extend(inner.into_iter().filter(|folder| !folder.is_link).map(|folder| folder.path));
+            found.extend(files);
         }
     }
-    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    found.truncate(MOST);
+    let name = |entry: &Entry| entry.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     found.sort_by(|a, b| jolt_ui::strings::natural_compare(&name(a), &name(b)));
     found
 }
@@ -274,6 +284,23 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[gpui::test]
+    fn files_in_folders_by_name(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        std::fs::create_dir_all(root.join("sub/inner")).unwrap();
+        for name in ["scratch_10.txt", "sub/scratch_2.txt", "sub/inner/a.py"] {
+            std::fs::write(root.join(name), "text").unwrap();
+        }
+        let worker = cx.update(|cx| {
+            workers::start(cx);
+            workers::of_project(&root, cx)
+        });
+        let found = crate::test_support::wait(Box::pin(async move { files_in(root, &worker).await }), cx);
+        let found: Vec<_> = found.iter().map(|file| (file.path.strip_prefix(&folder).unwrap(), file.details.unwrap().size)).collect();
+        assert_eq!(found, ["sub/inner/a.py", "sub/scratch_2.txt", "scratch_10.txt"].map(|name| (Path::new(name), 4)));
     }
 
     #[test]

@@ -285,6 +285,7 @@ mod git_repositories;
 mod git_rewriting;
 mod git_stashes;
 mod git_tags;
+mod search;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }

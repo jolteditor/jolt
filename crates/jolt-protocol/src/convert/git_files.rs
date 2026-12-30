@@ -1,7 +1,6 @@
 //! Those of `proto/git_files.proto`.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,9 +8,9 @@ use jolt_git::{BlameCommit, BlameLine, BlameOptions, DetectMovements, Error, Fil
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    AnnotateGitFile, CheckGitIgnored, CheckGitTracked, FindGitCommittedPath, FindGitLastRevision, GitStagedSaved, HashGitContent,
-    ListGitFolder, ListGitIgnoredPaths, ListGitTrackedFiles, ListGitUntrackedFiles, ReadGitFileContent, ReadGitFileModes,
-    ReadGitFileRevisions, ReadGitStagedFile, SaveGitStagedFile,
+    AnnotateGitFile, CheckGitTracked, FindGitCommittedPath, FindGitLastRevision, GitStagedSaved, HashGitContent, ListGitFolder,
+    ListGitIgnoredPaths, ListGitTrackedFiles, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions, ReadGitStagedFile,
+    SaveGitStagedFile,
 };
 use crate::wire;
 
@@ -22,11 +21,9 @@ messages! {
     FindGitCommittedPath = FindGitCommittedPath { folder, path }
     FindGitLastRevision = FindGitLastRevision { folder, path }
     CheckGitTracked = CheckGitTracked { folder, path }
-    CheckGitIgnored = CheckGitIgnored { folder, path }
     ReadGitFileModes = ReadGitFileModes { folder, revision, paths }
     HashGitContent = HashGitContent { folder, content }
     ListGitTrackedFiles = ListGitTrackedFiles { folder, path }
-    ListGitUntrackedFiles = ListGitUntrackedFiles { folder, paths }
     ListGitIgnoredPaths = ListGitIgnoredPaths { folder }
     ListGitFolder = ListGitFolder { folder, revision, at }
     AnnotateGitFile = AnnotateGitFile { folder, path, revision, options }
@@ -40,7 +37,6 @@ results! {
     HashMap<PathBuf, String> = ReadGitFileModesAnswer { files }
     String = HashGitContentAnswer { hash }
     Vec<PathBuf> = ListGitTrackedFilesAnswer { files }
-    HashSet<PathBuf> = ListGitUntrackedFilesAnswer { files }
     Vec<PathBuf> = ListGitIgnoredPathsAnswer { paths }
     Vec<FolderEntry> = ListGitFolderAnswer { entries }
     Vec<Option<BlameLine>> = AnnotateGitFileAnswer { annotation }
@@ -51,7 +47,6 @@ wrapped! {
     PathBuf = FindGitCommittedPathAnswer { path }
     Option<String> = FindGitLastRevisionAnswer { hash }
     bool = CheckGitTrackedAnswer { is_tracked }
-    bool = CheckGitIgnoredAnswer { is_ignored }
 }
 
 choices! {

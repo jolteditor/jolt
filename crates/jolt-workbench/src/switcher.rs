@@ -16,7 +16,7 @@
 //! key it was opened with is let go.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -26,6 +26,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, Keystroke, Modifiers, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, point, px, size,
 };
+use jolt_protocol::{FindSharedNames, SearchedFiles};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::list_selection::{self, KeyMove, ListSelection, Viewport};
@@ -36,6 +37,8 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearc
 use jolt_ui::text_metrics::{FontMetrics, java_string_width};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, icon, strings::natural_compare};
+
+use crate::workers;
 
 pub(crate) const KEY_CONTEXT: &str = "Switcher";
 /// `setDimensionServiceKey`.
@@ -369,25 +372,23 @@ impl Switcher {
 
     /// Looks for other files of the same names, whose rows then tell the folder.
     fn find_folders(&self, cx: &mut Context<Self>) {
-        let root = self.root.clone();
-        let names: HashSet<_> = self
-            .items
-            .files
-            .iter()
-            .chain(&self.items.edited)
-            .filter_map(|file| Some(file.place.as_ref()?.file_name()?.to_owned()))
-            .collect();
+        let files = self.items.files.iter().chain(&self.items.edited);
+        let names: BTreeSet<_> = files.filter_map(|file| Some(file.place.as_ref()?.file_name()?.to_string_lossy().into_owned())).collect();
         if names.is_empty() {
             return;
         }
-        let task = cx.background_spawn(async move { crate::find_files::names_used_twice(&root, &names) });
+        let request = FindSharedNames {
+            scope: crate::find_files::scope_of(&self.root, &self.root, SearchedFiles::Project),
+            names: names.into_iter().collect(),
+        };
+        let task = workers::ask(&self.root, |_| request, cx);
         cx.spawn(async move |this, cx| {
-            let twice = task.await;
+            let twice: HashSet<_> = task.await.into_iter().flatten().collect();
             this.update(cx, |this, cx| {
                 let root = &this.root;
                 for file in this.items.files.iter_mut().chain(&mut this.items.edited) {
                     if let Some(place) = &file.place
-                        && place.file_name().is_some_and(|name| twice.contains(name))
+                        && place.file_name().is_some_and(|name| twice.contains(&*name.to_string_lossy()))
                     {
                         file.folder = folder_text(root, place);
                     }

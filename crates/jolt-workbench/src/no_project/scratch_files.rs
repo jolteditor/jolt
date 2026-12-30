@@ -5,8 +5,8 @@ use std::time::UNIX_EPOCH;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, div, px,
+    AnyElement, Context, FontWeight, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, div, px,
 };
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::{ActiveTheme as _, icon};
@@ -14,6 +14,7 @@ use jolt_ui::{ActiveTheme as _, icon};
 use super::rows::{self, HEADER_HEIGHT, ROW_HEIGHT, RowLook, USED_WIDTH, text};
 use super::table::{BUTTONS_WIDTH, ICON, LEAST_NAME, used_text};
 use super::{GAP, NoProject, PADDING};
+use crate::project_files::Entry;
 use crate::{projects_window, scratches};
 
 /// How many show.
@@ -40,12 +41,9 @@ impl Default for ScratchFiles {
 }
 
 /// The ones of `files` changed last, that first. They are under `root`.
-fn last_changed(files: Vec<PathBuf>, root: &Path) -> Vec<ScratchFile> {
-    let changed = |path: &Path| {
-        let time = path.metadata().ok()?.modified().ok()?;
-        Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
-    };
-    let mut files: Vec<_> = files.into_iter().filter_map(|path| Some((changed(&path)?, path))).collect();
+fn last_changed(files: Vec<Entry>, root: &Path) -> Vec<ScratchFile> {
+    let changed = |file: &Entry| Some(file.details?.modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64);
+    let mut files: Vec<_> = files.into_iter().filter_map(|file| Some((changed(&file)?, file.path))).collect();
     files.sort_by_key(|(changed, _)| std::cmp::Reverse(*changed));
     files.truncate(SHOWN);
     let folder = |path: &Path| Some(path.parent()?.strip_prefix(root).ok()?.display().to_string()).filter(|folder| !folder.is_empty());
@@ -56,9 +54,9 @@ impl NoProject {
     /// Looks for the scratch files again while they show.
     pub(super) fn read_scratches(&mut self, cx: &mut Context<Self>) {
         let Some(root) = crate::project_view::scratch_dir().filter(|_| self.shows_home()) else { return };
-        let read = cx.background_spawn(async move { last_changed(scratches::files(), &root) });
+        let read = scratches::files(cx);
         self.scratches._read = cx.spawn(async move |this, cx| {
-            let last = read.await;
+            let last = last_changed(read.await, &root);
             this.update(cx, |this, cx| {
                 if this.scratches.last != last {
                     this.scratches.last = last;
@@ -127,21 +125,26 @@ impl NoProject {
 
 #[cfg(test)]
 mod tests {
+    use jolt_protocol::FileDetails;
+
     use super::*;
 
     #[test]
     fn the_last_changed_come_first() {
-        let root = tempfile::tempdir().unwrap();
-        let file = |name: &str, changed: u64| {
-            let path = root.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "").unwrap();
-            let changed = UNIX_EPOCH + std::time::Duration::from_secs(changed);
-            std::fs::File::options().write(true).open(&path).unwrap().set_modified(changed).unwrap();
-            path
+        let root = Path::new("/scratches");
+        let file = |name: &str, changed: Option<u64>| {
+            let modified = |seconds| UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            let details = changed.map(|seconds| FileDetails { size: 0, modified: modified(seconds) });
+            Entry { path: root.join(name), is_folder: false, is_link: false, is_excluded: false, contents: None, details }
         };
-        let files = vec![file("a.txt", 20), file("b.py", 40), file("sub/c.sh", 30), file("d.md", 10), root.path().join("gone")];
-        let last = last_changed(files, root.path());
+        let files = vec![
+            file("a.txt", Some(20)),
+            file("b.py", Some(40)),
+            file("sub/c.sh", Some(30)),
+            file("d.md", Some(10)),
+            file("unknown", None),
+        ];
+        let last = last_changed(files, root);
         let shown: Vec<_> = last.iter().map(|file| (file.path.file_name().unwrap().to_str().unwrap(), file.folder.as_deref())).collect();
         assert_eq!(shown, [("b.py", None), ("c.sh", Some("sub")), ("a.txt", None)]);
         assert_eq!(last[0].changed, 40);

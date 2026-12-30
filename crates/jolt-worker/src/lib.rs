@@ -16,7 +16,9 @@ mod git_log;
 mod ignored;
 mod module_files;
 mod operations;
+pub mod parallel;
 mod repositories;
+mod search;
 mod trash;
 mod unsaved;
 mod worktrees;
@@ -39,22 +41,23 @@ use jolt_git::{
 };
 use jolt_protocol::{
     AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeFiles,
-    ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitIgnored, CheckGitLinearHistory,
-    CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes,
+    ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitLinearHistory, CheckGitMergeConflicts,
+    CheckGitRemote, CheckGitTracked, CheckSearchScope, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes,
     CloneGitRepository, CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence,
     CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag,
     DeleteGitWorktree, DeleteUnchangedGitWorktree, DescribeFile, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileAbove,
     FileChange, FileCommandRepeated, FileDescription, FileExclusion, FileObstacles, FileOnDisk, FileSaved, FileToggled, FilesChanged,
-    FilesCopied, FindExclusion, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision,
-    FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories, FindGitRoots,
-    FindReferencedFiles, FolderDifference, FolderListing, FollowGitLogRows, ForgetFileCommands, GitAppliedCommits, GitBranchUpdate,
-    GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView,
-    GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome,
-    GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, IncludeModuleFolder,
-    InspectFolders, InspectedFolder, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
-    ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, LookAroundPath, MeasureGitWorktree, MeasurePictures,
-    MeasuredPicture, MergeInGit, OverwriteFile, PathKind, PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlannedExclusions,
-    PushToGit, ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
+    FilesCopied, FindExclusion, FindFiles, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges,
+    FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories,
+    FindGitRoots, FindReferencedFiles, FindSharedNames, FindText, FindUsagesAt, FolderDifference, FolderListing, FollowGitLogRows,
+    ForgetFileCommands, FoundFiles, GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory,
+    GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase,
+    GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate,
+    GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, IncludeModuleFolder, InspectFolders, InspectedFolder, ListGitCommitsAfter,
+    ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches,
+    ListSearchedFiles, LookAroundPath, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile, PathKind,
+    PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit,
+    ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
     ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween,
     ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
     ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
@@ -63,8 +66,8 @@ use jolt_protocol::{
     ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
     RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
     RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, SourceFolder,
-    StashGitChanges, TagGitCommit, TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit,
-    UpdateGitBranch, Updates, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
+    StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit,
+    UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -93,11 +96,40 @@ struct Worker {
     file_commands: file_commands::FileCommands,
     git_logs: git_log::GitLogs,
     projects: folders::Projects,
+    searched: search::scopes::Listings,
     stashed_for_rebase: operations::StashedForRebase,
 }
 
 #[allow(non_snake_case)]
 impl Answers for Worker {
+    fn FindText(&self, request: FindText, updates: Updates<TextFound>) {
+        search::text::find(request, &self.searched, &updates);
+    }
+
+    fn FindFiles(&self, request: FindFiles, progress: &Progress) -> FoundFiles {
+        search::files::find(&request, &self.searched, progress)
+    }
+
+    fn FindUsagesAt(&self, request: FindUsagesAt, updates: Updates<UsagesFound>) {
+        search::usages::find(request, &self.searched, &updates);
+    }
+
+    fn PlanReplacements(&self, request: PlanReplacements, progress: &Progress) -> PlannedReplacements {
+        search::replacements::plan(request, progress)
+    }
+
+    fn ListSearchedFiles(&self, request: ListSearchedFiles, _: &Progress) -> Vec<WorkerPath> {
+        self.searched.list(&request.scope)
+    }
+
+    fn CheckSearchScope(&self, request: CheckSearchScope, _: &Progress) -> Vec<bool> {
+        self.searched.check(&request)
+    }
+
+    fn FindSharedNames(&self, request: FindSharedNames, _: &Progress) -> Vec<String> {
+        self.searched.shared_names(&request)
+    }
+
     fn ReadFile(&self, request: ReadFile, _: &Progress) -> FileOnDisk {
         files::read(&request)
     }
@@ -383,11 +415,6 @@ impl Answers for Worker {
         repository.is_tracked(&path_buf(&request.path))
     }
 
-    fn CheckGitIgnored(&self, request: CheckGitIgnored, _: &Progress) -> bool {
-        let Some(repository) = git::repository(&request.folder) else { return bool::default() };
-        repository.is_ignored(&path_buf(&request.path))
-    }
-
     fn ReadGitFileModes(&self, request: ReadGitFileModes, _: &Progress) -> Result<HashMap<PathBuf, String>, Error> {
         let repository = git::changeable(&request.folder)?;
         repository.file_modes(&request.revision, &path_bufs(&request.paths))
@@ -401,11 +428,6 @@ impl Answers for Worker {
     fn ListGitTrackedFiles(&self, request: ListGitTrackedFiles, _: &Progress) -> Result<Vec<PathBuf>, Error> {
         let repository = git::changeable(&request.folder)?;
         repository.tracked_files(&path_buf(&request.path))
-    }
-
-    fn ListGitUntrackedFiles(&self, request: ListGitUntrackedFiles, _: &Progress) -> Result<HashSet<PathBuf>, Error> {
-        let repository = git::changeable(&request.folder)?;
-        repository.untracked_files(&path_bufs(&request.paths))
     }
 
     fn ListGitIgnoredPaths(&self, request: ListGitIgnoredPaths, _: &Progress) -> Result<Vec<PathBuf>, Error> {

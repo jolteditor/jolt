@@ -34,6 +34,7 @@ mod git_repositories;
 mod git_rewriting;
 mod git_stashes;
 mod git_tags;
+mod search;
 
 pub use file_commands::*;
 pub use file_folders::*;
@@ -53,6 +54,7 @@ pub use git_repositories::*;
 pub use git_rewriting::*;
 pub use git_stashes::*;
 pub use git_tags::*;
+pub use search::*;
 
 /// A request, with the type of its answer.
 pub trait Ask: Into<Request> + 'static {
@@ -310,6 +312,15 @@ requests! {
         FindReferencedFiles = "find_referenced_files" -> Vec<ReferencedFile>;
         MeasurePictures = "measure_pictures" -> Vec<MeasuredPicture>;
     }
+    Search = (SearchRequest in search_request, SearchResponse in search_response) {
+        FindText = "find_text" -> TextFound, watches;
+        FindFiles = "find_files" -> FoundFiles;
+        FindUsagesAt = "find_usages_at" -> UsagesFound, watches;
+        PlanReplacements = "plan_replacements" -> PlannedReplacements;
+        ListSearchedFiles = "list_searched_files" -> Vec<WorkerPath>;
+        CheckSearchScope = "check_search_scope" -> Vec<bool>;
+        FindSharedNames = "find_shared_names" -> Vec<String>;
+    }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;
         ReadGitChanges = "read_git_changes" -> Option<GitChanges>;
@@ -348,11 +359,9 @@ requests! {
         FindGitCommittedPath = "find_git_committed_path" -> PathBuf;
         FindGitLastRevision = "find_git_last_revision" -> Option<String>;
         CheckGitTracked = "check_git_tracked" -> bool;
-        CheckGitIgnored = "check_git_ignored" -> bool;
         ReadGitFileModes = "read_git_file_modes" -> Result<HashMap<PathBuf, String>, Error>;
         HashGitContent = "hash_git_content" -> Result<String, Error>;
         ListGitTrackedFiles = "list_git_tracked_files" -> Result<Vec<PathBuf>, Error>;
-        ListGitUntrackedFiles = "list_git_untracked_files" -> Result<HashSet<PathBuf>, Error>;
         ListGitIgnoredPaths = "list_git_ignored_paths" -> Result<Vec<PathBuf>, Error>;
         ListGitFolder = "list_git_folder" -> Result<Vec<FolderEntry>, Error>;
         AnnotateGitFile = "annotate_git_file" -> Result<Vec<Option<BlameLine>>, Error>;

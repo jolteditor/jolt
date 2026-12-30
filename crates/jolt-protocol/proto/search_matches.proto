@@ -1,0 +1,59 @@
+// What a search in texts finds.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// The matches in a file.
+message FileMatches {
+  Path path = 1;
+  // The file's name. If other files of the scope have the same, with the folders that differ.
+  string name = 2;
+  // The SHA-256 hash of the text in UTF-8.
+  bytes hash = 3;
+  uint64 count = 4;
+  repeated MatchRow rows = 5;
+  // What the highlighting takes parts of the rows' texts for.
+  repeated MatchHighlight highlights = 6;
+}
+
+// Matches of a line that are shown in a row.
+message MatchRow {
+  uint64 line = 1;
+  repeated TextRange matches = 2;
+  UsageKind usage = 3;
+  MatchText text = 4;
+  // The text with all matches of the line marked. Only the first of several rows of a line has it.
+  MatchText merged_text = 5;
+}
+
+message MatchText {
+  repeated MatchTextPart parts = 1;
+}
+
+message MatchTextPart {
+  string text = 1;
+  bool is_matched = 2;
+  // Which of the file's highlights, from 1. 0 for none.
+  uint32 highlight = 3;
+}
+
+// The keys of a color scheme, the first one that the scheme has counts.
+message MatchHighlight {
+  repeated string keys = 1;
+}
+
+enum UsageKind {
+  USAGE_KIND_UNSPECIFIED = 0;
+  USAGE_KIND_UNCLASSIFIED = 1;
+  USAGE_KIND_COMMENT = 2;
+  USAGE_KIND_LITERAL = 3;
+}
+
+// In characters from the start of the text.
+message TextRange {
+  uint64 start = 1;
+  uint64 end = 2;
+}

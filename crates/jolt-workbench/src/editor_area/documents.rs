@@ -11,6 +11,8 @@ use super::staged_documents::Staged;
 use super::*;
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::clipboard_diff::{ClipboardDiff, SideContent};
+use crate::find_files::Buffers;
+use crate::project_files::ProjectFiles;
 use jolt_editor::document::{CONTENT_LOAD_LIMIT, FileFormat};
 use jolt_editor::{Document, DocumentChange};
 use jolt_protocol::{ContentHash, FileOnDisk, FileSaved, FileToSave, ReadFile, SaveFiles};
@@ -57,23 +59,21 @@ impl EditorArea {
         })
     }
 
-    /// The texts of the files that have a document without a tab.
-    pub(crate) fn cached_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
-        Self::texts(self.documents.iter(), cx)
+    /// The texts of all files with a document.
+    pub(crate) fn buffers(&self, cx: &App) -> Arc<Buffers> {
+        let mut buffers = Buffers::new(self.root.clone());
+        for tab in self.tabs.iter().chain(&self.documents).filter(|tab| tab.is_file()) {
+            if let TabContent::Editor(editor) = &tab.content {
+                buffers.add(tab.path.clone(), editor.read(cx).document().clone(), tab.dirty());
+            }
+        }
+        Arc::new(buffers)
     }
 
-    /// The texts of all files with a document, which may differ from the disk.
-    pub(crate) fn all_documents(&self, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
-        Self::texts(self.tabs.iter().chain(&self.documents), cx)
-    }
-
-    fn texts<'a>(tabs: impl Iterator<Item = &'a EditorTab>, cx: &App) -> Vec<(PathBuf, Arc<Document>)> {
-        tabs.filter(|tab| tab.is_file())
-            .filter_map(|tab| match &tab.content {
-                TabContent::Editor(editor) => Some((tab.path.clone(), editor.read(cx).document().clone())),
-                _ => None,
-            })
-            .collect()
+    /// Whether the project is in a Git repository that Git may look at.
+    pub(crate) fn has_repository(&self, cx: &App) -> bool {
+        let repository = ProjectFiles::find(cx, |folders| folders.repository(&self.root));
+        repository.flatten().is_some() && jolt_git::is_trusted(&self.root)
     }
 
     /// The text files open in tabs, in the tabs' order, which a search goes through first.
@@ -541,7 +541,7 @@ impl EditorArea {
             for (change, editor) in changes.into_iter().zip(editors) {
                 let Some(editor) = editor else { continue };
                 // Another text than the one the usages were found in has none of them there.
-                if crate::find_files::stamp(editor.read(cx).document()) == change.stamp {
+                if ContentHash::of(editor.read(cx).document().contents().as_bytes()) == change.stamp {
                     edits.push((change.path, editor, vec![(change.start..change.end, change.text)]));
                 }
             }

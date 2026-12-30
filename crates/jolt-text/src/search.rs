@@ -11,7 +11,6 @@
 //! Searching a document as the editor's find bar does: plain text or a regular expression, with or
 //! without case, optionally whole words only.
 
-use jolt_ui::list_popup::{ListEntry, ListItem};
 use regex::{Regex, RegexBuilder};
 
 use crate::document::Document;
@@ -33,7 +32,7 @@ pub enum SearchContext {
 
 impl SearchContext {
     /// In the order the filter popups list them (`MyShowFilterPopupAction`, `ShowFilterPopup`).
-    const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::Any,
         Self::InComments,
         Self::InStringLiterals,
@@ -41,49 +40,10 @@ impl SearchContext {
         Self::ExceptStringLiterals,
         Self::ExceptCommentsAndStringLiterals,
     ];
-
-    /// `FindInProjectUtil.getPresentableName`; the find bar's `search.context.title` texts are the same.
-    pub fn name(self, cx: &gpui::App) -> gpui::SharedString {
-        let key = match self {
-            Self::Any => "find.context.anywhere.scope.label",
-            Self::InComments => "find.context.in.comments.scope.label",
-            Self::InStringLiterals => "find.context.in.literals.scope.label",
-            Self::ExceptComments => "find.context.except.comments.scope.label",
-            Self::ExceptStringLiterals => "find.context.except.literals.scope.label",
-            Self::ExceptCommentsAndStringLiterals => "find.context.except.comments.and.literals.scope.label",
-        };
-        jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default()
-    }
-
-    /// The id of the find bar's action for it (`ShowFilterPopupGroup`).
-    fn action(self) -> &'static str {
-        match self {
-            Self::Any => "SearchContext.Anywhere",
-            Self::InComments => "SearchContext.InComments",
-            Self::InStringLiterals => "SearchContext.InStringLiterals",
-            Self::ExceptComments => "SearchContext.ExceptComments",
-            Self::ExceptStringLiterals => "SearchContext.ExceptStringLiterals",
-            Self::ExceptCommentsAndStringLiterals => "SearchContext.ExceptCommentsAndStringLiterals",
-        }
-    }
-
-    /// A filter popup's toggles, this context's checked.
-    pub fn entries(self, cx: &gpui::App) -> Vec<ListEntry> {
-        let entry = |context: Self| {
-            let item = ListItem::new(context.action(), context.name(cx));
-            ListEntry::Item(item.toggle(context == self))
-        };
-        Self::ALL.into_iter().map(entry).collect()
-    }
-
-    /// The context of a chosen entry.
-    pub fn from_entry(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|context| context.action() == id)
-    }
 }
 
 /// `StringUtil.escapeToRegexp`, which writes line breaks out.
-pub(crate) fn escape_to_regexp(text: &str) -> String {
+pub fn escape_to_regexp(text: &str) -> String {
     regex::escape(text).replace('\n', "\\n")
 }
 

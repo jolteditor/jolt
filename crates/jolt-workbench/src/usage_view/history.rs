@@ -36,8 +36,8 @@ impl UsageHistory {
     }
 
     /// The searches that can still run (`getAll`), the newest first.
-    pub fn newest_first(&self) -> impl Iterator<Item = &(UsageSearch, String)> {
-        self.0.iter().rev().filter(|(search, _)| search.is_valid())
+    pub fn newest_first(&self, cx: &App) -> impl Iterator<Item = &(UsageSearch, String)> {
+        self.0.iter().rev().filter(|(search, _)| search.is_valid(cx))
     }
 
     pub fn search(&self, name: &str) -> Option<&UsageSearch> {
@@ -56,14 +56,14 @@ impl UsageHistory {
     }
 
     /// `ShowRecentFindUsagesGroup.getChildren`, with an empty group's filler.
-    pub fn group_entries(&self) -> Vec<ListEntry> {
-        let entries = Self::entries(self.newest_first().map(|(_, name)| name.as_str()));
+    pub fn group_entries(&self, cx: &App) -> Vec<ListEntry> {
+        let entries = Self::entries(self.newest_first(cx).map(|(_, name)| name.as_str()));
         if entries.is_empty() { empty_menu() } else { entries }
     }
 
     /// `ShowRecentFindUsagesAction`'s list, which leaves out the newest.
     pub fn other_entries(&self, cx: &App) -> Vec<ListEntry> {
-        let entries = Self::entries(self.newest_first().skip(1).map(|(_, name)| name.as_str()));
+        let entries = Self::entries(self.newest_first(cx).skip(1).map(|(_, name)| name.as_str()));
         if !entries.is_empty() {
             return entries;
         }
@@ -85,7 +85,7 @@ mod tests {
             for number in 0..SIZE + 2 {
                 history.add(search(), number.to_string());
             }
-            let names = |history: &UsageHistory| history.newest_first().map(|(_, name)| name.clone()).collect::<Vec<_>>();
+            let names = |history: &UsageHistory| history.newest_first(cx).map(|(_, name)| name.clone()).collect::<Vec<_>>();
             assert_eq!(names(&history).len(), SIZE);
             assert_eq!((names(&history)[0].as_str(), names(&history)[SIZE - 1].as_str()), ("16", "2"));
             history.add(search(), "5".into());

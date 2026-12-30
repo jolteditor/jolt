@@ -9,9 +9,10 @@
 //! Reformat Code and Optimize Imports for files and folders without an editor, as from the Project view, and what they ask
 //! before. IntelliJ's Rearrange entries isn't there, which language servers don't have.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px};
+use jolt_protocol::{ListSearchedFiles, SearchedFiles};
 use jolt_settings::AppProperties;
 use jolt_ui::button::{self, Button};
 use jolt_ui::checkbox::CheckBox;
@@ -26,11 +27,12 @@ use jolt_ui::{Insets, Size};
 use super::bulk::{Run, Target, run};
 use super::dialog::with_tooltip;
 use super::{CODE_CLEANUP_KEY, CODE_INSIGHT, LastRun, OPTIMIZE_IMPORTS_KEY, PROCESS_CHANGED_TEXT_KEY, Step};
-use crate::find_files::{SCOPE_COMBO_WIDTH, SCOPE_MIN_WIDTH, SearchSource, changed_files, recent_masks};
+use crate::find_files::{SCOPE_COMBO_WIDTH, SCOPE_MIN_WIDTH, recent_masks, scope_of};
 use crate::language_servers::LanguageServers;
 use crate::main_menu::{control_text, message};
 use crate::read_only_status::ReadonlyStatusHandler;
 use crate::workbench::Workbench;
+use crate::workers;
 
 /// `UIUtil.LARGE_VGAP`.
 const LARGE_VGAP: i32 = 12;
@@ -92,9 +94,10 @@ pub(crate) fn start(step: Step, paths: &[PathBuf], workbench: &mut Workbench, wi
             let looked = {
                 let folder = folder.clone();
                 let reader = crate::project_files::Reader::new(workbench.root(), cx);
+                let changed = changed_files(workbench.root(), &folder, cx);
                 cx.background_spawn(async move {
                     let has_subfolders = reader.read(&folder).await.iter().any(|entry| entry.is_folder && !entry.is_link);
-                    (!changed_files(&folder).is_empty(), has_subfolders)
+                    (!changed.await.is_empty(), has_subfolders)
                 })
             };
             cx.spawn_in(window, async move |this, cx| {
@@ -223,10 +226,21 @@ impl Render for FilesDialog {
     }
 }
 
+/// The files in a folder that changed since the last commit.
+fn changed_files(project: &Path, folder: &Path, cx: &mut App) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    let request = ListSearchedFiles { scope: scope_of(folder, project, SearchedFiles::Changed) };
+    let files = workers::ask(project, |_| request, cx);
+    async move { files.await.into_iter().flatten().map(|path| workers::path(&path)).collect() }
+}
+
 fn ask_about_files(files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |this, cx| {
-        let Ok(project) = this.read_with(cx, |this, cx| this.language_servers.read(cx).root().to_path_buf()) else { return };
-        let changed = cx.background_spawn(async move { changed_files(&project) }).await;
+        let changed = this.update(cx, |this, cx| {
+            let project = this.language_servers.read(cx).root().to_path_buf();
+            changed_files(&project, &project, cx)
+        });
+        let Ok(changed) = changed else { return };
+        let changed = changed.await;
         let has_changes = files.iter().any(|file| changed.contains(file));
         let ask = |this: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
             let servers = this.language_servers.read(cx);
@@ -505,15 +519,11 @@ fn ask_about_folder(
             with_subfolders: dialog.subfolders.is_none_or(|subfolders| subfolders.are_included),
             only_changes: dialog.only_changes.unwrap_or_default(),
             mask: dialog.has_mask.then(|| dialog.mask.read(cx).selected_text(cx).to_string()),
-            scope: dialog.has_scope.then(|| chosen_scope(&source, dialog.scope.read(cx).selected())),
+            scope: dialog.has_scope.then(|| source.searched(dialog.scope.read(cx).selected())),
             ..Run::of(Step::Reformat, Target::Folder(folder))
         }
     };
     open(options, text("reformat.code.accept.button.text", cx), chosen, window, cx);
-}
-
-fn chosen_scope(source: &SearchSource, scope: usize) -> Box<dyn FnOnce() -> Vec<PathBuf> + Send> {
-    Box::new(source.list(scope))
 }
 
 /// `OptimizeImportsDialog`, whose content is a `FormBuilder`'s.

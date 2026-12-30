@@ -2,7 +2,7 @@
 
 How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
 first of its [steps](#steps) is done: a worker inside Jolt reads the branch and the changes of local projects. The second is
-under way: Git, files and folders go through the worker, search and language servers don't.
+under way: Git, files, folders and search go through the worker, language servers don't.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -131,7 +131,7 @@ what changed, and the UI reads the copy that it has.
 - **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
   file or a noisy terminal doesn't hold up completion.
 - **Messages are compressed** above a small size.
-- **Search leaves out files with unsaved text.** Jolt searches those itself.
+- **Unsaved texts go with a search**, so the worker finds what is in the editor and not what was saved last.
 - **A language server hears of a save** after the worker has answered it.
 
 ### The Git log
@@ -218,6 +218,19 @@ Jolt still reads some files itself:
 - **`~` in a path field** is this computer's home folder.
 - **Settings, logs, recovery files, live templates and color schemes** belong to Jolt and stay on this computer.
 
+### Search
+
+- **The worker finds** texts in files, files by name, the usages of a name without a language server, and what a replacement would
+  write. It has the syntax trees, so it also tells comments and strings apart and colors the lines found.
+- **Texts are found a page at a time.** A page ends after so many usages or files, and says after which file the next one starts. Find in
+  Files asks for the next page when its list is scrolled to the end, and the Find tool window after its question about too many usages.
+- **The worker keeps the lists of files of the last four searches**, so that a page or the next letter typed doesn't read the project again.
+- **A scope is described, not listed:** the project's files, those in a folder, tracked files, changed files, changed lines or
+  chosen files. The worker works out what is in it.
+- **Replacing is planned by the worker and applied by Jolt**, as undo belongs to Jolt. The plan has the hash of each file's
+  content, and a file that has changed since is left alone.
+- **Names of actions and settings** are found by Jolt itself.
+
 ### Encoding and versions
 
 Messages are Protobuf, defined in `crates/jolt-protocol/proto`. `prost` makes Rust types from them, and `protox` compiles
@@ -256,8 +269,8 @@ those of the last release, to find changes that break it.
 
 `jolt-git` and `jolt-lsp` don't depend on gpui, and the UI already calls operations such as `commit` and `blame`, about 150
 of them, so they can move into the worker as they are. The settings that they have for the whole process, the path of
-`git` and the check for trust, become the worker's. Search and the detection of encodings are in `jolt-editor`, which
-depends on gpui, and have to move to a crate that doesn't.
+`git` and the check for trust, become the worker's. Search and the detection of encodings are in `jolt-text`, which
+doesn't depend on gpui either.
 
 ## Local projects
 
@@ -473,8 +486,8 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** Git (done, except for what search reads), reading and saving files (done), commands on
-   files and patches (done), the list of files and watching (done), search, language servers and plugins.
+2. **Features, one at a time:** Git, reading and saving files, commands on files and patches, the list of files and
+   watching, and search are done. Language servers and plugins are left.
    Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
 4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the
@@ -497,10 +510,10 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 
 To measure or try:
 
-- The size of the worker with the plugins' runtime, before step 4. If the two for Linux make Jolt much larger, they are
+- The size of the worker with the plugins' runtime and the grammars that search uses, before step 4. If the two for Linux make Jolt much larger, they are
   downloaded when needed, as those for macOS.
 - How a Mac builds the worker for Linux during development. Rust alone can do it for code without C, as Hangar does, but
-  `wasmtime`, which runs the plugins, has a small C file on Linux.
+  the grammars are C, and `wasmtime`, which runs the plugins, has a small C file on Linux.
 - Whether two builds of the same code give the same worker, so that a push that changes only the UI sends nothing.
 
 ## Sources

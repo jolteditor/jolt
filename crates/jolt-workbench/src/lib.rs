@@ -108,7 +108,6 @@ mod new_worktree_dialog;
 mod no_project;
 mod open_projects;
 mod opened_files;
-mod parallel;
 mod partial_changes;
 mod picked_commits;
 mod pinned;
@@ -171,7 +170,7 @@ mod test_support;
 mod tool_window;
 mod transfer_dialogs;
 mod trusted_projects;
-mod unique_names;
+
 mod unstash_dialog;
 mod unwrap;
 mod update_info_filter;

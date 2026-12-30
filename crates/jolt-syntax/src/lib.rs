@@ -12,6 +12,8 @@ mod folding;
 mod indents;
 mod json;
 mod keys;
+mod known_keys;
+mod laid_over;
 mod language;
 mod markup;
 mod moving;
@@ -43,6 +45,8 @@ pub use crumbs::{Crumb, CrumbPart, json_name, json_pointer, yaml_name};
 pub use elements::{Element, ElementKind};
 pub use folding::{Fold, FoldKind};
 pub use indents::{Depth, LineIndent};
+pub use known_keys::known_keys;
+pub use laid_over::laid_over;
 use language::CaptureKeys;
 
 pub use keys::{Keys, is_comment, is_more_telling, is_string, of_language};

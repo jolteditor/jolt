@@ -12,8 +12,6 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -44,7 +42,7 @@ use super::filters::{self, FILTERS, Filters};
 use super::model::Usage;
 use super::{LanguageUsages, UsageSearch, snippet};
 use crate::editor_area::{EditorArea, EditorAreaEvent};
-use crate::find_files::{ALL_PLACES, PROJECT_FILES, SearchSource, usages_at};
+use crate::find_files::{ALL_PLACES, PROJECT_FILES, SearchSource, take_usages};
 use crate::search_everywhere::{info_height, info_row};
 use crate::usage_preview::{Previewed, UsagePreview};
 
@@ -195,7 +193,6 @@ pub(crate) struct ShowUsages {
     outside: usize,
     searching: bool,
     search: Option<Task<()>>,
-    cancel: Arc<AtomicBool>,
     /// Told once the search has ended.
     ended: Option<futures::channel::oneshot::Sender<()>>,
     rows: Rc<RefCell<Vec<Row>>>,
@@ -275,7 +272,6 @@ impl ShowUsages {
             outside: 0,
             searching: false,
             search: None,
-            cancel: Arc::default(),
             ended: None,
             rows,
             short_path,
@@ -302,29 +298,24 @@ impl ShowUsages {
 
     /// Looks for the usages, again if it has before (`showElementUsages`).
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
         (self.found, self.more, self.outside) = (Vec::new(), false, 0);
         self.searching = true;
         self.minimum_width = 0.;
         self.rebuild(cx);
         let usages = self.scoped();
         let (places, scope, limit) = (usages.ask(cx), usages.scope, self.limit);
-        let (cancel, buffers, root) = (self.cancel.clone(), self.source.buffers(), self.source.root().to_owned());
+        let (buffers, root) = (self.source.buffers(), self.source.root().to_owned());
         self.search = Some(cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move {
-                let (mut found, mut more) = (Vec::new(), false);
-                let outside = usages_at(places.await, &root, &scope, &buffers, &cancel, |usages| {
-                    found.extend(usages);
-                    if found.len() > limit {
-                        found.truncate(limit);
-                        more = true;
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                });
-                (found, more, outside)
-            });
-            let (found, more, outside) = found.await;
+            let places = places.await;
+            let asked = cx.update(|cx| scope.usages_at(places, &root, &buffers, cx));
+            let (mut found, mut more) = (Vec::new(), false);
+            let mut take = async |usages| {
+                found.extend(usages);
+                more = found.len() > limit;
+                found.truncate(limit);
+                !more
+            };
+            let outside = take_usages(asked, &mut take).await;
             this.update(cx, |this, cx| {
                 (this.found, this.more, this.outside) = (found, more, outside);
                 this.searching = false;
@@ -457,7 +448,7 @@ impl ShowUsages {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        self.cancel.store(true, Ordering::Relaxed);
+        self.search = None;
         self.search = None;
         if let Some(window) = self.window.take() {
             cx.defer(move |cx| _ = window.update(cx, |_, window, _| window.remove_window()));
@@ -1372,6 +1363,8 @@ fn open(popup: Entity<ShowUsages>, origin: Point<Pixels>, window: &mut Window, c
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::usage_view::model::UsageKind;
 

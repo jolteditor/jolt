@@ -17,7 +17,7 @@ use jolt_editor::{Document, DocumentChange, Editor};
 use jolt_ui::ActiveTheme as _;
 
 use crate::editor_area::EditorArea;
-use crate::find_files::{Buffers, load};
+use crate::find_files::Buffers;
 use crate::read_only_status::{FileAccess, ReadonlyStatusHandler};
 
 /// A usage that is its whole file (`UsageInfo(psiFile)`), however long that is.
@@ -173,8 +173,9 @@ impl UsagePreview {
         if self.shown.as_ref().and_then(Previewed::path) != Some(&path) {
             self.document = None;
         }
+        let document = buffers.load(&path, cx);
         self.job = Some(cx.spawn(async move |this, cx| {
-            let document = cx.background_spawn(async move { load(&path, &buffers) }).await;
+            let document = document.await;
             this.update(cx, |this, cx| {
                 // A file read again keeps its editor if its text is the same.
                 let same = this.editor.as_ref().map(|(shown, _)| shown).filter(|shown| {
