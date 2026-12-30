@@ -1932,8 +1932,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
 - **Missing:** groups in [the home](#this-computers-home)'s table, which has the projects in the list's order; a tooltip for a name that
   is cut off; a collapsed group doesn't expand while something is held over it.
 - **Checked:** on macOS, dark and light, open and folded, with groups in groups: every drag, menu, key and dialog above.
-  `several_projects` and `jolt-workbench` have tests. In Windows 11 and Ubuntu making and naming one, dragging into it, its menu
-  and the folded list, but not its page and the double click.
+  `several_projects` and `jolt-workbench` have tests. In Windows 11 and Ubuntu making and naming one, dragging into it, its menu,
+  its page, the double click and the folded list.
 
 #### Scratch
 
@@ -1966,8 +1966,9 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
 - **Differs from the design:** Scratches and Consoles stays in each project's Project view.
 - **Checked:** on macOS, dark and light, the list open and folded, a narrow window; every click above. `several_projects` has a test.
   In Windows 11 and Ubuntu the line, its window, a new file, the folded list and the home's section. Opened Files on macOS: from a
-  terminal, also as what Jolt starts with, dropped on the list and on an editor, its menu, renaming, dragging into Scratch, a restart.
-- **Not checked:** Opened Files in Windows and Linux, and from the Finder itself.
+  terminal, also as what Jolt starts with, dropped on the list and on an editor, its menu, renaming, dragging into Scratch, a restart. In
+  Windows 11 and Ubuntu from a terminal, its menu and a restart.
+- **Not checked:** Opened Files from the Finder, the Explorer and the file manager themselves.
 
 #### All worktrees of a project
 
