@@ -43,6 +43,7 @@ several people who edit one file together.
   computers, later also several people, as with Hangar.
 - **Files are not synced.** The server has the only copy. Jolt has the text of open files, unsaved text and the list of
   files.
+- **The implementation of the Language Server Protocol is Jolt's**, also the part that lets several Jolts use one server.
 - **A plugin has a file that describes it and a part that runs in the worker.** A part for the UI comes when a plugin
   needs one.
 
@@ -235,8 +236,9 @@ client, and that client is the worker. Each Jolt speaks the protocol with the wo
 - answers questions of the server itself where it can, such as for settings, and passes those that change files to the Jolt
   whose request led to them.
 
-[lspmux](https://codeberg.org/p2502/lspmux) shares servers between editors in this way, but drops the questions of the
-server. `jolt-lsp` stays on the UI's side and needs few changes.
+**Jolt has the whole implementation.** `jolt-lsp` gets a second half for the worker, beside the client that the UI uses, which
+needs few changes. No other program or library for sharing servers is used. [lspmux](https://codeberg.org/p2502/lspmux) shows
+that sharing works, but drops the questions of the server, and its code is not a source for ours.
 
 This is designed in from the start: messages go through the worker's part for language servers when that feature is moved.
 At first it serves one Jolt and ends the servers when that quits. Keeping them for 30 minutes and sharing them follows
