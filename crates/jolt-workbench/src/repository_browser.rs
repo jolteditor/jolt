@@ -391,6 +391,7 @@ mod tests {
         let first = repository.head().unwrap();
         std::fs::remove_file(folder.path().join("b9.txt")).unwrap();
         commit(folder.path(), &[("b10.txt", "2")], "second");
+        let _files = crate::test_support::know(repository.root(), &[""], cx);
         let browsers = cx.new(|cx| RepositoryBrowsers::new(cx));
         let events: Rc<RefCell<Vec<String>>> = Rc::default();
         cx.update(|cx| {

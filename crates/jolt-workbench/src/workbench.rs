@@ -510,6 +510,7 @@ impl Workbench {
         .detach();
         // `AnalysisIgnoreDefaultsListener`.
         cx.observe_global::<jolt_settings::default_exclusions::DefaultExclusions>(|this, cx| this.exclusions_changed(cx)).detach();
+        cx.observe_global_in::<crate::workers::NewSession>(window, |this, window, cx| this.worker_began_anew(window, cx)).detach();
         let usage_views = cx.new(|cx| UsageViews::new(root.clone(), editors.downgrade(), cx));
         cx.observe(&usage_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&usage_views, window, Self::usage_views_event).detach();
@@ -538,7 +539,7 @@ impl Workbench {
         let commit_view = cx.new(|cx| CommitView::new(root.clone(), editors.downgrade(), processes.clone(), window, cx));
         let log_view = cx.new(|cx| GitLogView::new(root.clone(), cx));
         let vcs_tabs = log_tabs::GitTabs::restored(&root, &log_view, window, cx);
-        let vcs_console = vcs_console::VcsConsole::listen(&root, console_has_lines, window, cx);
+        let vcs_console = vcs_console::VcsConsole::new(&root, console_has_lines, window, cx);
         let log_data = log_view.read(cx).data().clone();
         editors.update(cx, |editors, _| editors.set_log(log_data));
         let file_histories = cx.new(|_| crate::file_history_view::FileHistories::new(root.clone()));
@@ -2336,6 +2337,18 @@ impl Workbench {
                 self.commit_view.update(cx, |view, cx| view.refresh(cx));
             }
         }
+    }
+
+    /// The worker can't tell what changed since it was heard last, so all is read again.
+    fn worker_began_anew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vcs_console.listen_again(&self.root, window, cx);
+        cx.default_global::<crate::WorktreesChanged>();
+        self.project_view.update(cx, |view, cx| view.refresh(cx));
+        self.editors.update(cx, |editors, cx| {
+            editors.synchronize(window, cx);
+            editors.reload_line_status_bases(cx);
+        });
+        self.refresh_branch(cx);
     }
 
     /// The Git views read the repository again, after an operation changed it.

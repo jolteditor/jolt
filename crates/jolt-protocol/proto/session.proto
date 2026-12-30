@@ -1,0 +1,44 @@
+// What carries the messages of `connection.proto` between Jolt and a worker. A session goes on when its connection drops: Jolt makes
+// another one, which takes the session up, and each side sends what the other lacks.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+// Without a kind, a sign of life that also confirms messages.
+message Frame {
+  // The number of the last message that this side has received. The other needn't keep those up to it any more.
+  uint64 received = 1;
+  // Whether this side wants a sign of life at once.
+  bool asks = 2;
+  oneof kind {
+    OpenSession open = 3;
+    SessionOpened opened = 4;
+    SessionUnknown unknown = 5;
+    NumberedMessage message = 6;
+    // Jolt or the worker is done with the session.
+    SessionEnded ended = 7;
+  }
+}
+
+// The first that Jolt sends over a connection. It sends no messages before the answer.
+message OpenSession {
+  // Chosen by Jolt.
+  bytes session = 1;
+  // Whether Jolt has never been told that the worker has the session. The worker makes it then, unless it has it.
+  bool is_new = 2;
+}
+
+message SessionOpened {}
+
+// The worker doesn't have the session any more. Jolt may open another one over the same connection.
+message SessionUnknown {}
+
+message SessionEnded {}
+
+message NumberedMessage {
+  // From 1, each one more than the one before.
+  uint64 number = 1;
+  // An `Envelope`.
+  bytes envelope = 2;
+}

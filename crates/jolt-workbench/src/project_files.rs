@@ -175,6 +175,7 @@ impl ProjectFiles {
             this.set_options(options, cx);
         })
         .detach();
+        cx.observe_global::<workers::NewSession>(|this, cx| this.ask_again(cx)).detach();
         Self {
             root: root.to_owned(),
             options: FolderOptions { default_exclusions: default_lines(), with_details: false },
@@ -220,14 +221,18 @@ impl ProjectFiles {
     fn set_options(&mut self, options: FolderOptions, cx: &mut Context<Self>) {
         if self.options != options {
             self.options = options;
-            self.watching.clear();
-            // Whatever is told next counts, also what was told before for these options.
-            for listing in Arc::make_mut(&mut self.folders.0).values_mut() {
-                Arc::make_mut(listing).version = 0;
-            }
-            let folders = std::mem::take(&mut self.asked);
-            self.load(folders, cx);
+            self.ask_again(cx);
         }
+    }
+
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.watching.clear();
+        // Whatever is told next counts, also what was told before for these options.
+        for listing in Arc::make_mut(&mut self.folders.0).values_mut() {
+            Arc::make_mut(listing).version = 0;
+        }
+        let folders = std::mem::take(&mut self.asked);
+        self.load(folders, cx);
     }
 
     /// Has folders told whose contents aren't known, from now on. Those that the worker answers for in time are known at once.

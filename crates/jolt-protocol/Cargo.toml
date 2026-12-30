@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 async-channel = "2"
+# The type of what is in the messages of prost.
+bytes = "1"
 futures = "0.3"
 jolt-git.workspace = true
 jolt-lsp.workspace = true

@@ -189,6 +189,7 @@ mod tests {
     /// A log's tab has no file on the disk, and its comparison's goes with it.
     #[gpui::test]
     fn a_log_is_no_file(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
         jolt_settings::ProjectProperties::keep_in_memory(&root);

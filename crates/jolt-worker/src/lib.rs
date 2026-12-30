@@ -31,6 +31,7 @@ pub use ignored::is_ignored;
 pub use trash::use_test_trash;
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,7 @@ use jolt_git::{
 use jolt_protocol::{
     AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeFiles,
     ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitLinearHistory, CheckGitMergeConflicts,
-    CheckGitRemote, CheckGitTracked, CheckSearchScope, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes,
+    CheckGitRemote, CheckGitTracked, CheckSearchScope, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes, Clock,
     CloneGitRepository, CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence,
     CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag,
     DeleteGitWorktree, DeleteUnchangedGitWorktree, DescribeFile, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileAbove,
@@ -69,7 +70,7 @@ use jolt_protocol::{
     ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit,
     RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
     RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
-    SaveGitStagedFile, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
+    SaveGitStagedFile, Sessions, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
     UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders,
     WatchGitConsole, WatchGitLog, WorkerPath,
 };
@@ -89,8 +90,23 @@ fn is_of_project(folder: &Path, project: &Path) -> bool {
     project.starts_with(folder) || folder.starts_with(project)
 }
 
+/// What a worker counts from. One that takes the place of another so gives numbers that the other didn't.
+fn first_number() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
+}
+
+/// The sessions of the Jolts that connect. Each has a worker, which answers it until the session ends.
+pub fn sessions<C: Clock>(
+    clock: C,
+    changes_on_disk: ChangesOnDisk,
+    spawn: impl Fn(BoxFuture<'static, ()>) + Clone + Send + Sync + 'static,
+) -> Arc<Sessions<C>> {
+    let of_session = spawn.clone();
+    Sessions::new(clock, spawn, move |pipe| Box::pin(serve(pipe, changes_on_disk, of_session.clone())))
+}
+
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
-pub async fn serve(pipe: Pipe, changes_on_disk: ChangesOnDisk, spawn: impl Fn(BoxFuture<'static, ()>)) {
+async fn serve(pipe: Pipe, changes_on_disk: ChangesOnDisk, spawn: impl Fn(BoxFuture<'static, ()>)) {
     let projects = folders::Projects::new(changes_on_disk);
     jolt_protocol::serve(pipe, Arc::new(Worker { projects, ..Default::default() }), spawn).await;
 }
@@ -873,7 +889,7 @@ pub(crate) mod tests {
             assert!(Command::new("git").current_dir(&root).args(settings).args(args).status().unwrap().success());
         }
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let worker = std::thread::spawn(|| block_on(serve(there, ChangesOnDisk::Told, |task| _ = std::thread::spawn(|| block_on(task)))));
         let answers = std::thread::spawn(|| block_on(read_answers));
         test(&client, &root);

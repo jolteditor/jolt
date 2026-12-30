@@ -1,7 +1,8 @@
 //! What Jolt and the worker of a project say to each other. The worker has the project's files and runs its programs, in Jolt
 //! itself for a local project. `docs/remote.md` has the plan.
 //!
-//! The files in `proto` define the messages: `connection.proto` what every connection needs, `shared.proto` what several features
+//! The files in `proto` define the messages: `session.proto` how messages survive a dropped
+//! connection, `connection.proto` what every connection needs, `shared.proto` what several features
 //! have, and some for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of
 //! its own, of `jolt-git` or of `jolt-vcs-log`, so that a change of those doesn't change the messages.
 
@@ -11,6 +12,7 @@ mod messages;
 mod path;
 mod pipe;
 mod server;
+mod session;
 
 pub use client::{Asked, Client, NoAnswer, Speaker, Watching};
 pub use messages::{
@@ -54,8 +56,9 @@ pub use messages::{
     WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
-pub use pipe::{Message, Pipe, delay, pipe};
+pub use pipe::{Message, Pipe, delay, drop_after, pipe};
 pub use server::{Heard, Updates, serve};
+pub use session::{Clock, Sessions, sessions};
 
 /// The types made from the files in `proto`.
 mod wire {
@@ -63,7 +66,7 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/jolt.worker.rs"));
 
     pub fn encoded(kind: envelope::Kind) -> crate::Message {
-        prost::Message::encode_to_vec(&Envelope { kind: Some(kind) })
+        prost::Message::encode_to_vec(&Envelope { kind: Some(kind) }).into()
     }
 
     /// `None` for a kind of message that this version doesn't know.

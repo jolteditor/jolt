@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use jolt_git::{Commit, CommitHash, Progress, Repository};
 use jolt_protocol::{
@@ -94,8 +93,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Default for GitLogs {
     fn default() -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        Self { logs: Arc::default(), last_view: AtomicU64::new(now.as_micros() as u64) }
+        Self { logs: Arc::default(), last_view: AtomicU64::new(crate::first_number()) }
     }
 }
 

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use futures::FutureExt as _;
 use gpui::App;
 use jolt_git::Repository;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuItem};
@@ -65,22 +66,26 @@ pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Reposito
     (folder, repository)
 }
 
+/// Starts the worker, which the app does before anything asks it. What it is asked for first would take longer otherwise.
+pub(crate) fn connect(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::workers::start);
+    cx.run_until_parked();
+}
+
 /// The repository as the app has it: a worker does what it is asked for.
 pub(crate) fn on_worker(repository: &Repository, cx: &mut gpui::TestAppContext) -> crate::git::Repository {
+    connect(cx);
     cx.update(|cx| crate::git::Repository::in_folder(repository.root(), cx))
 }
 
 /// Has the worker told what is in these folders of the project at `root`. It is known for as long as the test has the result.
 pub(crate) fn know(root: &Path, folders: &[&str], cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::project_files::ProjectFiles> {
-    let files = cx.update(|cx| {
-        crate::workers::start(cx);
-        crate::project_files::ProjectFiles::of(root, cx)
-    });
+    connect(cx);
+    let files = cx.update(|cx| crate::project_files::ProjectFiles::of(root, cx));
     let folders = folders.iter().map(|folder| root.join(folder)).collect();
-    if let Err(later) = files.update(cx, |files, cx| files.known(folders, cx)) {
-        wait(later, cx);
-        cx.run_until_parked();
-    }
+    let later = files.update(cx, |files, cx| files.known(folders, cx));
+    cx.run_until_parked();
+    assert!(later.err().is_none_or(|later| later.now_or_never().is_some()));
     files
 }
 

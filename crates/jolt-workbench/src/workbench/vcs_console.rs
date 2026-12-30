@@ -73,9 +73,13 @@ fn folded_options(line: &str) -> Vec<(Range<usize>, SharedString)> {
 
 impl VcsConsole {
     /// Hears of git's commands from now on.
-    pub(super) fn listen(root: &Path, has_lines: ConsoleHasLines, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+    pub(super) fn new(root: &Path, has_lines: ConsoleHasLines, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+        Self { lines: VecDeque::new(), has_lines, tab: None, _listening: Self::listen(root, window, cx) }
+    }
+
+    fn listen(root: &Path, window: &mut Window, cx: &mut Context<Workbench>) -> Task<()> {
         let mut lines = crate::workers::watch(root, |folder| WatchGitConsole { folder }, cx);
-        let listening = cx.spawn_in(window, async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(told) = lines.next().await {
                 let mut printed: Vec<Parts> = told.into_iter().map(printed).collect();
                 while let Some(more) = lines.next_now() {
@@ -85,8 +89,11 @@ impl VcsConsole {
                     return;
                 }
             }
-        });
-        Self { lines: VecDeque::new(), has_lines, tab: None, _listening: listening }
+        })
+    }
+
+    pub(super) fn listen_again(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Workbench>) {
+        self._listening = Self::listen(root, window, cx);
     }
 }
 

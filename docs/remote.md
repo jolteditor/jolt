@@ -1,8 +1,8 @@
 # Remote projects
 
 How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
-first two of its [steps](#steps) are done: all work on the files of local projects goes through a worker inside Jolt, which also runs
-Git and the language servers.
+first three of its [steps](#steps) are done: all work on the files of local projects goes through a worker inside Jolt, which also runs
+Git and the language servers, and a connection that drops is taken up again. No project can be on another computer until step 4 is done.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -291,7 +291,7 @@ too, so terminals outlive a restart of Jolt.
 
 Local projects show neither delays nor mixed-up machines, so:
 
-- **A setting for development adds delay and drops.** CI also runs the tests with 100 ms of delay.
+- **Settings for development add delay and drops** (`JOLT_WORKER_DELAY`, `JOLT_WORKER_DROPS`), for the app and for the tests.
 - **A test setup has a worker whose paths don't exist for the UI.** Anything that reaches the disk directly fails there.
 - **Times are compared before and after** for opening a project, opening a file, saving, and the status of Jolt's
   repository. Local projects must not get slower.
@@ -302,23 +302,29 @@ keeps what it shows, so that nothing flickers.
 ## Connections that drop
 
 Each side numbers its messages and keeps them until the other has confirmed them. When a new connection takes up the
-session, each sends what the other is missing. VS Code does this too, and its times are a good start:
+session, each sends what the other is missing. VS Code does this too, and most of the times are its:
 
 | | Time |
 |---|---|
-| Messages are confirmed after | 2 s |
+| Messages are confirmed | With each message the other way, after 1 MB, and at the latest with the next sign of life |
 | A sign of life is sent every | 5 s |
-| The connection counts as lost after silence of | 20 s, and at once if `ssh` ends |
+| The connection counts as lost after silence of | 20 s, 5 s after sleep, and at once if `ssh` ends |
 | Jolt tries again after | 0, 5, 5, 10, 10 s and so on, up to 30 s |
 | The worker keeps the session for | 3 hours |
 
-- **After sleep, Jolt checks the connection at once** instead of waiting for the silence to be noticed.
-- **What is kept has a limit.** Beyond it, the worker drops output and state and sends the present state after the
-  reconnect: the screen of a terminal, the list of files.
-- **Any part of Jolt can start from nothing.** If the session is gone, as after a restart of the server, Jolt asks for the
-  whole state again. Sending missed messages only makes this quicker.
-- **Nothing is repeated without knowing.** If the session is gone, Jolt doesn't know whether a request was carried out.
-  It shows the present state, and repeats only what is safe.
+- **`session.rs` in `jolt-protocol` does this**, below the requests, so that neither they nor what uses them know of it. `session.proto`
+  has its messages.
+- **After sleep, each side checks the connection** with the next sign of life. It knows from the clock, which goes on during sleep,
+  while the time for waiting doesn't.
+- **What is kept has a limit** of 64 MB while there is no connection. Beyond it the session ends. With terminals, the worker will drop
+  their output instead, and send the screen after the reconnect.
+- **Any part of Jolt can start from nothing.** If the session is gone, as after a restart of the server, Jolt opens another one and is
+  told (`NewSession`). It watches again what it watched, reads the open files, the changes and the log again, and starts the language
+  servers.
+- **Nothing is repeated without knowing.** If the session is gone, Jolt doesn't know whether a request was carried out. Those that only
+  read are sent again, once. For the others Jolt says that the connection was lost, and shows the present state.
+- **The worker never uses a number twice**, such as that of a command to undo, also after it started again. So a number from before
+  can't mean something else.
 
 | | Terminals and runs | Language servers | Open files |
 |---|---|---|---|
@@ -328,7 +334,8 @@ session, each sends what the other is missing. VS Code does this too, and its ti
 | Jolt updates | Go on | Start again | Open again |
 | The server restarts | End, and Jolt says so | Start again | Are read again |
 
-While disconnected, open files can be read. Other files can't be opened, and search is disabled.
+While disconnected, open files can be read. Other files can't be opened, and search is disabled. Jolt doesn't show yet that a
+connection is lost, and doesn't make files read-only. This comes with the states of a server in step 4.
 
 ## SSH
 
@@ -500,7 +507,8 @@ Each step, and each feature in the second, is merged once it works.
 2. **Features, one at a time:** Git, reading and saving files, commands on files and patches, the list of files and
    watching, search, and language servers with their plugins. Done: the UI crates no longer use the disk or start programs for projects,
    and local projects are as quick as before.
-3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
+3. **Taking up a dropped connection.** Done: the tests pass with connections that drop after a few messages, and Jolt gives the same
+   pixels with them.
 4. **SSH.** The workers for Linux in each package, `plugin.toml` and sending plugins, connecting, questions in dialogs, Add Server, choosing a folder, and the
    states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,
    and sleep and a change of network go unnoticed.

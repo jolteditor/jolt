@@ -7,9 +7,10 @@
 //! is being read. The project's worker has the commits. It reads them while someone watches the log.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, SharedString};
+use gpui::{Context, SharedString};
 
 use jolt_protocol::{GitLogState, RefreshGitLog, WatchGitLog};
 use jolt_vcs_log::LogRefs;
@@ -31,15 +32,25 @@ pub(crate) struct LogData {
     refs: Arc<LogRefs>,
     error: Option<SharedString>,
     watching: Option<gpui::Task<()>>,
-    /// How many requests to read the log again aren't answered yet, and the state that the last answer was about.
-    refreshing: usize,
+    /// Requests to read the log again have a clone until they are answered.
+    refreshing: Rc<()>,
+    /// The state that the last answer was about.
     awaited_state: u64,
 }
 
 impl gpui::EventEmitter<LogDataEvent> for LogData {}
 
 impl LogData {
-    pub(crate) fn new(project_root: PathBuf, cx: &mut App) -> Self {
+    pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<workers::NewSession>(|this, cx| {
+            let was_read = this.watching.is_some() || this.reading() > 0;
+            // The next worker counts its states anew.
+            (this.watching, this.awaited_state, this.state.number) = (None, 0, 0);
+            if was_read {
+                this.refresh(cx);
+            }
+        })
+        .detach();
         Self {
             repository: Repository::discover(&project_root, cx),
             project_root,
@@ -47,7 +58,7 @@ impl LogData {
             refs: Arc::default(),
             error: None,
             watching: None,
-            refreshing: 0,
+            refreshing: Rc::default(),
             awaited_state: 0,
         }
     }
@@ -77,7 +88,7 @@ impl LogData {
 
     /// Whether the log is being read (`VcsLogProgress`'s keys showing).
     pub(crate) fn loading(&self) -> bool {
-        self.state.is_loading || self.refreshing > 0 || self.state.number < self.awaited_state
+        self.state.is_loading || Rc::strong_count(&self.refreshing) > 1 || self.state.number < self.awaited_state
     }
 
     pub(crate) fn error(&self) -> Option<&SharedString> {
@@ -97,14 +108,14 @@ impl LogData {
             return;
         }
         self.change(cx, |this, cx| {
-            this.refreshing += 1;
+            let refreshing = this.refreshing.clone();
             if this.watching.is_some() {
                 let read_again = workers::ask(&this.project_root, |folder| RefreshGitLog { folder }, cx);
                 cx.spawn(async move |this, cx| {
                     let state = read_again.await.unwrap_or_default();
                     this.update(cx, |this, cx| {
                         this.change(cx, |this, _| {
-                            this.refreshing -= 1;
+                            drop(refreshing);
                             this.awaited_state = state;
                         })
                     })
@@ -112,21 +123,21 @@ impl LogData {
                 })
                 .detach();
             } else {
-                this.watch(cx);
+                this.watch(refreshing, cx);
             }
         });
     }
 
-    fn watch(&mut self, cx: &mut Context<Self>) {
+    fn watch(&mut self, refreshing: Rc<()>, cx: &mut Context<Self>) {
         let mut watching = workers::watch(&self.project_root, |folder| WatchGitLog { folder }, cx);
         self.watching = Some(cx.spawn(async move |this, cx| {
-            let mut is_first = true;
+            let mut refreshing = Some(refreshing);
             loop {
                 let state = watching.next().await.flatten();
                 let is_over = state.is_none();
                 let told = |this: &mut Self, cx: &mut Context<Self>| {
                     this.change(cx, |this, _| {
-                        this.refreshing -= usize::from(std::mem::take(&mut is_first));
+                        drop(refreshing.take());
                         match state {
                             Some(state) => this.take(state),
                             // There is no repository, or no worker any more.

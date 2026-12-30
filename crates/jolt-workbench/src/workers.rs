@@ -3,21 +3,54 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::task::Poll;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use futures::channel::mpsc;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Speaker, Talk, Watch, Watching, WorkerPath, pipe};
+use jolt_protocol::{
+    Ask, Client, Clock, GitRepository, MachinePath, ReadGitRepositories, Sessions, Speaker, Talk, Watch, Watching, WorkerPath, pipe,
+};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_worker::ChangesOnDisk;
 
+#[cfg(test)]
+mod tests;
+mod trial;
+
+#[cfg(test)]
+pub(crate) use trial::delay_in_test;
+#[cfg(test)]
+use trial::drop_in_test;
+
 struct Workers {
     local: Client,
+    /// Has the worker forget all that it was asked for.
+    forget: Box<dyn Fn()>,
+    trial: Arc<trial::Trial>,
 }
 
 impl Global for Workers {}
+
+/// Is set each time that a worker has forgotten what it was asked for, as when its computer started again. What was watched has ended
+/// then, and anything may have changed.
+pub(crate) struct NewSession;
+
+impl Global for NewSession {}
+
+/// For the debug port: what happens to the connection to the worker.
+pub fn disturb(how: &str, cx: &App) -> bool {
+    let Some(workers) = cx.try_global::<Workers>() else { return false };
+    match how {
+        "drop" => workers.trial.drop_now(),
+        "forget" => (workers.forget)(),
+        _ => return false,
+    }
+    true
+}
 
 /// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
 /// answer if the connection ends.
@@ -102,10 +135,19 @@ fn no_answer(error: impl std::fmt::Display) -> Error {
 
 fn client(cx: &mut App) -> &Client {
     if !cx.has_global::<Workers>() {
-        let local = local(cx.background_executor());
+        let trial = Arc::new(trial::Trial::new(cx.background_executor().clone()));
+        let (local, worker) = local(cx.background_executor(), trial.clone());
+        let (tell, mut told) = mpsc::unbounded();
+        local.on_new_session(move || drop(tell.unbounded_send(())));
+        cx.spawn(async move |cx| {
+            while told.next().await.is_some() {
+                cx.update(|cx| cx.set_global(NewSession));
+            }
+        })
+        .detach();
         ANYWHERE.set(Some((local.clone(), cx.to_async())));
         jolt_ui::files::set(std::sync::Arc::new(crate::files::OfWorker(local.clone())), cx);
-        cx.set_global(Workers { local });
+        cx.set_global(Workers { local, forget: Box::new(move || worker.end_all()), trial });
     }
     &cx.global::<Workers>().local
 }
@@ -173,51 +215,35 @@ impl Order {
 }
 
 /// Starts the worker for this computer's projects. The messages to it are the same as to any other.
-fn local(executor: &BackgroundExecutor) -> Client {
-    let (mut here, there) = pipe();
-    let delay = std::env::var("JOLT_WORKER_DELAY").ok().and_then(|delay| delay.parse().ok());
-    #[cfg(test)]
-    let delay = Some(TEST_DELAY.get()).filter(|turns| *turns > 0).or(delay);
-    if let Some(milliseconds) = delay {
-        let (slow, task) = jolt_protocol::delay(here, waiting(milliseconds, executor.clone()));
-        executor.spawn(task).detach();
-        here = slow;
-    }
-    let (client, read_answers) = Client::new(here);
-    executor.spawn(read_answers).detach();
-    let tasks = executor.clone();
+fn local(executor: &BackgroundExecutor, trial: Arc<trial::Trial>) -> (Client, Arc<Sessions<WorkerClock>>) {
     let changes = if executor.is_test() { ChangesOnDisk::Ignored } else { ChangesOnDisk::Told };
-    executor.spawn(jolt_worker::serve(there, changes, move |task| tasks.spawn(task).detach())).detach();
-    client
+    let clock = WorkerClock(executor.clone());
+    let tasks = executor.clone();
+    let worker = jolt_worker::sessions(clock.clone(), changes, move |task| tasks.spawn(task).detach());
+    let (tasks, connected) = (executor.clone(), worker.clone());
+    let connect = move || {
+        let (here, there) = pipe();
+        tasks.spawn(connected.clone().accept(there)).detach();
+        let here = trial.impair(here);
+        std::future::ready(Some(here)).boxed()
+    };
+    let (pipe, later, connection) = jolt_protocol::sessions(clock, connect);
+    let (client, read_answers) = Client::new(pipe, later);
+    executor.spawn(connection).detach();
+    executor.spawn(read_answers).detach();
+    (client, worker)
 }
 
-#[cfg(test)]
-thread_local! {
-    static TEST_DELAY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
+#[derive(Clone)]
+struct WorkerClock(BackgroundExecutor);
 
-/// Has the workers that this thread's tests start from now on answer after so many turns ([`waiting`]). [`in_time`] waits for up to
-/// a thousand.
-#[cfg(test)]
-pub(crate) fn delay_in_test(turns: u64) {
-    TEST_DELAY.set(turns);
-}
+impl Clock for WorkerClock {
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
 
-/// To try what a slow connection does (`JOLT_WORKER_DELAY`): waits as long as a message takes. Tests, whose clock stands still,
-/// let all else that is ready run as many times instead.
-fn waiting(milliseconds: u64, executor: BackgroundExecutor) -> impl Fn() -> BoxFuture<'static, ()> {
-    move || {
-        if !executor.is_test() {
-            return Box::pin(executor.timer(Duration::from_millis(milliseconds)));
-        }
-        let mut turns = milliseconds;
-        Box::pin(std::future::poll_fn(move |cx| {
-            if turns == 0 {
-                return Poll::Ready(());
-            }
-            turns -= 1;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }))
+    fn wait(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        // A test's clock goes on to the next timer when nothing else is left to do, so with those that never end it would never stop.
+        if self.0.is_test() { Box::pin(std::future::pending()) } else { Box::pin(self.0.timer(duration)) }
     }
 }

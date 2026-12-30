@@ -2,7 +2,7 @@
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto");
-    let files = protox::compile(["proto/connection.proto"], ["proto"])?;
-    prost_build::Config::new().compile_fds(files)?;
+    let files = protox::compile(["proto/connection.proto", "proto/session.proto"], ["proto"])?;
+    prost_build::Config::new().bytes([".jolt.worker.NumberedMessage"]).compile_fds(files)?;
     Ok(())
 }

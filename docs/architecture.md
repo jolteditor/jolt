@@ -219,6 +219,10 @@ What ends up in a file or a commit is checked with random texts, too, against a 
 wait, but let everything else run 100 times before a message arrives. Run them with it after a change of what a worker does:
 `JOLT_WORKER_DELAY=200 cargo test`.
 
+`JOLT_WORKER_DROPS=20` has the connection drop again and again, each time after at most about 20 messages. Nothing may look or work
+differently, in the app or in the tests. The debug port's `worker drop` does it once, and `worker forget` has the worker forget what it
+was asked for, as if its computer had started again.
+
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.
 

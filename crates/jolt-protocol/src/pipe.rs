@@ -2,10 +2,11 @@
 
 use async_channel::{Receiver, Sender};
 use futures::StreamExt as _;
+use futures::future::Either;
 use futures::stream::FuturesOrdered;
 
-/// A message as it is sent.
-pub type Message = Vec<u8>;
+/// A message as it is sent. Its clones share what is in it.
+pub type Message = bytes::Bytes;
 
 /// One side's end of a connection. Messages arrive in the order that they were sent in.
 pub struct Pipe {
@@ -30,6 +31,27 @@ pub fn delay<W: Future<Output = ()>>(pipe: Pipe, wait: impl Fn() -> W) -> (Pipe,
         futures::join!(carry(sent, outgoing, &wait), carry(incoming, delayed, &wait));
     };
     (Pipe { outgoing: to_delay, incoming: received }, task)
+}
+
+/// Makes a connection drop after so many messages, whichever way they go. What is on its way then is lost. The task has to run for
+/// as long as the connection is used.
+pub fn drop_after(pipe: Pipe, messages: usize) -> (Pipe, impl Future<Output = ()>) {
+    let Pipe { outgoing, incoming } = pipe;
+    let (to_drop, sent) = async_channel::unbounded::<Message>();
+    let (passed, received) = async_channel::unbounded();
+    let task = async move {
+        for _ in 0..messages {
+            let next = futures::future::select(Box::pin(sent.recv()), Box::pin(incoming.recv())).await;
+            let is_lost = match next {
+                Either::Left((message, _)) => message.map_or(true, |message| outgoing.try_send(message).is_err()),
+                Either::Right((message, _)) => message.map_or(true, |message| passed.try_send(message).is_err()),
+            };
+            if is_lost {
+                return;
+            }
+        }
+    };
+    (Pipe { outgoing: to_drop, incoming: received }, task)
 }
 
 async fn carry<W: Future<Output = ()>>(from: Receiver<Message>, to: Sender<Message>, wait: impl Fn() -> W) {
@@ -73,8 +95,8 @@ mod tests {
         };
         let (slow, task) = delay(here, wait);
         for number in 1..=5 {
-            slow.outgoing.try_send(vec![number]).unwrap();
-            there.outgoing.try_send(vec![number + 10]).unwrap();
+            slow.outgoing.try_send(vec![number].into()).unwrap();
+            there.outgoing.try_send(vec![number + 10].into()).unwrap();
         }
         assert!(there.incoming.try_recv().is_err());
         slow.outgoing.close();

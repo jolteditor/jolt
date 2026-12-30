@@ -81,6 +81,7 @@ impl EventEmitter<FilesChanged> for FileWatcher {}
 impl FileWatcher {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<DefaultExclusions>(|this, cx| this.watching = Self::watch(&this.root, cx)).detach();
+        cx.observe_global::<workers::NewSession>(|this, cx| this.watching = Self::watch(&this.root, cx)).detach();
         Self { watching: Self::watch(&root, cx), root }
     }
 

@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, ready};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use futures::channel::oneshot;
 use jolt_git::Progress;
 
@@ -21,6 +21,8 @@ use crate::wire;
 pub enum NoAnswer {
     /// The connection ended.
     Ended,
+    /// The worker has forgotten the session, as when its computer started again. What a request was to change may have changed.
+    Lost,
     /// The worker is of a version that doesn't know the request.
     NotSupported,
     /// The worker is of a version that this Jolt can't work with.
@@ -33,6 +35,7 @@ impl fmt::Display for NoAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ended => f.write_str("the connection has ended"),
+            Self::Lost => f.write_str("the connection to the worker was lost"),
             Self::NotSupported => f.write_str("not supported by the worker's version"),
             Self::OtherVersion(worker) => write!(f, "the worker's version is {}", worker.version),
             Self::Unreadable(error) => write!(f, "a message can't be read: {error}"),
@@ -45,7 +48,6 @@ impl std::error::Error for NoAnswer {}
 /// Asks a worker. Its clones share the connection, which ends with the last of them.
 #[derive(Clone)]
 pub struct Client {
-    outgoing: Sender<Message>,
     connection: Arc<Mutex<Connection>>,
 }
 
@@ -60,12 +62,16 @@ type Received = Result<wire::response::Kind, NoAnswer>;
 
 struct Waiting {
     pass_on: PassOn,
+    /// The request, if another worker can be asked the same.
+    again: Option<Message>,
     /// Is told what the worker reports.
     progress: Option<Progress>,
 }
 
-#[derive(Default)]
 struct Connection {
+    outgoing: Sender<Message>,
+    /// Is called once the worker has forgotten all that it was asked for before.
+    on_new_session: Option<Box<dyn Fn() + Send>>,
     last_number: u64,
     /// Who waits for the answer to which request.
     waiting: HashMap<u64, Waiting>,
@@ -94,53 +100,106 @@ impl Connection {
     }
 }
 
-impl Client {
-    /// Also the task that reads the answers, which has to run for as long as there is a client.
-    pub fn new(pipe: Pipe) -> (Self, impl Future<Output = ()> + Send + 'static) {
-        let Pipe { outgoing, incoming } = pipe;
-        let ours = Greeting::of_client();
-        // Sending fails if nobody is there to get it. The connection ends then, which is the answer.
-        drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into_wire()))));
-        let client = Self { outgoing, connection: Arc::default() };
-        let connection = client.connection.clone();
-        let read_answers = async move {
-            let mut end = NoAnswer::Ended;
-            while let Ok(message) = incoming.recv().await {
-                match wire::decoded(&message) {
-                    Ok(Some(wire::envelope::Kind::Response(wire::Response { number, kind }))) => {
-                        let kind = kind.ok_or_else(|| NoAnswer::Unreadable("a response of an unknown kind".to_owned()));
-                        lock(&connection).pass_on(number, kind);
-                    }
-                    Ok(Some(wire::envelope::Kind::Progress(wire::Progress { number, line }))) => {
-                        let progress = lock(&connection).waiting.get(&number).and_then(|waiting| waiting.progress.clone());
-                        if let Some(progress) = progress {
-                            progress.report(line);
-                        }
-                    }
-                    Ok(Some(wire::envelope::Kind::Greeting(worker))) => {
-                        let Ok(worker) = Greeting::from_wire(worker) else { continue };
-                        if !ours.fits(&worker) {
-                            end = NoAnswer::OtherVersion(worker);
-                            break;
-                        }
-                        lock(&connection).worker = Some(worker);
-                    }
-                    // What a newer worker says without being asked.
-                    Ok(_) => {}
-                    Err(error) => {
-                        end = NoAnswer::Unreadable(error.to_string());
-                        break;
-                    }
+impl Connection {
+    fn send(&self, kind: wire::envelope::Kind) {
+        // This fails if nobody is there to get it. The connection ends then, which is the answer.
+        drop(self.outgoing.try_send(wire::encoded(kind)));
+    }
+
+    /// Goes on with another session, whose worker knows nothing of this one. Gives those who won't get an answer.
+    fn begin_anew(&mut self, outgoing: Sender<Message>) -> Vec<Waiting> {
+        (self.outgoing, self.worker) = (outgoing, None);
+        self.send(wire::envelope::Kind::Greeting(Greeting::of_client().into_wire()));
+        let mut waiting: Vec<_> = std::mem::take(&mut self.waiting).into_iter().collect();
+        waiting.sort_by_key(|(number, _)| *number);
+        let mut lost = Vec::new();
+        for (number, mut waiting) in waiting {
+            // Only once, as the request may be why the worker is gone.
+            match waiting.again.take() {
+                Some(request) => {
+                    drop(self.outgoing.try_send(request));
+                    self.waiting.insert(number, waiting);
+                }
+                None => lost.push(waiting),
+            }
+        }
+        lost
+    }
+}
+
+/// Reads the answers of a session until it ends. Tells why.
+async fn read_answers(incoming: Receiver<Message>, connection: &Weak<Mutex<Connection>>) -> NoAnswer {
+    while let Ok(message) = incoming.recv().await {
+        let Some(connection) = connection.upgrade() else { break };
+        match wire::decoded(&message) {
+            Ok(Some(wire::envelope::Kind::Response(wire::Response { number, kind }))) => {
+                let kind = kind.ok_or_else(|| NoAnswer::Unreadable("a response of an unknown kind".to_owned()));
+                lock(&connection).pass_on(number, kind);
+            }
+            Ok(Some(wire::envelope::Kind::Progress(wire::Progress { number, line }))) => {
+                let progress = lock(&connection).waiting.get(&number).and_then(|waiting| waiting.progress.clone());
+                if let Some(progress) = progress {
+                    progress.report(line);
                 }
             }
-            let waiting = {
-                let mut connection = lock(&connection);
-                connection.end = Some(end.clone());
-                std::mem::take(&mut connection.waiting)
-            };
-            waiting.into_values().for_each(|waiting| waiting.pass_on.pass_on(Err(end.clone())));
+            Ok(Some(wire::envelope::Kind::Greeting(worker))) => {
+                let Ok(worker) = Greeting::from_wire(worker) else { continue };
+                if !Greeting::of_client().fits(&worker) {
+                    return NoAnswer::OtherVersion(worker);
+                }
+                lock(&connection).worker = Some(worker);
+            }
+            // What a newer worker says without being asked.
+            Ok(_) => {}
+            Err(error) => return NoAnswer::Unreadable(error.to_string()),
+        }
+    }
+    NoAnswer::Ended
+}
+
+impl Client {
+    /// Asks through `pipe`, and if that ends through the next one of `later`, whose worker has forgotten what it was asked before. Gives
+    /// also the task that reads the answers, which has to run for as long as there is a client.
+    pub fn new(pipe: Pipe, later: Receiver<Pipe>) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let Pipe { outgoing, mut incoming } = pipe;
+        let connection = Connection { outgoing, on_new_session: None, last_number: 0, waiting: HashMap::new(), worker: None, end: None };
+        connection.send(wire::envelope::Kind::Greeting(Greeting::of_client().into_wire()));
+        let client = Self { connection: Arc::new(Mutex::new(connection)) };
+        // The task doesn't keep the connection.
+        let connection = Arc::downgrade(&client.connection);
+        let task = async move {
+            loop {
+                let end = read_answers(incoming, &connection).await;
+                let next = if end == NoAnswer::Ended { later.recv().await.ok() } else { None };
+                let Some(connection) = connection.upgrade() else { return };
+                let mut now = lock(&connection);
+                let Some(next) = next else {
+                    now.end = Some(end.clone());
+                    let waiting = std::mem::take(&mut now.waiting);
+                    drop(now);
+                    return waiting.into_values().for_each(|waiting| waiting.pass_on.pass_on(Err(end.clone())));
+                };
+                incoming = next.incoming;
+                let lost = now.begin_anew(next.outgoing);
+                if let Some(tell) = &now.on_new_session {
+                    tell();
+                }
+                drop(now);
+                lost.into_iter().for_each(|waiting| waiting.pass_on.pass_on(Err(NoAnswer::Lost)));
+            }
         };
-        (client, read_answers)
+        (client, task)
+    }
+
+    /// The same for a pipe that no other follows.
+    pub fn over(pipe: Pipe) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        Self::new(pipe, async_channel::unbounded().1)
+    }
+
+    /// Has `tell` called each time that the worker has forgotten what it was asked for. It must not ask anything itself. What was watched
+    /// has ended then, and what a request was to change may have changed. Requests that only read are asked again.
+    pub fn on_new_session(&self, tell: impl Fn() + Send + 'static) {
+        lock(&self.connection).on_new_session = Some(Box::new(tell));
     }
 
     /// Whether the worker knows a request. Until it has said what it knows, it is assumed to.
@@ -170,7 +229,7 @@ impl Client {
             // Whoever asked may have lost interest.
             drop(answer.send(response.and_then(|answer| read(answer, R::answer))));
         }));
-        let number = self.wait_for(request.into(), Waiting { pass_on, progress });
+        let number = self.wait_for(request.into(), !R::CHANGES, pass_on, progress);
         Asked { answered, open: number.map(|number| (self.clone(), number)) }
     }
 
@@ -180,7 +239,7 @@ impl Client {
         let pass_on = PassOn::Each(Box::new(move |response| {
             drop(tell.try_send(response.and_then(|state| read(state, R::state))));
         }));
-        let number = self.wait_for(request.into(), Waiting { pass_on, progress: None });
+        let number = self.wait_for(request.into(), false, pass_on, None);
         Watching { told, open: number.map(|number| (self.clone(), number)) }
     }
 
@@ -192,32 +251,30 @@ impl Client {
     }
 
     /// Sends a request that is waited for, with its number. `None` if there will be no answer.
-    fn wait_for(&self, request: Request, waiting: Waiting) -> Option<u64> {
-        let number = self.wait(waiting)?;
-        let request = wire::Request { number, kind: Some(request.encoded()) };
-        drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
+    fn wait_for(&self, request: Request, is_repeatable: bool, pass_on: PassOn, progress: Option<Progress>) -> Option<u64> {
+        let kind = Some(request.encoded());
+        let mut connection = lock(&self.connection);
+        if let Some(end) = connection.end.clone() {
+            drop(connection);
+            pass_on.pass_on(Err(end));
+            return None;
+        }
+        connection.last_number += 1;
+        let number = connection.last_number;
+        let request = wire::encoded(wire::envelope::Kind::Request(wire::Request { number, kind }));
+        let again = is_repeatable.then(|| request.clone());
+        connection.waiting.insert(number, Waiting { pass_on, again, progress });
+        // While it is locked, so that all go to the session that they wait for, in the order of their numbers.
+        drop(connection.outgoing.try_send(request));
         Some(number)
     }
 
     /// Has the worker stop what it does for a request, unless that is answered.
     fn cancel(&self, number: u64) {
-        if lock(&self.connection).waiting.contains_key(&number) {
-            drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Cancel(wire::Cancel { number }))));
+        let connection = lock(&self.connection);
+        if connection.waiting.contains_key(&number) {
+            connection.send(wire::envelope::Kind::Cancel(wire::Cancel { number }));
         }
-    }
-
-    /// The number for one.
-    fn wait(&self, waiting: Waiting) -> Option<u64> {
-        let mut connection = lock(&self.connection);
-        if let Some(end) = connection.end.clone() {
-            drop(connection);
-            waiting.pass_on.pass_on(Err(end));
-            return None;
-        }
-        connection.last_number += 1;
-        let number = connection.last_number;
-        connection.waiting.insert(number, waiting);
-        Some(number)
     }
 }
 
@@ -287,9 +344,9 @@ impl<R: Talk> Speaker<R> {
     /// This is sent at once, so that all arrives in its order.
     pub fn say(&self, said: R::Said) {
         let Some((client, number)) = &self.open else { return };
-        if lock(&client.connection).waiting.contains_key(number) {
-            let said = wire::Said { number: *number, kind: Some(said.into().encoded()) };
-            drop(client.outgoing.try_send(wire::encoded(wire::envelope::Kind::Said(said))));
+        let connection = lock(&client.connection);
+        if connection.waiting.contains_key(number) {
+            connection.send(wire::envelope::Kind::Said(wire::Said { number: *number, kind: Some(said.into().encoded()) }));
         }
     }
 }
@@ -339,7 +396,7 @@ mod tests {
     #[test]
     fn each_gets_the_answer_to_its_own_request() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let asked = ["/first", "/second"].map(request);
         let (first, second) = (client.ask(asked[0].clone()), client.ask(asked[1].clone()));
         let mut requests = Vec::new();
@@ -370,7 +427,7 @@ mod tests {
     #[test]
     fn nobody_waits_after_the_connection_ended() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let mut before = Box::pin(client.ask(request("/a")));
         assert!((&mut before).now_or_never().is_none());
         drop(there);
@@ -380,9 +437,54 @@ mod tests {
     }
 
     #[test]
+    fn another_session_goes_on_with_what_only_reads() {
+        let (here, there) = pipe();
+        let (next, later) = async_channel::unbounded();
+        let (client, read_answers) = Client::new(here, later);
+        let mut read_answers = Box::pin(read_answers);
+        let anew = Arc::new(Mutex::new(0));
+        let told = anew.clone();
+        client.on_new_session(move || *told.lock().unwrap() += 1);
+        let folder = request("/a").folder;
+        let delete = crate::DeleteGitWorktree { folder: folder.clone(), worktree: folder.clone(), files_first: false };
+        let (read, changed) = (client.ask(request("/a")), client.ask(delete));
+        let mut watching = client.watch(crate::WatchGitLog { folder });
+        drop(client.ask(request("/dropped")));
+
+        let numbers = |worker: &Pipe| {
+            let sent = std::iter::from_fn(|| worker.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+            let number = |kind| match kind {
+                wire::envelope::Kind::Greeting(_) => 0,
+                wire::envelope::Kind::Request(wire::Request { number, .. }) => number,
+                other => panic!("{other:?}"),
+            };
+            sent.filter(|kind| !matches!(kind, wire::envelope::Kind::Cancel(_))).map(number).collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(&there), [0, 1, 2, 3, 4]);
+        drop(there);
+        let mut change_session = || {
+            let (here, there) = pipe();
+            next.try_send(here).unwrap();
+            assert!((&mut read_answers).now_or_never().is_none());
+            there
+        };
+        let there = change_session();
+        assert_eq!((block_on(changed), block_on(watching.next())), (Err(NoAnswer::Lost), None));
+        // One that is made now has another number than all before.
+        let later = client.ask(request("/b"));
+        assert_eq!(numbers(&there), [0, 1, 5]);
+        respond(&there, 5, Response::ReadGitCheckedOut(checked_out("later")).encoded());
+        drop(there);
+        let there = change_session();
+        assert_eq!(block_on(later), Ok(checked_out("later")));
+        assert_eq!(block_on(read), Err(NoAnswer::Lost), "it was repeated once");
+        assert_eq!((numbers(&there), *anew.lock().unwrap()), (vec![0], 2));
+    }
+
+    #[test]
     fn what_nobody_waits_for_is_cancelled() {
         let (here, there) = pipe();
-        let (client, _read_answers) = Client::new(here);
+        let (client, _read_answers) = Client::over(here);
         drop(client.ask(request("/a")));
         let sent = std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
         assert_eq!(sent.last(), Some(wire::envelope::Kind::Cancel(wire::Cancel { number: 1 })));
@@ -391,7 +493,7 @@ mod tests {
     #[test]
     fn what_changes_something_is_stopped_on_purpose_only() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
         let delete = crate::DeleteGitWorktree { folder: folder.clone(), worktree: folder, files_first: false };
         let sent = || std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
@@ -414,7 +516,7 @@ mod tests {
     #[test]
     fn what_is_watched_is_told_until_nobody_watches() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
         let mut watching = client.watch(crate::WatchGitLog { folder: folder.clone() });
         let mut unknown = client.watch(crate::WatchGitLog { folder });
@@ -442,7 +544,7 @@ mod tests {
     #[test]
     fn a_request_is_talked_to_until_nobody_hears_it() {
         let (here, there) = pipe();
-        let (client, _read_answers) = Client::new(here);
+        let (client, _read_answers) = Client::over(here);
         let server = crate::LanguageServerId { plugin: "rust".into(), server: "a".into() };
         let request = crate::RunLanguageServer { folder: request("/a").folder, server, default_exclusions: Vec::new() };
         let (told, speaker) = client.talk(request);
@@ -461,7 +563,7 @@ mod tests {
     #[test]
     fn an_older_worker_says_what_it_does_not_know() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let unknown = client.ask(request("/a"));
         assert!(client.supports::<ReadGitCheckedOut>());
         greet(&there, Greeting { requests: vec![ReadGitChanges::NAME.to_owned()], ..Greeting::of_worker() });
@@ -475,7 +577,7 @@ mod tests {
     #[test]
     fn versions_too_far_apart_do_not_work_together() {
         let (here, there) = pipe();
-        let (client, read_answers) = Client::new(here);
+        let (client, read_answers) = Client::over(here);
         let worker = Greeting { version: 9, oldest: 8, requests: Vec::new() };
         greet(&there, worker.clone());
         block_on(read_answers);
@@ -487,9 +589,9 @@ mod tests {
     fn a_worker_answers_a_newer_jolt() {
         let (here, there) = pipe();
         // A kind of message, a feature and a request about Git that are unknown, the latter two with the numbers 6 and 7.
-        here.outgoing.try_send(vec![0xc2, 0x3e, 0x00]).unwrap();
-        here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x06, 0xc2, 0x3e, 0x00]).unwrap();
-        here.outgoing.try_send(vec![0x12, 0x07, 0x08, 0x07, 0x12, 0x03, 0xc2, 0x3e, 0x00]).unwrap();
+        here.outgoing.try_send(vec![0xc2, 0x3e, 0x00].into()).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x06, 0xc2, 0x3e, 0x00].into()).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x07, 0x08, 0x07, 0x12, 0x03, 0xc2, 0x3e, 0x00].into()).unwrap();
         // One without its folder.
         let incomplete = wire::git_request::Kind::ReadGitCheckedOut(wire::ReadGitCheckedOut::default());
         let incomplete = wire::request::Kind::Git(wire::GitRequest { kind: Some(incomplete) });

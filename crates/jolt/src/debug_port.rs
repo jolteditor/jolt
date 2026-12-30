@@ -636,6 +636,8 @@ impl State {
                 // vcsconsole system|TEXT, normal|TEXT, error|TEXT: a line in the Git window's Console, as the reference's `vcsconsole`
                 // does; \e starts a color code. vcsconsole show: its tab.
                 "vcsconsole" => return jolt_workbench::debug_vcs_console(window, line.split_once(' ').map_or("", |(_, rest)| rest), cx),
+                // worker drop|forget: drops the connection to the worker, or has the worker forget all that it was asked for.
+                "worker" => return jolt_workbench::disturb_worker(&args.join(" "), cx),
                 // problems: what the language servers have found, by file.
                 "problems" => return jolt_workbench::debug_problems(window, cx),
                 // problemfiles [PATH ...]: files of the project, by their path in it, that the Project view shows as ones with

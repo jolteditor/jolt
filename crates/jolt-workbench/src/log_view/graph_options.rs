@@ -139,6 +139,7 @@ mod tests {
 
     #[gpui::test]
     fn options_change_the_log(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let (_folder, repository) = repository(&[("a.txt", "a")]);
         let root = repository.root();
         jolt_settings::ProjectProperties::keep_in_memory(root);

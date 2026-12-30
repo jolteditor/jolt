@@ -588,6 +588,11 @@ pub fn debug_tabs(window: &gpui::Window, cx: &App) -> Result<String, String> {
     Ok(area.describe_labels(window, cx) + &target)
 }
 
+/// For the debug port: drops the connection to the worker (`drop`), or has the worker forget what it was asked for (`forget`).
+pub fn disturb_worker(how: &str, cx: &App) -> Result<String, String> {
+    workers::disturb(how, cx).then(|| "ok".into()).ok_or_else(|| "worker drop|forget, once there is one".into())
+}
+
 /// For the debug port: what the language servers have found in the project of `window`, by file and server.
 pub fn debug_problems(window: &gpui::Window, cx: &App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;

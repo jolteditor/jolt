@@ -26,10 +26,16 @@ use crate::{files, path_buf, trash};
 const MOST_KEPT: u64 = 20 << 20;
 
 /// The commands that Jolt can still undo or redo.
-#[derive(Default)]
 pub struct FileCommands {
+    /// The number of the last one.
     last: AtomicU64,
     done: Mutex<HashMap<u64, Arc<Mutex<Vec<Step>>>>>,
+}
+
+impl Default for FileCommands {
+    fn default() -> Self {
+        Self { last: AtomicU64::new(crate::first_number()), done: Mutex::default() }
+    }
 }
 
 /// What was done to a file.

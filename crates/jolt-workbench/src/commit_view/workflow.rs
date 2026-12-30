@@ -307,6 +307,7 @@ mod tests {
 
     #[gpui::test]
     fn a_commit_that_goes_into_another_can_be_followed_by_a_rebase(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);
@@ -346,6 +347,7 @@ mod tests {
 
     #[gpui::test]
     fn a_double_click_compares_or_opens(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);
