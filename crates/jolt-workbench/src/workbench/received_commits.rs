@@ -8,8 +8,9 @@
 //! The commits that an update, a pull, a merge or a push's update brought: the notification that tells of them, and the tab of the
 //! log that has them.
 
-use jolt_git::{LogQuery, Progress};
 use jolt_ui::notification_balloon::{NotificationAction, NotificationType};
+
+use jolt_protocol::GitReceivedCommits;
 
 use super::*;
 use crate::git::Repository;
@@ -30,16 +31,10 @@ pub(crate) struct Received {
 }
 
 impl Received {
-    /// `calculateDataFromGit`: nothing without commits.
-    pub(crate) fn between(repository: &Repository, start: &str, end: &str, paths: Option<&[String]>) -> Option<Self> {
-        let range = format!("{start}..{end}");
-        let commits = repository.here().count_commits(&range).filter(|commits| *commits > 0)?;
-        let matching = paths.and_then(|paths| {
-            let paths = paths.iter().map(|path| jolt_vcs_log::filters::plain_path(path).to_owned()).collect();
-            let query = LogQuery { starts: vec![range.clone()], paths, ..Default::default() };
-            Some(repository.here().find_commits(&query, &Progress::default()).ok()??.len())
-        });
-        Some(Self { files: repository.here().updated_files(start), commits, matching, range })
+    /// Nothing without commits.
+    pub(crate) async fn between(repository: &Repository, start: &str, end: &str, paths: Option<&[String]>) -> Option<Self> {
+        let GitReceivedCommits { commits, files, matching } = repository.received(start, end, paths.unwrap_or_default()).await?;
+        Some(Self { range: format!("{start}..{end}"), commits, files, matching })
     }
 
     /// `getBodyForUpdateNotification`.
@@ -166,7 +161,8 @@ mod tests {
         let start = head();
         test_support::commit(folder.path(), &[("a.txt", "1\n")], "second");
         let at = test_support::on_worker(&repository, cx);
-        let between = |end: &str, paths: Option<&[String]>| Received::between(&at, &start, end, paths);
+        let waiting = cx.clone();
+        let between = |end: &str, paths: Option<&[String]>| test_support::wait(Received::between(&at, &start, end, paths), &waiting);
         let one = between(&head(), None);
         test_support::commit(folder.path(), &[("a.txt", "2\n"), ("b.txt", "2\n")], "third");
         let two = between(&head(), None);

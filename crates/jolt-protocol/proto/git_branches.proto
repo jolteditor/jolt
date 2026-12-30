@@ -122,3 +122,103 @@ message GitStash {
   // In seconds since 1970.
   int64 author_time = 5;
 }
+
+// Makes a branch without checking it out.
+message CreateGitBranch {
+  Path folder = 1;
+  string name = 2;
+  string start_point = 3;
+  bool force = 4;
+}
+
+message CreateGitBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Deletes a local branch, and answers whether it had commits that no other branch has.
+message DeleteGitBranch {
+  Path folder = 1;
+  string name = 2;
+}
+
+message DeleteGitBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  bool was_unmerged = 2;
+}
+
+// Deletes a branch of a remote and the local ones that track it, and answers with those of them that are gone.
+message DeleteGitRemoteBranch {
+  Path folder = 1;
+  string remote = 2;
+  string branch = 3;
+  repeated string tracking = 4;
+}
+
+message DeleteGitRemoteBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated string deleted = 2;
+}
+
+// Renames a local branch, which stops tracking its remote one if asked to.
+message RenameGitBranch {
+  Path folder = 1;
+  string old = 2;
+  string new = 3;
+  bool unset_upstream = 4;
+}
+
+message RenameGitBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Fast-forwards a branch that isn't checked out here to its remote one.
+message UpdateGitBranch {
+  Path folder = 1;
+  string branch = 2;
+  string remote = 3;
+  string remote_branch = 4;
+}
+
+message UpdateGitBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitBranchUpdate update = 2;
+}
+
+// Whether a branch has commits that another revision lacks.
+message CheckGitCommitsBeyond {
+  Path folder = 1;
+  string start_point = 2;
+  string branch = 3;
+}
+
+message CheckGitCommitsBeyondAnswer {
+  bool has_commits = 1;
+}
+
+// Checks a branch out and rebases it.
+message RebaseGitBranch {
+  Path folder = 1;
+  string upstream = 2;
+  string branch = 3;
+}
+
+message RebaseGitBranchAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// How a branch that isn't checked out here was updated.
+message GitBranchUpdate {
+  oneof kind {
+    Nothing fetched = 1;
+    // In as many other worktrees that have it checked out.
+    uint64 elsewhere = 2;
+    // The worktree in which it couldn't be.
+    bytes not_updated_at = 3;
+  }
+}

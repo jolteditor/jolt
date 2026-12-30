@@ -180,7 +180,7 @@ async fn has_diverged(repository: &Repository, progress: &Progress) -> bool {
     let Some((source, target)) = PushTarget::of_push(&repository.info().await) else { return false };
     let found = push_divergence::detect(repository, &source, &target, Some(progress)).await;
     let is_fetched = matches!(found, Some(PushDivergence::FetchRequired { .. }))
-        && matches!(repository.here().fetch_branch(&target.remote, &target.branch, progress), Some(Ok(())));
+        && matches!(repository.fetch_branch(&target.remote, &target.branch, progress).await, Some(Ok(())));
     let found = if is_fetched { push_divergence::detect(repository, &source, &target, None).await } else { found };
     found.is_some() || progress.is_cancelled()
 }

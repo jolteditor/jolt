@@ -1,0 +1,362 @@
+// What can run into local changes or conflicts: checking out, updating, merging and rebasing.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_repositories.proto";
+import "git_remotes.proto";
+import "git_stashes.proto";
+import "shared.proto";
+
+// Does something that can run into local changes.
+message RunGitOperation {
+  Path folder = 1;
+  GitOperation operation = 2;
+  GitLocalChanges local_changes = 3;
+}
+
+message RunGitOperationAnswer {
+  GitOperationDone done = 1;
+}
+
+// Fetches and updates the current branch from its upstream, or from another branch.
+message UpdateFromGit {
+  Path folder = 1;
+  GitUpdateMethod method = 2;
+  GitFetchedTags tags = 3;
+  GitRemoteBranch upstream = 4;
+  string saved_as = 5;
+}
+
+message UpdateFromGitAnswer {
+  GitUpdate update = 1;
+}
+
+// Merges something into the current branch.
+message MergeInGit {
+  Path folder = 1;
+  GitMerged merged = 2;
+  repeated GitMergeOption options = 3;
+}
+
+message MergeInGitAnswer {
+  GitMerge merge = 1;
+}
+
+// Starts a rebase or goes on with one. Local changes are stashed before it and come back once it is done, however many steps that takes.
+message RebaseGit {
+  Path folder = 1;
+  GitRebaseStep step = 2;
+}
+
+message RebaseGitAnswer {
+  GitRebase rebase = 1;
+}
+
+// Aborts the merge, rebase, cherry-pick or revert that is under way.
+message AbortGitOperation {
+  Path folder = 1;
+  GitRepositoryState state = 2;
+}
+
+message AbortGitOperationAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  // What became of the changes that a rebase had stashed.
+  GitStashedChanges stashed = 2;
+}
+
+// Applies commits one after another until one fails, and names them in the messages of the new ones if they were pushed and that is asked for.
+message CherryPickGitCommits {
+  Path folder = 1;
+  repeated string commits = 2;
+  bool mark_published = 3;
+}
+
+message CherryPickGitCommitsAnswer {
+  GitAppliedCommits applied = 1;
+}
+
+// Reverts commits one after another until one fails.
+message RevertGitCommits {
+  Path folder = 1;
+  repeated string commits = 2;
+}
+
+message RevertGitCommitsAnswer {
+  GitAppliedCommits applied = 1;
+}
+
+message GitOperation {
+  oneof kind {
+    GitCheckout check_out = 1;
+    // This branch into the current one.
+    string merge = 2;
+    GitReset reset = 3;
+  }
+}
+
+message GitCheckout {
+  GitCheckoutTarget target = 1;
+  // Whether it may have a branch that another worktree has checked out.
+  bool is_shared = 2;
+}
+
+message GitCheckoutTarget {
+  oneof kind {
+    // A branch, a tag or a commit.
+    string reference = 1;
+    // The same without a branch.
+    string detached = 2;
+    GitNewBranch new_branch = 3;
+  }
+}
+
+message GitNewBranch {
+  string name = 1;
+  string start = 2;
+  // Whether a branch of that name moves there.
+  bool reset = 3;
+}
+
+message GitReset {
+  GitResetMode mode = 1;
+  string commit = 2;
+}
+
+enum GitResetMode {
+  GIT_RESET_MODE_UNSPECIFIED = 0;
+  GIT_RESET_MODE_SOFT = 1;
+  GIT_RESET_MODE_MIXED = 2;
+  GIT_RESET_MODE_HARD = 3;
+  GIT_RESET_MODE_KEEP = 4;
+}
+
+// What happens with local changes that are in the way.
+message GitLocalChanges {
+  oneof kind {
+    // The operation fails.
+    Nothing keep = 1;
+    Nothing overwrite = 2;
+    GitStashedMeanwhile stash = 3;
+  }
+}
+
+// They are stashed and come back after the operation.
+message GitStashedMeanwhile {
+  // The stash's message.
+  string message = 1;
+  // Whether what was staged is staged again.
+  bool with_index = 2;
+}
+
+message GitOperationDone {
+  GitFailure failure = 1;
+  GitStashedChanges stashed = 2;
+}
+
+// What became of local changes that had to be stashed.
+message GitStashedChanges {
+  oneof kind {
+    // There were none, or they weren't in the way.
+    Nothing none = 1;
+    Nothing restored = 2;
+    GitUnstashFailure not_restored = 3;
+    // They stay in the stash because the operation didn't come to its end.
+    Nothing kept = 4;
+    // They couldn't be stashed, so nothing was done. What git says.
+    string not_stashed = 5;
+  }
+}
+
+// Why an operation didn't take place, or stopped.
+message GitFailure {
+  oneof kind {
+    Nothing conflicts = 1;
+    GitOverwritten local_changes_overwritten = 2;
+    GitOverwritten untracked_overwritten = 3;
+    // There are conflicts of an earlier operation.
+    Nothing unmerged = 4;
+    GitCheckedOutElsewhere in_use = 5;
+    // Git's message.
+    string error = 6;
+  }
+}
+
+message GitOverwritten {
+  repeated string files = 1;
+  // Git's message.
+  string message = 2;
+}
+
+// Another worktree has the branch checked out.
+message GitCheckedOutElsewhere {
+  string branch = 1;
+  bytes folder = 2;
+  // Git's message.
+  string message = 3;
+}
+
+enum GitUpdateMethod {
+  GIT_UPDATE_METHOD_UNSPECIFIED = 0;
+  GIT_UPDATE_METHOD_MERGE = 1;
+  GIT_UPDATE_METHOD_REBASE = 2;
+  GIT_UPDATE_METHOD_RESET = 3;
+}
+
+message GitRemoteBranch {
+  string remote = 1;
+  // With the remote's name before it.
+  string branch = 2;
+}
+
+message GitUpdate {
+  GitUpdateOutcome outcome = 1;
+  GitStashedChanges stashed = 2;
+  GitRange range = 3;
+}
+
+message GitUpdateOutcome {
+  oneof kind {
+    Nothing not_needed = 1;
+    Nothing updated = 2;
+    // A rebase is under way.
+    Nothing rebasing = 3;
+    // There are conflicts of an earlier operation.
+    Nothing has_conflicts = 4;
+    Nothing no_current_branch = 5;
+    // The current branch, which tracks none.
+    string no_tracked_branch = 6;
+    // What git says.
+    string not_fetched = 7;
+    GitFailure failed = 8;
+  }
+}
+
+// Where the current branch and the other one parted, before and after.
+message GitRange {
+  string start = 1;
+  string end = 2;
+}
+
+message GitMerged {
+  oneof kind {
+    // A local or remote branch, a tag or a commit.
+    string revision = 1;
+    // It is fetched first.
+    GitRemoteBranch pull = 2;
+  }
+}
+
+message GitMergeOption {
+  oneof kind {
+    Nothing no_fast_forward = 1;
+    Nothing fast_forward_only = 2;
+    Nothing squash = 3;
+    Nothing no_commit = 4;
+    Nothing no_verify = 5;
+    Nothing allow_unrelated_histories = 6;
+    string message = 7;
+  }
+}
+
+message GitMerge {
+  GitFailure failure = 1;
+  GitRange range = 2;
+}
+
+message GitRebaseStep {
+  oneof kind {
+    GitRebaseStart start = 1;
+    GitRebaseEdit edit = 2;
+    Nothing continue = 3;
+    Nothing skip = 4;
+  }
+}
+
+message GitRebaseStart {
+  // None rebases all commits.
+  optional string upstream = 1;
+  // Where the commits go if not onto the upstream.
+  optional string onto = 2;
+  // What is checked out first.
+  optional string branch = 3;
+  repeated GitRebaseOption options = 4;
+}
+
+enum GitRebaseOption {
+  GIT_REBASE_OPTION_UNSPECIFIED = 0;
+  GIT_REBASE_OPTION_REBASE_MERGES = 1;
+  GIT_REBASE_OPTION_KEEP_EMPTY = 2;
+  GIT_REBASE_OPTION_UPDATE_REFS = 3;
+  GIT_REBASE_OPTION_AUTOSQUASH = 4;
+  GIT_REBASE_OPTION_NO_AUTOSQUASH = 5;
+}
+
+// Makes the commits after `base` anew, or all without one.
+message GitRebaseEdit {
+  optional string base = 1;
+  repeated GitRebaseEntry entries = 2;
+}
+
+message GitRebaseEntry {
+  string commit = 1;
+  GitRebaseAction action = 2;
+}
+
+message GitRebaseAction {
+  oneof kind {
+    Nothing pick = 1;
+    // The new message.
+    string reword = 2;
+    Nothing edit = 3;
+    Nothing fixup = 4;
+    Nothing drop = 5;
+    Nothing update_ref = 6;
+  }
+}
+
+message GitRebase {
+  GitRebaseOutcome outcome = 1;
+  // Whether local changes are still in the stash.
+  bool has_stashed = 2;
+  bool is_under_way = 3;
+  optional string branch = 4;
+  // What it made of the commits, once it is done.
+  GitRewritten rewritten = 5;
+}
+
+message GitRebaseOutcome {
+  oneof kind {
+    Nothing done = 1;
+    // At a commit that is to be edited.
+    Nothing stopped_to_edit = 2;
+    Nothing conflicts = 3;
+    // Git's message.
+    string failed = 4;
+    // It is done, but the local changes are still in the stash.
+    Nothing changes_not_restored = 5;
+  }
+}
+
+message GitAppliedCommits {
+  uint64 applied = 1;
+  // Why the next one wasn't.
+  GitFailure failure = 2;
+}
+
+message GitRewritten {
+  string old_head = 1;
+  string new_head = 2;
+  optional string first_new = 3;
+  // The new commits by the old ones.
+  map<string, string> commits = 4;
+  repeated GitMovedBranch branches = 5;
+}
+
+message GitMovedBranch {
+  string name = 1;
+  string from = 2;
+  string to = 3;
+}

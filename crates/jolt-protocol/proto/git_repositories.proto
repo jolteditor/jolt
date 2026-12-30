@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "git_remotes.proto";
 import "shared.proto";
 
 // What the project's repository has checked out.
@@ -430,4 +431,14 @@ message GitStatusRecord {
   uint32 work_tree = 2;
   bytes path = 3;
   optional bytes orig_path = 4;
+}
+
+// Clones a repository into a new folder; nothing if it was cancelled.
+message CloneGitRepository {
+  Path folder = 1;
+  string url = 2;
+}
+
+message CloneGitRepositoryAnswer {
+  GitEnded ended = 1;
 }

@@ -25,7 +25,7 @@ use jolt_ui::validation_popup::ValidationTooltip;
 use crate::git::Repository;
 use crate::git_options::{AFTER_REMOTE, GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
 use crate::workers;
-use jolt_protocol::GitInfo;
+use jolt_protocol::{GitInfo, GitMergeOption};
 
 /// `CmdLabel`'s width for "git pull" (`JBDimension(85, …)`).
 const CMD_WIDTH: f32 = 85.;
@@ -52,6 +52,20 @@ pub(crate) enum PullOption {
     Squash,
     NoCommit,
     NoVerify,
+}
+
+impl PullOption {
+    /// As the merge takes it; a rebase is none.
+    pub(crate) fn in_merge(self) -> Option<GitMergeOption> {
+        Some(match self {
+            Self::Rebase => return None,
+            Self::FfOnly => GitMergeOption::FastForwardOnly,
+            Self::NoFf => GitMergeOption::NoFastForward,
+            Self::Squash => GitMergeOption::Squash,
+            Self::NoCommit => GitMergeOption::NoCommit,
+            Self::NoVerify => GitMergeOption::NoVerify,
+        })
+    }
 }
 
 impl GitOption for PullOption {

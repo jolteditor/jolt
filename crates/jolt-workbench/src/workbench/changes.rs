@@ -256,7 +256,7 @@ impl Workbench {
     ) {
         let operation = message(VCS, "changes.action.rollback.text", &[], cx);
         let status = message(VCS, "changes.progress.text.vcs.name.performing.operation.name", &["Git", &operation.to_lowercase()], cx);
-        let task = self.run_in_background(operation.clone(), status, async move { repository.here().rollback(&changes, delete_added) }, cx);
+        let task = self.run_in_background(operation.clone(), status, async move { repository.rollback(&changes, delete_added).await }, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -284,7 +284,7 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
         let title = message(VCS, "progress.title.adding.files.to.vcs", &[], cx);
-        let task = self.run_in_background(title, String::new(), async move { repository.here().add(&paths) }, cx);
+        let task = self.run_in_background(title, String::new(), async move { repository.add(&paths, false).await }, cx);
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
             this.update(cx, |this, cx| {

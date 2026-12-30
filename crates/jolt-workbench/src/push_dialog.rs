@@ -769,7 +769,7 @@ impl PushDialog {
         cx.notify();
         let (repository, fetched_target) = (self.repository.clone(), target.clone());
         let task = cx.background_spawn(async move {
-            let fetched = repository.here().fetch_branch(&target.remote, &target.branch, &progress).unwrap_or(Ok(()));
+            let fetched = repository.fetch_branch(&target.remote, &target.branch, &progress).await.unwrap_or(Ok(()));
             (fetched, repository.refs().await)
         });
         cx.spawn(async move |this, cx| {
@@ -1024,7 +1024,7 @@ impl PushDialog {
     fn add_remote(&mut self, name: String, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            repository.here().add_remote(&name, &url)?;
+            repository.define_remote(None, &name, &url).await?;
             Ok::<_, jolt_git::Error>((repository.refs().await?, repository.remotes().await?))
         });
         cx.spawn_in(window, async move |this, cx| {

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use gpui::{AsyncWindowContext, WeakEntity};
 use jolt_git::{Commit, CommitHash, RebaseAction, RebaseEntry, RepositoryState, Rewritten};
-use jolt_protocol::{CheckGitLinearHistory, ReadGitContainingBranches};
+use jolt_protocol::{CheckGitLinearHistory, GitCommitsToRebase, GitHead, GitRebaseStep, ReadGitContainingBranches, ReadGitHead};
 use jolt_settings::vcs_configuration::{VcsOption, is_on, replace_commit_message, set_on};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::ErrorCheck;
@@ -46,7 +46,7 @@ use crate::log_data::LogDataEvent;
 use crate::log_refs;
 use crate::main_menu::message;
 use crate::new_commit_message_dialog::{NewCommitMessageDialog, NewMessage};
-use crate::rebase_process::{self, RebaseStep};
+use crate::rebase_process;
 use crate::rebase_todo::{TodoModel, squashed_message};
 use crate::workers;
 
@@ -63,6 +63,7 @@ pub(super) struct InLog {
     /// The branches that have the first of them, and those that have the last. `HEAD` is one of them if the current branch has it.
     pub with_first: Vec<String>,
     pub with_last: Vec<String>,
+    pub state: RepositoryState,
 }
 
 /// Has the worker tell what the log of the project at `root` knows of `commits`.
@@ -79,7 +80,8 @@ fn in_log(
         let containing = async { worker.ask(ReadGitContainingBranches { folder: worker.folder(), hashes }).await.unwrap_or_default() };
         let mut containing = if commits.is_empty() { Vec::new() } else { containing.await }.into_iter();
         let mut next = || containing.next().unwrap_or_default();
-        InLog { commits, refs, with_first: next(), with_last: next() }
+        let state = worker.ask(ReadGitHead { folder: worker.folder() }).await.unwrap_or_default().state;
+        InLog { commits, refs, with_first: next(), with_last: next(), state }
     })
 }
 
@@ -163,7 +165,7 @@ impl Editing {
     }
 
     /// `checkCommitsEditingAvailability`: what keeps the commits from being changed, if anything does.
-    pub fn why_not(self, of: &InLog, state: RepositoryState, cx: &App) -> Option<String> {
+    pub fn why_not(self, of: &InLog, cx: &App) -> Option<String> {
         let InLog { commits, refs, .. } = of;
         let is_head = refs.head.as_ref() == Some(&commits.first()?.hash);
         let count = commits.len().to_string();
@@ -181,12 +183,12 @@ impl Editing {
         }
         // `getProhibitedStateMessage`.
         let operation = match self {
-            Self::Reword if is_head && state == RepositoryState::Rebasing => return None,
+            Self::Reword if is_head && of.state == RepositoryState::Rebasing => return None,
             Self::Reword => "rebase.log.action.operation.reword.name",
             Self::Drop | Self::Squash | Self::Rebase => "rebase.log.action.operation.rebase.name",
             Self::Fixup | Self::SquashInto => return None,
         };
-        let key = match state {
+        let key = match of.state {
             RepositoryState::Normal | RepositoryState::Detached => return None,
             RepositoryState::Rebasing => "rebase.log.commit.editing.action.prohibit.state.rebasing",
             RepositoryState::Merging => "rebase.log.commit.editing.action.prohibit.state.merging",
@@ -275,19 +277,17 @@ pub(super) struct WhileHead {
     first_new: Option<String>,
 }
 
-impl WhileHead {
-    /// `checkUndoPossibility`: what keeps what it offers from being done.
-    fn obstacle(&self, repository: &Repository, patterns: &str) -> Option<UndoObstacle> {
-        if repository.here().head().as_ref() != Some(&self.head) {
-            return Some(UndoObstacle::HeadMoved);
-        }
-        let branches = repository.here().remote_branches_with(self.first_new.as_ref()?);
-        let is_protected = |name: &String| {
-            let name = name.split_once('/').map_or(name.as_str(), |(_, name)| name);
-            crate::push_dialog::is_branch_protected(name, patterns)
-        };
-        branches.into_iter().find(is_protected).map(UndoObstacle::Protected)
+/// `checkUndoPossibility`: what keeps what it offers from being done.
+async fn undo_obstacle(repository: &Repository, head: &str, first_new: Option<&str>, patterns: &str) -> Option<UndoObstacle> {
+    if repository.head().await.as_deref() != Some(head) {
+        return Some(UndoObstacle::HeadMoved);
     }
+    let branches = repository.remote_branches_with(first_new?).await;
+    let is_protected = |name: &String| {
+        let name = name.split_once('/').map_or(name.as_str(), |(_, name)| name);
+        crate::push_dialog::is_branch_protected(name, patterns)
+    };
+    branches.into_iter().find(is_protected).map(UndoObstacle::Protected)
 }
 
 /// `UndoPossibility.Impossible`.
@@ -330,13 +330,12 @@ impl Workbench {
 
     /// Which of the menu's actions can change the commits.
     pub(super) fn can_edit<'a>(&'a self, of: &'a InLog, cx: &'a App) -> impl Fn(Editing) -> bool + 'a {
-        let state = jolt_git::Repository::discover(&self.root).map_or(RepositoryState::Normal, |repository| repository.state());
         // `GitAutoSquashCommitAction.update`: with nothing to commit there is nothing to fix up with.
         let has_changes = self.commit_view.read(cx).has_changes();
         move |editing| {
             (has_changes || !matches!(editing, Editing::Fixup | Editing::SquashInto))
                 && (of.commits.len() == 1 || !editing.is_single() && !of.commits.is_empty())
-                && editing.why_not(of, state, cx).is_none()
+                && editing.why_not(of, cx).is_none()
         }
     }
 
@@ -395,15 +394,16 @@ impl Workbench {
             if is_initial && !ask(&this, question, cx).await {
                 return;
             }
+            let head = repository.head_state().await;
             let edit = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match editing {
-                Editing::Drop => this.drop_commits(repository, of.commits, window, cx),
-                Editing::Squash => this.squash_commits(repository, of.commits, window, cx),
+                Editing::Drop => this.drop_commits(repository, head, of.commits, window, cx),
+                Editing::Squash => this.squash_commits(repository, head, of.commits, window, cx),
                 Editing::Fixup => this.commit_into("fixup", &of, window, cx),
                 Editing::SquashInto => this.commit_into("squash", &of, window, cx),
                 Editing::Reword | Editing::Rebase => {
                     let Some(commit) = of.commits.into_iter().next() else { return };
                     if editing == Editing::Reword {
-                        this.reword(repository, commit, window, cx);
+                        this.reword(repository, head, commit, window, cx);
                     } else {
                         this.rebase_from(repository, commit, window, cx);
                     }
@@ -436,14 +436,13 @@ impl Workbench {
     }
 
     /// `GitRewordAction`: asks for the commit's new message.
-    fn reword(&mut self, repository: Repository, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
-        let head = repository.here().head();
+    fn reword(&mut self, repository: Repository, head: GitHead, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
         let author = if commit.author.is_empty() { &commit.author_email } else { &commit.author };
         let new = NewMessage {
             title: message(GIT, "rebase.log.reword.dialog.title", &[], cx),
             label: message(GIT, "rebase.log.reword.dialog.description.label", &["1", short_hash(&commit.hash), author], cx),
             message: commit.message.clone(),
-            problem: self.still_editable(vec![commit.hash.clone()], head, cx),
+            problem: self.still_editable(vec![commit.hash.clone()], head.commit, cx),
             log: self.log_view.clone(),
         };
         let root = self.root.clone();
@@ -462,7 +461,7 @@ impl Workbench {
         let progress = message(GIT, "rebase.log.reword.action.progress.indicator.title", &[], cx);
         let task = {
             let (repository, hash, text) = (repository.clone(), commit.hash.clone(), text.clone());
-            self.run_in_background(progress, String::new(), async move { repository.here().reword(&hash, &text) }, cx)
+            self.run_in_background(progress, String::new(), async move { repository.reword(&hash, &text).await }, cx)
         };
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -494,19 +493,23 @@ impl Workbench {
         let Some(repository) = Repository::discover(&self.root, cx) else { return };
         let task = {
             let repository = repository.clone();
-            cx.background_spawn(async move { repository.here().head_commit().ok().flatten() })
+            cx.background_spawn(async move {
+                let head = repository.head_state().await;
+                let commit = repository.commit_with(head.commit.as_deref()?).await.ok()??;
+                Some((head, commit))
+            })
         };
         cx.spawn_in(window, async move |this, cx| {
-            let Some(commit) = task.await else { return };
-            this.update_in(cx, |this, window, cx| this.reword(repository, commit, window, cx)).ok();
+            let Some((head, commit)) = task.await else { return };
+            this.update_in(cx, |this, window, cx| this.reword(repository, head, commit, window, cx)).ok();
         })
         .detach();
     }
 
     /// `GitDropLogAction.actionPerformedAfterChecks`.
-    fn drop_commits(&mut self, repository: Repository, commits: Vec<Commit>, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_commits(&mut self, repository: Repository, head: GitHead, commits: Vec<Commit>, window: &mut Window, cx: &mut Context<Self>) {
         let count = commits.len().to_string();
-        let question = match repository.here().current_branch() {
+        let question = match head.branch {
             Some(branch) => {
                 let branch = crate::branches_popup::quoted(&escape_html(&branch));
                 message(GIT, "rebase.log.drop.action.confirmation.message", &[&count, &branch], cx)
@@ -570,14 +573,13 @@ impl Workbench {
     }
 
     /// `GitSquashLogAction.actionPerformedAfterChecks`.
-    fn squash_commits(&mut self, repository: Repository, commits: Vec<Commit>, window: &mut Window, cx: &mut Context<Self>) {
-        let head = repository.here().head();
+    fn squash_commits(&mut self, repository: Repository, head: GitHead, commits: Vec<Commit>, window: &mut Window, cx: &mut Context<Self>) {
         let messages: Vec<&str> = commits.iter().map(|commit| commit.message.as_str()).collect();
         let new = NewMessage {
             title: message(GIT, "rebase.log.squash.new.message.dialog.title", &[], cx),
             label: message(GIT, "rebase.log.squash.new.message.dialog.label", &[], cx),
             message: squashed_message(&messages),
-            problem: self.still_editable(commits.iter().map(|commit| commit.hash.clone()).collect(), head, cx),
+            problem: self.still_editable(commits.iter().map(|commit| commit.hash.clone()).collect(), head.commit, cx),
             log: self.log_view.clone(),
         };
         let root = self.root.clone();
@@ -618,13 +620,13 @@ impl Workbench {
         let progress = message(GIT, "rebase.progress.indicator.preparing.title", &[], cx);
         let work = {
             let (repository, base) = (repository.clone(), base.clone());
-            move || {
-                let commits = repository.here().commits_to_rebase(base.as_deref())?;
-                let model = TodoModel::new(&commits, repository.here().arranges_fixups(), &repository.here().branches_along()?);
+            async move {
+                let GitCommitsToRebase { commits, arranges_fixups, branches } = repository.commits_to_rebase(base.as_deref()).await?;
+                let model = TodoModel::new(&commits, arranges_fixups, &branches);
                 Ok((commits, model))
             }
         };
-        let task = self.run_in_background(progress, String::new(), async move { work() }, cx);
+        let task = self.run_in_background(progress, String::new(), work, cx);
         cx.spawn_in(window, async move |this, cx| {
             let read: jolt_git::Result<_> = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -696,17 +698,17 @@ impl Workbench {
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx));
         let task = {
             let (repository, base) = (repository.clone(), base.clone());
-            let work = move || {
-                let entries = plan(&repository.here().commits_after(base.as_deref())?)?;
-                Ok((repository.here().rewrite(base.as_deref(), &entries)?, entries))
+            let work = async move {
+                let entries = plan(&repository.commits_after(base.as_deref()).await?)?;
+                Ok((repository.rewrite(base.as_deref(), &entries).await?, entries))
             };
-            self.run_in_background(progress, String::new(), async move { work() }, cx)
+            self.run_in_background(progress, String::new(), work, cx)
         };
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             let result: jolt_git::Result<_> = task.await;
             let result = match result {
                 Ok((None, entries)) => {
-                    let (workbench, step) = (this.clone(), RebaseStep::Edit { base, entries });
+                    let (workbench, step) = (this.clone(), GitRebaseStep::Edit { base, entries });
                     let git = repository.clone();
                     let run = |window: &mut Window, cx: &mut App| rebase_process::run(git, step, window.window_handle(), workbench, cx);
                     let Ok(run) = cx.update(run) else { return };
@@ -775,18 +777,13 @@ impl Workbench {
         let [progress, impossible, failed] = editing.undo_titles().map(|key| message(GIT, key, &[], cx));
         let patterns = crate::update_process::git_options(cx).protected_branches;
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx));
-        let work = move || {
-            let state = WhileHead {
-                notification: NotificationHandle::default(),
-                head: rewritten.new_head.clone(),
-                first_new: rewritten.first_new.clone(),
-            };
-            match state.obstacle(&repository, &patterns) {
+        let work = async move {
+            match undo_obstacle(&repository, &rewritten.new_head, rewritten.first_new.as_deref(), &patterns).await {
                 Some(obstacle) => Err(obstacle),
-                None => Ok(repository.here().undo_rewriting(&rewritten)),
+                None => Ok(repository.undo_rewriting(&rewritten).await),
             }
         };
-        let task = self.run_in_background(progress, String::new(), async move { work() }, cx);
+        let task = self.run_in_background(progress, String::new(), work, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -830,11 +827,13 @@ impl Workbench {
         let patterns = crate::update_process::git_options(cx).protected_branches;
         let known: Vec<_> = self.while_head.iter().map(|it| (it.head.clone(), it.first_new.clone())).collect();
         let task = cx.background_spawn(async move {
-            let is_over = |(head, first_new): (String, Option<String>)| {
-                let state = WhileHead { notification: NotificationHandle::default(), head: head.clone(), first_new };
-                state.obstacle(&repository, &patterns).map(|_| head)
-            };
-            known.into_iter().filter_map(is_over).collect::<HashSet<String>>()
+            let mut over = HashSet::new();
+            for (head, first_new) in known {
+                if undo_obstacle(&repository, &head, first_new.as_deref(), &patterns).await.is_some() {
+                    over.insert(head);
+                }
+            }
+            over
         });
         cx.spawn(async move |this, cx| {
             let over = task.await;
@@ -854,9 +853,8 @@ impl Workbench {
     fn commit_into(&mut self, kind: &str, of: &InLog, window: &mut Window, cx: &mut Context<Self>) {
         let Some(commit) = of.commits.first() else { return };
         let text = format!("{kind}! {}", commit.subject);
-        let state = Repository::discover(&self.root, cx).map_or(RepositoryState::Normal, |repository| repository.here().state());
         // `GitRebaseAfterCommitExecutor` is only there where a rebase isn't refused (`getProhibitedStateMessage`).
-        let fixed = Editing::Rebase.why_not(of, state, cx).is_none().then(|| commit.clone());
+        let fixed = Editing::Rebase.why_not(of, cx).is_none().then(|| commit.clone());
         self.show_tool_window("Commit", window, cx);
         self.commit_view.update(cx, |view, cx| view.start_message(&text, fixed, window, cx));
     }
@@ -950,8 +948,10 @@ mod tests {
             (Editing::Reword, &["fifth"], RepositoryState::Rebasing, None),
             (Editing::Fixup, &["fifth"], RepositoryState::Merging, None),
         ] {
-            let of = cx.update(|cx| in_log(repository.root(), &refs, std::future::ready(commits(subjects)), cx)).await;
-            assert_eq!(cx.read(|cx| editing.why_not(&of, state, cx)).as_deref(), problem, "{subjects:?}");
+            let mut of = cx.update(|cx| in_log(repository.root(), &refs, std::future::ready(commits(subjects)), cx)).await;
+            assert_eq!(of.state, normal);
+            of.state = state;
+            assert_eq!(cx.read(|cx| editing.why_not(&of, cx)).as_deref(), problem, "{subjects:?}");
         }
 
         // What the menu can't tell yet: the commits on the way.
@@ -972,9 +972,8 @@ mod tests {
         let path = folder.path();
         commit(path, &[("a", "two\n")], "second");
         let head = repository.head().unwrap();
-        let offer = WhileHead { notification: NotificationHandle::default(), head: head.clone(), first_new: Some(head) };
         let at = crate::test_support::on_worker(&repository, cx);
-        let obstacle = || offer.obstacle(&at, "main;release/*");
+        let obstacle = || crate::test_support::wait(undo_obstacle(&at, &head, Some(&head), "main;release/*"), cx);
         assert!(obstacle().is_none());
         git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
         assert!(obstacle().is_none());

@@ -16,7 +16,7 @@
 
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, Pixels, SharedString, WeakEntity, Window};
 use jolt_git::{Commit, RefKind, ResetMode, UpdateFailure};
-use jolt_protocol::ReadGitRefs;
+use jolt_protocol::{GitOperation, ReadGitRefs};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::input_dialog::InputDialogOptions;
@@ -402,7 +402,7 @@ impl Workbench {
                 // `GitCreateNewTagOperation` in `GitBrancherImpl.createNewTag`'s task.
                 let progress = message(GIT, "branch.checking.out.new.branch.process", &[&name], cx);
                 let (repository, name) = (repository.clone(), name.clone());
-                this.run_in_background(progress, String::new(), async move { repository.here().create_tag_on(&name, &commit) }, cx)
+                this.run_in_background(progress, String::new(), async move { repository.create_tag_on(&name, &commit).await }, cx)
             });
             let Ok(task) = task else { return };
             let (workbench, root) = (workbench.clone(), repository.root().display().to_string());
@@ -512,9 +512,7 @@ async fn reset(
     let (name, progress) = cx.update(|cx| (message(GIT, texts.operation, &[], cx), message(GIT, texts.progress, &[], cx)));
     let force = Some("git.reset.hard.button");
     let operation = Operation { repository, name, force, progress, window, workbench: workbench.clone() };
-    let attempt =
-        move |repository: &Repository, force: bool| repository.here().reset_head(if force { ResetMode::Hard } else { mode }, &commit);
-    let result = operation.run(attempt, cx).await;
+    let result = operation.run(GitOperation::Reset { mode, commit }, cx).await;
     let is_done = result.is_ok();
     operation.in_window(cx, |_, _, cx| match result {
         Ok(()) => notify_success(&cx.weak_entity(), "git.reset.successful", "", &message(GIT, texts.success, &[], cx), cx),

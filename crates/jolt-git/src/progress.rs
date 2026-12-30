@@ -9,6 +9,7 @@
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -156,21 +157,27 @@ impl Progress {
         *locked(&self.0.child) = Some(child);
         let recording = Recording::of(command);
         let mut messages = recording.as_ref().map_or_else(Lines::hidden, Recording::messages);
-        let progress = self.clone();
-        let stderr = thread::spawn(move || {
-            let (mut bytes, mut buffer) = (Vec::new(), [0; 4096]);
-            let Some(mut stderr) = stderr else { return bytes };
+        // What reports is told here, on the thread that runs the command.
+        let (said, saying) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            let Some(mut stderr) = stderr else { return };
             while let Ok(count @ 1..) = stderr.read(&mut buffer) {
-                bytes.extend_from_slice(&buffer[..count]);
-                messages.take(&buffer[..count]);
-                if let Some(line) = last_line(&bytes) {
-                    if line != progress.line() {
-                        progress.report(line);
-                    }
+                if said.send(buffer[..count].to_vec()).is_err() {
+                    break;
                 }
             }
-            bytes
         });
+        let mut all_messages = Vec::new();
+        let mut hear = |said: Vec<u8>| {
+            messages.take(&said);
+            all_messages.extend(said);
+            if let Some(line) = last_line(&all_messages)
+                && line != self.line()
+            {
+                self.report(line);
+            }
+        };
         // Cancelled before it was known here.
         if self.is_cancelled() {
             self.cancel();
@@ -180,7 +187,11 @@ impl Progress {
             let ended = locked(&self.0.child).as_mut().map(Child::try_wait).transpose()?.flatten();
             match ended {
                 Some(status) => break status,
-                None => thread::sleep(INTERVAL),
+                None => match saying.recv_timeout(INTERVAL) {
+                    Ok(said) => hear(said),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(INTERVAL),
+                },
             }
         };
         *locked(&self.0.child) = None;
@@ -188,7 +199,8 @@ impl Progress {
             // What it started may still hold the pipes.
             return Ok(None);
         }
-        Ok(Some(Output { status, stdout: printed(), stderr: stderr.join().unwrap_or_default() }))
+        saying.into_iter().for_each(hear);
+        Ok(Some(Output { status, stdout: printed(), stderr: all_messages }))
     }
 }
 

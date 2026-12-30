@@ -1111,10 +1111,14 @@ pub fn debug_update_info(window: &gpui::Window, args: &[&str], cx: &mut App) -> 
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let repository = workbench.read(cx).shown_log().read(cx).data().read(cx).repository().cloned().ok_or("no repository")?;
     let paths = update_info_filter::update_paths(repository.root());
-    let received = workbench::received_commits::Received::between(&repository, start, end, paths.as_deref());
+    let (start, end) = (start.to_string(), end.to_string());
     let result = if *success == "true" { update_process::UpdateResult::Success } else { update_process::UpdateResult::Error };
     let workbench = workbench.downgrade();
-    cx.defer(move |cx| workbench::received_commits::tell_updated(result, received, &workbench, cx));
+    cx.spawn(async move |cx| {
+        let received = workbench::received_commits::Received::between(&repository, &start, &end, paths.as_deref()).await;
+        cx.update(|cx| workbench::received_commits::tell_updated(result, received, &workbench, cx));
+    })
+    .detach();
     Ok("ok".into())
 }
 

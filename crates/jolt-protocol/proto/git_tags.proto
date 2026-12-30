@@ -1,0 +1,76 @@
+// Tags.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Makes a tag, one with a message if there is any, of a revision or of what is checked out.
+message CreateGitTag {
+  Path folder = 1;
+  string name = 2;
+  bool force = 3;
+  string message = 4;
+  string object = 5;
+}
+
+message CreateGitTagAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Tags a commit without a message, unless git's settings have tags signed.
+message TagGitCommit {
+  Path folder = 1;
+  string name = 2;
+  string commit = 3;
+}
+
+message TagGitCommitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Deletes a tag, and answers with what it was of; nothing if there is no such tag.
+message DeleteGitTag {
+  Path folder = 1;
+  string name = 2;
+}
+
+message DeleteGitTagAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  optional string target = 2;
+}
+
+// Makes a deleted tag again.
+message RestoreGitTag {
+  Path folder = 1;
+  string name = 2;
+  string target = 3;
+}
+
+message RestoreGitTagAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Deletes a tag from every remote that has it as it was here.
+message DeleteGitRemoteTag {
+  Path folder = 1;
+  string name = 2;
+  string target = 3;
+}
+
+message DeleteGitRemoteTagAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitRemoteTagDeletion deletion = 2;
+}
+
+message GitRemoteTagDeletion {
+  // From how many remotes.
+  uint64 deleted = 1;
+  repeated string errors = 2;
+}

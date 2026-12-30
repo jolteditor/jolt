@@ -32,6 +32,7 @@ use jolt_diff::{ComparisonPolicy, DiffFragment, Utf16Text};
 use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::markup::RangeHighlighter;
 use jolt_editor::{Document, Editor, Excerpt};
+use jolt_protocol::GitCommitted;
 use jolt_settings::vcs_configuration;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::popup_menu::ContextMenu;
@@ -520,8 +521,8 @@ impl LineStatusPopup {
             let part = jolt_git::PartialFile { path: path.clone(), old_path: None, content };
             let content = jolt_git::CommitContent { parts: vec![part], ..Default::default() };
             async move {
-                let result = repository.here().commit(&message, &content, amend);
-                result.map(|()| repository.here().head()).map_err(|error| error.to_string())
+                let content = GitCommitted::Files { unversioned: Vec::new(), content };
+                repository.commit(&message, content, amend).await.map_err(|error| error.to_string())
             }
         });
         cx.spawn(async move |_, cx| {

@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use jolt_protocol::CloneGitRepository;
 use jolt_ui::progress_bar::ProgressBar;
 
 /// How often it looks how far git is.
@@ -76,9 +77,10 @@ impl Cloning {
         let (CloneRequest { url, folder }, git) = (self.request.clone(), self.git.clone());
         let (runs, running) = mpsc::channel();
         self.running = running;
+        let clone = crate::workers::change(&folder, |folder| CloneGitRepository { folder, url }, &git, cx);
         let clone = cx.background_spawn(async move {
             let _runs: mpsc::Sender<()> = runs;
-            jolt_git::clone(&url, &folder, &git)
+            clone.await.unwrap_or_else(|error| Some(Err(error)))
         });
         self.work = cx.spawn(async move |this, cx| {
             let updates = async {

@@ -5,16 +5,25 @@ use std::path::{Path, PathBuf};
 
 use gpui::App;
 use jolt_git::{
-    BlameLine, BlameOptions, Change, Commit, CommitDetails, Error, FileRevision, FolderEntry, Ref, Result, Signature, StagedFile,
-    StashInfo, Status,
+    BlameLine, BlameOptions, Change, Commit, CommitDetails, Error, FetchResult, FetchTagsMode, FileRevision, FolderEntry, Progress,
+    PushOptions, RebaseEntry, Ref, RemoteTagDeletion, RepositoryState, Result, Rewritten, Signature, StagedFile, StashInfo,
+    StashPopFailure, Status,
 };
 use jolt_protocol::{
-    AnnotateGitFile, Ask, CheckGitRemote, CheckGitTracked, CompareGitRevisions, CountGitCommits, CountGitDivergence, FindGitCommits,
-    FindGitCommittedPath, FindGitLastRevision, FindGitMergeBase, GitHead, GitInfo, HashGitContent, ListGitFolder, ListGitRefs,
-    ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, ReadGitChangesToParents, ReadGitCommit, ReadGitCommitChanges,
-    ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommitsBetween, ReadGitFileContent, ReadGitFileModes,
-    ReadGitFileRevisions, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitOutgoingCommits, ReadGitSignatures, ReadGitStagedFile,
-    ReadGitStatus, ResolveGitRevision, WorkerPath,
+    AbortGitOperation, AddToGit, AnnotateGitFile, Ask, BranchFromGitStash, CheckGitCommitsBeyond, CheckGitMergeConflicts, CheckGitRemote,
+    CheckGitTracked, CherryPickGitCommits, ClearGitStashes, CommitGitMerge, CommitToGit, CompareGitRevisions, CountGitCommits,
+    CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag,
+    DeleteGitTag, DropGitStash, FetchFromGit, FetchGitBranch, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile,
+    FindGitLastRevision, FindGitRemoteBranches, FindGitRemoteCommit, GitAppliedCommits, GitBranchUpdate, GitCommitsToRebase, GitCommitted,
+    GitHead, GitInfo, GitLocalChanges, GitMerge, GitMergeOption, GitMerged, GitOperation, GitOperationDone, GitPushed, GitRebase,
+    GitRebaseStep, GitReceivedCommits, GitRemoteBranch, GitStashedChanges, GitUpdate, GitUpdateMethod, HashGitContent, ListGitCommitsAfter,
+    ListGitFolder, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, MergeInGit, PushToGit, ReadGitChangesToParents,
+    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommitsBetween,
+    ReadGitCommitsToRebase, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
+    ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, RebaseGit, RebaseGitBranch,
+    RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
+    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, StashGitChanges, TagGitCommit, UndoGitRewriting,
+    UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
 };
 
 use crate::workers::{self, ProjectWorker};
@@ -67,6 +76,11 @@ impl Repository {
 
     async fn read<T, R: Ask<Answer = Result<T>>>(&self, request: R) -> Result<T> {
         self.worker.ask(request).await.unwrap_or_else(|| Err(Error("No answer from the project's worker".to_owned())))
+    }
+
+    /// What changes something goes on to its end even if nobody waits for the answer.
+    async fn change<R: Ask>(&self, request: R, progress: &Progress) -> Result<R::Answer> {
+        self.worker.change(request, progress).await
     }
 
     /// What it has checked out, its branches, its tags and its remotes, all read together (`GitRepoInfo`).
@@ -234,12 +248,6 @@ impl Repository {
         self.ask(ResolveGitRevision { folder, revision: revision.to_owned() }).await
     }
 
-    /// The last commit that two revisions have in common.
-    pub async fn merge_base(&self, a: &str, b: &str) -> Option<String> {
-        let folder = self.worker.folder();
-        self.ask(FindGitMergeBase { folder, a: a.to_owned(), b: b.to_owned() }).await
-    }
-
     /// How many commits a range has.
     pub async fn count_commits(&self, range: &str) -> Option<usize> {
         let folder = self.worker.folder();
@@ -292,5 +300,322 @@ impl Repository {
     pub async fn ls_remote(&self, url: &str) -> Result<()> {
         let folder = self.worker.folder();
         self.read(CheckGitRemote { folder, url: url.to_owned() }).await
+    }
+
+    /// Adds files to the index, or only that they are there, with their text left to be staged.
+    pub async fn add(&self, paths: &[PathBuf], as_empty: bool) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(AddToGit { folder, paths: paths.to_vec(), as_empty }, &Progress::default()).await?
+    }
+
+    /// Takes files out of the index: they are there as the last commit has them.
+    pub async fn reset(&self, paths: &[PathBuf]) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(ResetGitPaths { folder, paths: paths.to_vec() }, &Progress::default()).await?
+    }
+
+    /// Gives files the text that the index has.
+    pub async fn revert_unstaged(&self, paths: &[PathBuf]) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RestoreGitPaths { folder, paths: paths.to_vec() }, &Progress::default()).await?
+    }
+
+    /// Takes files out of the index and leaves them on the disk.
+    pub async fn remove_from_index(&self, paths: &[PathBuf], recursive: bool) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RemoveFromGit { folder, paths: paths.to_vec(), recursive }, &Progress::default()).await?
+    }
+
+    /// Undoes local changes; those that added files delete them too if asked to.
+    pub async fn rollback(&self, changes: &[Change], delete_added: bool) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RollBackGitChanges { folder, changes: changes.to_vec(), delete_added }, &Progress::default()).await?
+    }
+
+    /// Commits, and answers with the new commit.
+    pub async fn commit(&self, message: &str, content: GitCommitted, amend: bool) -> Result<Option<String>> {
+        let folder = self.worker.folder();
+        self.change(CommitToGit { folder, message: message.to_owned(), content, amend }, &Progress::default()).await?
+    }
+
+    /// Commits a merge whose conflicts are resolved, with git's message.
+    pub async fn merge_commit(&self) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(CommitGitMerge { folder }, &Progress::default()).await?
+    }
+
+    /// The file that says what to ignore in this clone only.
+    pub async fn exclude_file(&self) -> Option<PathBuf> {
+        let folder = self.worker.folder();
+        self.ask(FindGitExcludeFile { folder }).await
+    }
+
+    /// Stashes the local changes; without a message git makes one.
+    pub async fn stash_push(&self, keep_index: bool, include_untracked: bool, message: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(StashGitChanges { folder, keep_index, include_untracked, message: message.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Brings the changes of a stash back.
+    pub async fn unstash(&self, stash: &str, pop: bool, reinstate_index: bool) -> std::result::Result<(), StashPopFailure> {
+        let folder = self.worker.folder();
+        self.change(UnstashGitChanges { folder, stash: stash.to_owned(), pop, reinstate_index }, &Progress::default())
+            .await
+            .unwrap_or_else(|error| Err(StashPopFailure::Error(error.0)))
+    }
+
+    /// Checks out a new branch with the changes of a stash.
+    pub async fn stash_branch(&self, branch: &str, stash: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(BranchFromGitStash { folder, branch: branch.to_owned(), stash: stash.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Deletes a stash.
+    pub async fn stash_drop(&self, stash: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(DropGitStash { folder, stash: stash.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Deletes every stash.
+    pub async fn stash_clear(&self) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(ClearGitStashes { folder }, &Progress::default()).await?
+    }
+
+    /// Makes a branch without checking it out.
+    pub async fn create_branch(&self, name: &str, start_point: &str, force: bool) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(CreateGitBranch { folder, name: name.to_owned(), start_point: start_point.to_owned(), force }, &Progress::default())
+            .await?
+    }
+
+    /// Deletes a local branch, and answers whether it had commits that no other branch has.
+    pub async fn delete_branch(&self, name: &str) -> Result<bool> {
+        let folder = self.worker.folder();
+        self.change(DeleteGitBranch { folder, name: name.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Deletes a branch of a remote and the local ones that track it, and answers with those of them that are gone.
+    pub async fn delete_remote_branch(&self, remote: &str, branch: &str, tracking: &[String]) -> Result<Vec<String>> {
+        let folder = self.worker.folder();
+        self.change(
+            DeleteGitRemoteBranch { folder, remote: remote.to_owned(), branch: branch.to_owned(), tracking: tracking.to_vec() },
+            &Progress::default(),
+        )
+        .await?
+    }
+
+    /// Renames a local branch, which stops tracking its remote one if asked to.
+    pub async fn rename_branch(&self, old: &str, new: &str, unset_upstream: bool) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RenameGitBranch { folder, old: old.to_owned(), new: new.to_owned(), unset_upstream }, &Progress::default()).await?
+    }
+
+    /// Fast-forwards a branch that isn't checked out here to its remote one.
+    pub async fn update_branch(&self, branch: &str, remote: &str, remote_branch: &str) -> Result<GitBranchUpdate> {
+        let folder = self.worker.folder();
+        self.change(
+            UpdateGitBranch { folder, branch: branch.to_owned(), remote: remote.to_owned(), remote_branch: remote_branch.to_owned() },
+            &Progress::default(),
+        )
+        .await?
+    }
+
+    /// Whether a branch has commits that another revision lacks.
+    pub async fn has_commits_beyond(&self, start_point: &str, branch: &str) -> bool {
+        let folder = self.worker.folder();
+        self.ask(CheckGitCommitsBeyond { folder, start_point: start_point.to_owned(), branch: branch.to_owned() }).await
+    }
+
+    /// Checks a branch out and rebases it.
+    pub async fn rebase(&self, upstream: &str, branch: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RebaseGitBranch { folder, upstream: upstream.to_owned(), branch: branch.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Makes a tag, one with a message if there is any, of a revision or of what is checked out.
+    pub async fn create_tag(&self, name: &str, force: bool, message: &str, object: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(
+            CreateGitTag { folder, name: name.to_owned(), force, message: message.to_owned(), object: object.to_owned() },
+            &Progress::default(),
+        )
+        .await?
+    }
+
+    /// Tags a commit without a message, unless git's settings have tags signed.
+    pub async fn create_tag_on(&self, name: &str, commit: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(TagGitCommit { folder, name: name.to_owned(), commit: commit.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Deletes a tag, and answers with what it was of; nothing if there is no such tag.
+    pub async fn delete_tag(&self, name: &str) -> Result<Option<String>> {
+        let folder = self.worker.folder();
+        self.change(DeleteGitTag { folder, name: name.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Makes a deleted tag again.
+    pub async fn restore_tag(&self, name: &str, target: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RestoreGitTag { folder, name: name.to_owned(), target: target.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Deletes a tag from every remote that has it as it was here.
+    pub async fn delete_remote_tag(&self, name: &str, target: &str) -> Result<RemoteTagDeletion> {
+        let folder = self.worker.folder();
+        self.change(DeleteGitRemoteTag { folder, name: name.to_owned(), target: target.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Adds a remote, or gives the one with the old name another name or address.
+    pub async fn define_remote(&self, old_name: Option<&str>, name: &str, url: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(
+            DefineGitRemote { folder, old_name: old_name.map(str::to_owned), name: name.to_owned(), url: url.to_owned() },
+            &Progress::default(),
+        )
+        .await?
+    }
+
+    /// Removes a remote.
+    pub async fn remove_remote(&self, name: &str) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(RemoveGitRemote { folder, name: name.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Fetches from remotes; nothing if it was cancelled.
+    pub async fn fetch(&self, remotes: &[String], tags: FetchTagsMode, progress: &Progress) -> Option<Vec<FetchResult>> {
+        let folder = self.worker.folder();
+        self.change(FetchFromGit { folder, remotes: remotes.to_vec(), tags }, progress).await.unwrap_or_default()
+    }
+
+    /// Fetches one branch; nothing if it was cancelled.
+    pub async fn fetch_branch(&self, remote: &str, branch: &str, progress: &Progress) -> Option<Result<()>> {
+        let folder = self.worker.folder();
+        self.change(FetchGitBranch { folder, remote: remote.to_owned(), branch: branch.to_owned() }, progress)
+            .await
+            .unwrap_or_else(|error| Some(Err(error)))
+    }
+
+    /// Asks a remote for the commit that a branch of it is at; nothing if it was cancelled.
+    pub async fn remote_branch_commit(&self, remote: &str, branch: &str, progress: &Progress) -> Option<Result<Option<String>>> {
+        let folder = self.worker.folder();
+        self.change(FindGitRemoteCommit { folder, remote: remote.to_owned(), branch: branch.to_owned() }, progress)
+            .await
+            .unwrap_or_else(|error| Some(Err(error)))
+    }
+
+    /// Pushes; nothing if it was cancelled.
+    pub async fn push(&self, options: PushOptions, progress: &Progress) -> Option<GitPushed> {
+        let folder = self.worker.folder();
+        self.change(PushToGit { folder, options }, progress).await.unwrap_or_default()
+    }
+
+    /// Does something that can run into local changes.
+    pub async fn run_operation(&self, operation: GitOperation, local_changes: GitLocalChanges) -> GitOperationDone {
+        let folder = self.worker.folder();
+        self.change(RunGitOperation { folder, operation, local_changes }, &Progress::default())
+            .await
+            .unwrap_or_else(|error| GitOperationDone::failed(error))
+    }
+
+    /// Fetches and updates the current branch from its upstream, or from another branch.
+    pub async fn update(
+        &self,
+        method: GitUpdateMethod,
+        tags: FetchTagsMode,
+        upstream: Option<GitRemoteBranch>,
+        saved_as: &str,
+    ) -> GitUpdate {
+        let folder = self.worker.folder();
+        self.change(UpdateFromGit { folder, method, tags, upstream, saved_as: saved_as.to_owned() }, &Progress::default())
+            .await
+            .unwrap_or_else(|error| GitUpdate::failed(error))
+    }
+
+    /// Merges something into the current branch.
+    pub async fn merge(&self, merged: GitMerged, options: Vec<GitMergeOption>) -> GitMerge {
+        let folder = self.worker.folder();
+        self.change(MergeInGit { folder, merged, options }, &Progress::default()).await.unwrap_or_else(|error| GitMerge::failed(error))
+    }
+
+    /// Starts a rebase or goes on with one. Local changes are stashed before it and come back once it is done, however many steps that takes.
+    pub async fn run_rebase(&self, step: GitRebaseStep) -> GitRebase {
+        let folder = self.worker.folder();
+        self.change(RebaseGit { folder, step }, &Progress::default()).await.unwrap_or_else(|error| GitRebase::failed(error))
+    }
+
+    /// Aborts the merge, rebase, cherry-pick or revert that is under way.
+    pub async fn abort(&self, state: RepositoryState) -> Result<GitStashedChanges> {
+        let folder = self.worker.folder();
+        self.change(AbortGitOperation { folder, state }, &Progress::default()).await?
+    }
+
+    /// Applies commits one after another until one fails, and names them in the messages of the new ones if they were pushed and that is asked for.
+    pub async fn cherry_pick(&self, commits: &[String], mark_published: bool) -> GitAppliedCommits {
+        let folder = self.worker.folder();
+        self.change(CherryPickGitCommits { folder, commits: commits.to_vec(), mark_published }, &Progress::default())
+            .await
+            .unwrap_or_else(|error| GitAppliedCommits::failed(error))
+    }
+
+    /// Reverts commits one after another until one fails.
+    pub async fn revert_commits(&self, commits: &[String]) -> GitAppliedCommits {
+        let folder = self.worker.folder();
+        self.change(RevertGitCommits { folder, commits: commits.to_vec() }, &Progress::default())
+            .await
+            .unwrap_or_else(|error| GitAppliedCommits::failed(error))
+    }
+
+    /// The commits after another one up to the current one, the oldest first, or all of them.
+    pub async fn commits_after(&self, base: Option<&str>) -> Result<Vec<String>> {
+        let folder = self.worker.folder();
+        self.read(ListGitCommitsAfter { folder, base: base.map(str::to_owned) }).await
+    }
+
+    /// What an interactive rebase starts with.
+    pub async fn commits_to_rebase(&self, base: Option<&str>) -> Result<GitCommitsToRebase> {
+        let folder = self.worker.folder();
+        self.read(ReadGitCommitsToRebase { folder, base: base.map(str::to_owned) }).await
+    }
+
+    /// Makes the commits after another one anew without touching the files; nothing if that takes a rebase.
+    pub async fn rewrite(&self, base: Option<&str>, entries: &[RebaseEntry]) -> Result<Option<Rewritten>> {
+        let folder = self.worker.folder();
+        self.change(RewriteGitCommits { folder, base: base.map(str::to_owned), entries: entries.to_vec() }, &Progress::default()).await?
+    }
+
+    /// Gives a commit another message.
+    pub async fn reword(&self, commit: &str, message: &str) -> Result<Rewritten> {
+        let folder = self.worker.folder();
+        self.change(RewordGitCommit { folder, commit: commit.to_owned(), message: message.to_owned() }, &Progress::default()).await?
+    }
+
+    /// Puts the branches back to where they were before commits were rewritten.
+    pub async fn undo_rewriting(&self, rewritten: &Rewritten) -> Result<()> {
+        let folder = self.worker.folder();
+        self.change(UndoGitRewriting { folder, rewritten: rewritten.clone() }, &Progress::default()).await?
+    }
+
+    /// Whether merge commits that a branch has beyond another one had conflicts, which a rebase would bring up again.
+    pub async fn has_merges_with_conflicts(&self, base: &str, current: &str) -> bool {
+        let folder = self.worker.folder();
+        self.ask(CheckGitMergeConflicts { folder, base: base.to_owned(), current: current.to_owned() }).await
+    }
+
+    pub async fn state(&self) -> RepositoryState {
+        self.head_state().await.state
+    }
+
+    /// The remote branches that contain a commit.
+    pub async fn remote_branches_with(&self, hash: &str) -> Vec<String> {
+        let folder = self.worker.folder();
+        self.ask(FindGitRemoteBranches { folder, hash: hash.to_owned() }).await
+    }
+
+    /// What came to a branch that moved from one commit to another; nothing without commits.
+    pub async fn received(&self, start: &str, end: &str, paths: &[String]) -> Option<GitReceivedCommits> {
+        let folder = self.worker.folder();
+        self.ask(ReadGitReceivedCommits { folder, start: start.to_owned(), end: end.to_owned(), paths: paths.to_vec() }).await
     }
 }

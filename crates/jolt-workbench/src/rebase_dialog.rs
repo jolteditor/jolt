@@ -24,7 +24,7 @@ use jolt_ui::{ActiveTheme, icon};
 use crate::git::Repository;
 use crate::git_options::{CMD_COMPONENT_GAP, GitOption, MIDDLE_FIELD, Options, command_label, row_height};
 use crate::workers;
-use jolt_protocol::GitInfo;
+use jolt_protocol::{GitInfo, GitRebaseOption, GitRebaseStart};
 
 /// `CmdLabel`s' widths: "git rebase" 85, "--onto" 80.
 const CMD_WIDTH: f32 = 85.;
@@ -60,6 +60,20 @@ pub(crate) enum RebaseOption {
     UpdateRefs,
     Autosquash,
     NoAutosquash,
+}
+
+impl RebaseOption {
+    /// As the rebase takes it, unless it is one that has fields of the dialog, or opens another.
+    fn in_rebase(self) -> Option<GitRebaseOption> {
+        Some(match self {
+            Self::RebaseMerges => GitRebaseOption::RebaseMerges,
+            Self::KeepEmpty => GitRebaseOption::KeepEmpty,
+            Self::UpdateRefs => GitRebaseOption::UpdateRefs,
+            Self::Autosquash => GitRebaseOption::Autosquash,
+            Self::NoAutosquash => GitRebaseOption::NoAutosquash,
+            _ => return None,
+        })
+    }
 }
 
 impl GitOption for RebaseOption {
@@ -122,13 +136,6 @@ impl GitOption for RebaseOption {
     fn available(self) -> bool {
         self != Self::Interactive
     }
-}
-
-/// What the dialog asks to rebase (`GitRebaseParams`).
-pub(crate) struct RebaseRequest {
-    pub args: Vec<String>,
-    pub base: Option<String>,
-    pub branch: Option<String>,
 }
 
 /// The fields a validation error belongs to.
@@ -439,7 +446,7 @@ impl RebaseDialog {
 
     /// The rebase it asks for (`getSelectedParams`), its options and base saved for next time
     /// (`saveSettings`).
-    pub fn request(&self, cx: &App) -> RebaseRequest {
+    pub fn request(&self, cx: &App) -> GitRebaseStart {
         let onto = self.show_onto().then(|| Self::text(&self.onto, cx));
         let root = self.options.contains(RebaseOption::Root);
         let upstream = Self::text(&self.upstream, cx);
@@ -450,15 +457,8 @@ impl RebaseDialog {
             "newBase": onto.clone().unwrap_or_else(|| upstream.clone()),
         });
         jolt_settings::ProjectProperties::set(&self.root, SETTINGS_KEY, saved);
-        let mut args: Vec<String> =
-            flags.iter().filter(|option| **option != RebaseOption::Root).map(|option| option.flag().to_owned()).collect();
-        if let Some(onto) = &onto {
-            args.extend(["--onto".to_owned(), onto.clone()]);
-        }
-        args.push(if root { "--root".to_owned() } else { upstream.clone() });
-        args.extend(branch.clone());
-        let base = onto.or_else(|| (!root).then_some(upstream));
-        RebaseRequest { args, base, branch }
+        let options = flags.iter().filter_map(|option| option.in_rebase()).collect();
+        GitRebaseStart { upstream: (!root).then_some(upstream), onto, branch, options }
     }
 
     pub fn link_width(window: &Window, cx: &App) -> f32 {

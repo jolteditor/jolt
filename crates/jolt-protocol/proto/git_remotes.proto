@@ -1,0 +1,157 @@
+// Remotes.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Adds a remote, or gives the one with the old name another name or address.
+message DefineGitRemote {
+  Path folder = 1;
+  optional string old_name = 2;
+  string name = 3;
+  string url = 4;
+}
+
+message DefineGitRemoteAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Removes a remote.
+message RemoveGitRemote {
+  Path folder = 1;
+  string name = 2;
+}
+
+message RemoveGitRemoteAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Fetches from remotes; nothing if it was cancelled.
+message FetchFromGit {
+  Path folder = 1;
+  repeated string remotes = 2;
+  GitFetchedTags tags = 3;
+}
+
+message FetchFromGitAnswer {
+  GitFetches fetched = 1;
+}
+
+// Fetches one branch; nothing if it was cancelled.
+message FetchGitBranch {
+  Path folder = 1;
+  string remote = 2;
+  string branch = 3;
+}
+
+message FetchGitBranchAnswer {
+  GitEnded ended = 1;
+}
+
+// Asks a remote for the commit that a branch of it is at; nothing if it was cancelled.
+message FindGitRemoteCommit {
+  Path folder = 1;
+  string remote = 2;
+  string branch = 3;
+}
+
+message FindGitRemoteCommitAnswer {
+  GitRemoteCommit commit = 1;
+}
+
+// Pushes; nothing if it was cancelled.
+message PushToGit {
+  Path folder = 1;
+  GitPushOptions options = 2;
+}
+
+message PushToGitAnswer {
+  GitPushed pushed = 1;
+}
+
+// The end of something that can be cancelled.
+message GitEnded {
+  // What git says if it failed.
+  optional string error = 1;
+}
+
+// What of a remote's tags a fetch brings.
+enum GitFetchedTags {
+  GIT_FETCHED_TAGS_UNSPECIFIED = 0;
+  GIT_FETCHED_TAGS_DEFAULT = 1;
+  GIT_FETCHED_TAGS_PRUNE = 2;
+  GIT_FETCHED_TAGS_ALL = 3;
+  GIT_FETCHED_TAGS_NONE = 4;
+}
+
+message GitFetches {
+  repeated GitFetch fetches = 1;
+}
+
+message GitFetch {
+  string remote = 1;
+  optional string error = 2;
+  // The branches that the remote no longer has.
+  repeated string pruned = 3;
+}
+
+message GitRemoteCommit {
+  // What git says if it couldn't ask.
+  optional string error = 1;
+  // None if the remote has no such branch.
+  optional string hash = 2;
+}
+
+message GitPushOptions {
+  string remote = 1;
+  // From where to where, as `git push` takes it.
+  string spec = 2;
+  bool set_upstream = 3;
+  GitForce force = 4;
+  // `--tags` or `--follow-tags`.
+  optional string tag_mode = 5;
+  bool skip_hooks = 6;
+}
+
+message GitForce {
+  oneof kind {
+    Nothing none = 1;
+    Nothing force = 2;
+    GitLease with_lease = 3;
+  }
+}
+
+// Only if the remote's branch is still at this commit.
+message GitLease {
+  string branch = 1;
+  string hash = 2;
+}
+
+message GitPushed {
+  repeated GitPushedRef results = 1;
+  // What git says if it failed.
+  optional string error = 2;
+  // How many commits went to a branch that was there before.
+  optional uint64 commits = 3;
+}
+
+message GitPushedRef {
+  GitPushedRefKind kind = 1;
+  string from = 2;
+  optional string reason = 3;
+  optional string range = 4;
+}
+
+enum GitPushedRefKind {
+  GIT_PUSHED_REF_KIND_UNSPECIFIED = 0;
+  GIT_PUSHED_REF_KIND_SUCCESS = 1;
+  GIT_PUSHED_REF_KIND_FORCED_UPDATE = 2;
+  GIT_PUSHED_REF_KIND_DELETED = 3;
+  GIT_PUSHED_REF_KIND_NEW_REF = 4;
+  GIT_PUSHED_REF_KIND_REJECTED = 5;
+  GIT_PUSHED_REF_KIND_UP_TO_DATE = 6;
+}

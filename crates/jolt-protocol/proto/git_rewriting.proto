@@ -1,0 +1,83 @@
+// Commits that are made anew.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_commits.proto";
+import "git_operations.proto";
+import "shared.proto";
+
+// The commits after another one up to the current one, the oldest first, or all of them.
+message ListGitCommitsAfter {
+  Path folder = 1;
+  optional string base = 2;
+}
+
+message ListGitCommitsAfterAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated string hashes = 2;
+}
+
+// What an interactive rebase starts with.
+message ReadGitCommitsToRebase {
+  Path folder = 1;
+  optional string base = 2;
+}
+
+message ReadGitCommitsToRebaseAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitCommitsToRebase found = 2;
+}
+
+// Makes the commits after another one anew without touching the files; nothing if that takes a rebase.
+message RewriteGitCommits {
+  Path folder = 1;
+  optional string base = 2;
+  repeated GitRebaseEntry entries = 3;
+}
+
+message RewriteGitCommitsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitRewritten rewritten = 2;
+}
+
+// Gives a commit another message.
+message RewordGitCommit {
+  Path folder = 1;
+  string commit = 2;
+  string message = 3;
+}
+
+message RewordGitCommitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitRewritten rewritten = 2;
+}
+
+// Puts the branches back to where they were before commits were rewritten.
+message UndoGitRewriting {
+  Path folder = 1;
+  GitRewritten rewritten = 2;
+}
+
+message UndoGitRewritingAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+message GitCommitsToRebase {
+  repeated GitCommit commits = 1;
+  // Whether git's settings have fixups go to their commits.
+  bool arranges_fixups = 2;
+  // The branches on the way that move along.
+  repeated GitBranchAt branches = 3;
+}
+
+message GitBranchAt {
+  string commit = 1;
+  string branch = 2;
+}

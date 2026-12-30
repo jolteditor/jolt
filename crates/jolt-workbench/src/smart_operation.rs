@@ -15,7 +15,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{
@@ -23,6 +22,7 @@ use gpui::{
     Subscription, WeakEntity, Window, div, px, size,
 };
 use jolt_git::{Change, Overwritten, UpdateFailure};
+use jolt_protocol::{GitLocalChanges, GitOperation, GitOperationDone, GitStashedChanges};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, Follow, PackCheck};
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -84,69 +84,38 @@ enum Choice {
     Cancel,
 }
 
-type Attempt = Result<(), UpdateFailure>;
-
-/// `GitPreservingProcess.execute`: `attempt` with the local changes stashed, which come back after it unless it left conflicts, and
-/// what to tell about that. Without a result the changes couldn't be saved.
-fn preserving(
-    repository: &Repository,
-    name: &str,
-    with_index: bool,
-    attempt: impl FnOnce(&Repository) -> Attempt,
-) -> (Option<Attempt>, Option<update_process::Notice>) {
-    let saved = match update_process::save_changes(repository, name) {
-        Ok(saved) => saved,
-        Err(notice) => return (None, Some(notice)),
-    };
-    let result = attempt(repository);
-    let notice = match &result {
-        _ if !saved => None,
-        Err(UpdateFailure::Conflicts) => Some(update_process::not_restored(name)),
-        _ => update_process::restore(repository, with_index),
-    };
-    (Some(result), notice)
-}
-
 impl Operation {
-    /// Has `attempt` do it, first as it is, and then as the user wants if local changes stand in its way: a second time with them
-    /// stashed, or with `true` to overwrite them.
-    pub async fn run(
-        &self,
-        attempt: impl Fn(&Repository, bool) -> Attempt + Send + Sync + 'static,
-        cx: &mut AsyncApp,
-    ) -> Result<(), Refused> {
-        let attempt = Arc::new(attempt);
+    /// Does it, first as it is, and then as the user wants if local changes stand in its way: a second time with them stashed, or
+    /// overwriting them.
+    pub async fn run(&self, operation: GitOperation, cx: &mut AsyncApp) -> Result<(), Refused> {
         self.in_window(cx, |this, window, cx| {
             this.editors().update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx));
         });
-        let failure = {
-            let (repository, attempt) = (self.repository.clone(), attempt.clone());
-            let Some(result) = self.in_background(cx, move || attempt(&repository, false)).await else { return Ok(()) };
-            let Err(failure) = result else { return Ok(()) };
-            failure
-        };
+        let Some(done) = self.attempt(operation.clone(), GitLocalChanges::Keep, cx).await else { return Ok(()) };
+        let Err(failure) = done.failure else { return Ok(()) };
         let UpdateFailure::LocalChangesOverwritten(blocked) = &failure else { return Err(Refused { failure, is_known: false }) };
-        let repository = self.repository.clone();
-        match self.ask(blocked, cx).await {
-            Choice::Cancel => Err(Refused { failure, is_known: true }),
-            Choice::Force => {
-                let result = self.in_background(cx, move || attempt(&repository, true)).await;
-                result.unwrap_or(Ok(())).map_err(|failure| Refused { failure, is_known: false })
-            }
+        let local_changes = match self.ask(blocked, cx).await {
+            Choice::Cancel => return Err(Refused { failure, is_known: true }),
+            Choice::Force => GitLocalChanges::Overwrite,
             Choice::Smart => {
-                let name = self.name.clone();
                 let with_index = cx.update(|cx| update_process::git_options(cx).staging_area);
-                let work = move || preserving(&repository, &name, with_index, |repository| attempt(repository, false));
-                let Some((result, notice)) = self.in_background(cx, work).await else { return Ok(()) };
-                if let Some(notice) = notice {
-                    self.in_window(cx, |_, _, cx| notice.show(&cx.weak_entity(), cx));
-                }
-                match result {
-                    Some(result) => result.map_err(|failure| Refused { failure, is_known: false }),
-                    None => Err(Refused { failure, is_known: true }),
-                }
+                GitLocalChanges::Stash { message: update_process::saved_as(&self.name), with_index }
             }
+        };
+        let Some(GitOperationDone { failure, stashed }) = self.attempt(operation, local_changes, cx).await else { return Ok(()) };
+        let is_known = matches!(stashed, GitStashedChanges::NotStashed(_));
+        if let Some(notice) = update_process::stashed_notice(stashed, &self.name, self.repository.root()) {
+            self.in_window(cx, |_, _, cx| notice.show(&cx.weak_entity(), cx));
         }
+        failure.map_err(|failure| Refused { failure, is_known })
+    }
+
+    /// Has the worker do it as a process of the status bar's; without a workbench any more it isn't done.
+    async fn attempt(&self, operation: GitOperation, local_changes: GitLocalChanges, cx: &mut AsyncApp) -> Option<GitOperationDone> {
+        let (progress, repository) = (self.progress.clone(), self.repository.clone());
+        let work = async move { repository.run_operation(operation, local_changes).await };
+        let task = self.workbench.update(cx, |this, cx| this.run_in_background(progress, String::new(), work, cx)).ok()?;
+        Some(task.await)
     }
 
     pub fn in_window(&self, cx: &mut AsyncApp, act: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
@@ -157,13 +126,6 @@ impl Operation {
         }
     }
 
-    /// Does `work` as a process of the status bar's; without a workbench any more it isn't done.
-    async fn in_background<T: Send + 'static>(&self, cx: &mut AsyncApp, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        let progress = self.progress.clone();
-        let task = self.workbench.update(cx, |this, cx| this.run_in_background(progress, String::new(), async move { work() }, cx)).ok()?;
-        Some(task.await)
-    }
-
     /// `showSmartOperationDialog`.
     async fn ask(&self, blocked: &Overwritten, cx: &mut AsyncApp) -> Choice {
         let files: HashSet<PathBuf> = blocked.files.iter().map(PathBuf::from).collect();
@@ -172,7 +134,7 @@ impl Operation {
         let changes = {
             let files = files.clone();
             let changes =
-                cx.background_spawn(async move { repository.here().status(false).map(|status| status.changes).unwrap_or_default() });
+                cx.background_spawn(async move { repository.status(false).await.map(|status| status.changes).unwrap_or_default() });
             let is_blocked =
                 |change: &Change| files.contains(&change.path) || change.old_path.as_ref().is_some_and(|old| files.contains(old));
             changes.await.into_iter().filter(is_blocked).collect::<Vec<_>>()
@@ -387,7 +349,7 @@ impl Question {
             return;
         }
         let repository = self.repository.clone();
-        let changes = cx.background_spawn(async move { repository.here().status(false).map(|status| status.changes) });
+        let changes = cx.background_spawn(async move { repository.status(false).await.map(|status| status.changes) });
         cx.spawn(async move |this, cx| {
             let changes = changes.await;
             this.update(cx, |this, cx| {
@@ -431,10 +393,17 @@ impl Question {
 
     fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (files, index) = self.tree.read(cx).selection_or_all(cx);
-        let head = self.repository.here().head();
         let changes = files.into_iter().filter_map(|file| self.changes.iter().find(|change| change.path == file.path));
-        let chain = changes.map(|change| ChangeRequest::local(self.repository.root(), change, head.as_deref())).collect();
-        crate::diff_window::open(chain, index, &self.project_root, cx.entity_id(), cx);
+        let changes: Vec<Change> = changes.cloned().collect();
+        let (repository, owner) = (self.repository.clone(), cx.entity_id());
+        let head = Box::pin({
+            let repository = repository.clone();
+            async move { repository.head().await }
+        });
+        crate::workers::detach(crate::workers::then(head, self, cx, move |this, head, cx| {
+            let chain = changes.iter().map(|change| ChangeRequest::local(repository.root(), change, head.as_deref())).collect();
+            crate::diff_window::open(chain, index, &this.project_root, owner, cx);
+        }));
     }
 
     /// `RollbackDialogAction`.
@@ -518,14 +487,18 @@ mod tests {
     use jolt_git::{Checkout, ResetMode};
 
     use super::*;
-    use crate::test_support::{commit, git, repository};
+    use crate::test_support::{commit, git, on_worker, repository};
+
+    fn stash(name: &str) -> GitLocalChanges {
+        GitLocalChanges::Stash { message: update_process::saved_as(name), with_index: false }
+    }
 
     fn text(folder: &tempfile::TempDir) -> String {
         std::fs::read_to_string(folder.path().join("a.txt")).expect("the file")
     }
 
     #[gpui::test]
-    fn local_changes_come_back_after_a_checkout(cx: &mut gpui::TestAppContext) {
+    async fn local_changes_come_back_after_a_checkout(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
         git(folder.path(), &["checkout", "-q", "-b", "other"]);
         commit(folder.path(), &[("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\n")], "second");
@@ -534,26 +507,25 @@ mod tests {
         let target = Checkout::Reference("other".to_owned());
         let refused = repository.checkout(&target, false).expect_err("the change is in the way");
         assert!(matches!(refused, UpdateFailure::LocalChangesOverwritten(blocked) if blocked.files == ["a.txt"]));
-        let (result, notice) = preserving(&crate::test_support::on_worker(&repository, cx), "checkout", false, |repository| {
-            repository.here().checkout(&target, false)
-        });
-        assert_eq!((result, notice.is_none()), (Some(Ok(())), true));
+        let check_out = GitOperation::CheckOut { target, is_shared: false };
+        let done = on_worker(&repository, cx).run_operation(check_out, stash("checkout")).await;
+        assert_eq!(done, GitOperationDone { failure: Ok(()), stashed: GitStashedChanges::Restored });
         assert_eq!(repository.current_branch().as_deref(), Some("other"));
         assert_eq!(text(&folder), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
         assert_eq!(git(folder.path(), &["stash", "list"]), "");
     }
 
     #[gpui::test]
-    fn changes_that_do_not_fit_any_more_are_told_about(cx: &mut gpui::TestAppContext) {
+    async fn changes_that_do_not_fit_any_more_are_told_about(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n")]);
         let first = repository.head().expect("a commit");
         commit(folder.path(), &[("a.txt", "2\n")], "second");
         std::fs::write(folder.path().join("a.txt"), "3\n").expect("written");
         assert!(repository.reset_head(ResetMode::Keep, &first).is_err());
-        let (result, notice) = preserving(&crate::test_support::on_worker(&repository, cx), "reset", false, |repository| {
-            repository.here().reset_head(ResetMode::Keep, &first)
-        });
-        assert_eq!((result, notice.is_some()), (Some(Ok(())), true));
+        let reset = GitOperation::Reset { mode: ResetMode::Keep, commit: first.clone() };
+        let GitOperationDone { failure, stashed } = on_worker(&repository, cx).run_operation(reset, stash("reset")).await;
+        assert_eq!((failure, matches!(stashed, GitStashedChanges::NotRestored(_))), (Ok(()), true));
+        assert!(update_process::stashed_notice(stashed, "reset", repository.root()).is_some());
         assert_eq!(repository.head(), Some(first));
         assert!(text(&folder).contains("<<<<<<<"));
         assert!(!git(folder.path(), &["stash", "list"]).is_empty(), "the change is safe");

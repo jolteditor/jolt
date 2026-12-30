@@ -12,6 +12,7 @@ use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, WeakEntity};
 
 use jolt_lsp::{FileChangeType, FileEvent};
+use jolt_protocol::{FindGitFileChanges, GitFile, GitFileChanges, GitMovedFile, MovedPath, TellGitOfFiles, WorkerPath};
 use jolt_settings::vcs_configuration::{self, Confirmation, FileQuestion, VcsOption};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, DoNotAsk};
@@ -22,146 +23,20 @@ use crate::editor_area::FileEvents;
 use crate::main_menu::{git_message, message};
 use crate::select_files_dialog::SelectFilesDialog;
 use crate::stage_tree::Kind;
-use jolt_git::Repository;
+use crate::workers::ProjectWorker;
+use jolt_git::Progress;
 
 /// IdeCoreBundle `dialog.options.do.not.ask`.
 const DO_NOT_ASK: &str = "Don't ask again";
-/// `Project.DIRECTORY_STORE_FOLDER`.
-const CONFIGURATION: &str = ".idea";
-
-/// How many paths one git command gets at most (`VcsFileUtil.chunkPaths` goes by their length).
-const MOST_PATHS: usize = 500;
-
-/// A file or folder of a repository, by its path from there.
-#[derive(Clone)]
-struct RepositoryFile {
-    repository: Repository,
-    path: PathBuf,
+fn worker_paths(paths: &[PathBuf]) -> Vec<WorkerPath> {
+    paths.iter().map(|path| crate::workers::folder(path)).collect()
 }
 
-impl RepositoryFile {
-    /// One under the project's version control: of its repository, or of one in the project.
-    fn find(project: &Path, own: Option<&Repository>, path: &Path) -> Option<Self> {
-        let repository = Repository::discover(path.parent()?)?;
-        let is_mapped = path.starts_with(project) || own.is_some_and(|own| own.root() == repository.root());
-        let relative = relative_path(path, repository.root())?;
-        is_mapped.then_some(Self { repository, path: relative })
-    }
-
-    fn full_path(&self) -> PathBuf {
-        self.repository.root().join(&self.path)
-    }
-
-    /// The tracked files that it is or has in it.
-    fn tracked(&self) -> Vec<PathBuf> {
-        self.repository.tracked_files(&self.path).unwrap_or_else(|error| {
-            log::error!("cannot list what git tracks of {}: {error}", self.path.display());
-            Vec::new()
-        })
-    }
-}
-
-/// The path from a repository's folder, whose own path git resolved, where `path` may go through a link to it.
-fn relative_path(path: &Path, root: &Path) -> Option<PathBuf> {
-    if let Ok(relative) = path.strip_prefix(root) {
-        return Some(relative.to_owned());
-    }
-    let (folder, real) = path.ancestors().skip(1).find_map(|folder| Some((folder, dunce::canonicalize(folder).ok()?)))?;
-    real.join(path.strip_prefix(folder).ok()?).strip_prefix(root).ok().map(Path::to_owned)
-}
-
-/// `GitUtil.sortFilePathsByGitRoot`.
-fn by_repository(files: Vec<RepositoryFile>) -> Vec<(Repository, Vec<PathBuf>)> {
-    let mut sorted: Vec<(Repository, Vec<PathBuf>)> = Vec::new();
-    for RepositoryFile { repository, path } in files {
-        match sorted.iter_mut().find(|(known, _)| known.root() == repository.root()) {
-            Some((_, paths)) => paths.push(path),
-            None => sorted.push((repository, vec![path])),
-        }
-    }
-    sorted
-}
-
-/// Leaves the files that git neither tracks nor ignores (`GitVFSListener.executeAdd`).
-fn untracked(files: Vec<RepositoryFile>) -> Vec<RepositoryFile> {
-    let left = std::cell::RefCell::new(Vec::new());
-    in_each(files, |repository, paths| {
-        let untracked = repository.untracked_files(paths)?;
-        let kept = paths.iter().filter(|path| untracked.contains(*path));
-        left.borrow_mut().extend(kept.map(|path| RepositoryFile { repository: repository.clone(), path: path.clone() }));
-        Ok(())
-    });
-    left.into_inner()
-}
-
-/// Has git do something in each repository; what fails is only logged, as IntelliJ's console has it.
-fn in_each(files: Vec<RepositoryFile>, run: impl Fn(&Repository, &[PathBuf]) -> jolt_git::Result<()>) {
-    for (repository, paths) in by_repository(files) {
-        for paths in paths.chunks(MOST_PATHS) {
-            run(&repository, paths).unwrap_or_else(|error| log::error!("git in {}: {error}", repository.root().display()));
-        }
-    }
-}
-
-/// What there is to tell git.
-#[derive(Default)]
-struct Pending {
-    added: Vec<RepositoryFile>,
-    deleted: Vec<RepositoryFile>,
-    /// Tracked files, from where to where.
-    moved: Vec<(RepositoryFile, RepositoryFile)>,
-    /// Those of which only the case of the path changed, where that is no other file.
-    changed_case: Vec<(RepositoryFile, RepositoryFile)>,
-}
-
-impl Pending {
-    fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.deleted.is_empty() && self.moved.is_empty() && self.changed_case.is_empty()
-    }
-
-    /// `StateProcessor.processAfterEvents` and `executePendingTasks`. What git knew of a file before the command its index tells still.
-    fn find(project: &Path, events: FileEvents) -> Self {
-        let own = Repository::discover(project);
-        let find = |path: &Path| RepositoryFile::find(project, own.as_ref(), path);
-        let FileEvents { mut created, mut deleted, moved } = events;
-        // `doNotDeleteAddedCopiedOrMovedFiles`: they were overwritten.
-        deleted.retain(|path| !created.contains(path) && !moved.iter().any(|(_, new)| new == path));
-        let mut pending = Self::default();
-        for (old, new) in moved {
-            let Some(source) = find(&old) else {
-                // It came from outside.
-                created.extend(new.is_file().then_some(new));
-                continue;
-            };
-            let tracked = source.tracked();
-            let Some(target) = find(&new) else {
-                pending.deleted.extend((!tracked.is_empty()).then_some(source));
-                continue;
-            };
-            for path in tracked {
-                let rest = path.strip_prefix(&source.path).unwrap_or(Path::new("")).to_owned();
-                let at = |folder: &Path| if rest.as_os_str().is_empty() { folder.to_owned() } else { folder.join(&rest) };
-                let to = RepositoryFile { repository: target.repository.clone(), path: at(&target.path) };
-                let from = RepositoryFile { repository: source.repository.clone(), path };
-                // `checkMovedAddedSourceBack`: another file is where it was.
-                if let Some(index) = created.iter().position(|created| *created == at(&old)) {
-                    created.remove(index);
-                    pending.added.push(to);
-                } else if is_same_file(&from.full_path(), &to.full_path()) {
-                    pending.changed_case.push((from, to));
-                } else {
-                    pending.moved.push((from, to));
-                }
-            }
-        }
-        // `ProjectConfigurationFilesProcessorImpl` has a notification for them.
-        let configuration = project.join(CONFIGURATION);
-        let created = created.iter().filter(|path| !path.starts_with(&configuration));
-        pending.added.extend(created.filter_map(|path| find(path)));
-        pending.added = untracked(std::mem::take(&mut pending.added));
-        pending.deleted.extend(deleted.iter().filter_map(|path| find(path)).filter(|file| !file.tracked().is_empty()));
-        pending
-    }
+/// Asks what git has to be told after these events.
+fn changes_of(folder: WorkerPath, events: FileEvents) -> FindGitFileChanges {
+    let FileEvents { created, deleted, moved } = events;
+    let moved = moved.iter().map(|(from, to)| MovedPath { from: crate::workers::folder(from), to: crate::workers::folder(to) }).collect();
+    FindGitFileChanges { folder, created: worker_paths(&created), deleted: worker_paths(&deleted), moved }
 }
 
 /// `getSingleFileAddTitle` and the like.
@@ -191,29 +66,41 @@ fn question_texts(question: FileQuestion) -> QuestionTexts {
 }
 
 /// The folder that all the files are in: the repository's, or the project's when they are in several.
-fn common_folder(files: &[RepositoryFile], project: &Path) -> PathBuf {
-    let shortest = files.iter().map(|file| file.repository.root()).min_by_key(|root| root.as_os_str().len());
+fn common_folder(files: &[GitFile], project: &Path) -> PathBuf {
+    let shortest = files.iter().map(|file| &*file.repository).min_by_key(|root| root.as_os_str().len());
     let has_all = |folder: &&Path| files.iter().all(|file| file.full_path().starts_with(folder));
     shortest.into_iter().chain([project]).find(has_all).unwrap_or(Path::new("/")).to_owned()
 }
 
 /// What to do with the files made, deleted and moved, one question after another (`StateProcessor.executePendingTasks`). When it
 /// `is_silent`, those made and deleted are told of without a question (`TriggerAdditionOrDeletion.processIt`).
-async fn process(this: &WeakEntity<Workbench>, pending: Pending, is_silent: bool, cx: &mut AsyncWindowContext) -> Option<()> {
-    let Pending { added, deleted, moved, changed_case } = pending;
+async fn process(
+    this: &WeakEntity<Workbench>,
+    worker: &ProjectWorker,
+    pending: GitFileChanges,
+    is_silent: bool,
+    cx: &mut AsyncWindowContext,
+) -> Option<()> {
+    let GitFileChanges { added, deleted, moved, changed_case } = pending;
     let stages = this.read_with(cx, |_, cx| crate::VcsSettings::get(cx).staging_area).ok()?;
     let added = if is_silent { added } else { choose(this, FileQuestion::Add, added, true, cx).await? };
-    let add = move |repository: &Repository, paths: &[PathBuf]| {
-        // With the staging area the text is left to be staged (`executeAddingToIndex`).
-        if stages && !is_silent { repository.add_as_empty(paths) } else { repository.add(paths) }
+    // With the staging area the text is left to be staged (`executeAddingToIndex`).
+    let as_empty = stages && !is_silent;
+    let telling = |added, as_empty, deleted, changed_case| {
+        let folder = worker.folder();
+        let (worker, request) = (worker.clone(), TellGitOfFiles { folder, added, as_empty, deleted, changed_case });
+        async move {
+            if let Err(error) = worker.change(request, &Progress::default()).await {
+                log::error!("cannot tell git of files: {error}");
+            }
+        }
     };
-    run(this, "add.adding", !added.is_empty(), move || in_each(added, add), cx).await?;
+    run(this, "add.adding", !added.is_empty(), telling(added, as_empty, Vec::new(), Vec::new()), cx).await?;
     let deleted = if is_silent { deleted } else { choose(this, FileQuestion::Remove, deleted, false, cx).await? };
-    let remove = |repository: &Repository, paths: &[PathBuf]| repository.remove_from_index(paths, true);
-    run(this, "remove.removing", !deleted.is_empty(), move || in_each(deleted, remove), cx).await?;
+    run(this, "remove.removing", !deleted.is_empty(), telling(Vec::new(), false, deleted, Vec::new()), cx).await?;
 
     // `performMoveRename`.
-    let (mut old, mut new): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
+    let (mut old, mut new): (Vec<_>, Vec<_>) = moved.into_iter().map(|GitMovedFile { from, to }| (from, to)).unzip();
     if stages {
         new = choose(this, FileQuestion::Add, new, false, cx).await?;
         old = choose(this, FileQuestion::Remove, old, false, cx).await?;
@@ -224,14 +111,7 @@ async fn process(this: &WeakEntity<Workbench>, pending: Pending, is_silent: bool
         }
     }
     let is_moved = !old.is_empty() || !new.is_empty() || !changed_case.is_empty();
-    let record = move || {
-        in_each(new, |repository, paths| repository.add(paths));
-        in_each(old, remove);
-        for (old, new) in changed_case {
-            in_each(vec![old], |repository, old| repository.record_case_change(&old[0], &new.path));
-        }
-    };
-    run(this, "progress.title.moving.files", is_moved, record, cx).await?;
+    run(this, "progress.title.moving.files", is_moved, telling(new, false, old, changed_case), cx).await?;
     this.update(cx, |this, cx| this.refresh_vcs(cx)).ok()
 }
 
@@ -240,11 +120,11 @@ async fn run(
     this: &WeakEntity<Workbench>,
     title: &str,
     has_work: bool,
-    work: impl FnOnce() + Send + 'static,
+    work: impl Future<Output = ()> + Send + 'static,
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     if has_work {
-        this.update(cx, |this, cx| this.run_in_background(git_message(title, cx), String::new(), async move { work() }, cx)).ok()?.await;
+        this.update(cx, |this, cx| this.run_in_background(git_message(title, cx), String::new(), work, cx)).ok()?.await;
     }
     Some(())
 }
@@ -254,10 +134,10 @@ async fn run(
 async fn choose(
     this: &WeakEntity<Workbench>,
     question: FileQuestion,
-    files: Vec<RepositoryFile>,
+    files: Vec<GitFile>,
     as_files: bool,
     cx: &mut AsyncWindowContext,
-) -> Option<Vec<RepositoryFile>> {
+) -> Option<Vec<GitFile>> {
     if files.is_empty() {
         return Some(files);
     }
@@ -297,12 +177,12 @@ impl Workbench {
         }
         // `saveUnsavedVcsIgnoreFiles`.
         self.editors.update(cx, |editors, cx| editors.save_files_named(".gitignore", window, cx));
-        let project = self.root.clone();
-        let pending = cx.background_spawn(async move { Pending::find(&project, events) });
+        let worker = crate::workers::of_project(&self.root, cx);
+        let pending = crate::workers::ask(&self.root, |folder| changes_of(folder, events), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let pending = pending.await;
+            let pending = pending.await.unwrap_or_default();
             if !pending.is_empty() {
-                process(&this, pending, is_silent, cx).await;
+                process(&this, &worker, pending, is_silent, cx).await;
             }
         })
     }
@@ -314,23 +194,20 @@ impl Workbench {
         if !is_wanted || !self.trusted {
             return;
         }
-        let (project, configuration) = (self.root.clone(), self.root.join(CONFIGURATION));
-        let is_new = |file: &&FileEvent| file.kind == FileChangeType::CREATED && !file.path.starts_with(&configuration);
+        let is_new = |file: &&FileEvent| file.kind == FileChangeType::CREATED;
         let created: Vec<PathBuf> = changes.files.iter().filter(is_new).map(|file| file.path.clone()).collect();
         if created.is_empty() {
             return;
         }
         let stages = crate::VcsSettings::get(cx).staging_area;
+        let worker = crate::workers::of_project(&self.root, cx);
         let added = cx.background_spawn(async move {
-            let own = Repository::discover(&project);
-            let files = created.iter().filter_map(|path| RepositoryFile::find(&project, own.as_ref(), path)).collect();
-            let has_added = std::cell::Cell::new(false);
-            in_each(files, |repository, paths| {
-                let untracked: Vec<PathBuf> = repository.untracked_files(paths)?.into_iter().collect();
-                has_added.set(has_added.get() || !untracked.is_empty());
-                if stages { repository.add_as_empty(&untracked) } else { repository.add(&untracked) }
-            });
-            has_added.get()
+            let created = FindGitFileChanges { created: worker_paths(&created), ..changes_of(worker.folder(), FileEvents::default()) };
+            let added = worker.ask(created).await.unwrap_or_default().added;
+            let has_added = !added.is_empty();
+            let (deleted, changed_case) = Default::default();
+            let request = TellGitOfFiles { folder: worker.folder(), added, as_empty: stages, deleted, changed_case };
+            has_added && worker.change(request, &Progress::default()).await.is_ok()
         });
         cx.spawn(async move |this, cx| {
             if added.await {
@@ -344,11 +221,11 @@ impl Workbench {
     fn ask_about(
         &mut self,
         question: FileQuestion,
-        files: Vec<RepositoryFile>,
+        files: Vec<GitFile>,
         as_files: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Vec<RepositoryFile>> {
+    ) -> oneshot::Receiver<Vec<GitFile>> {
         let (answer, answered) = oneshot::channel();
         let texts = question_texts(question);
         let project = self.root.clone();
@@ -380,7 +257,7 @@ impl Workbench {
             return answered;
         }
         let folder = common_folder(&files, &self.root);
-        let relative = |file: &RepositoryFile| file.full_path().strip_prefix(&folder).map(Path::to_path_buf).unwrap_or_default();
+        let relative = |file: &GitFile| file.full_path().strip_prefix(&folder).map(Path::to_path_buf).unwrap_or_default();
         // `SelectFilesDialog` shows files by their status, `SelectFilePathsDialog` paths, which have none.
         let kind = if as_files { Kind::Unversioned } else { Kind::Paths };
         let content = cx.new(|cx| SelectFilesDialog::new(kind, files.iter().map(relative).collect(), &folder, &self.root, cx));
@@ -395,7 +272,7 @@ impl Workbench {
             let agreed = result == DialogResult::Button(1);
             remember(do_not_ask.checked.get(), agreed);
             let chosen = if agreed { content.read(cx).chosen() } else { Vec::new() };
-            let is_chosen = |file: &RepositoryFile| {
+            let is_chosen = |file: &GitFile| {
                 let path = file.full_path();
                 chosen.iter().any(|chosen| folder.join(chosen) == path)
             };
@@ -403,94 +280,5 @@ impl Workbench {
         };
         DialogWrapper::open(options, window, done, cx);
         answered
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn finds_what_to_tell_git() {
-        let project = std::env::temp_dir().join(format!("jolt-vcs-listener-{}", std::process::id()));
-        fs::create_dir_all(project.join("dir")).unwrap();
-        fs::create_dir_all(project.join(CONFIGURATION)).unwrap();
-        let project = dunce::canonicalize(&project).unwrap();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git").current_dir(&project).args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            String::from_utf8_lossy(&output.stdout).into_owned()
-        };
-        let at = |path: &str| project.join(path);
-        let write = |path: &str| fs::write(project.join(path), path).unwrap();
-        git(&["init", "-q", "-b", "main"]);
-        [".gitignore", "a.txt", "b.txt", "case.txt", "dir/one", "dir/two", "gone.txt"].into_iter().for_each(write);
-        fs::write(at(".gitignore"), "*.log").unwrap();
-        git(&["add", "-A"]);
-        let find = |created: &[&str], deleted: &[&str], moved: &[(&str, &str)]| {
-            let all = |paths: &[&str]| paths.iter().map(|path| at(path)).collect();
-            let moved = moved.iter().map(|(old, new)| (at(old), at(new))).collect();
-            Pending::find(&project, FileEvents { created: all(created), deleted: all(deleted), moved })
-        };
-        let paths = |files: &[RepositoryFile]| files.iter().map(|file| file.path.to_string_lossy().replace('\\', "/")).collect::<Vec<_>>();
-        let pairs = |moved: &[(RepositoryFile, RepositoryFile)]| {
-            let (old, new): (Vec<_>, Vec<_>) = moved.iter().cloned().unzip();
-            paths(&old).into_iter().zip(paths(&new)).collect::<Vec<_>>()
-        };
-        let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
-
-        // Neither ignored files nor the project's settings, nor what git has already.
-        ["new.txt", "new.log", ".idea/new.xml"].into_iter().for_each(write);
-        let pending = find(&["new.txt", "new.log", ".idea/new.xml", "a.txt"], &["a.txt", "gone.txt", "never.txt"], &[]);
-        assert_eq!(paths(&pending.added), ["new.txt"]);
-        assert_eq!(paths(&pending.deleted), ["gone.txt"]);
-
-        // A folder with a file that git doesn't know, and one moved over another.
-        write("dir/new");
-        fs::rename(at("dir"), at("moved")).unwrap();
-        fs::rename(at("a.txt"), at("b.txt")).unwrap();
-        let pending = find(&[], &["b.txt"], &[("dir", "moved"), ("a.txt", "b.txt"), ("new.txt", "old.txt")]);
-        assert_eq!(pairs(&pending.moved), [pair("dir/one", "moved/one"), pair("dir/two", "moved/two"), pair("a.txt", "b.txt")]);
-        assert!(pending.added.is_empty() && pending.deleted.is_empty());
-
-        // Another file is where the moved one was.
-        fs::rename(at("b.txt"), at("c.txt")).unwrap();
-        write("b.txt");
-        let pending = find(&["b.txt"], &[], &[("b.txt", "c.txt")]);
-        assert_eq!((paths(&pending.added), pending.moved.len()), (vec!["c.txt".to_owned()], 0));
-
-        // Out of the project, and into it.
-        let outside = project.with_extension("outside");
-        fs::rename(at("c.txt"), &outside).unwrap();
-        let moved = vec![(at("b.txt"), outside.clone())];
-        let pending = Pending::find(&project, FileEvents { moved, ..Default::default() });
-        assert_eq!(paths(&pending.deleted), ["b.txt"]);
-        fs::rename(&outside, at("back.txt")).unwrap();
-        let moved = vec![(outside, at("back.txt"))];
-        assert_eq!(paths(&Pending::find(&project, FileEvents { moved, ..Default::default() }).added), ["back.txt"]);
-
-        // Only the case changed: git needs another command where these are one file.
-        fs::rename(at("case.txt"), at("CASE.txt")).unwrap();
-        let pending = find(&[], &[], &[("case.txt", "CASE.txt")]);
-        let ignores_case = at("case.txt").exists();
-        assert_eq!(pairs(if ignores_case { &pending.changed_case } else { &pending.moved }), [pair("case.txt", "CASE.txt")]);
-        for (old, new) in pending.changed_case {
-            old.repository.record_case_change(&old.path, &new.path).unwrap();
-            assert!(git(&["ls-files"]).lines().any(|path| path == "CASE.txt"));
-        }
-
-        #[cfg(unix)]
-        {
-            let link = project.with_extension("link");
-            std::os::unix::fs::symlink(&project, &link).unwrap();
-            let events =
-                FileEvents { created: vec![link.join("back.txt")], deleted: vec![link.join("moved/gone/one")], ..Default::default() };
-            assert_eq!(paths(&Pending::find(&link, events).added), ["back.txt"]);
-            assert_eq!(relative_path(&link.join("no/such/file"), &project), Some("no/such/file".into()));
-            fs::remove_file(&link).ok();
-        }
-        fs::remove_dir_all(&project).ok();
     }
 }

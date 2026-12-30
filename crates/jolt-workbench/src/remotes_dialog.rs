@@ -201,7 +201,14 @@ impl RemotesDialog {
                 let error = format!("Cannot add remote {name} '{url}'");
                 let repository = dialog.repository.clone();
                 let fetch_remote = fetch.then(|| (name.clone(), url.clone()));
-                dialog.run_task("Add Remote", error, fetch_remote, window, cx, move || repository.here().add_remote(&name, &url));
+                dialog.run_task(
+                    "Add Remote",
+                    error,
+                    fetch_remote,
+                    window,
+                    cx,
+                    async move { repository.define_remote(None, &name, &url).await },
+                );
             })
             .ok();
         });
@@ -235,7 +242,7 @@ impl RemotesDialog {
                         let repository = dialog.repository.clone();
                         let name = remote.name.clone();
                         let error = format!("Cannot remove remote {description}");
-                        dialog.run_task("Remove Remote", error, None, window, cx, move || repository.here().remove_remote(&name));
+                        dialog.run_task("Remove Remote", error, None, window, cx, async move { repository.remove_remote(&name).await });
                     })
                     .ok();
                 })
@@ -259,16 +266,9 @@ impl RemotesDialog {
                 let error = format!("Cannot change remote {} to {name} '{url}'", remote.name);
                 let repository = dialog.repository.clone();
                 let fetch_remote = fetch.then(|| (name.clone(), url.clone()));
-                let (old_name, old_url) = (remote.name.clone(), remote.url.clone());
-                dialog.run_task("Change Remote", error, fetch_remote, window, cx, move || {
-                    // `changeRemote`: the URL is set on the new name.
-                    if name != old_name {
-                        repository.here().rename_remote(&old_name, &name)?;
-                    }
-                    if url != old_url {
-                        repository.here().set_remote_url(&name, &url)?;
-                    }
-                    Ok(())
+                let old_name = remote.name.clone();
+                dialog.run_task("Change Remote", error, fetch_remote, window, cx, async move {
+                    repository.define_remote(Some(&old_name), &name, &url).await
                 });
             })
             .ok();
@@ -284,19 +284,19 @@ impl RemotesDialog {
         fetch: Option<(String, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        operation: impl FnOnce() -> jolt_git::Result<()> + Send + 'static,
+        operation: impl Future<Output = jolt_git::Result<()>> + Send + 'static,
     ) {
         let repository = self.repository.clone();
         let tags = jolt_git::FetchTagsMode::from_index(crate::update_process::git_options(cx).fetch_tags);
         let task = cx.background_spawn(async move {
-            let result = operation();
+            let result = operation.await;
             // `doFetch`: the remote with that name and URL, once the repository is read again.
             let mut fetched = None;
             if let Some((name, url)) = fetch {
                 let remotes = repository.remotes_with_urls().await.unwrap_or_default();
                 if remotes.iter().any(|(remote, urls)| *remote == name && urls.contains(&url)) {
-                    let result = repository.here().fetch(&name, tags);
-                    fetched = Some((name, result));
+                    let result = repository.fetch(std::slice::from_ref(&name), tags, &jolt_git::Progress::default()).await;
+                    fetched = result.unwrap_or_default().pop().map(|result| (name, result));
                 }
             }
             (result, fetched)

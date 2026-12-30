@@ -102,7 +102,7 @@ impl Push {
         cx.spawn(async move |cx| {
             let done = self.execute(&progress, cx).await;
             let received = match &done {
-                Some(done) => self.received(&done.updates, cx).await,
+                Some(done) => self.received(&done.updates).await,
                 None => None,
             };
             cx.update(|cx| {
@@ -160,17 +160,17 @@ impl Push {
     }
 
     /// The commits that the updates brought.
-    async fn received(&self, updates: &Updates, cx: &mut AsyncApp) -> Option<Received> {
+    async fn received(&self, updates: &Updates) -> Option<Received> {
         let (repository, (start, end)) = (self.repository.clone(), updates.range.clone()?);
         let paths = crate::update_info_filter::update_paths(&self.request.project);
-        cx.background_spawn(async move { Received::between(&repository, &start, &end, paths.as_deref()) }).await
+        Received::between(&repository, &start, &end, paths.as_deref()).await
     }
 
     /// `GitPushOperation.push`; `expected` is where the target has to be instead of where the request says.
     async fn push(&self, force: ForceMode, expected: Option<String>, progress: &Progress, cx: &mut AsyncApp) -> Option<PushRepoResult> {
         let (repository, request, progress) = (self.repository.clone(), self.request.clone(), progress.clone());
         cx.background_spawn(async move {
-            let result = push_once(&repository, &request, force, expected, &progress)?;
+            let result = push_once(&repository, &request, force, expected, &progress).await?;
             use PushResultType::{Forced, NewBranch, Success, UpToDate};
             if matches!(result.kind, Success | NewBranch | Forced | UpToDate) {
                 crate::push_targets::remember(&request.project, &repository, &request).await;
@@ -208,7 +208,7 @@ impl Push {
         let has_problem = cx
             .background_spawn(async move {
                 let target = format!("refs/remotes/{}", request.target.remote_branch());
-                repository.here().has_merges_with_conflicts(&target, &request.source.revision())
+                repository.has_merges_with_conflicts(&target, &request.source.revision()).await
             })
             .await;
         let (answer, answered) = futures::channel::oneshot::channel();
@@ -249,7 +249,10 @@ impl Push {
     async fn update(&self, method: UpdateMethod, updates: &mut Updates, cx: &mut AsyncApp) -> UpdateResult {
         let repository = self.repository.clone();
         let tags = cx.update(|cx| jolt_git::FetchTagsMode::from_index(update_process::git_options(cx).fetch_tags));
-        let outcome = cx.background_spawn(async move { update_process::update(&repository, method, tags, false) }).await;
+        let outcome = {
+            let message = update_process::saved_as("Update");
+            cx.background_spawn(async move { update_process::update_from(&repository, method, tags, false, None, message).await }).await
+        };
         cx.update(|cx| {
             for notice in outcome.notifications {
                 notice.show(&self.workbench, cx);
@@ -329,7 +332,7 @@ impl Push {
         // `GitFetchSupportImpl.withIndicator`: GitBundle `git.fetch.progress`.
         let running = RunningProcess::start(text.clone(), text, progress.clone(), processes, cx);
         let (repository, PushTarget { remote, branch, .. }) = (self.repository.clone(), self.request.target.clone());
-        let task = cx.background_spawn(async move { repository.here().fetch_branch(&remote, &branch, &progress) });
+        let task = cx.background_spawn(async move { repository.fetch_branch(&remote, &branch, &progress).await });
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
             let fetched = task.await;
@@ -388,7 +391,7 @@ impl RunningProcess {
 }
 
 /// `GitPushOperation.doPush` for the request, read into the source's result; none once cancelled.
-fn push_once(
+async fn push_once(
     repository: &Repository,
     request: &PushRequest,
     force: ForceMode,
@@ -420,8 +423,8 @@ fn push_once(
         tag_mode: request.tag_mode.clone(),
         skip_hooks: false,
     };
-    let output = repository.here().push(&options, progress)?;
-    Some(push_repo_result(repository.here(), &output, &source, &target))
+    let pushed = repository.push(options, progress).await?;
+    Some(push_repo_result(&pushed, &source, &target))
 }
 
 /// `GitRejectedPushUpdateDialog` for the project's one repository: Merge, Rebase (or Rebase
@@ -535,7 +538,7 @@ mod tests {
         let doing = push.clone();
         let execute = async move |mut cx: AsyncApp| {
             let done = doing.execute(&Progress::default(), &mut cx).await.expect("not cancelled");
-            let received = doing.received(&done.updates, &mut cx).await;
+            let received = doing.received(&done.updates).await;
             (done, received)
         };
         let (done, received) = cx.spawn(execute).await;

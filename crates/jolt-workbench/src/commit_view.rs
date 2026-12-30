@@ -664,9 +664,9 @@ impl CommitView {
     fn run_on_index(&mut self, repository: Repository, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
             match operation {
-                Operation::Add => repository.here().add(&paths),
-                Operation::Reset => repository.here().reset(&paths),
-                Operation::Revert => repository.here().revert_unstaged(&paths),
+                Operation::Add => repository.add(&paths, false).await,
+                Operation::Reset => repository.reset(&paths).await,
+                Operation::Revert => repository.revert_unstaged(&paths).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -693,7 +693,7 @@ impl CommitView {
     /// `GitStashSilentlyAction`: stashes the changes without asking.
     fn stash(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
-        let task = cx.background_spawn(async move { repository.here().stash() });
+        let task = cx.background_spawn(async move { repository.stash_push(false, false, "").await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {

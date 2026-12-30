@@ -4,11 +4,11 @@ use jolt_git::{Change, CheckedOut, Error, FileStatus, Pending, RepositoryState, 
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, DeleteUnchangedGitWorktree, FileInGitRepository, FindGitRepositories,
-    FindGitRoots, GitBranchInUse, GitChanges, GitChangesByKind, GitFileState, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome,
-    GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, LocalGitBranch, MeasureGitWorktree,
-    ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending, ReadGitRefs,
-    ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending,
+    AddGitWorktree, AddedGitWorktree, CloneGitRepository, DeleteGitWorktree, DeleteUnchangedGitWorktree, FileInGitRepository,
+    FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges, GitChangesByKind, GitFileState, GitOrigin, GitRefs, GitRepository,
+    GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, LocalGitBranch,
+    MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending,
+    ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending,
 };
 use crate::path::WorkerPath;
 use crate::wire;
@@ -151,4 +151,12 @@ impl Field<Option<wire::add_git_worktree_answer::Added>> for AddedGitWorktree {
             Added::Error(error) => Self::Failed(Error(error)),
         })
     }
+}
+
+messages! {
+    CloneGitRepository = CloneGitRepository { folder, url }
+}
+
+wrapped! {
+    Option<Result<(), Error>> = CloneGitRepositoryAnswer { ended }
 }

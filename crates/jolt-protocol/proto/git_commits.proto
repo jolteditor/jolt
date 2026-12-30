@@ -233,17 +233,6 @@ message ResolveGitRevisionAnswer {
   optional string hash = 1;
 }
 
-// The last commit that two revisions have in common.
-message FindGitMergeBase {
-  Path folder = 1;
-  string a = 2;
-  string b = 3;
-}
-
-message FindGitMergeBaseAnswer {
-  optional string hash = 1;
-}
-
 // How many commits a range has.
 message CountGitCommits {
   Path folder = 1;
@@ -316,4 +305,35 @@ enum GitNotVerified {
 message GitDivergence {
   uint64 left = 1;
   uint64 right = 2;
+}
+
+// Whether merge commits that a branch has beyond another one had conflicts, which a rebase would bring up again.
+message CheckGitMergeConflicts {
+  Path folder = 1;
+  string base = 2;
+  string current = 3;
+}
+
+message CheckGitMergeConflictsAnswer {
+  bool has_conflicts = 1;
+}
+
+// What came to a branch that moved from one commit to another; nothing without commits.
+message ReadGitReceivedCommits {
+  Path folder = 1;
+  string start = 2;
+  string end = 3;
+  repeated string paths = 4;
+}
+
+message ReadGitReceivedCommitsAnswer {
+  GitReceivedCommits received = 1;
+}
+
+message GitReceivedCommits {
+  uint64 commits = 1;
+  // How many files have changed.
+  uint64 files = 2;
+  // How many of the commits change the paths asked for, if there were any.
+  optional uint64 matching = 3;
 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
 use jolt_editor::{Editor, EditorEvent};
 use jolt_git::{Commit, CommitContent, FileStatus, PartialFile, StatusRecord};
+use jolt_protocol::GitCommitted;
 use jolt_settings::VcsAppOption;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
@@ -186,13 +187,11 @@ impl CommitView {
         let task = cx.background_spawn({
             let text = text.clone();
             async move {
-                let result = match what {
-                    What::Staged { add } => repository.here().add(&add).and_then(|()| repository.here().commit_staged(&text, amend)),
-                    What::Files { content, unversioned } => {
-                        repository.here().add(&unversioned).and_then(|()| repository.here().commit(&text, &content, amend))
-                    }
+                let content = match what {
+                    What::Staged { add } => GitCommitted::Index { add },
+                    What::Files { content, unversioned } => GitCommitted::Files { unversioned, content },
                 };
-                result.map(|()| repository.here().head())
+                repository.commit(&text, content, amend).await
             }
         });
         cx.spawn_in(window, async move |this, cx| {

@@ -7,10 +7,10 @@ use jolt_vcs_log::NotLinear;
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    CheckGitLinearHistory, CompareGitRevisions, CountGitCommits, CountGitDivergence, FindGitCommits, FindGitMergeBase,
-    FindGitRemoteBranches, ReadGitChangesToParents, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages,
-    ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitContainingBranches, ReadGitLastMessage, ReadGitOutgoingCommits,
-    ReadGitSignatures, ResolveGitRevision,
+    CheckGitLinearHistory, CheckGitMergeConflicts, CompareGitRevisions, CountGitCommits, CountGitDivergence, FindGitCommits,
+    FindGitRemoteBranches, GitReceivedCommits, ReadGitChangesToParents, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails,
+    ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitContainingBranches, ReadGitLastMessage,
+    ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ResolveGitRevision,
 };
 use crate::wire;
 
@@ -66,7 +66,6 @@ messages! {
     ReadGitLastMessage = ReadGitLastMessage { folder }
     ReadGitSignatures = ReadGitSignatures { folder, hashes }
     ResolveGitRevision = ResolveGitRevision { folder, revision }
-    FindGitMergeBase = FindGitMergeBase { folder, a, b }
     CountGitCommits = CountGitCommits { folder, range }
     CountGitDivergence = CountGitDivergence { folder, left, right }
     FindGitRemoteBranches = FindGitRemoteBranches { folder, hash }
@@ -89,7 +88,6 @@ results! {
 
 wrapped! {
     Option<String> = ResolveGitRevisionAnswer { hash }
-    Option<String> = FindGitMergeBaseAnswer { hash }
     Option<usize> = CountGitCommitsAnswer { count }
     Option<(usize, usize)> = CountGitDivergenceAnswer { counts }
     Vec<String> = FindGitRemoteBranchesAnswer { branches }
@@ -145,6 +143,26 @@ impl Field<Vec<wire::GitSignature>> for HashMap<String, Signature> {
         };
         wire.into_iter().map(|wire| Ok((wire.hash, signature(wire.kind.ok_or(Unknown("kind"))?)?))).collect()
     }
+}
+
+messages! {
+    CheckGitMergeConflicts = CheckGitMergeConflicts { folder, base, current }
+}
+
+wrapped! {
+    bool = CheckGitMergeConflictsAnswer { has_conflicts }
+}
+
+messages! {
+    ReadGitReceivedCommits = ReadGitReceivedCommits { folder, start, end, paths }
+}
+
+wrapped! {
+    Option<GitReceivedCommits> = ReadGitReceivedCommitsAnswer { received }
+}
+
+messages! {
+    GitReceivedCommits = GitReceivedCommits { commits, files, matching }
 }
 
 #[cfg(test)]

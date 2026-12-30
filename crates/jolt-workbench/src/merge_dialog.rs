@@ -26,7 +26,7 @@ use jolt_ui::{ActiveTheme, FontMetrics};
 use crate::git::Repository;
 use crate::git_options::{GAP, GitOption, LAST_FIELD, Options, render_command, row_height};
 use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, validate_branch};
-use jolt_protocol::GitInfo;
+use jolt_protocol::{GitInfo, GitMergeOption};
 
 /// `CmdLabel`'s width for "git merge" (`JBDimension(100, …)`).
 const CMD_WIDTH: f32 = 100.;
@@ -51,6 +51,22 @@ pub(crate) enum MergeOption {
     NoCommit,
     NoVerify,
     AllowUnrelatedHistories,
+}
+
+impl MergeOption {
+    /// As the merge takes it; one with an empty message isn't given.
+    pub(crate) fn in_merge(self, message: &str) -> Option<GitMergeOption> {
+        Some(match self {
+            Self::NoFf => GitMergeOption::NoFastForward,
+            Self::FfOnly => GitMergeOption::FastForwardOnly,
+            Self::Squash => GitMergeOption::Squash,
+            Self::CommitMessage if message.is_empty() => return None,
+            Self::CommitMessage => GitMergeOption::Message(message.to_owned()),
+            Self::NoCommit => GitMergeOption::NoCommit,
+            Self::NoVerify => GitMergeOption::NoVerify,
+            Self::AllowUnrelatedHistories => GitMergeOption::AllowUnrelatedHistories,
+        })
+    }
 }
 
 impl GitOption for MergeOption {

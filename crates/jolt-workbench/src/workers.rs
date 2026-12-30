@@ -43,6 +43,11 @@ impl ProjectWorker {
     pub async fn ask<R: Ask>(&self, request: R) -> Option<R::Answer> {
         self.client.ask(request).await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok()
     }
+
+    /// Has something changed. It goes on to its end even if this is dropped; `progress` tells how it goes and cancels it.
+    pub async fn change<R: Ask>(&self, request: R, progress: &Progress) -> Result<R::Answer, Error> {
+        self.client.ask_with_progress(request, progress).await.map_err(no_answer)
+    }
 }
 
 pub(crate) fn of_project(root: &Path, cx: &mut App) -> ProjectWorker {
@@ -79,7 +84,11 @@ pub(crate) fn change<R: Ask>(
     cx: &mut App,
 ) -> BoxFuture<'static, Result<R::Answer, Error>> {
     let answer = client(cx).ask_with_progress(request(folder(root)), progress);
-    Box::pin(async move { answer.await.map_err(|error| Error(format!("No answer from the project's worker: {error}"))) })
+    Box::pin(async move { answer.await.map_err(no_answer) })
+}
+
+fn no_answer(error: impl std::fmt::Display) -> Error {
+    Error(format!("No answer from the project's worker: {error}"))
 }
 
 fn client(cx: &mut App) -> &Client {

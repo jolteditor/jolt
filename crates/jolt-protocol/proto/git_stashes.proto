@@ -1,0 +1,78 @@
+// Stashes.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Stashes the local changes; without a message git makes one.
+message StashGitChanges {
+  Path folder = 1;
+  bool keep_index = 2;
+  bool include_untracked = 3;
+  string message = 4;
+}
+
+message StashGitChangesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Brings the changes of a stash back.
+message UnstashGitChanges {
+  Path folder = 1;
+  string stash = 2;
+  bool pop = 3;
+  bool reinstate_index = 4;
+}
+
+message UnstashGitChangesAnswer {
+  GitUnstashFailure failure = 1;
+}
+
+// Checks out a new branch with the changes of a stash.
+message BranchFromGitStash {
+  Path folder = 1;
+  string branch = 2;
+  string stash = 3;
+}
+
+message BranchFromGitStashAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Deletes a stash.
+message DropGitStash {
+  Path folder = 1;
+  string stash = 2;
+}
+
+message DropGitStashAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Deletes every stash.
+message ClearGitStashes {
+  Path folder = 1;
+}
+
+message ClearGitStashesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Why the changes of a stash didn't come back, or not as they were.
+message GitUnstashFailure {
+  oneof kind {
+    // Git's message.
+    string index_conflict = 1;
+    Nothing conflicts = 2;
+    Nothing untracked_overwritten = 3;
+    Nothing local_changes_overwritten = 4;
+    // Git's message.
+    string error = 5;
+  }
+}

@@ -6076,7 +6076,7 @@ Apache 2.0.
     - A stop to edit gives a notification with "Continue" and "Abort".
   - The commits after the edited ones are made anew without touching the files, keeping authors, dates and signing. Where that
     doesn't work (conflicts, local changes in the way) git's own rebase does it, with local changes put aside; at a conflict it can be
-    continued or aborted.
+    continued or aborted. The local changes come back after both.
   - The notification offers "Undo", and "Edit again" for the last commit. It goes once the branch moves or the commits are in a
     protected remote branch.
   - Refused with a reason: commits of other branches or in a protected remote one, merges, and merges between the commits and the

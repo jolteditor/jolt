@@ -56,7 +56,11 @@ pub(crate) async fn detect(
         return None;
     }
     let tracked = repository.resolve(&format!("refs/remotes/{}", target.remote_branch())).await?;
-    let remote_tip = match asking.and_then(|progress| repository.here().remote_branch_commit(&target.remote, &target.branch, progress)) {
+    let told = match asking {
+        Some(progress) => repository.remote_branch_commit(&target.remote, &target.branch, progress).await,
+        None => None,
+    };
+    let remote_tip = match told {
         Some(Ok(Some(hash))) => hash,
         // The branch is gone.
         Some(Ok(None)) => return None,

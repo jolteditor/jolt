@@ -16,6 +16,7 @@ use std::path::Path;
 
 use gpui::App;
 use jolt_git::FetchResult;
+use jolt_protocol::GitPushed;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
 
 use crate::main_menu::message;
@@ -215,12 +216,7 @@ fn strip_refs_prefix(name: &str) -> &str {
 
 /// `GitPushOperation.push` for one repository: the source's result among the refs git reports
 /// (`convertFromNative`), its commits counted when it pushed some, or the error.
-pub(crate) fn push_repo_result(
-    repository: &jolt_git::Repository,
-    output: &jolt_git::PushOutput,
-    source: &str,
-    target: &str,
-) -> PushRepoResult {
+pub(crate) fn push_repo_result(GitPushed { output, commits }: &GitPushed, source: &str, target: &str) -> PushRepoResult {
     let (source_name, target_name) = (strip_refs_prefix(source).to_owned(), strip_refs_prefix(target).to_owned());
     let Some(result) = output.results.iter().find(|result| result.from == source).or_else(|| output.results.first()) else {
         return PushRepoResult {
@@ -243,8 +239,7 @@ pub(crate) fn push_repo_result(
         PushRefType::Rejected | PushRefType::Deleted => PushResultType::RejectedOther,
     };
     // `collectNumberOfPushedCommits`: only for a plain success, from its range.
-    let commits =
-        (kind == PushResultType::Success).then(|| result.range.as_deref().and_then(|range| repository.count_commits(range))).flatten();
+    let commits = commits.filter(|_| kind == PushResultType::Success);
     PushRepoResult { kind, commits, source: source_name, target: target_name, fetch_first: result.is_fetch_first(), error: None }
 }
 

@@ -155,6 +155,7 @@ impl Client {
 
     /// The same for what takes long: `progress` is told what the worker reports, and cancels the request.
     pub fn ask_with_progress<R: Ask>(&self, request: R, progress: &Progress) -> Asked<R> {
+        const { assert!(R::CHANGES, "one that only reads gets no answer once it is cancelled") };
         let asked = self.send(request, Some(progress.clone()));
         if let Some((client, number)) = asked.open.clone() {
             progress.on_cancel(move || client.cancel(number));
@@ -250,6 +251,11 @@ impl<R: Watch> Watching<R> {
     pub async fn next(&mut self) -> Option<R::State> {
         let told = self.told.recv().await.ok()?;
         told.inspect_err(|error| log::error!("{}: {error}", R::NAME)).ok()
+    }
+
+    /// The next of these if it is there already.
+    pub fn next_now(&mut self) -> Option<R::State> {
+        self.told.try_recv().ok()?.ok()
     }
 }
 

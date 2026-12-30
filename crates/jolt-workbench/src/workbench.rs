@@ -37,7 +37,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
-use jolt_protocol::GitInfo;
+use jolt_protocol::{GitAppliedCommits, GitInfo, GitMerge, GitMergeOption, GitMerged, GitRange, GitRebaseStep, GitRemoteBranch};
 use jolt_ui::advanced_settings::{DRAG_BY_HEADER, NO_DOUBLE_MODIFIERS};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -882,9 +882,7 @@ impl Workbench {
                 Some(remote) => vec![remote],
                 None => repository.remotes().await.unwrap_or_default(),
             };
-            let results = remotes.iter().map(|remote| repository.here().fetch_with(remote, tags, &progress));
-            let results: Option<Vec<jolt_git::FetchResult>> = results.collect();
-            results.map(|results| (remotes, results))
+            repository.fetch(&remotes, tags, &progress).await.map(|results| (remotes, results))
         });
         let telling = cx.spawn(async move |this, cx| {
             loop {
@@ -923,18 +921,44 @@ impl Workbench {
     /// in the background, then reports and reloads the views.
     fn abort_operation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         use jolt_git::RepositoryState;
-        let (state, name, command) = match id {
-            "Git.Merge.Abort" => (RepositoryState::Merging, "merge", "merge"),
-            "Git.CherryPick.Abort" => (RepositoryState::Grafting, "cherry-pick", "cherry-pick"),
-            "Git.Revert.Abort" => (RepositoryState::Reverting, "revert", "revert"),
-            "Git.Rebase.Abort" => (RepositoryState::Rebasing, "rebase", "rebase"),
+        let (state, name) = match id {
+            "Git.Merge.Abort" => (RepositoryState::Merging, "merge"),
+            "Git.CherryPick.Abort" => (RepositoryState::Grafting, "cherry-pick"),
+            "Git.Revert.Abort" => (RepositoryState::Reverting, "revert"),
+            "Git.Rebase.Abort" => (RepositoryState::Rebasing, "rebase"),
             _ => return,
         };
         // `GitOperationActionBase`: the repository in that state.
-        let Some(repository) = crate::git::Repository::discover(&self.root, cx).filter(|repository| repository.here().state() == state)
-        else {
-            return;
-        };
+        self.in_state(state, window, cx, move |this, repository, window, cx| this.ask_to_abort(repository, state, name, window, cx));
+    }
+
+    /// Goes on if the repository is still in this state.
+    fn in_state(
+        &mut self,
+        state: jolt_git::RepositoryState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go_on: impl FnOnce(&mut Self, crate::git::Repository, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
+        let of = repository.clone();
+        let current = Box::pin(async move { of.state().await });
+        crate::workers::detach(crate::workers::then_in(current, self, window, cx, move |this, current, window, cx| {
+            if current == state {
+                go_on(this, repository, window, cx);
+            }
+        }));
+    }
+
+    fn ask_to_abort(
+        &mut self,
+        repository: crate::git::Repository,
+        state: jolt_git::RepositoryState,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use jolt_git::RepositoryState;
         let rebase = state == RepositoryState::Rebasing;
         // `StringUtil.capitalizeWords`, words split at whitespace only: "Cherry-pick".
         let capitalised = capitalize(name);
@@ -955,7 +979,6 @@ impl Workbench {
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
         };
         let workbench = cx.weak_entity();
-        let command = command.to_owned();
         jolt_ui::alert_dialog::AlertDialog::show(
             options,
             window,
@@ -963,10 +986,8 @@ impl Workbench {
                 if choice != Some(0) {
                     return;
                 }
-                let task = {
-                    let command = command.clone();
-                    cx.background_spawn(async move { repository.here().abort(&command) })
-                };
+                let root = repository.root().to_owned();
+                let task = cx.background_spawn(async move { repository.abort(state).await });
                 cx.spawn(async move |cx| {
                     let result = task.await;
                     cx.update(|cx| {
@@ -978,7 +999,7 @@ impl Workbench {
                                 "Abort rebase succeeded".to_owned(),
                             )
                         } else {
-                            let ids = match command.as_str() {
+                            let ids = match name {
                                 "merge" => ("git.merge.abort.success", "git.merge.abort.failed"),
                                 "cherry-pick" => ("git.cherry.pick.abort.success", "git.cherry.pick.abort.failed"),
                                 _ => ("git.revert.abort.success", "git.revert.abort.failed"),
@@ -986,7 +1007,12 @@ impl Workbench {
                             (ids.0, ids.1, format!("{capitalised} abort failed"), format!("{capitalised} abort succeeded"))
                         };
                         match result {
-                            Ok(()) => notify_success(&workbench, success_id, "", &succeeded, cx),
+                            Ok(stashed) => {
+                                notify_success(&workbench, success_id, "", &succeeded, cx);
+                                if let Some(notice) = crate::update_process::stashed_notice(stashed, "rebase", &root) {
+                                    notice.show(&workbench, cx);
+                                }
+                            }
                             Err(error) => notify_error_with_details(&workbench, error_id, &failed_title, &error.presentable(), cx),
                         }
                         workbench
@@ -1006,12 +1032,13 @@ impl Workbench {
     /// `GitMergeCommitAction`: commits the merge in progress in the background, reporting a
     /// failure (`executeMergeCommit`), then reloads the views.
     fn merge_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = crate::git::Repository::discover(&self.root, cx)
-            .filter(|repository| repository.here().state() == jolt_git::RepositoryState::Merging && !repository.here().has_conflicts())
-        else {
-            return;
-        };
-        let task = cx.background_spawn(async move { repository.here().merge_commit() });
+        self.in_state(jolt_git::RepositoryState::Merging, window, cx, |_, repository, window, cx| {
+            Self::commit_merge(repository, window, cx)
+        });
+    }
+
+    fn commit_merge(repository: crate::git::Repository, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async move { repository.merge_commit().await });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1599,7 +1626,12 @@ impl Workbench {
                 let task = {
                     let repository = repository.clone();
                     let mode = jolt_git::ResetMode::of_name(mode).unwrap_or_default();
-                    cx.background_spawn(async move { repository.here().reset_head(mode, &commit) })
+                    {
+                        let reset = jolt_protocol::GitOperation::Reset { mode, commit };
+                        cx.background_spawn(
+                            async move { repository.run_operation(reset, jolt_protocol::GitLocalChanges::Keep).await.failure },
+                        )
+                    }
                 };
                 cx.spawn(async move |cx| {
                     let result = task.await;
@@ -1653,7 +1685,7 @@ impl Workbench {
                 let task = {
                     let repository = repository.clone();
                     let (name, force, object, message) = (request.name.clone(), request.force, request.object, request.message);
-                    cx.background_spawn(async move { repository.here().create_tag(&name, force, &message, &object) })
+                    cx.background_spawn(async move { repository.create_tag(&name, force, &message, &object).await })
                 };
                 let name = request.name;
                 cx.spawn(async move |cx| {
@@ -1846,10 +1878,35 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_local =
+            |r: &&jolt_git::Ref| r.kind == jolt_git::RefKind::LocalBranch && crate::new_branch_dialog::same_branch(&r.name, &name);
+        let local = refs.iter().find(is_local).map(|local| local.name.clone());
+        let (of, from) = (repository.clone(), start.clone());
+        let has_more = Box::pin(async move {
+            match local {
+                Some(local) => of.has_commits_beyond(&from, &local).await,
+                None => false,
+            }
+        });
+        crate::workers::detach(crate::workers::then_in(has_more, self, window, cx, move |this, has_more, window, cx| {
+            this.branch_from_checked(repository, name, start, has_more, checkout, reset, window, cx);
+        }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn branch_from_checked(
+        &mut self,
+        repository: crate::git::Repository,
+        name: String,
+        start: String,
+        has_more: bool,
+        checkout: bool,
+        reset: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::branch_actions::BranchAction;
         let start_point = start.as_str();
-        let local = refs.iter().find(|r| r.kind == jolt_git::RefKind::LocalBranch && crate::new_branch_dialog::same_branch(&r.name, &name));
-        let has_more = local.is_some_and(|local| repository.here().has_commits_beyond(start_point, &local.name));
         let run = crate::branch_actions::run;
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
         let check_out = |reset| BranchAction::CheckoutNew { name: name.clone(), start: start.clone(), reset };
@@ -1941,7 +1998,7 @@ impl Workbench {
                     return;
                 }
                 let root_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let task = cx.background_spawn(async move { repository.here().stash_push(keep_index, include_untracked, &message) });
+                let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message).await });
                 cx.spawn(async move |cx| {
                     let result = task.await;
                     cx.update(|cx| {
@@ -2184,8 +2241,7 @@ impl Workbench {
             move |closed, cx| {
                 if closed == jolt_ui::dialog::DialogResult::Button(1) {
                     let request = content.read(cx).request(cx);
-                    let step = crate::rebase_process::RebaseStep::Start { args: request.args, base: request.base, branch: request.branch };
-                    crate::rebase_process::run(repository, step, handle, workbench, cx).detach();
+                    crate::rebase_process::run(repository, GitRebaseStep::Start(request), handle, workbench, cx).detach();
                 }
             },
             cx,
@@ -2806,11 +2862,7 @@ impl Workbench {
             "Git.Rebase" => self.rebase(window, cx),
             "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
                 let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return true };
-                let step = if id == "Git.Rebase.Skip" {
-                    crate::rebase_process::RebaseStep::Skip
-                } else {
-                    crate::rebase_process::RebaseStep::Continue
-                };
+                let step = if id == "Git.Rebase.Skip" { GitRebaseStep::Skip } else { GitRebaseStep::Continue };
                 crate::rebase_process::run(repository, step, window.window_handle(), cx.weak_entity(), cx).detach();
             }
             "GitCheckoutFromInputAction" => self.checkout_revision(window, cx),
@@ -3460,10 +3512,14 @@ impl Workbench {
                         window,
                         move |choice, cx| {
                             if choice == Some(0) {
-                                if let Err(error) = repository.here().stash_drop(&name) {
-                                    log::error!("cannot drop {name}: {error}");
-                                }
-                                refresh(cx);
+                                let dropped = cx.background_spawn(async move { (repository.stash_drop(&name).await, name) });
+                                cx.spawn(async move |cx| {
+                                    if let (Err(error), name) = dropped.await {
+                                        log::error!("cannot drop {name}: {error}");
+                                    }
+                                    cx.update(|cx| refresh(cx));
+                                })
+                                .detach();
                             }
                         },
                         cx,
@@ -3481,10 +3537,14 @@ impl Workbench {
                         window,
                         move |choice, cx| {
                             if choice == Some(0) {
-                                if let Err(error) = repository.here().stash_clear() {
-                                    log::error!("cannot clear stashes: {error}");
-                                }
-                                refresh(cx);
+                                let cleared = cx.background_spawn(async move { repository.stash_clear().await });
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = cleared.await {
+                                        log::error!("cannot clear stashes: {error}");
+                                    }
+                                    cx.update(|cx| refresh(cx));
+                                })
+                                .detach();
                             }
                         },
                         cx,
@@ -3533,41 +3593,50 @@ impl Workbench {
                 let branch = dialog.branch_text(cx);
                 let (pop, reinstate) = (dialog.pop(), dialog.reinstate_index());
                 // `GitStashOperations.unstash`: `git stash branch`, or apply or pop.
-                let result = if branch.is_empty() {
-                    repository.here().unstash(Some(&stash.stash), pop, reinstate)
-                } else {
-                    repository.here().stash_branch(&branch, &stash.stash).map_err(|error| jolt_git::StashPopFailure::Error(error.0))
-                };
-                handle
-                    .update(cx, |_, window, cx| match result {
-                        // GitBundle `unstash.stash.applied`.
-                        Ok(()) => notify_success(window, "git.unstash.patch.applied", "", "Stash successfully applied", cx),
-                        // GitBundle `unstash.dialog.unresolved.conflict.warning.notification.*`:
-                        // the merge dialog isn't ported, so the conflicts stay.
-                        Err(jolt_git::StashPopFailure::Conflicts) => notify_error(
-                            window,
-                            "git.unstash.unresolved.conflicts",
-                            "Conflicts were not resolved during unstash",
-                            "Unstash is not complete, you have unresolved merges in your working tree.",
-                            cx,
-                        ),
-                        // GitBundle `notification.title.unstash.failed.index.conflict`.
-                        Err(jolt_git::StashPopFailure::IndexConflict(message)) => {
-                            notify_error_with_details(window, "git.unstash.failed", "Unstash failed due to an index conflict", &message, cx)
-                        }
-                        // GitBundle `notification.title.unstash.failed`.
-                        Err(jolt_git::StashPopFailure::Error(message)) => {
-                            notify_error_with_details(window, "git.unstash.failed", "Unstash failed", &message, cx)
-                        }
-                        Err(_) => notify_error(
-                            window,
-                            "git.unstash.failed",
-                            "Unstash failed",
-                            "Your local changes would be overwritten by unstash.",
-                            cx,
-                        ),
-                    })
-                    .ok();
+                let applied = cx.background_spawn(async move {
+                    if branch.is_empty() {
+                        return repository.unstash(&stash.stash, pop, reinstate).await;
+                    }
+                    repository.stash_branch(&branch, &stash.stash).await.map_err(|error| jolt_git::StashPopFailure::Error(error.0))
+                });
+                cx.spawn(async move |cx| {
+                    let result = applied.await;
+                    handle
+                        .update(cx, |_, window, cx| match result {
+                            // GitBundle `unstash.stash.applied`.
+                            Ok(()) => notify_success(window, "git.unstash.patch.applied", "", "Stash successfully applied", cx),
+                            // GitBundle `unstash.dialog.unresolved.conflict.warning.notification.*`:
+                            // the merge dialog isn't ported, so the conflicts stay.
+                            Err(jolt_git::StashPopFailure::Conflicts) => notify_error(
+                                window,
+                                "git.unstash.unresolved.conflicts",
+                                "Conflicts were not resolved during unstash",
+                                "Unstash is not complete, you have unresolved merges in your working tree.",
+                                cx,
+                            ),
+                            // GitBundle `notification.title.unstash.failed.index.conflict`.
+                            Err(jolt_git::StashPopFailure::IndexConflict(message)) => notify_error_with_details(
+                                window,
+                                "git.unstash.failed",
+                                "Unstash failed due to an index conflict",
+                                &message,
+                                cx,
+                            ),
+                            // GitBundle `notification.title.unstash.failed`.
+                            Err(jolt_git::StashPopFailure::Error(message)) => {
+                                notify_error_with_details(window, "git.unstash.failed", "Unstash failed", &message, cx)
+                            }
+                            Err(_) => notify_error(
+                                window,
+                                "git.unstash.failed",
+                                "Unstash failed",
+                                "Your local changes would be overwritten by unstash.",
+                                cx,
+                            ),
+                        })
+                        .ok();
+                })
+                .detach();
                 workbench
                     .update(cx, |this, cx| {
                         this.commit_view.update(cx, |view, cx| view.refresh(cx));
@@ -3600,49 +3669,45 @@ impl Workbench {
         let id = if cherry_pick { "git.cherry.pick" } else { "git.revert" };
         // `commitDetails`: the short hash and the subject.
         let details = |commit: &jolt_git::Commit| format!("{} {}", crate::change_diff::short_hash(&commit.hash), commit.subject);
-        let mut done: Vec<String> = Vec::new();
-        for commit in &commits {
-            let result = if cherry_pick {
-                repository.here().cherry_pick(&commit.hash, suffix && repository.here().is_published(&commit.hash))
-            } else {
-                repository.here().revert_commit(&commit.hash)
-            };
-            let description = details(commit);
-            // GitBundle `apply.changes.operation.successful.for.commits`, under the rule
-            // (`UIUtil.HR`, a line break here).
+        let hashes: Vec<String> = commits.iter().map(|commit| commit.hash.clone()).collect();
+        let task = cx.background_spawn(async move {
+            if cherry_pick { repository.cherry_pick(&hashes, suffix).await } else { repository.revert_commits(&hashes).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let GitAppliedCommits { applied, failure } = task.await;
+            let done: Vec<String> = commits[..applied].iter().map(details).collect();
+            let description = commits.get(applied).map(details).unwrap_or_default();
             let earlier = if done.is_empty() {
                 String::new()
             } else {
                 let noun = if done.len() == 1 { "commit" } else { "commits" };
                 format!("\nHowever, {operation} succeeded for the following {noun}:\n{}", done.join("\n"))
             };
-            let failure = match result {
-                Ok(()) => {
-                    done.push(description);
-                    continue;
-                }
-                // The merge dialog isn't ported: the conflicts stay for the Commit window and Abort.
-                Err(jolt_git::UpdateFailure::Conflicts) => (
+            let failure = failure.err().map(|failure| match failure {
+                jolt_git::UpdateFailure::Conflicts => (
                     format!("{name} was performed with conflicts"),
                     format!("{description}\nThere are unresolved conflicts in the working tree.{earlier}"),
                 ),
-                Err(jolt_git::UpdateFailure::LocalChangesOverwritten(blocked)) => (
+                jolt_git::UpdateFailure::LocalChangesOverwritten(blocked) => (
                     format!("{name} failed"),
                     format!("Your local changes would be overwritten by {operation}:\n{}{earlier}", blocked.files.join("\n")),
                 ),
-                Err(jolt_git::UpdateFailure::UntrackedOverwritten(_)) => {
+                jolt_git::UpdateFailure::UntrackedOverwritten(_) => {
                     (format!("{name} failed"), format!("Untracked working tree files would be overwritten.{earlier}"))
                 }
-                Err(failure) => (format!("{name} failed"), format!("{}{earlier}", failure.presentable())),
-            };
-            notify_error(&cx.weak_entity(), id, &failure.0, &failure.1, cx);
-            self.log_view.update(cx, |log, cx| log.refresh(cx));
-            self.commit_view.update(cx, |view, cx| view.refresh(cx));
-            return;
-        }
-        notify_success(&cx.weak_entity(), id, &format!("{name} successful"), &done.join("\n"), cx);
-        self.log_view.update(cx, |log, cx| log.refresh(cx));
-        self.commit_view.update(cx, |view, cx| view.refresh(cx));
+                failure => (format!("{name} failed"), format!("{}{earlier}", failure.presentable())),
+            });
+            this.update(cx, |this, cx| {
+                match failure {
+                    Some((title, text)) => notify_error(&cx.weak_entity(), id, &title, &text, cx),
+                    None => notify_success(&cx.weak_entity(), id, &format!("{name} successful"), &done.join("\n"), cx),
+                }
+                this.log_view.update(cx, |log, cx| log.refresh(cx));
+                this.commit_view.update(cx, |view, cx| view.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `CopyReferencePopup`: the list of what to copy for a file, at `position`.
@@ -4913,16 +4978,20 @@ pub(crate) fn run_update(
 fn run_update_from(
     repository: crate::git::Repository,
     method: crate::update_process::UpdateMethod,
-    upstream: Option<(String, String)>,
+    upstream: Option<GitRemoteBranch>,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
     let tags = jolt_git::FetchTagsMode::from_index(crate::update_process::git_options(cx).fetch_tags);
     let check_tracked = upstream.is_none();
     let paths = received_commits::wanted_paths(&workbench, cx);
+    let saved_as = crate::update_process::saved_as("Update");
     let task = cx.background_spawn(async move {
-        let outcome = crate::update_process::update_from(&repository, method, tags, check_tracked, upstream);
-        let received = outcome.range.as_ref().and_then(|(start, end)| Received::between(&repository, start, end, paths.as_deref()));
+        let outcome = crate::update_process::update_from(&repository, method, tags, check_tracked, upstream, saved_as).await;
+        let received = match &outcome.range {
+            Some((start, end)) => Received::between(&repository, start, end, paths.as_deref()).await,
+            None => None,
+        };
         (outcome, received)
     });
     cx.spawn(async move |cx| {
@@ -4952,28 +5021,36 @@ pub(crate) fn run_pull(
     let upstream = format!("{}/{}", request.remote, request.branch);
     if request.options.contains(&PullOption::Rebase) {
         let method = crate::update_process::UpdateMethod::Rebase;
-        run_update_from(repository, method, Some((request.remote.clone(), upstream)), workbench, cx);
+        run_update_from(repository, method, Some(GitRemoteBranch { remote: request.remote.clone(), branch: upstream }), workbench, cx);
         return;
     }
     // `getOverwrittenByMergeMessage`: what the save policy would do with the changes.
     let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
     let paths = received_commits::wanted_paths(&workbench, cx);
-    let task = cx.background_spawn(async move {
-        let upstream_ref = format!("refs/remotes/{upstream}");
-        // `GitUpdatedRanges`: the current branch's merge base with the pulled one, before and after.
-        let start = repository.merge_base("HEAD", &upstream_ref).await;
-        use crate::git_options::GitOption as _;
-        let flags: Vec<&str> = request.options.iter().map(|option| option.flag()).collect();
-        let result = repository.here().pull(&request.remote, &request.branch, &flags);
-        let end = repository.merge_base("HEAD", &upstream_ref).await;
-        let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
-        (result, received, !request.options.contains(&PullOption::NoCommit))
-    });
+    let options = request.options.iter().filter_map(|option| option.in_merge()).collect();
+    let merged = GitMerged::Pull(GitRemoteBranch { remote: request.remote.clone(), branch: upstream });
+    let commit_after_merge = !request.options.contains(&PullOption::NoCommit);
+    let task = cx.background_spawn(async move { merge_with_received(&repository, merged, options, paths).await });
     cx.spawn(async move |cx| {
-        let (result, received, commit_after_merge) = task.await;
+        let (result, received) = task.await;
         cx.update(|cx| report_merge(result, received, commit_after_merge, "Pull", save, workbench, cx));
     })
     .detach();
+}
+
+/// Merges, and finds what came with it.
+async fn merge_with_received(
+    repository: &crate::git::Repository,
+    merged: GitMerged,
+    options: Vec<GitMergeOption>,
+    paths: Option<Vec<String>>,
+) -> (Result<(), jolt_git::UpdateFailure>, Option<Received>) {
+    let GitMerge { failure, range } = repository.merge(merged, options).await;
+    let received = match range {
+        Some(GitRange { start, end }) => Received::between(repository, &start, &end, paths.as_deref()).await,
+        None => None,
+    };
+    (failure, received)
 }
 
 /// `GitMergeAction.handleResult` for Pull and Merge (`operation`): what the merge brought, or what
@@ -5054,40 +5131,15 @@ fn run_merge(
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
 ) {
-    use crate::git_options::GitOption as _;
     use crate::merge_dialog::MergeOption;
     let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
     let paths = received_commits::wanted_paths(&workbench, cx);
-    let task = cx.background_spawn(async move {
-        let refs = repository.refs().await.unwrap_or_default();
-        let merged = refs.iter().find(|r| r.name == request.branch);
-        let remote_ref = merged.map_or_else(
-            || request.branch.clone(),
-            |r| match r.kind {
-                jolt_git::RefKind::RemoteBranch => format!("refs/remotes/{}", r.name),
-                _ => format!("refs/heads/{}", r.name),
-            },
-        );
-        let mut args: Vec<String> = Vec::new();
-        for option in &request.options {
-            if *option == MergeOption::CommitMessage {
-                if !request.message.is_empty() {
-                    args.push(option.flag().to_owned());
-                    args.push(request.message.clone());
-                }
-            } else {
-                args.push(option.flag().to_owned());
-            }
-        }
-        // `GitUpdatedRanges`: the merge base with the merged branch, before and after.
-        let start = repository.merge_base("HEAD", &remote_ref).await;
-        let result = repository.here().merge_branch(&request.branch, &args);
-        let end = repository.merge_base("HEAD", &remote_ref).await;
-        let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
-        (result, received, !request.options.contains(&MergeOption::NoCommit))
-    });
+    let options = request.options.iter().filter_map(|option| option.in_merge(&request.message)).collect();
+    let commit_after_merge = !request.options.contains(&MergeOption::NoCommit);
+    let merged = GitMerged::Revision(request.branch);
+    let task = cx.background_spawn(async move { merge_with_received(&repository, merged, options, paths).await });
     cx.spawn(async move |cx| {
-        let (result, received, commit_after_merge) = task.await;
+        let (result, received) = task.await;
         cx.update(|cx| report_merge(result, received, commit_after_merge, "Merge", save, workbench, cx));
     })
     .detach();

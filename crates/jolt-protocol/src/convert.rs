@@ -226,12 +226,61 @@ macro_rules! values {
     )*};
 }
 
+/// Enums whose cases have values of their own, each as a case of the message's `oneof kind`: nothing, one value, or several in a
+/// message.
+macro_rules! choices {
+    ($($own:ident = $wire:ident in $module:ident {
+        $($case:ident $(($value:ident))? $({ $($field:ident),* } as $message:ident)?,)*
+    })*) => {$(
+        impl Field<wire::$wire> for $own {
+            fn into_wire(self) -> wire::$wire {
+                let kind = match self {
+                    $(Self::$case $(($value))? $({ $($field),* })? => {
+                        wire::$module::Kind::$case(choices!(into: $(($value))? $({ $($field),* } $message)?))
+                    })*
+                };
+                wire::$wire { kind: Some(kind) }
+            }
+
+            fn from_wire(wire: wire::$wire) -> Result<Self, Unknown> {
+                match wire.kind.ok_or(NOT_KNOWN)? {
+                    $(wire::$module::Kind::$case(value) => choices!(from: value, $own, $case $(($value))? $({ $($field),* } $message)?),)*
+                }
+            }
+        }
+
+        required!($own = $wire);
+    )*};
+
+    (into: ) => { wire::Nothing {} };
+    (into: ($value:ident)) => { Field::into_wire($value) };
+    (into: { $($field:ident),* } $message:ident) => { wire::$message { $($field: Field::into_wire($field)),* } };
+
+    (from: $wire:ident, $own:ident, $case:ident) => {{
+        let wire::Nothing {} = $wire;
+        Ok($own::$case)
+    }};
+    (from: $wire:ident, $own:ident, $case:ident ($value:ident)) => { Field::from_wire($wire).map($own::$case) };
+    (from: $wire:ident, $own:ident, $case:ident { $($field:ident),* } $message:ident) => {{
+        let wire::$message { $($field),* } = $wire;
+        Ok($own::$case { $($field: read($field, stringify!($field))?),* })
+    }};
+}
+
 mod git_branches;
 mod git_commits;
+mod git_console;
+mod git_file_changes;
 mod git_file_history;
 mod git_files;
+mod git_index;
 mod git_log;
+mod git_operations;
+mod git_remotes;
 mod git_repositories;
+mod git_rewriting;
+mod git_stashes;
+mod git_tags;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }

@@ -160,8 +160,15 @@ they are awaited.
   in progress, the branches, the tags and the remotes. Dialogs such as Push and Merge open once they have it.
 - **A dialog opens at once if the answer takes less than 20 ms**, as it does for local projects. Otherwise it opens when the answer
   is there. Nothing shows meanwhile, which needs an indicator before the SSH step.
-- **`here()` gives direct access** to what isn't a request so far: everything that changes something, and what goes with files, such
-  as saving staged files, the navigation bar and search. It is removed at the end of the second step.
+- **What changes the repository is one request for each action of the user**, not for each command of git. The worker does all its
+  steps: an update fetches, stashes local changes, merges or rebases, and brings the changes back. The answer says what has become
+  of each step, and Jolt makes the notifications from it.
+- **The worker asks nothing.** Where the user has to decide, as when local changes are in the way of a checkout, the request ends
+  with that as its answer. Jolt asks, and sends another request with the decision.
+- **The worker keeps what outlives a request**, such as that local changes are in the stash until a rebase is continued or aborted.
+- **Git's messages for the Console** are a request that watches (`WatchGitConsole`), only for the project's repositories.
+- **`here()` gives direct access** to what goes with files: saving staged files, the repository browser, the navigation bar and
+  search. It is removed at the end of the second step.
 - **`discover()` still finds the repository on the disk.** That changes when files are reached through the worker.
 
 ### Encoding and versions
@@ -419,8 +426,7 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** the rest of Git (done: worktrees, all that dialogs, comparisons and
-   annotations read, what file menus show, the log; left: what changes something), files and
+2. **Features, one at a time:** Git (done, except for staged files and what search and the navigation bar read), files and
    saving, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
    disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.

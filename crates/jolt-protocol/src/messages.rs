@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use jolt_git::{
-    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, Error, FileRevision, FolderEntry, Pending, Progress, Ref, Signature,
-    StagedFile, StashInfo, Status,
+    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, ConsoleLine, Error, FetchResult, FileRevision, FolderEntry, Pending,
+    Progress, Ref, RemoteTagDeletion, Rewritten, Signature, StagedFile, StashInfo, StashPopFailure, Status,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -18,23 +18,40 @@ use crate::wire;
 
 mod git_branches;
 mod git_commits;
+mod git_console;
+mod git_file_changes;
 mod git_file_history;
 mod git_files;
+mod git_index;
 mod git_log;
+mod git_operations;
+mod git_remotes;
 mod git_repositories;
+mod git_rewriting;
+mod git_stashes;
+mod git_tags;
 
 pub use git_branches::*;
 pub use git_commits::*;
+pub use git_console::*;
+pub use git_file_changes::*;
 pub use git_file_history::*;
 pub use git_files::*;
+pub use git_index::*;
 pub use git_log::*;
+pub use git_operations::*;
+pub use git_remotes::*;
 pub use git_repositories::*;
+pub use git_rewriting::*;
+pub use git_stashes::*;
+pub use git_tags::*;
 
 /// A request, with the type of its answer.
 pub trait Ask: Into<Request> + 'static {
     /// Its name in the feature's .proto file.
     const NAME: &'static str;
-    /// Whether it changes something. The worker completes it then, unless it is cancelled on purpose.
+    /// Whether it changes something, or is stopped by the user as such a request is. The worker completes it then, unless it is
+    /// cancelled on purpose, and always answers.
     const CHANGES: bool;
     type Answer: Send + 'static;
 
@@ -300,7 +317,6 @@ requests! {
         ReadGitLastMessage = "read_git_last_message" -> Result<String, Error>;
         ReadGitSignatures = "read_git_signatures" -> Result<HashMap<String, Signature>, Error>;
         ResolveGitRevision = "resolve_git_revision" -> Option<String>;
-        FindGitMergeBase = "find_git_merge_base" -> Option<String>;
         CountGitCommits = "count_git_commits" -> Option<usize>;
         CountGitDivergence = "count_git_divergence" -> Option<(usize, usize)>;
         FindGitRemoteBranches = "find_git_remote_branches" -> Vec<String>;
@@ -312,6 +328,55 @@ requests! {
         ListGitStashes = "list_git_stashes" -> Result<Vec<StashInfo>, Error>;
         ReadGitStatus = "read_git_status" -> Result<Status, Error>;
         CheckGitRemote = "check_git_remote" -> Result<(), Error>;
+        AddToGit = "add_to_git" -> Result<(), Error>, changes;
+        ResetGitPaths = "reset_git_paths" -> Result<(), Error>, changes;
+        RestoreGitPaths = "restore_git_paths" -> Result<(), Error>, changes;
+        RemoveFromGit = "remove_from_git" -> Result<(), Error>, changes;
+        RollBackGitChanges = "roll_back_git_changes" -> Result<(), Error>, changes;
+        CommitToGit = "commit_to_git" -> Result<Option<String>, Error>, changes;
+        CommitGitMerge = "commit_git_merge" -> Result<(), Error>, changes;
+        FindGitExcludeFile = "find_git_exclude_file" -> Option<PathBuf>;
+        StashGitChanges = "stash_git_changes" -> Result<(), Error>, changes;
+        UnstashGitChanges = "unstash_git_changes" -> Result<(), StashPopFailure>, changes;
+        BranchFromGitStash = "branch_from_git_stash" -> Result<(), Error>, changes;
+        DropGitStash = "drop_git_stash" -> Result<(), Error>, changes;
+        ClearGitStashes = "clear_git_stashes" -> Result<(), Error>, changes;
+        CreateGitBranch = "create_git_branch" -> Result<(), Error>, changes;
+        DeleteGitBranch = "delete_git_branch" -> Result<bool, Error>, changes;
+        DeleteGitRemoteBranch = "delete_git_remote_branch" -> Result<Vec<String>, Error>, changes;
+        RenameGitBranch = "rename_git_branch" -> Result<(), Error>, changes;
+        UpdateGitBranch = "update_git_branch" -> Result<GitBranchUpdate, Error>, changes;
+        CheckGitCommitsBeyond = "check_git_commits_beyond" -> bool;
+        RebaseGitBranch = "rebase_git_branch" -> Result<(), Error>, changes;
+        CreateGitTag = "create_git_tag" -> Result<(), Error>, changes;
+        TagGitCommit = "tag_git_commit" -> Result<(), Error>, changes;
+        DeleteGitTag = "delete_git_tag" -> Result<Option<String>, Error>, changes;
+        RestoreGitTag = "restore_git_tag" -> Result<(), Error>, changes;
+        DeleteGitRemoteTag = "delete_git_remote_tag" -> Result<RemoteTagDeletion, Error>, changes;
+        DefineGitRemote = "define_git_remote" -> Result<(), Error>, changes;
+        RemoveGitRemote = "remove_git_remote" -> Result<(), Error>, changes;
+        FetchFromGit = "fetch_from_git" -> Option<Vec<FetchResult>>, changes;
+        FetchGitBranch = "fetch_git_branch" -> Option<Result<(), Error>>, changes;
+        FindGitRemoteCommit = "find_git_remote_commit" -> Option<Result<Option<String>, Error>>, changes;
+        PushToGit = "push_to_git" -> Option<GitPushed>, changes;
+        RunGitOperation = "run_git_operation" -> GitOperationDone, changes;
+        UpdateFromGit = "update_from_git" -> GitUpdate, changes;
+        MergeInGit = "merge_in_git" -> GitMerge, changes;
+        RebaseGit = "rebase_git" -> GitRebase, changes;
+        AbortGitOperation = "abort_git_operation" -> Result<GitStashedChanges, Error>, changes;
+        CherryPickGitCommits = "cherry_pick_git_commits" -> GitAppliedCommits, changes;
+        RevertGitCommits = "revert_git_commits" -> GitAppliedCommits, changes;
+        ListGitCommitsAfter = "list_git_commits_after" -> Result<Vec<String>, Error>;
+        ReadGitCommitsToRebase = "read_git_commits_to_rebase" -> Result<GitCommitsToRebase, Error>;
+        RewriteGitCommits = "rewrite_git_commits" -> Result<Option<Rewritten>, Error>, changes;
+        RewordGitCommit = "reword_git_commit" -> Result<Rewritten, Error>, changes;
+        UndoGitRewriting = "undo_git_rewriting" -> Result<(), Error>, changes;
+        FindGitFileChanges = "find_git_file_changes" -> GitFileChanges;
+        TellGitOfFiles = "tell_git_of_files" -> bool, changes;
+        CloneGitRepository = "clone_git_repository" -> Option<Result<(), Error>>, changes;
+        WatchGitConsole = "watch_git_console" -> Vec<ConsoleLine>, watches;
+        CheckGitMergeConflicts = "check_git_merge_conflicts" -> bool;
+        ReadGitReceivedCommits = "read_git_received_commits" -> Option<GitReceivedCommits>;
     }
 }
 

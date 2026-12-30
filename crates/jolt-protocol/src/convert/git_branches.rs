@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use jolt_git::{Error, Ref, StashInfo, Status};
 
-use super::{Field, Unknown, read};
+use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    CheckGitRemote, GitHead, GitInfo, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, ReadGitHead, ReadGitInfo,
-    ReadGitStatus,
+    CheckGitCommitsBeyond, CheckGitRemote, CreateGitBranch, DeleteGitBranch, DeleteGitRemoteBranch, GitBranchUpdate, GitHead, GitInfo,
+    ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, ReadGitHead, ReadGitInfo, ReadGitStatus, RebaseGitBranch,
+    RenameGitBranch, UpdateGitBranch,
 };
 use crate::wire;
 
@@ -49,5 +50,35 @@ impl Field<wire::GitRemote> for (String, Vec<String>) {
 
     fn from_wire(wire: wire::GitRemote) -> Result<Self, Unknown> {
         Ok((wire.name, wire.urls))
+    }
+}
+messages! {
+    CreateGitBranch = CreateGitBranch { folder, name, start_point, force }
+    DeleteGitBranch = DeleteGitBranch { folder, name }
+    DeleteGitRemoteBranch = DeleteGitRemoteBranch { folder, remote, branch, tracking }
+    RenameGitBranch = RenameGitBranch { folder, old, new, unset_upstream }
+    UpdateGitBranch = UpdateGitBranch { folder, branch, remote, remote_branch }
+    CheckGitCommitsBeyond = CheckGitCommitsBeyond { folder, start_point, branch }
+    RebaseGitBranch = RebaseGitBranch { folder, upstream, branch }
+}
+
+results! {
+    bool = DeleteGitBranchAnswer { was_unmerged }
+    Vec<String> = DeleteGitRemoteBranchAnswer { deleted }
+    GitBranchUpdate = UpdateGitBranchAnswer { update }
+}
+
+wrapped! {
+    Result<(), Error> = CreateGitBranchAnswer { error }
+    Result<(), Error> = RenameGitBranchAnswer { error }
+    bool = CheckGitCommitsBeyondAnswer { has_commits }
+    Result<(), Error> = RebaseGitBranchAnswer { error }
+}
+
+choices! {
+    GitBranchUpdate = GitBranchUpdate in git_branch_update {
+        Fetched,
+        Elsewhere(count),
+        NotUpdatedAt(folder),
     }
 }

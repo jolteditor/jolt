@@ -412,7 +412,7 @@ pub enum Force {
 }
 
 /// A push (`GitPushParams`): the remote, the refspec, and its options.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushOptions {
     pub remote: String,
     pub spec: String,
@@ -463,7 +463,7 @@ impl PushRefResult {
 }
 
 /// What a push reported: its refs' results, or the error when it reported none.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushOutput {
     pub results: Vec<PushRefResult>,
     pub error: Option<String>,

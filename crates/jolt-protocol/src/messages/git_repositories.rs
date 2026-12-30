@@ -317,3 +317,10 @@ pub enum GitChangesByKind {
     /// With the state of each file in the staging area.
     Records(Vec<StatusRecord>),
 }
+
+/// Clones a repository into a new folder; nothing if it was cancelled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloneGitRepository {
+    pub folder: WorkerPath,
+    pub url: String,
+}

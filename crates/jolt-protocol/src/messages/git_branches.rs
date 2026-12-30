@@ -2,6 +2,8 @@
 
 use jolt_git::{Ref, RepositoryState};
 
+use std::path::PathBuf;
+
 use crate::WorkerPath;
 
 /// What the interface shows of a repository in many places, read together.
@@ -78,4 +80,73 @@ pub struct GitHead {
     /// During a rebase, the branch that is rebased.
     pub rebased_branch: Option<String>,
     pub state: RepositoryState,
+}
+
+/// Makes a branch without checking it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateGitBranch {
+    pub folder: WorkerPath,
+    pub name: String,
+    pub start_point: String,
+    pub force: bool,
+}
+
+/// Deletes a local branch, and answers whether it had commits that no other branch has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteGitBranch {
+    pub folder: WorkerPath,
+    pub name: String,
+}
+
+/// Deletes a branch of a remote and the local ones that track it, and answers with those of them that are gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteGitRemoteBranch {
+    pub folder: WorkerPath,
+    pub remote: String,
+    pub branch: String,
+    pub tracking: Vec<String>,
+}
+
+/// Renames a local branch, which stops tracking its remote one if asked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameGitBranch {
+    pub folder: WorkerPath,
+    pub old: String,
+    pub new: String,
+    pub unset_upstream: bool,
+}
+
+/// Fast-forwards a branch that isn't checked out here to its remote one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateGitBranch {
+    pub folder: WorkerPath,
+    pub branch: String,
+    pub remote: String,
+    pub remote_branch: String,
+}
+
+/// Whether a branch has commits that another revision lacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckGitCommitsBeyond {
+    pub folder: WorkerPath,
+    pub start_point: String,
+    pub branch: String,
+}
+
+/// Checks a branch out and rebases it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseGitBranch {
+    pub folder: WorkerPath,
+    pub upstream: String,
+    pub branch: String,
+}
+
+/// How a branch that isn't checked out here was updated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitBranchUpdate {
+    Fetched,
+    /// In as many other worktrees that have it checked out.
+    Elsewhere(usize),
+    /// The worktree in which it couldn't be.
+    NotUpdatedAt(PathBuf),
 }

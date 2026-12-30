@@ -54,9 +54,13 @@ impl Workbench {
         match id {
             "Git.RemoveFromVcs" => self.remove_from_repository(repository.clone(), &files, window, cx),
             "AddToGitExcludeAction" => {
-                if let Some(exclude) = repository.here().exclude_file().filter(|file| file.exists()) {
-                    self.add_ignore_entries(exclude, &root, &files, window, cx);
-                }
+                let repository = repository.clone();
+                let exclude = Box::pin(async move { repository.exclude_file().await });
+                crate::workers::detach(crate::workers::then_in(exclude, self, window, cx, move |this, exclude, window, cx| {
+                    if let Some(exclude) = exclude.filter(|file| file.exists()) {
+                        this.add_ignore_entries(exclude, &root, &files, window, cx);
+                    }
+                }));
             }
             "CreateNewIgnoreFileAction" => self.create_ignore_file(root, files, window, cx),
             _ => {
@@ -129,7 +133,7 @@ impl Workbench {
             return;
         }
         let title = message(GIT, "action.Git.RemoveFromVcs.progress", &[], cx);
-        let task = self.run_in_background(title, String::new(), async move { repository.here().remove_from_index(&paths, recursive) }, cx);
+        let task = self.run_in_background(title, String::new(), async move { repository.remove_from_index(&paths, recursive).await }, cx);
         cx.spawn_in(window, async move |this, cx| {
             let removed = task.await;
             this.update(cx, |this, cx| {

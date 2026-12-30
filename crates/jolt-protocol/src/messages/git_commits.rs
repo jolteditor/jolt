@@ -124,14 +124,6 @@ pub struct ResolveGitRevision {
     pub revision: String,
 }
 
-/// The last commit that two revisions have in common.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FindGitMergeBase {
-    pub folder: WorkerPath,
-    pub a: String,
-    pub b: String,
-}
-
 /// How many commits a range has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CountGitCommits {
@@ -152,4 +144,31 @@ pub struct CountGitDivergence {
 pub struct FindGitRemoteBranches {
     pub folder: WorkerPath,
     pub hash: String,
+}
+
+/// Whether merge commits that a branch has beyond another one had conflicts, which a rebase would bring up again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckGitMergeConflicts {
+    pub folder: WorkerPath,
+    pub base: String,
+    pub current: String,
+}
+
+/// What came to a branch that moved from one commit to another; nothing without commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadGitReceivedCommits {
+    pub folder: WorkerPath,
+    pub start: String,
+    pub end: String,
+    pub paths: Vec<String>,
+}
+
+/// What came to a branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GitReceivedCommits {
+    pub commits: usize,
+    /// How many files have changed.
+    pub files: usize,
+    /// How many of the commits change the paths asked for, if there were any.
+    pub matching: Option<usize>,
 }

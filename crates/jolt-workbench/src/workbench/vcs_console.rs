@@ -12,9 +12,9 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use futures::StreamExt as _;
 use jolt_editor::console::{ConsoleFolding, TERMINAL_COLORS};
 use jolt_git::{ConsoleKind, ConsoleLine};
+use jolt_protocol::WatchGitConsole;
 use jolt_syntax::Keys;
 use jolt_ui::notification_balloon::NotificationAction;
 use regex::Regex;
@@ -71,24 +71,15 @@ fn folded_options(line: &str) -> Vec<(Range<usize>, SharedString)> {
     OPTIONS.find_iter(line).map(|found| (characters(found.start()) + 1..characters(found.end()), "-c ...".into())).collect()
 }
 
-/// Whether a command that ran in `folder` is one of the project's repositories'.
-fn is_of_project(folder: &Path, root: &Path) -> bool {
-    root.starts_with(folder) || folder.starts_with(root)
-}
-
 impl VcsConsole {
     /// Hears of git's commands from now on.
     pub(super) fn listen(root: &Path, has_lines: ConsoleHasLines, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
-        let (sender, mut lines) = futures::channel::mpsc::unbounded();
-        let root = root.to_owned();
-        jolt_git::listen_to_console(move |line| {
-            !sender.is_closed() && (!is_of_project(&line.folder, &root) || sender.unbounded_send(line.clone()).is_ok())
-        });
+        let mut lines = crate::workers::watch(root, |folder| WatchGitConsole { folder }, cx);
         let listening = cx.spawn_in(window, async move |this, cx| {
-            while let Some(line) = lines.next().await {
-                let mut printed = vec![printed(line)];
-                while let Ok(line) = lines.try_recv() {
-                    printed.push(self::printed(line));
+            while let Some(told) = lines.next().await {
+                let mut printed: Vec<Parts> = told.into_iter().map(printed).collect();
+                while let Some(more) = lines.next_now() {
+                    printed.extend(more.into_iter().map(self::printed));
                 }
                 if this.update_in(cx, |this, window, cx| this.print_in_console(printed, window, cx)).is_err() {
                     return;
@@ -190,13 +181,6 @@ mod tests {
         let texts: Vec<String> = found.iter().map(|(range, _)| line.chars().skip(range.start).take(range.len()).collect()).collect();
         assert_eq!(texts, ["-c a.b=c -c d=\"e", "-c x=y"]);
         assert!(folded_options("remote: git -c a=b").is_empty());
-    }
-
-    #[test]
-    fn only_the_project_s_commands() {
-        let is_of = |folder: &str| is_of_project(Path::new(folder), Path::new("/a/project"));
-        assert!(is_of("/a/project") && is_of("/a/project/sub") && is_of("/a"));
-        assert!(!is_of("/a/other") && !is_of("/a/project2"));
     }
 
     #[test]

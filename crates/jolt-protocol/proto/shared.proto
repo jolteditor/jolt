@@ -20,3 +20,6 @@ enum System {
 
 // An answer that has nothing, as the request was cancelled.
 message Cancelled {}
+
+// For a case that has nothing more to it.
+message Nothing {}

@@ -1,0 +1,128 @@
+// The index, commits and the files on the disk.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_repositories.proto";
+import "shared.proto";
+
+// Adds files to the index, or only that they are there, with their text left to be staged.
+message AddToGit {
+  Path folder = 1;
+  repeated bytes paths = 2;
+  bool as_empty = 3;
+}
+
+message AddToGitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Takes files out of the index: they are there as the last commit has them.
+message ResetGitPaths {
+  Path folder = 1;
+  repeated bytes paths = 2;
+}
+
+message ResetGitPathsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Gives files the text that the index has.
+message RestoreGitPaths {
+  Path folder = 1;
+  repeated bytes paths = 2;
+}
+
+message RestoreGitPathsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Takes files out of the index and leaves them on the disk.
+message RemoveFromGit {
+  Path folder = 1;
+  repeated bytes paths = 2;
+  bool recursive = 3;
+}
+
+message RemoveFromGitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Undoes local changes; those that added files delete them too if asked to.
+message RollBackGitChanges {
+  Path folder = 1;
+  repeated GitChange changes = 2;
+  bool delete_added = 3;
+}
+
+message RollBackGitChangesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// Commits, and answers with the new commit.
+message CommitToGit {
+  Path folder = 1;
+  string message = 2;
+  GitCommitted content = 3;
+  bool amend = 4;
+}
+
+message CommitToGitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  optional string head = 2;
+}
+
+// Commits a merge whose conflicts are resolved, with git's message.
+message CommitGitMerge {
+  Path folder = 1;
+}
+
+message CommitGitMergeAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// The file that says what to ignore in this clone only.
+message FindGitExcludeFile {
+  Path folder = 1;
+}
+
+message FindGitExcludeFileAnswer {
+  optional bytes path = 1;
+}
+
+// What goes into a commit.
+message GitCommitted {
+  oneof kind {
+    GitCommittedIndex index = 1;
+    GitCommittedFiles files = 2;
+  }
+}
+
+// The index as it is once these files were added.
+message GitCommittedIndex {
+  repeated bytes add = 1;
+}
+
+// The files as they are on the disk, whatever the index has of others.
+message GitCommittedFiles {
+  // Those that git doesn't track.
+  repeated bytes unversioned = 1;
+  repeated bytes changed = 2;
+  repeated bytes removed = 3;
+  repeated GitCommittedPart parts = 4;
+}
+
+// A file of which only some changes go in.
+message GitCommittedPart {
+  bytes path = 1;
+  optional bytes old_path = 2;
+  bytes content = 3;
+}

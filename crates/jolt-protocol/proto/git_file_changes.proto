@@ -1,0 +1,58 @@
+// Files that commands in Jolt created, deleted and moved.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// What git has to be told after a command here created, deleted and moved files.
+message FindGitFileChanges {
+  Path folder = 1;
+  repeated Path created = 2;
+  repeated Path deleted = 3;
+  repeated MovedPath moved = 4;
+}
+
+message FindGitFileChangesAnswer {
+  GitFileChanges changes = 1;
+}
+
+// Tells git of files, of several repositories too. What fails is only logged.
+message TellGitOfFiles {
+  Path folder = 1;
+  repeated GitFile added = 2;
+  bool as_empty = 3;
+  repeated GitFile deleted = 4;
+  repeated GitMovedFile changed_case = 5;
+}
+
+message TellGitOfFilesAnswer {
+  bool is_done = 1;
+}
+
+message MovedPath {
+  Path from = 1;
+  Path to = 2;
+}
+
+message GitFileChanges {
+  // Those that git neither tracks nor ignores.
+  repeated GitFile added = 1;
+  // Those that git tracks.
+  repeated GitFile deleted = 2;
+  repeated GitMovedFile moved = 3;
+  // Of these only the case of the path changed, where that is no other file.
+  repeated GitMovedFile changed_case = 4;
+}
+
+// A file or folder by its path in its repository.
+message GitFile {
+  bytes repository = 1;
+  bytes path = 2;
+}
+
+message GitMovedFile {
+  GitFile from = 1;
+  GitFile to = 2;
+}

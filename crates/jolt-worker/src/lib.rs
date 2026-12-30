@@ -2,9 +2,11 @@
 //! `jolt-protocol`. For a local project it runs in Jolt.
 
 mod disk_usage;
+mod file_changes;
 mod file_state;
 mod git;
 mod git_log;
+mod operations;
 mod repositories;
 mod unsaved;
 mod worktrees;
@@ -14,26 +16,34 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jolt_git::{
-    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, Error, FileRevision, FolderEntry, Pending, Progress, Ref, Signature,
-    StagedFile, StashInfo, Status,
+    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, ConsoleLine, Error, FetchResult, FileRevision, FolderEntry, Pending,
+    Progress, Ref, RemoteTagDeletion, Rewritten, Signature, StagedFile, StashInfo, StashPopFailure, Status,
 };
 use jolt_protocol::{
-    AddGitWorktree, AddedGitWorktree, AnnotateGitFile, Answers, ChangeGitLogView, ChangedGitLogView, CheckGitIgnored,
-    CheckGitLinearHistory, CheckGitRemote, CheckGitTracked, CompareGitRevisions, CountGitCommits, CountGitDivergence, DeleteGitWorktree,
-    DeleteUnchangedGitWorktree, FindGitCommits, FindGitCommittedPath, FindGitLastRevision, FindGitLogCommit, FindGitLogFragment,
-    FindGitMergeBase, FindGitRemoteBranches, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitChanges, GitFileHistory, GitFileState,
-    GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitWorktreeDeletion,
-    GitWorktreeLoss, HashGitContent, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles,
-    ListGitUnmergedBranches, ListGitUntrackedFiles, MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
+    AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeGitLogView,
+    ChangedGitLogView, CheckGitCommitsBeyond, CheckGitIgnored, CheckGitLinearHistory, CheckGitMergeConflicts, CheckGitRemote,
+    CheckGitTracked, CherryPickGitCommits, ClearGitStashes, CloneGitRepository, CommitGitMerge, CommitToGit, CompareGitRevisions,
+    CountGitCommits, CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch,
+    DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree, DeleteUnchangedGitWorktree, DropGitStash, FetchFromGit, FetchGitBranch,
+    FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision, FindGitLogCommit,
+    FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitAppliedCommits,
+    GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows,
+    GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository,
+    GitRepositoryAtHome, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, ListGitCommitsAfter,
+    ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches,
+    ListGitUntrackedFiles, MeasureGitWorktree, MergeInGit, Pipe, PushToGit, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
     ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits,
-    ReadGitCommitsBetween, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
-    ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
-    ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitSignatures,
-    ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, ResolveGitRevision, ShowGitLog, Updates,
-    WatchGitLog, WorkerPath,
+    ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent,
+    ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
+    ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits,
+    ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending,
+    RebaseGit, RebaseGitBranch, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision,
+    RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, ShowGitLog,
+    StashGitChanges, TagGitCommit, TellGitOfFiles, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates,
+    WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -46,6 +56,11 @@ fn path_bufs(paths: &[WorkerPath]) -> Vec<PathBuf> {
     paths.iter().map(path_buf).collect()
 }
 
+/// Whether a command that ran in `folder` is one of the project's repositories'.
+fn is_of_project(folder: &Path, project: &Path) -> bool {
+    project.starts_with(folder) || folder.starts_with(project)
+}
+
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
 pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
     jolt_protocol::serve(pipe, Arc::new(Worker::default()), spawn).await;
@@ -54,6 +69,7 @@ pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
 #[derive(Default)]
 struct Worker {
     git_logs: git_log::GitLogs,
+    stashed_for_rebase: operations::StashedForRebase,
 }
 
 #[allow(non_snake_case)]
@@ -314,11 +330,6 @@ impl Answers for Worker {
         repository.resolve(&request.revision)
     }
 
-    fn FindGitMergeBase(&self, request: FindGitMergeBase, _: &Progress) -> Option<String> {
-        let repository = git::repository(&request.folder)?;
-        repository.merge_base(&request.a, &request.b)
-    }
-
     fn CountGitCommits(&self, request: CountGitCommits, _: &Progress) -> Option<usize> {
         let repository = git::repository(&request.folder)?;
         repository.count_commits(&request.range)
@@ -373,10 +384,257 @@ impl Answers for Worker {
         let repository = git::changeable(&request.folder)?;
         repository.ls_remote(&request.url)
     }
+
+    fn AddToGit(&self, request: AddToGit, _: &Progress) -> Result<(), Error> {
+        git::changeable(&request.folder)
+            .and_then(|repository| if request.as_empty { repository.add_as_empty(&request.paths) } else { repository.add(&request.paths) })
+    }
+
+    fn ResetGitPaths(&self, request: ResetGitPaths, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.reset(&request.paths)
+    }
+
+    fn RestoreGitPaths(&self, request: RestoreGitPaths, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.revert_unstaged(&request.paths)
+    }
+
+    fn RemoveFromGit(&self, request: RemoveFromGit, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.remove_from_index(&request.paths, request.recursive)
+    }
+
+    fn RollBackGitChanges(&self, request: RollBackGitChanges, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.rollback(&request.changes, request.delete_added)
+    }
+
+    fn CommitToGit(&self, request: CommitToGit, _: &Progress) -> Result<Option<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::commit(&repository, &request)
+    }
+
+    fn CommitGitMerge(&self, request: CommitGitMerge, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.merge_commit()
+    }
+
+    fn FindGitExcludeFile(&self, request: FindGitExcludeFile, _: &Progress) -> Option<PathBuf> {
+        let repository = git::repository(&request.folder)?;
+        repository.exclude_file()
+    }
+
+    fn StashGitChanges(&self, request: StashGitChanges, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.stash_push(request.keep_index, request.include_untracked, &request.message)
+    }
+
+    fn UnstashGitChanges(&self, request: UnstashGitChanges, _: &Progress) -> Result<(), StashPopFailure> {
+        let repository = git::changeable(&request.folder).map_err(|error| StashPopFailure::Error(error.0))?;
+        repository.unstash(Some(&request.stash), request.pop, request.reinstate_index)
+    }
+
+    fn BranchFromGitStash(&self, request: BranchFromGitStash, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.stash_branch(&request.branch, &request.stash)
+    }
+
+    fn DropGitStash(&self, request: DropGitStash, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.stash_drop(&request.stash)
+    }
+
+    fn ClearGitStashes(&self, request: ClearGitStashes, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.stash_clear()
+    }
+
+    fn CreateGitBranch(&self, request: CreateGitBranch, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.create_branch(&request.name, &request.start_point, request.force)
+    }
+
+    fn DeleteGitBranch(&self, request: DeleteGitBranch, _: &Progress) -> Result<bool, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::delete_branch(&repository, &request.name)
+    }
+
+    fn DeleteGitRemoteBranch(&self, request: DeleteGitRemoteBranch, _: &Progress) -> Result<Vec<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::delete_remote_branch(&repository, &request)
+    }
+
+    fn RenameGitBranch(&self, request: RenameGitBranch, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::rename_branch(&repository, &request)
+    }
+
+    fn UpdateGitBranch(&self, request: UpdateGitBranch, _: &Progress) -> Result<GitBranchUpdate, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::update_branch(&repository, &request)
+    }
+
+    fn CheckGitCommitsBeyond(&self, request: CheckGitCommitsBeyond, _: &Progress) -> bool {
+        let Some(repository) = git::repository(&request.folder) else { return bool::default() };
+        repository.has_commits_beyond(&request.start_point, &request.branch)
+    }
+
+    fn RebaseGitBranch(&self, request: RebaseGitBranch, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.rebase(&request.upstream, &request.branch)
+    }
+
+    fn CreateGitTag(&self, request: CreateGitTag, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.create_tag(&request.name, request.force, &request.message, &request.object)
+    }
+
+    fn TagGitCommit(&self, request: TagGitCommit, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.create_tag_on(&request.name, &request.commit)
+    }
+
+    fn DeleteGitTag(&self, request: DeleteGitTag, _: &Progress) -> Result<Option<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::delete_tag(&repository, &request.name)
+    }
+
+    fn RestoreGitTag(&self, request: RestoreGitTag, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.restore_tag(&request.name, &request.target)
+    }
+
+    fn DeleteGitRemoteTag(&self, request: DeleteGitRemoteTag, _: &Progress) -> Result<RemoteTagDeletion, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.delete_remote_tag(&request.name, &request.target)
+    }
+
+    fn DefineGitRemote(&self, request: DefineGitRemote, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::define_remote(&repository, &request)
+    }
+
+    fn RemoveGitRemote(&self, request: RemoveGitRemote, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.remove_remote(&request.name)
+    }
+
+    fn FetchFromGit(&self, request: FetchFromGit, progress: &Progress) -> Option<Vec<FetchResult>> {
+        let repository = git::repository(&request.folder)?;
+        request.remotes.iter().map(|remote| repository.fetch_with(remote, request.tags, progress)).collect()
+    }
+
+    fn FetchGitBranch(&self, request: FetchGitBranch, progress: &Progress) -> Option<Result<(), Error>> {
+        let repository = match git::changeable(&request.folder) {
+            Ok(repository) => repository,
+            Err(error) => return Some(Err(error)),
+        };
+        repository.fetch_branch(&request.remote, &request.branch, progress)
+    }
+
+    fn FindGitRemoteCommit(&self, request: FindGitRemoteCommit, progress: &Progress) -> Option<Result<Option<String>, Error>> {
+        let repository = match git::changeable(&request.folder) {
+            Ok(repository) => repository,
+            Err(error) => return Some(Err(error)),
+        };
+        repository.remote_branch_commit(&request.remote, &request.branch, progress)
+    }
+
+    fn PushToGit(&self, request: PushToGit, progress: &Progress) -> Option<GitPushed> {
+        let repository = git::repository(&request.folder)?;
+        operations::push(&repository, &request.options, progress)
+    }
+
+    fn RunGitOperation(&self, request: RunGitOperation, _: &Progress) -> GitOperationDone {
+        operations::run(&request)
+    }
+
+    fn UpdateFromGit(&self, request: UpdateFromGit, _: &Progress) -> GitUpdate {
+        operations::update(&request)
+    }
+
+    fn MergeInGit(&self, request: MergeInGit, _: &Progress) -> GitMerge {
+        operations::merge(&request)
+    }
+
+    fn RebaseGit(&self, request: RebaseGit, _: &Progress) -> GitRebase {
+        operations::rebase(&request, &self.stashed_for_rebase)
+    }
+
+    fn AbortGitOperation(&self, request: AbortGitOperation, _: &Progress) -> Result<GitStashedChanges, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::abort(&repository, request.state, &self.stashed_for_rebase)
+    }
+
+    fn CherryPickGitCommits(&self, request: CherryPickGitCommits, _: &Progress) -> GitAppliedCommits {
+        operations::cherry_pick(&request)
+    }
+
+    fn RevertGitCommits(&self, request: RevertGitCommits, _: &Progress) -> GitAppliedCommits {
+        operations::revert(&request)
+    }
+
+    fn ListGitCommitsAfter(&self, request: ListGitCommitsAfter, _: &Progress) -> Result<Vec<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commits_after(request.base.as_deref())
+    }
+
+    fn ReadGitCommitsToRebase(&self, request: ReadGitCommitsToRebase, _: &Progress) -> Result<GitCommitsToRebase, Error> {
+        let repository = git::changeable(&request.folder)?;
+        operations::commits_to_rebase(&repository, request.base.as_deref())
+    }
+
+    fn RewriteGitCommits(&self, request: RewriteGitCommits, _: &Progress) -> Result<Option<Rewritten>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.rewrite(request.base.as_deref(), &request.entries)
+    }
+
+    fn RewordGitCommit(&self, request: RewordGitCommit, _: &Progress) -> Result<Rewritten, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.reword(&request.commit, &request.message)
+    }
+
+    fn UndoGitRewriting(&self, request: UndoGitRewriting, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.undo_rewriting(&request.rewritten)
+    }
+
+    fn FindGitFileChanges(&self, request: FindGitFileChanges, _: &Progress) -> GitFileChanges {
+        file_changes::find(&request)
+    }
+
+    fn TellGitOfFiles(&self, request: TellGitOfFiles, _: &Progress) -> bool {
+        file_changes::tell(&request)
+    }
+
+    fn CloneGitRepository(&self, request: CloneGitRepository, progress: &Progress) -> Option<Result<(), Error>> {
+        jolt_git::clone(&request.url, &path_buf(&request.folder), progress)
+    }
+
+    fn WatchGitConsole(&self, request: WatchGitConsole, updates: Updates<Vec<ConsoleLine>>) {
+        let project = path_buf(&request.folder);
+        jolt_git::listen_to_console(move |line| {
+            if is_of_project(&line.folder, &project) {
+                updates.tell(vec![line.clone()]);
+            }
+            updates.are_wanted()
+        });
+    }
+
+    fn CheckGitMergeConflicts(&self, request: CheckGitMergeConflicts, _: &Progress) -> bool {
+        let Some(repository) = git::repository(&request.folder) else { return bool::default() };
+        repository.has_merges_with_conflicts(&request.base, &request.current)
+    }
+
+    fn ReadGitReceivedCommits(&self, request: ReadGitReceivedCommits, _: &Progress) -> Option<GitReceivedCommits> {
+        let repository = git::repository(&request.folder)?;
+        operations::received(&repository, &request)
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::process::Command;
 
@@ -410,6 +668,13 @@ mod tests {
 
     pub(crate) fn on_worker(path: &Path) -> WorkerPath {
         MachinePath::local(path).on_machine().clone()
+    }
+
+    #[test]
+    fn only_the_project_s_commands() {
+        let is_of = |folder: &str| super::is_of_project(Path::new(folder), Path::new("/a/project"));
+        assert!(is_of("/a/project") && is_of("/a/project/sub") && is_of("/a"));
+        assert!(!is_of("/a/other") && !is_of("/a/project2"));
     }
 
     #[test]
