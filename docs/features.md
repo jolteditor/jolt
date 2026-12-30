@@ -1926,8 +1926,8 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
 - **Missing:** groups in [the home](#this-computers-home)'s table, which has the projects in the list's order; a tooltip for a name that
   is cut off; a collapsed group doesn't expand while something is held over it.
 - **Checked:** on macOS, dark and light, open and folded, with groups in groups: every drag, menu, key and dialog above.
-  `several_projects` and `jolt-workbench` have tests.
-- **Not checked:** Windows and Linux.
+  `several_projects` and `jolt-workbench` have tests. In Windows 11 and Ubuntu making and naming one, dragging into it, its menu
+  and the folded list.
 
 #### Scratch
 
@@ -1951,7 +1951,7 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
   - The scratch files on the home aren't reached by the arrow keys.
 - **Differs from the design:** Scratches and Consoles stays in each project's Project view.
 - **Checked:** on macOS, dark and light, the list open and folded, a narrow window; every click above. `several_projects` has a test.
-- **Not checked:** Windows and Linux.
+  In Windows 11 and Ubuntu the line, its window, a new file, the folded list and the home's section.
 
 #### All worktrees of a project
 
@@ -1978,8 +1978,8 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
   filter's last button is cut off.
 - **Checked:** on macOS with 214 worktrees, dark and light, 340 to 1400 wide; click, right click, Up and Down, the field, Delete Merged…
   the trust check box, the buttons of the filter, the keys, New Worktree…, closing by ✕, middle click and Shift+click, and Delete by
-  its button and its key. `several_projects`, `jolt-git` and `jolt-workbench` have tests.
-- **Not checked:** Windows and Linux; Stop on screen.
+  its button and its key. `several_projects`, `jolt-git` and `jolt-workbench` have tests. In Windows 11 and Ubuntu the page and Delete Merged….
+- **Not checked:** Stop on screen.
 
 #### New Worktree and Delete Worktree
 
