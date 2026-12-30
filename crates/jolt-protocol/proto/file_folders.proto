@@ -32,6 +32,8 @@ message FolderListing {
   bool is_there = 3;
   bool is_excluded = 4;
   repeated FolderFile files = 5;
+  // The folder of the Git repository that it is in.
+  Path repository = 6;
 }
 
 // A file or folder in a folder.

@@ -56,8 +56,8 @@ impl Version {
         }
     }
 
-    fn text(&self) -> Option<String> {
-        if self.mode == LINK { None } else { text_of(&self.bytes, &self.path) }
+    async fn text(&self, repository: &Repository) -> Option<String> {
+        if self.mode == LINK { None } else { text_of(repository, &self.bytes, &self.path).await }
     }
 }
 
@@ -106,6 +106,7 @@ pub(crate) async fn of_changes(
     project: &Path,
 ) -> Result<Vec<FilePatch>, String> {
     let changes = without_moved_deletions(changes);
+    let project = Project::of(project, repository).await;
     let reader = Reader::new(repository, changes.iter().flat_map(|change| [&change.before, &change.after]).flatten().collect()).await?;
     let mut patches = Vec::new();
     for change in &changes {
@@ -118,7 +119,7 @@ pub(crate) async fn of_changes(
         }
         if !versions.iter().any(|version| matches!(version, Some(None))) {
             let [before, after] = versions.map(Option::flatten);
-            patches.extend(file_patch(before, after, project));
+            patches.extend(file_patch(repository, before, after, &project).await);
         }
     }
     Ok(patches)
@@ -126,8 +127,8 @@ pub(crate) async fn of_changes(
 
 /// `TextPatchBuilder.createPatch`. A file that is made comes just as git has it, with its mode, where IntelliJ writes the text of
 /// one as it would any new file.
-fn file_patch(before: Option<Version>, after: Option<Version>, project: &Path) -> Option<FilePatch> {
-    let path = |version: &Version| in_project(&version.path, project);
+async fn file_patch(repository: &Repository, before: Option<Version>, after: Option<Version>, project: &Project<'_>) -> Option<FilePatch> {
+    let path = |version: &Version| project.has(&version.path);
     let nothing = ContentChange::Lines { hunks: Vec::new(), versions: None };
     Some(match (before, after) {
         (None, None) => return None,
@@ -140,7 +141,8 @@ fn file_patch(before: Option<Version>, after: Option<Version>, project: &Path) -
         },
         (Some(before), Some(after)) => {
             let is_same = before.bytes == after.bytes && (before.mode == LINK) == (after.mode == LINK);
-            let change = match (before.text(), after.text()) {
+            let texts = if is_same { (None, None) } else { (before.text(repository).await, after.text(repository).await) };
+            let change = match texts {
                 _ if is_same => nothing,
                 (Some(old), Some(new)) => ContentChange::Lines {
                     hunks: patch::hunks(&old, &new, CONTEXT_LINES),
@@ -182,9 +184,10 @@ pub(crate) async fn of_versions(
     worker: &ProjectWorker,
 ) -> Result<Vec<FilePatch>, String> {
     let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()).collect()).await?;
+    let project = Project::of(project, repository).await;
     let place = |WantedVersion { path, version, moves_back }: &WantedVersion| {
-        let place = in_project(path, project);
-        let target = version.as_ref().filter(|_| *moves_back).map(|(_, path)| in_project(path, project));
+        let place = project.has(path);
+        let target = version.as_ref().filter(|_| *moves_back).map(|(_, path)| project.has(path));
         (target.unwrap_or_else(|| place.clone()), place)
     };
     let places: Vec<_> = files.iter().map(place).collect();
@@ -218,14 +221,25 @@ pub(crate) async fn of_versions(
     Ok(patches)
 }
 
-/// The path as the project's files have it, which may have been opened through a link: git tells the real one.
-fn in_project(path: &Path, project: &Path) -> PathBuf {
-    if path.starts_with(project) {
-        return path.to_owned();
+/// A project, which may have been opened through a link: git tells the real path.
+struct Project<'a> {
+    folder: &'a Path,
+    real: Option<PathBuf>,
+}
+
+impl<'a> Project<'a> {
+    async fn of(folder: &'a Path, repository: &Repository) -> Self {
+        Self { folder, real: repository.real_path(folder).await }
     }
-    let real = dunce::canonicalize(project).ok();
-    let inside = real.and_then(|real| path.strip_prefix(real).ok().map(|rest| project.join(rest)));
-    inside.unwrap_or_else(|| path.to_owned())
+
+    /// The path as the project's files have it.
+    fn has(&self, path: &Path) -> PathBuf {
+        if path.starts_with(self.folder) {
+            return path.to_owned();
+        }
+        let inside = self.real.as_ref().and_then(|real| path.strip_prefix(real).ok().map(|rest| self.folder.join(rest)));
+        inside.unwrap_or_else(|| path.to_owned())
+    }
 }
 
 /// What is in the way of a patch.

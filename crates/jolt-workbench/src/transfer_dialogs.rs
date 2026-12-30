@@ -77,8 +77,8 @@ pub(crate) fn is_strictly_valid_file_name(name: &str) -> bool {
 }
 
 /// What the dialog says it does to the paths, `action` being "Copy" or "Move"; `mixed` is for files and folders together.
-fn information(action: &str, paths: &[PathBuf], mixed: &str) -> SharedString {
-    let folders = paths.iter().filter(|path| path.is_dir()).count();
+fn information(action: &str, paths: &[PathBuf], mixed: &str, cx: &App) -> SharedString {
+    let folders = paths.iter().filter(|path| crate::files::is_folder(path, cx)).count();
     match paths {
         [path] => format!("{action} {} {}", if folders > 0 { "directory" } else { "file" }, shorten_path(path)),
         _ if folders == 0 => format!("{action} specified files"),
@@ -122,7 +122,7 @@ pub(crate) struct CopyDialog {
 
 impl CopyDialog {
     pub fn new(root: &Path, paths: &[PathBuf], target: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let is_file = matches!(paths, [path] if !path.is_dir());
+        let is_file = matches!(paths, [path] if !crate::files::is_folder(path, cx));
         let name = match paths {
             [path] => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -139,7 +139,7 @@ impl CopyDialog {
             _ => None,
         };
         let directory = directory_field(root, COPY_RECENT, target, false, cx);
-        Self { information: information("Copy", paths, "files and directories"), name, directory, is_file }
+        Self { information: information("Copy", paths, "files and directories", cx), name, directory, is_file }
     }
 
     /// `getNewName`; none when several are copied.
@@ -232,7 +232,7 @@ impl MoveDialog {
                 field.select_range(start, end, cx);
             }
         });
-        Self { information: information("Move", paths, "elements"), directory, search_for_references }
+        Self { information: information("Move", paths, "elements", cx), directory, search_for_references }
     }
 
     pub fn directory(&self, cx: &App) -> String {

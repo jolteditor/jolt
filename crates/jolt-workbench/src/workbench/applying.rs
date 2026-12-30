@@ -29,6 +29,7 @@ use crate::change_patches::{self, Checked, Obstacle};
 use crate::changes_tree::{ChangesTree, browser_size, pane_size};
 use crate::editor_area::{FilePatch, Patched, SaveReason};
 use crate::file_statuses::FileStatuses;
+use crate::files;
 use crate::git::Repository;
 use crate::main_menu::{control_text, message};
 use crate::select_files_dialog::{SelectFilesDialog, files_tree};
@@ -161,7 +162,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let there: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).filter(|path| path.exists()).collect();
+        let there: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        let there = files::existing(there, cx);
         let unsaved = self.editors.read(cx).unsaved_paths();
         let is_modified = |path: &&PathBuf| unsaved.contains(path) || FileStatuses::of(path, cx).is_some();
         let modified: Vec<PathBuf> = there.iter().filter(is_modified).cloned().collect();
@@ -302,7 +304,7 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
     }
     let status = checked.status();
     let changed = checked.ready.iter().filter_map(|patch| patch.before.clone().or_else(|| patch.after.clone()));
-    if let Err(reason) = this_can_write(this, changed.filter(|path| path.is_file()).collect(), cx).await {
+    if let Err(reason) = this_can_write(this, changed.collect(), cx).await {
         tell(this, title, reason, AlertIcon::Error, cx).await;
         return cx.update(|_, cx| notify_rolled_back(this, cx)).ok();
     }

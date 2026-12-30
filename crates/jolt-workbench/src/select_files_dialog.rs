@@ -124,7 +124,7 @@ impl SelectFilesDialog {
     /// `VirtualFileList.buildTreeModel`: files that are gone don't show.
     fn leave_out_deleted(&mut self, cx: &mut Context<Self>) {
         let Some(deletable) = &self.deletable else { return };
-        let left: Vec<PathBuf> = self.files.iter().filter(|file| deletable.root.join(file).exists()).cloned().collect();
+        let left: Vec<PathBuf> = self.files.iter().filter(|file| crate::files::exists(&deletable.root.join(file), cx)).cloned().collect();
         if left.len() < self.files.len() {
             show_files(&self.tree, Kind::Unversioned, left.clone(), &deletable.root, &deletable.project, cx);
             self.files = left;

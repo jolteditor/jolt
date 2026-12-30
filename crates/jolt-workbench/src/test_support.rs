@@ -67,7 +67,21 @@ pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Reposito
 
 /// The repository as the app has it: a worker does what it is asked for.
 pub(crate) fn on_worker(repository: &Repository, cx: &mut gpui::TestAppContext) -> crate::git::Repository {
-    cx.update(|cx| crate::git::Repository::discover(repository.root(), cx)).expect("the repository")
+    cx.update(|cx| crate::git::Repository::in_folder(repository.root(), cx))
+}
+
+/// Has the worker told what is in these folders of the project at `root`. It is known for as long as the test has the result.
+pub(crate) fn know(root: &Path, folders: &[&str], cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::project_files::ProjectFiles> {
+    let files = cx.update(|cx| {
+        crate::workers::start(cx);
+        crate::project_files::ProjectFiles::of(root, cx)
+    });
+    let folders = folders.iter().map(|folder| root.join(folder)).collect();
+    if let Err(later) = files.update(cx, |files, cx| files.known(folders, cx)) {
+        wait(later, cx);
+        cx.run_until_parked();
+    }
+    files
 }
 
 /// What a future gives, in a test that doesn't wait itself.

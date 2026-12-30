@@ -19,6 +19,7 @@ use super::{Workbench, notify, notify_success};
 use crate::change_diff::ChangeRequest;
 use crate::context_menus;
 use crate::create_patch::{self, LocalTexts, PatchSettings, PatchTarget};
+use crate::editor_area::{Kinds, PartialTexts};
 use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::main_menu::message;
 
@@ -75,7 +76,22 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let content = cx.new(|cx| PatchSettings::new(&self.root, &changes, message.as_deref().unwrap_or_default(), cx));
+        let (reader, folder) = (crate::project_files::Reader::new(&self.root, cx), create_patch::patch_folder(&self.root));
+        let taken = async move { reader.read(&folder).await };
+        crate::workers::detach(crate::workers::then_in(taken, self, window, cx, move |this, taken, window, cx| {
+            this.ask_about_patch(changes, message, &taken, window, cx);
+        }));
+    }
+
+    fn ask_about_patch(
+        &mut self,
+        changes: Vec<ChangeRequest>,
+        message: Option<String>,
+        taken: &[crate::project_files::Entry],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = cx.new(|cx| PatchSettings::new(&self.root, &changes, message.as_deref().unwrap_or_default(), taken, cx));
         let (content_size, minimum) =
             content.update(cx, |content, cx| (content.preferred_size(window, cx), content.minimum_size(window, cx)));
         let (enabled, result) = (content.downgrade(), content.clone());
@@ -104,9 +120,18 @@ impl Workbench {
     /// `checkIsFileValid`: asks before a file is written over.
     fn check_patch_file(&mut self, request: Request, target: PatchTarget, window: &mut Window, cx: &mut Context<Self>) {
         create_patch::remember_to_clipboard(&self.root, target.file.is_none());
-        let Some(file) = target.file.clone().filter(|file| file.exists()) else {
-            return self.make_patch(request, target, window, cx);
-        };
+        let Some(file) = target.file.clone() else { return self.make_patch(request, target, window, cx) };
+        let kinds = Kinds::read(&self.root, vec![file.clone()], cx);
+        crate::workers::detach(crate::workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
+            if kinds.exists(&file) {
+                this.ask_about_patch_file(file, request, target, window, cx);
+            } else {
+                this.make_patch(request, target, window, cx);
+            }
+        }));
+    }
+
+    fn ask_about_patch_file(&mut self, file: PathBuf, request: Request, target: PatchTarget, window: &mut Window, cx: &mut Context<Self>) {
         let folder = file.parent().unwrap_or(Path::new("")).display().to_string();
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let options = AlertOptions {
@@ -130,7 +155,15 @@ impl Workbench {
 
     /// `CommitSession.execute`: writes the patch, with what is included in the commit of the files that it takes a part of.
     fn make_patch(&mut self, request: Request, target: PatchTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let texts = self.local_texts(&request.changes, true, cx);
+        let paths = request.changes.iter().filter_map(ChangeRequest::local_path).map(Into::into).collect();
+        let partial = self.editors.update(cx, |editors, cx| editors.read_partial(paths, cx));
+        crate::workers::detach(crate::workers::then_in(partial, self, window, cx, move |this, partial, window, cx| {
+            let texts = this.local_texts(&request.changes, Some(&partial), cx);
+            this.make_patch_with(request, texts, target, window, cx);
+        }));
+    }
+
+    fn make_patch_with(&mut self, request: Request, texts: LocalTexts, target: PatchTarget, window: &mut Window, cx: &mut Context<Self>) {
         let (project, file) = (self.root.clone(), target.file.clone());
         self.write_patch(
             request,
@@ -169,7 +202,7 @@ impl Workbench {
         if changes.is_empty() {
             return;
         }
-        let texts = self.local_texts(&changes, false, cx);
+        let texts = self.local_texts(&changes, None, cx);
         let base = create_patch::base_folder(&self.root, &changes);
         let target = PatchTarget { file: None, base, reverse: false, charset: jolt_editor::charset::Charset::UTF_8 };
         let copied = |_: &mut Self, result: Result<(), String>, _: &mut Window, cx: &mut Context<Self>| match result {
@@ -185,8 +218,8 @@ impl Workbench {
         self.write_patch(Request { changes, message }, texts, target, copied, window, cx);
     }
 
-    /// The texts of the changed files' documents, and, for a patch that `takes_included`, what the commit takes of them.
-    fn local_texts(&mut self, changes: &[ChangeRequest], takes_included: bool, cx: &mut Context<Self>) -> LocalTexts {
+    /// The texts of the changed files' documents, and, for a patch of what is included, what the commit takes of them.
+    fn local_texts(&mut self, changes: &[ChangeRequest], partial: Option<&PartialTexts>, cx: &mut Context<Self>) -> LocalTexts {
         let mut texts = LocalTexts::default();
         let paths: Vec<PathBuf> = changes.iter().filter_map(ChangeRequest::local_path).map(Into::into).collect();
         self.editors.update(cx, |editors, cx| {
@@ -194,7 +227,7 @@ impl Workbench {
                 if let Some(editor) = editors.cached_editor(&path) {
                     texts.open.insert(path.clone(), editor.read(cx).text());
                 }
-                if let Some((text, _)) = editors.partial_content(&path, cx).filter(|_| takes_included) {
+                if let Some((text, _)) = partial.and_then(|partial| editors.partial_content(&path, partial, cx)) {
                     texts.partial.insert(path, text.to_string());
                 }
             }
@@ -229,13 +262,14 @@ impl Workbench {
                 Err(error) => return Some(Err(error)),
             };
             let Some(file) = file else { return Some(Ok(Some(text))) };
-            let written = cx.background_spawn(async move {
-                let folder = file.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(&project);
-                std::fs::create_dir_all(folder)?;
-                create_patch::remember_patch_folder(&project, folder);
-                std::fs::write(&file, charset.encode(&text).0)
+            let folder = file.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(&project);
+            create_patch::remember_patch_folder(&project, folder);
+            let (path, content) = (crate::workers::folder(&project.join(&file)), charset.encode(&text).0);
+            let written = cx.update(|_, cx| {
+                crate::workers::change(&project, |_| jolt_protocol::OverwriteFile { path, content }, &jolt_git::Progress::default(), cx)
             });
-            Some(written.await.map(|()| None).map_err(|error| error.to_string()))
+            let written = written.ok()?.await.and_then(|written| written);
+            Some(written.map(|()| None).map_err(|error| error.to_string()))
         };
         let finished =
             move |this: &mut Self, result: Option<Result<Option<String>, String>>, window: &mut Window, cx: &mut Context<Self>| {

@@ -51,6 +51,8 @@ struct Project {
     exclusions: Mutex<HashMap<Vec<String>, Arc<Exclusions>>>,
     /// As they were read last.
     folders: Mutex<HashMap<(FolderOptions, PathBuf), FolderListing>>,
+    /// Those that folders are in, as they were found last.
+    repositories: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
     watches: Mutex<Watches>,
 }
 
@@ -117,6 +119,7 @@ impl Projects {
         let root = path_buf(&request.project);
         let project = lock(&self.open).get(&root).cloned().unwrap_or_else(|| Arc::new(Project::new(&root)));
         lock(&project.exclusions).clear();
+        lock(&project.repositories).clear();
         let read = |folder: &jolt_protocol::KnownFolder| {
             Some(project.read(&path_buf(&folder.folder), &request.options)).filter(|listing| listing.version != folder.version)
         };
@@ -126,7 +129,27 @@ impl Projects {
 
 impl Project {
     fn new(root: &Path) -> Self {
-        Self { root: root.to_owned(), exclusions: Mutex::default(), folders: Mutex::default(), watches: Mutex::default() }
+        Self {
+            root: root.to_owned(),
+            exclusions: Mutex::default(),
+            folders: Mutex::default(),
+            repositories: Mutex::default(),
+            watches: Mutex::default(),
+        }
+    }
+
+    /// The repository that a folder is in.
+    fn repository(&self, folder: &Path) -> Option<PathBuf> {
+        if let Some(known) = lock(&self.repositories).get(folder) {
+            return known.clone();
+        }
+        let found = if jolt_git::Repository::at(folder).is_some() {
+            Some(folder.to_owned())
+        } else {
+            folder.parent().and_then(|parent| self.repository(parent))
+        };
+        lock(&self.repositories).insert(folder.to_owned(), found.clone());
+        found
     }
 
     fn exclusions(&self, defaults: &[String]) -> Arc<Exclusions> {
@@ -143,6 +166,7 @@ impl Project {
     fn read(&self, folder: &Path, options: &FolderOptions) -> FolderListing {
         let exclusions = self.exclusions(&options.default_exclusions);
         let mut listing = read(folder, &exclusions, options.with_details);
+        listing.repository = self.repository(folder).map(|root| WorkerPath::of_this_computer(&root));
         let mut folders = lock(&self.folders);
         let known = folders.get(&(options.clone(), folder.to_owned()));
         if let Some(known) = known.filter(|known| listing == FolderListing { version: 0, ..(*known).clone() }) {
@@ -169,6 +193,9 @@ impl Project {
         if changed.exclusions {
             lock(&self.exclusions).clear();
         }
+        if changed.repositories {
+            lock(&self.repositories).clear();
+        }
         for (defaults, updates) in &watches.of_changes {
             let exclusions = self.exclusions(defaults);
             let marked = |change: &DiskChange| {
@@ -179,7 +206,12 @@ impl Project {
         }
         for watch in &mut watches.of_folders {
             let mut listings = Vec::new();
-            for (folder, told) in watch.folders.iter_mut().filter(|(folder, _)| changed.concerns(folder)) {
+            let is_in_another = |folder: &Path| {
+                let known = lock(&self.folders).get(&(watch.options.clone(), folder.to_owned())).map(|listing| listing.repository.clone());
+                known.is_some_and(|known| known.map(|root| path_buf(&root)) != self.repository(folder))
+            };
+            let concerns = |folder: &Path| changed.concerns(folder) || changed.repositories && is_in_another(folder);
+            for (folder, told) in watch.folders.iter_mut().filter(|(folder, _)| concerns(folder)) {
                 let listing = self.read(folder, &watch.options);
                 if listing.version != *told {
                     *told = listing.version;
@@ -198,6 +230,8 @@ impl Project {
 struct Changed {
     /// Whether the project may exclude something else.
     exclusions: bool,
+    /// Whether folders may be in another repository.
+    repositories: bool,
     everything: bool,
     paths: HashSet<PathBuf>,
     /// The folders that the paths are in, and those that these are in: how much a folder has is part of the folder that it is in.
@@ -214,7 +248,8 @@ impl Changed {
         let is_lost = |file: &DiskChange| file.kind == DiskChangeKind::Changed && path_buf(&file.path) == root;
         let everything = exclusions || changes.files.iter().any(is_lost);
         let folders = paths.iter().flat_map(|path| path.ancestors().skip(1).take(2)).map(Path::to_owned).collect();
-        Self { exclusions, everything, paths, folders }
+        let repositories = changes.git_repository || changes.git_worktrees || everything;
+        Self { exclusions, repositories, everything, paths, folders }
     }
 
     fn concerns(&self, folder: &Path) -> bool {
@@ -250,7 +285,14 @@ fn read(folder: &Path, exclusions: &Exclusions, with_details: bool) -> FolderLis
     };
     let mut files: Vec<_> = entries(folder, exclusions).map(file).collect();
     files.sort_by(|a, b| a.name.cmp(&b.name));
-    FolderListing { folder: WorkerPath::of_this_computer(folder), version: 0, is_there: folder.is_dir(), is_excluded, files }
+    FolderListing {
+        folder: WorkerPath::of_this_computer(folder),
+        version: 0,
+        is_there: folder.is_dir(),
+        is_excluded,
+        files,
+        repository: None,
+    }
 }
 
 fn contents(folder: &Path, is_excluded: bool, exclusions: &Exclusions) -> FolderContents {

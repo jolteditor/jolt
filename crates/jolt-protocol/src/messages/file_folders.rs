@@ -30,6 +30,8 @@ pub struct FolderListing {
     pub is_there: bool,
     pub is_excluded: bool,
     pub files: Vec<FolderFile>,
+    /// The folder of the Git repository that it is in.
+    pub repository: Option<WorkerPath>,
 }
 
 /// A file or folder in a folder.

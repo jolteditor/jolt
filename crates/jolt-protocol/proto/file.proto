@@ -6,6 +6,7 @@ package jolt.worker;
 
 import "file_commands.proto";
 import "file_folders.proto";
+import "file_info.proto";
 import "file_stamp.proto";
 import "shared.proto";
 
@@ -31,6 +32,14 @@ message FileRequest {
     PlanExclusions plan_exclusions = 18;
     IncludeModuleFolder include_module_folder = 19;
     ReadSourceFolders read_source_folders = 20;
+    CheckTextFiles check_text_files = 21;
+    InspectFolders inspect_folders = 22;
+    DescribeFile describe_file = 23;
+    ReadFilesAbove read_files_above = 24;
+    OverwriteFile overwrite_file = 25;
+    LookAroundPath look_around_path = 26;
+    FindReferencedFiles find_referenced_files = 27;
+    MeasurePictures measure_pictures = 28;
   }
 }
 
@@ -56,6 +65,14 @@ message FileResponse {
     PlanExclusionsAnswer plan_exclusions = 18;
     IncludeModuleFolderAnswer include_module_folder = 19;
     ReadSourceFoldersAnswer read_source_folders = 20;
+    CheckTextFilesAnswer check_text_files = 21;
+    InspectFoldersAnswer inspect_folders = 22;
+    DescribeFileAnswer describe_file = 23;
+    ReadFilesAboveAnswer read_files_above = 24;
+    OverwriteFileAnswer overwrite_file = 25;
+    LookAroundPathAnswer look_around_path = 26;
+    FindReferencedFilesAnswer find_referenced_files = 27;
+    MeasurePicturesAnswer measure_pictures = 28;
   }
 }
 
@@ -156,4 +173,14 @@ message FileToggled {
     // What the system says.
     string failed = 2;
   }
+}
+
+// Writes a file, whatever is there, and makes the folders that it is in.
+message OverwriteFile {
+  Path path = 1;
+  bytes content = 2;
+}
+
+message OverwriteFileAnswer {
+  optional string error = 1;
 }

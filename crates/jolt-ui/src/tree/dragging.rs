@@ -427,7 +427,8 @@ impl<T: TreeId> Tree<T> {
             dragging.files.is_some(),
             |element| {
                 element.external_drag_payload::<DragRows<T>>(move |drag, window, cx| {
-                    let paths: Vec<_> = drag.files().into_iter().map(|path| (path.clone(), path.is_dir())).collect();
+                    let is_folder = |path: &PathBuf| crate::files::kind(path, cx) == crate::files::FileKind::Folder;
+                    let paths: Vec<_> = drag.files().into_iter().map(|path| (path.clone(), is_folder(&path))).collect();
                     if paths.is_empty() {
                         return None;
                     }

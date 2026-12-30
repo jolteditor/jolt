@@ -13,20 +13,26 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use futures::future::BoxFuture;
 use gpui::App;
 use jolt_editor::Document;
 use jolt_editor::charset::{self, Charset, Expected};
 use jolt_editor::code_style;
 use jolt_editor::document::{FileFormat, decode_in};
+use jolt_protocol::ReadGitSigning;
+use jolt_settings::GitSigning;
 use jolt_settings::encoding_choice::is_properties;
 use jolt_settings::encodings::{self, Encodings};
 
 use crate::file_type;
+use crate::git::Repository;
+use crate::workers;
 
 /// Has the documents ask here what encoding their files are in, and the settings what comes of a choice.
 pub(crate) fn install(cx: &mut App) {
     charset::set_source(expected);
     cx.set_global(jolt_settings::FileIcons(file_type::file_icon_for));
+    cx.set_global(jolt_settings::ReadGitSigning(read_signing));
     cx.set_global(encodings::ApplyEncodings(apply));
 }
 
@@ -103,19 +109,35 @@ pub(crate) fn wanted_format(saved: &Document, own: FileFormat) -> FileFormat {
 
 /// The text of a revision of the file at `path`. Its line separators are those of the file's document, or each line would
 /// differ from it.
-pub(crate) fn text_of_revision(bytes: &[u8], path: &Path) -> String {
-    document_of_revision(bytes, path).rope().to_string()
+pub(crate) async fn text_of_revision(repository: &Repository, bytes: &[u8], path: &Path) -> String {
+    document_of_revision(repository, bytes, path).await.rope().to_string()
 }
 
 /// `DiffContentFactoryImpl.guessCharset`, `ContentRevisionCache.getAsString`.
-pub(crate) fn document_of_revision(bytes: &[u8], path: &Path) -> Document {
+pub(crate) async fn document_of_revision(repository: &Repository, bytes: &[u8], path: &Path) -> Document {
+    revision_in(bytes, path, charset_on_disk(repository, path).await)
+}
+
+/// The encoding of the file itself, which may tell that it is in UTF-8 after all.
+pub(crate) async fn charset_on_disk(repository: &Repository, path: &Path) -> Option<Charset> {
+    if expected(path).charset == Charset::UTF_8 {
+        return None;
+    }
+    let bytes = repository.local_content(path).await.ok()?;
+    jolt_editor::document::decode(&bytes, path).map(|document| document.format.charset)
+}
+
+/// The same for a file whose encoding `on_disk` is known, if it counts.
+pub(crate) fn revision_in(bytes: &[u8], path: &Path, on_disk: Option<Charset>) -> Document {
     let language = jolt_syntax::Language::for_path(path).map(|language| language.name);
     let expected = expected(path);
-    // The file itself may tell that it is in UTF-8 after all.
-    let of_file = || jolt_editor::document::decode(&std::fs::read(path).ok()?, path).map(|document| document.format.charset);
-    let own = Some(expected.charset).filter(|charset| *charset == Charset::UTF_8).or_else(of_file).unwrap_or(expected.charset);
-    let charset = charset::of_revision(bytes, language, own, expected.of_type);
+    let charset = charset::of_revision(bytes, language, on_disk.unwrap_or(expected.charset), expected.of_type);
     jolt_editor::document::decode_in(bytes, charset)
+}
+
+fn read_signing(root: &Path, cx: &mut App) -> BoxFuture<'static, Option<GitSigning>> {
+    let signing = workers::ask(root, |folder| ReadGitSigning { folder }, cx);
+    Box::pin(async move { signing.await?.map(|signing| GitSigning { is_on: signing.is_on, key: signing.key }) })
 }
 
 #[cfg(test)]
@@ -126,10 +148,11 @@ mod tests {
     fn a_revision_has_the_line_separators_of_a_document() {
         let folder = tempfile::tempdir().unwrap();
         jolt_settings::ProjectProperties::keep_in_memory(folder.path());
-        encodings::project_opened(folder.path());
+        encodings::project_opened(folder.path(), None);
         let path = folder.path().join("a.txt");
-        assert_eq!(text_of_revision(b"1\r\n2\r\n", &path), "1\n2\n");
-        assert_eq!(text_of_revision("\u{feff}é\r2".as_bytes(), &path), "é\n2");
+        let text = |bytes: &[u8]| revision_in(bytes, &path, None).rope().to_string();
+        assert_eq!(text(b"1\r\n2\r\n"), "1\n2\n");
+        assert_eq!(text("\u{feff}é\r2".as_bytes()), "é\n2");
     }
 
     #[test]
@@ -138,7 +161,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         jolt_settings::ProjectProperties::keep_in_memory(root);
-        encodings::project_opened(root);
+        encodings::project_opened(root, None);
         let (text, other) = (root.join("a.txt"), root.join("a.unknown-type"));
         assert_eq!(of_new_file(&text, "é\r\n"), "é\r\n".as_bytes());
         change(root, |encodings| encodings.bom_for_new_files = BomForNewFiles::Always);

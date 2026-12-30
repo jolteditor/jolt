@@ -73,6 +73,8 @@ pub(crate) struct BookmarksView {
     visible: bool,
     /// Whether a row was selected as the view first showed.
     started: bool,
+    /// The row that was selected as the first leaf, a folder whose files the worker hasn't told.
+    unlisted: Option<NodeId>,
     /// The lists that the tree shows.
     listed: Vec<(GroupId, Vec<Bookmark>)>,
     selection: Option<Task<()>>,
@@ -135,6 +137,7 @@ impl BookmarksView {
         cx.observe(&files, |this, files, cx| {
             if this.revision != files.read(cx).revision() {
                 this.rebuild(cx);
+                this.select_listed_leaf(cx);
             }
         })
         .detach();
@@ -168,6 +171,7 @@ impl BookmarksView {
             vertical: false,
             visible: is_popup,
             started: false,
+            unlisted: None,
             listed: Vec::new(),
             selection: None,
         };
@@ -217,13 +221,23 @@ impl BookmarksView {
                 nodes = &first.children;
             }
             let Some(last) = above.last().cloned() else { return };
-            let is_leaf = tree.rows().iter().any(|row| row.id == last && row.leaf) || !above.iter().any(|id| !tree.is_expanded(id));
-            if is_leaf {
+            let is_leaf = tree.rows().iter().any(|row| row.id == last && row.leaf);
+            if is_leaf || !above.iter().any(|id| !tree.is_expanded(id)) {
+                self.unlisted = (!is_leaf).then(|| last.clone());
                 self.tree.update(cx, |tree, cx| tree.reveal_path(last, cx));
                 return;
             }
             self.tree.update(cx, |tree, cx| tree.expand_all_of(above, cx));
             self.rebuild(cx);
+        }
+    }
+
+    /// Goes on to the first leaf once its folder's files are there, unless another row was selected.
+    fn select_listed_leaf(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.unlisted.take()
+            && self.selection(cx) == [folder]
+        {
+            self.select_first_leaf(cx);
         }
     }
 

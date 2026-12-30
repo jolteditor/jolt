@@ -78,7 +78,7 @@ pub fn refuses_to_reload(path: &Path, declared: Option<Charset>, detected: Optio
 
 /// Whether files with this path may refuse other encodings in every way: properties files, and those whose text says what it is in.
 pub fn may_refuse(path: &Path) -> bool {
-    is_properties(path) || jolt_editor::charset::may_declare(path)
+    is_properties(path) || jolt_editor::document::may_declare_charset(path)
 }
 
 /// A file as it is now, on the disk and in its editor.
@@ -94,9 +94,8 @@ pub struct Subject {
 }
 
 impl Subject {
-    /// The file as it is on the disk; none if it has no text.
-    pub fn read(path: &Path) -> Option<Self> {
-        let bytes = std::fs::read(path).ok()?;
+    /// The file with what the disk has; none if that is no text.
+    pub fn of(path: &Path, bytes: Vec<u8>) -> Option<Self> {
         let text = jolt_editor::document::decode(&bytes, path)?;
         Some(Self {
             path: path.to_owned(),

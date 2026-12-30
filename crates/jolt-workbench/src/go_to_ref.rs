@@ -392,6 +392,7 @@ mod tests {
         git(&root, &["tag", "v1"]);
         commit(&root, &[("a.txt", "c\n")], "third");
         start(&root, cx);
+        let _files = crate::test_support::know(&root, &[""], cx);
         let of = HistoryOf { repository_root: root.clone(), path: "a.txt".into(), revision: None };
         let (view, mut cx) = cx.add_window_view(|window, cx| {
             let data = cx.new(|cx| crate::log_data::LogData::new(root.clone(), cx));

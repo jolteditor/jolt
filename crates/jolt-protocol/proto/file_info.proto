@@ -1,0 +1,148 @@
+// What there is at a path, for a dialog, a tooltip or a file's type.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Finds out which files hold text, by how they start.
+message CheckTextFiles {
+  repeated Path paths = 1;
+}
+
+message CheckTextFilesAnswer {
+  repeated bool are_text = 1;
+}
+
+// Finds out whether something new can be put into folders, or be a folder with such a path.
+message InspectFolders {
+  repeated Path folders = 1;
+}
+
+message InspectFoldersAnswer {
+  repeated InspectedFolder folders = 1;
+}
+
+message InspectedFolder {
+  FolderState state = 1;
+  bool is_writable = 2;
+  // Its path without links, if it is there.
+  Path real_path = 3;
+}
+
+enum FolderState {
+  FOLDER_STATE_UNSPECIFIED = 0;
+  FOLDER_STATE_MISSING = 1;
+  FOLDER_STATE_EMPTY = 2;
+  FOLDER_STATE_NOT_EMPTY = 3;
+  // A file, or in one.
+  FOLDER_STATE_NOT_A_FOLDER = 4;
+  FOLDER_STATE_UNREADABLE = 5;
+}
+
+message DescribeFile {
+  Path path = 1;
+}
+
+// None for a folder, or if there is nothing.
+message DescribeFileAnswer {
+  FileDescription file = 1;
+}
+
+message FileDescription {
+  uint64 size = 1;
+  // In milliseconds since 1970.
+  uint64 modified = 2;
+  // If the system tells.
+  optional uint64 created = 3;
+}
+
+// Reads the files with a name in the folder of a path and in the folders that it is in.
+message ReadFilesAbove {
+  Path path = 1;
+  string name = 2;
+}
+
+// The closest first.
+message ReadFilesAboveAnswer {
+  repeated FileAbove files = 1;
+}
+
+message FileAbove {
+  Path folder = 1;
+  // None if it can't be read.
+  optional bytes content = 2;
+}
+
+// Lists what a path that is being typed can go on with.
+message LookAroundPath {
+  Path path = 1;
+}
+
+message LookAroundPathAnswer {
+  // The path, or what is there of the folders that it is in.
+  Path closest = 1;
+  bool is_folder = 2;
+  // What the closest one has if it is a folder, and what the two folders have that it is in.
+  repeated ListedFolder folders = 3;
+}
+
+message ListedFolder {
+  Path folder = 1;
+  repeated FolderChild children = 2;
+}
+
+message FolderChild {
+  bytes name = 1;
+  bool is_folder = 2;
+  bool is_hidden = 3;
+}
+
+// Lists the folder that a path in a text leads to, from each place that it can start at.
+message FindReferencedFiles {
+  repeated ReferenceStart starts = 1;
+  // With slashes. Its names have to be written as the folders are called.
+  string path = 2;
+  bool with_pictures = 3;
+}
+
+message ReferenceStart {
+  oneof kind {
+    Path folder = 1;
+    // The user's home folder.
+    Nothing home = 2;
+    // The folder that an environment variable names.
+    string variable = 3;
+  }
+}
+
+message FindReferencedFilesAnswer {
+  repeated ReferencedFile files = 1;
+}
+
+message ReferencedFile {
+  Path path = 1;
+  bool is_folder = 2;
+  // For a picture, if it is wanted.
+  PictureSize picture = 3;
+}
+
+message PictureSize {
+  uint32 width = 1;
+  uint32 height = 2;
+}
+
+message MeasurePictures {
+  repeated Path paths = 1;
+}
+
+// In the order of the paths.
+message MeasurePicturesAnswer {
+  repeated MeasuredPicture pictures = 1;
+}
+
+message MeasuredPicture {
+  // None for what isn't a picture.
+  PictureSize size = 1;
+}

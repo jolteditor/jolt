@@ -6,9 +6,9 @@ use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
     AddGitWorktree, AddedGitWorktree, CloneGitRepository, DeleteGitWorktree, DeleteUnchangedGitWorktree, FileInGitRepository,
     FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges, GitChangesByKind, GitFileState, GitOrigin, GitRefs, GitRepository,
-    GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, LocalGitBranch,
+    GitRepositoryAtHome, GitRepositoryStatus, GitSigning, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, LocalGitBranch,
     MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending,
-    ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending,
+    ReadGitRefs, ReadGitRepositories, ReadGitSigning, ReadGitWorktreeLoss, ReadGitWorktreePending,
 };
 use crate::path::WorkerPath;
 use crate::wire;
@@ -75,6 +75,8 @@ messages! {
     GitWorktreeDeletion = GitWorktreeDeletion { is_gone, error }
     ReadGitFileState = ReadGitFileState { path, known }
     FindGitRoots = FindGitRoots { paths }
+    ReadGitSigning = ReadGitSigning { folder }
+    GitSigning = GitSigning { is_on, key }
     GitFileState = GitFileState { is_folder, in_repository }
     FileInGitRepository = FileInGitRepository { root, path, is_tracked, is_untracked, is_ignored, is_conflicted, statuses, repository }
     GitRepositoryStatus = GitRepositoryStatus { state, has_changes, has_conflicts, has_stashes, has_commits, has_remotes }
@@ -106,6 +108,7 @@ wrapped! {
     GitWorktreeDeletion = DeleteUnchangedGitWorktreeAnswer { deletion }
     GitFileState = ReadGitFileStateAnswer { state }
     Vec<Option<WorkerPath>> = FindGitRootsAnswer { roots }
+    Option<GitSigning> = ReadGitSigningAnswer { signing }
     Option<WorkerPath> = FoundGitRoot { root }
     GitOrigin = ReadGitOriginAnswer { origin }
     Vec<GitRepositoryAtHome> = FindGitRepositoriesAnswer { repositories }

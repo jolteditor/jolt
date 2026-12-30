@@ -14,6 +14,7 @@ use super::commit_editing::{Editing, InLog};
 use super::*;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
+use crate::files;
 use crate::filter_popups::FilterOwner as _;
 use crate::log_filters;
 use crate::log_view::{CommitTarget, LogFilters};
@@ -25,7 +26,7 @@ impl Workbench {
     /// `TabbedShowHistoryAction`: the history of a file or of folders.
     pub(super) fn show_history(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         match paths {
-            [path] if !path.is_dir() => self.show_file_history(path, None, None, window, cx),
+            [path] if !files::is_folder(path, cx) => self.show_file_history(path, None, None, window, cx),
             folders => self.show_folder_history(folders, window, cx),
         }
     }
@@ -34,7 +35,7 @@ impl Workbench {
     fn show_folder_history(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let filters = {
             let repository = self.log_view.read(cx).data().read(cx).repository();
-            repository.and_then(|repository| log_filters::of_folders(repository.root(), folders))
+            repository.and_then(|repository| log_filters::of_folders(repository.root(), folders, |path| files::is_folder(path, cx)))
         };
         let Some(filters) = filters else { return };
         if let Some(log) = self.further_log_with(&filters, cx) {
@@ -85,7 +86,7 @@ impl Workbench {
     pub(super) fn files_of_vcs_tab(&self, window: &Window, cx: &App) -> Vec<PathBuf> {
         if let Some(history) = self.shown_history(cx) {
             let of = history.read(cx).of();
-            return Some(of.repository_root.join(&of.path)).filter(|path| path.exists()).into_iter().collect();
+            return Some(of.repository_root.join(&of.path)).filter(|path| files::exists(path, cx)).into_iter().collect();
         }
         self.shown_log().read(cx).selected_files(window, cx)
     }

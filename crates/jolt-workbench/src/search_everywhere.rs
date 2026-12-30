@@ -850,7 +850,7 @@ impl SearchEverywhere {
 
     /// What tells about a result: a file for itself and the text in it, a language server for a symbol. An action has nothing.
     fn documentation_request(&self, row: Row, cx: &mut Context<Self>) -> Option<Request> {
-        let of_file = |path: &std::path::Path, cx: &App| crate::file_documentation::of(path, self.source.root(), cx);
+        let of_file = |path: &std::path::Path, cx: &mut App| crate::file_documentation::of(path, self.source.root(), cx);
         let documentation = match &row {
             Row::File(file) => of_file(&file.path, cx),
             Row::Text(hit) => of_file(&hit.path, cx),

@@ -9,6 +9,8 @@
 use super::*;
 use gpui::{Div, ExternalPaths, Stateful};
 
+use crate::files;
+
 impl EditorArea {
     /// Lets files be dropped on a group's `pane`.
     pub(super) fn opens_dropped_files(&self, side: usize, pane: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
@@ -24,8 +26,8 @@ impl EditorArea {
     /// `FileDropManager.openFiles`.
     fn open_dropped(&mut self, paths: &[PathBuf], side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
-        for path in paths.iter().filter(|path| path.exists()) {
-            if path.is_dir() {
+        for path in paths.iter().filter(|path| files::exists(path, cx)).collect::<Vec<_>>() {
+            if files::is_folder(path, cx) {
                 // No editor takes a folder: `navigateToFile` selects it in the Project view.
                 cx.emit(EditorAreaEvent::SelectInProject(path.clone()));
             } else {

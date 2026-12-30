@@ -7,6 +7,7 @@ pub mod exclusions;
 mod file_changes;
 mod file_commands;
 mod file_copies;
+mod file_info;
 mod file_state;
 mod files;
 mod folders;
@@ -39,25 +40,27 @@ use jolt_git::{
 use jolt_protocol::{
     AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeFiles,
     ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitIgnored, CheckGitLinearHistory,
-    CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckTrash, CherryPickGitCommits, ClearGitStashes, CloneGitRepository,
-    CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence, CreateGitBranch,
-    CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree,
-    DeleteUnchangedGitWorktree, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileChange, FileCommandRepeated, FileExclusion,
-    FileObstacles, FileOnDisk, FileSaved, FileToggled, FilesChanged, FilesCopied, FindExclusion, FindGitCommits, FindGitCommittedPath,
-    FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches,
-    FindGitRemoteCommit, FindGitRepositories, FindGitRoots, FolderDifference, FolderListing, FollowGitLogRows, ForgetFileCommands,
-    GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo,
-    GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs,
-    GitRepository, GitRepositoryAtHome, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent,
-    IncludeModuleFolder, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
-    ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, MeasureGitWorktree, MergeInGit, PathKind, Pipe, PlanExclusions,
-    PlanFileCopy, PlannedExclusions, PushToGit, ReadChangedFiles, ReadFile, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
-    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits,
-    ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent,
-    ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
-    ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits,
-    ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending,
-    ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
+    CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes,
+    CloneGitRepository, CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence,
+    CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag,
+    DeleteGitWorktree, DeleteUnchangedGitWorktree, DescribeFile, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileAbove,
+    FileChange, FileCommandRepeated, FileDescription, FileExclusion, FileObstacles, FileOnDisk, FileSaved, FileToggled, FilesChanged,
+    FilesCopied, FindExclusion, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision,
+    FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories, FindGitRoots,
+    FindReferencedFiles, FolderDifference, FolderListing, FollowGitLogRows, ForgetFileCommands, GitAppliedCommits, GitBranchUpdate,
+    GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView,
+    GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome,
+    GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, IncludeModuleFolder,
+    InspectFolders, InspectedFolder, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
+    ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, LookAroundPath, MeasureGitWorktree, MeasurePictures,
+    MeasuredPicture, MergeInGit, OverwriteFile, PathKind, PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlannedExclusions,
+    PushToGit, ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
+    ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween,
+    ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
+    ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
+    ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories,
+    ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadPathKinds,
+    ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
     RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
     RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, SourceFolder,
     StashGitChanges, TagGitCommit, TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit,
@@ -167,6 +170,38 @@ impl Answers for Worker {
             Cancel::Line(file, line) => FileExclusion::Line { file: WorkerPath::of_this_computer(&file), line },
             Cancel::Default(line) => FileExclusion::Default(line),
         })
+    }
+
+    fn CheckTextFiles(&self, request: CheckTextFiles, _: &Progress) -> Vec<bool> {
+        request.paths.iter().map(file_info::holds_text).collect()
+    }
+
+    fn InspectFolders(&self, request: InspectFolders, _: &Progress) -> Vec<InspectedFolder> {
+        request.folders.iter().map(file_info::inspect).collect()
+    }
+
+    fn DescribeFile(&self, request: DescribeFile, _: &Progress) -> Option<FileDescription> {
+        file_info::describe(&request.path)
+    }
+
+    fn ReadFilesAbove(&self, request: ReadFilesAbove, _: &Progress) -> Vec<FileAbove> {
+        file_info::read_above(&request)
+    }
+
+    fn LookAroundPath(&self, request: LookAroundPath, _: &Progress) -> PathSurroundings {
+        file_info::look_around(&request.path)
+    }
+
+    fn FindReferencedFiles(&self, request: FindReferencedFiles, _: &Progress) -> Vec<ReferencedFile> {
+        file_info::referenced(&request)
+    }
+
+    fn MeasurePictures(&self, request: MeasurePictures, _: &Progress) -> Vec<MeasuredPicture> {
+        request.paths.iter().map(file_info::measure).collect()
+    }
+
+    fn OverwriteFile(&self, request: OverwriteFile, _: &Progress) -> Result<(), Error> {
+        files::write(&request).map_err(|error| Error(error.to_string()))
     }
 
     fn PlanExclusions(&self, request: PlanExclusions, _: &Progress) -> Vec<PlannedExclusions> {
@@ -548,6 +583,12 @@ impl Answers for Worker {
         repository.merge_commit()
     }
 
+    fn ReadGitSigning(&self, request: ReadGitSigning, _: &Progress) -> Option<GitSigning> {
+        let repository = git::repository(&request.folder)?;
+        let is_on = repository.config("commit.gpgsign").is_some_and(|value| is_true(&value));
+        Some(GitSigning { is_on, key: repository.config("user.signingkey") })
+    }
+
     fn FindGitExcludeFile(&self, request: FindGitExcludeFile, _: &Progress) -> Option<PathBuf> {
         let repository = git::repository(&request.folder)?;
         repository.exclude_file()
@@ -759,6 +800,11 @@ impl Answers for Worker {
         let repository = git::repository(&request.folder)?;
         operations::received(&repository, &request)
     }
+}
+
+/// `GitConfigUtil.getBooleanValue`.
+fn is_true(value: &str) -> bool {
+    matches!(value.to_lowercase().as_str(), "true" | "yes" | "on" | "1")
 }
 
 #[cfg(test)]

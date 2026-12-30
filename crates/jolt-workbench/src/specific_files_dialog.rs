@@ -63,7 +63,7 @@ impl SpecificFilesDialog {
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Open(_) => {
-                let files: Vec<PathBuf> = this.selected(cx).into_iter().filter(|file| file.is_file()).collect();
+                let files: Vec<PathBuf> = this.selected(cx).into_iter().filter(|file| crate::files::is_file(file, cx)).collect();
                 if !files.is_empty() {
                     cx.emit(SpecificFilesEvent::Open(files));
                 }
@@ -140,7 +140,7 @@ impl SpecificFilesDialog {
                     has_files
                 }
                 ADD => has_files && !is_ignored,
-                "Git.Ignore.File" => has_files && !is_ignored && present_ignore_group(item, &to_ignore, &self.root),
+                "Git.Ignore.File" => has_files && !is_ignored && present_ignore_group(item, &to_ignore, &self.root, cx),
                 id if is_ignore_action(id) => true,
                 // There are no changelists to move files to.
                 _ => false,

@@ -457,10 +457,77 @@ impl EditorArea {
     }
 }
 
-/// A file's markers against its VCS base, none when it isn't tracked
-/// (`LineStatusTrackerManager` for an editor of a file not open in a tab).
+/// What `HEAD` has of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Base {
+    NoRepository,
+    Untracked,
+    /// It is tracked, but `HEAD` doesn't have it.
+    New,
+    Text(Arc<String>),
+}
+
+impl Base {
+    pub async fn of(repository: Option<&Repository>, path: &Path) -> Self {
+        let Some(repository) = repository else { return Self::NoRepository };
+        if !repository.is_tracked(path).await {
+            return Self::Untracked;
+        }
+        match committed(repository, path).await {
+            Some(text) => Self::Text(text),
+            None => Self::New,
+        }
+    }
+
+    /// Whether a file's text is the same in `HEAD` (`VcsFacadeImpl.hasChanges`).
+    pub fn changes(&self, text: &str) -> FileChanges {
+        match self {
+            Self::NoRepository => FileChanges::NoRepository,
+            Self::Untracked => FileChanges::Untracked,
+            Self::Text(base) if jolt_editor::line_status::compute(base, text).is_empty() => FileChanges::None,
+            Self::New | Self::Text(_) => FileChanges::Some,
+        }
+    }
+
+    /// The lines of a file's text that aren't the same in `HEAD`: all of a new file, none of one that isn't tracked
+    /// (`VcsFacadeImpl.getChangedRangesInfo`).
+    pub fn changed_lines(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        match self {
+            Self::NoRepository | Self::Untracked => Vec::new(),
+            Self::New => vec![0..usize::MAX],
+            Self::Text(base) => {
+                let ranges = jolt_editor::line_status::compute(base, text).into_iter();
+                ranges.filter(|range| range.line1 < range.line2).map(|range| range.line1..range.line2).collect()
+            }
+        }
+    }
+
+    /// The markers of a file's text, none when it isn't tracked (`LineStatusTrackerManager` for an editor of a file not open in a tab).
+    pub fn ranges(&self, text: &str) -> Option<Vec<jolt_editor::line_status::MarkedRange>> {
+        let Self::Text(base) = self else { return None };
+        Some(jolt_editor::line_status::compute_marked(base, text))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileChanges {
+    NoRepository,
+    Untracked,
+    None,
+    Some,
+}
+
+async fn committed(repository: &Repository, path: &Path) -> Option<Arc<String>> {
+    let bytes = repository.file_content("HEAD", &repository.last_commit_path(path).await).await.ok()?;
+    Some(Arc::new(crate::encodings::text_of_revision(repository, &bytes, path).await))
+}
+
+/// A file's markers for the search, which doesn't go through the worker yet.
 pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::MarkedRange>> {
-    base_of(path)?.map(|base| jolt_editor::line_status::compute_marked(&base, text))
+    let repository = jolt_git::Repository::discover(path).filter(|repository| repository.is_tracked(path))?;
+    let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
+    let base = crate::encodings::revision_in(&bytes, path, None).rope().to_string();
+    Some(jolt_editor::line_status::compute_marked(&base, text))
 }
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
@@ -470,55 +537,13 @@ pub(super) async fn load_base(repository: Option<&Repository>, path: &Path) -> O
     if !repository.is_tracked(path).await {
         return None;
     }
-    let bytes = repository.file_content("HEAD", &repository.last_commit_path(path).await).await.ok()?;
-    Some(Arc::new(crate::encodings::text_of_revision(&bytes, path)))
-}
-
-/// The same for the search and for formatting, which don't go through the worker yet. For a tracked file there is an answer: none if
-/// it is new.
-pub(super) fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
-    let repository = jolt_git::Repository::discover(path)?;
-    repository.is_tracked(path).then(|| {
-        let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
-        Some(Arc::new(crate::encodings::text_of_revision(&bytes, path)))
-    })
+    committed(repository, path).await
 }
 
 /// The file's content in the index, or none for a file that isn't there.
 async fn load_staged(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {
     let staged = super::staged_documents::Staged::read(repository?, path).await.ok()??;
-    Some(Arc::new(crate::encodings::text_of_revision(&staged.bytes, path)))
-}
-
-/// Whether a file's text is the same in `HEAD` (`VcsFacadeImpl.hasChanges`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileChanges {
-    NoRepository,
-    Untracked,
-    None,
-    Some,
-}
-
-pub(crate) fn changes_of(path: &Path, text: &str) -> FileChanges {
-    match base_of(path) {
-        Some(Some(base)) if jolt_editor::line_status::compute(&base, text).is_empty() => FileChanges::None,
-        Some(_) => FileChanges::Some,
-        None if jolt_git::Repository::discover(path).is_none() => FileChanges::NoRepository,
-        None => FileChanges::Untracked,
-    }
-}
-
-/// The lines of a file's text that aren't the same in `HEAD`: all of a new file, none of one that isn't tracked
-/// (`VcsFacadeImpl.getChangedRangesInfo`).
-pub(crate) fn changed_lines(path: &Path, text: &str) -> Vec<std::ops::Range<usize>> {
-    match base_of(path) {
-        Some(Some(base)) => {
-            let ranges = jolt_editor::line_status::compute(&base, text).into_iter();
-            ranges.filter(|range| range.line1 < range.line2).map(|range| range.line1..range.line2).collect()
-        }
-        Some(None) => vec![0..usize::MAX],
-        None => Vec::new(),
-    }
+    Some(Arc::new(crate::encodings::text_of_revision(repository?, &staged.bytes, path).await))
 }
 
 #[cfg(test)]

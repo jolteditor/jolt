@@ -1209,7 +1209,7 @@ mod tests {
         let [app, side, other] = ["app", "side", "other"].map(|name| folder.join(name));
         for root in [&app, &side, &other] {
             ProjectProperties::keep_in_memory(root);
-            encodings::project_opened(root);
+            encodings::project_opened(root, None);
         }
         let of = |root: &Path| (ProjectProperties::get(root, "a"), ProjectProperties::get_own(root, "b"));
 

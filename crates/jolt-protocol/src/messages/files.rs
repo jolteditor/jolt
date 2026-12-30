@@ -113,3 +113,10 @@ pub enum FileToggled {
     /// What the system says.
     Failed(String),
 }
+
+/// Writes a file, whatever is there, and makes the folders that it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverwriteFile {
+    pub path: WorkerPath,
+    pub content: Vec<u8>,
+}

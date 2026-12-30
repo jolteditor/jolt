@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
+use crate::files;
 use crate::git::Repository;
 use crate::log_filters;
 use crate::opened_files;
@@ -47,6 +48,7 @@ use futures::future::BoxFuture;
 use gpui::{App, Context, Window};
 use jolt_git::{FileStatus, RepositoryState};
 use jolt_protocol::{FileExclusion, FindExclusion, FindGitRoots, GitFileState, GitRepositoryStatus, ReadGitFileState, WorkerPath};
+use jolt_ui::files::FileKind;
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
@@ -238,10 +240,10 @@ impl FileContext {
 
     /// Whether the history of `paths`, which start with this one, can be shown (`TabbedShowHistoryAction.isEnabled`): that of a
     /// file that git has, or of folders.
-    pub fn can_show_history(&self, paths: &[PathBuf]) -> bool {
+    pub fn can_show_history(&self, paths: &[PathBuf], cx: &App) -> bool {
         self.vcs.as_ref().is_some_and(|vcs| match paths {
             [_] if self.is_file() => vcs.has_history(),
-            _ => vcs.has_log && !vcs.ignored && log_filters::of_folders(&vcs.root, paths).is_some(),
+            _ => vcs.has_log && !vcs.ignored && log_filters::of_folders(&vcs.root, paths, |path| files::is_folder(path, cx)).is_some(),
         })
     }
 
@@ -268,7 +270,7 @@ pub(crate) fn project_view_menu(context: &FileContext, root: &Path, cx: &App) ->
     present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
         id if crate::bookmarks::is_action(id) => context.bookmark.present_item(item, cx),
         CHANGE_LANGUAGE => present_change_language(item, context, cx),
-        _ => present_project_view(item, context, &new_group, &git_group),
+        _ => present_project_view(item, context, &new_group, &git_group, cx),
     })
 }
 
@@ -314,11 +316,11 @@ pub(crate) fn new_menu(root: Option<&Path>, cx: &App) -> Vec<MenuEntry> {
 
 pub(crate) fn new_items(context: &FileContext, root: &Path, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
     let entries = new_group(ActionGroups::entries("NewGroup", cx), Some(root));
-    let items = present(entries, &|item| present_project_view(item, context, &[], &[]) && item.enabled);
+    let items = present(entries, &|item| present_project_view(item, context, &[], &[], cx) && item.enabled);
     jolt_ui::list_popup::from_menu(items)
 }
 
-fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &[MenuEntry], git_group: &[MenuEntry]) -> bool {
+fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &[MenuEntry], git_group: &[MenuEntry], cx: &App) -> bool {
     let file = context.is_file();
     let extension = context.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match item.id.as_ref() {
@@ -344,7 +346,9 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.set_enabled(true);
         }
         // `CopyPasteDelegator.isCutEnabled` and `isCopyEnabled`.
-        "$Cut" => item.set_enabled(!context.is_project_root && crate::workbench::can_move(context.paths())),
+        "$Cut" => {
+            item.set_enabled(!context.is_project_root && crate::workbench::can_move(context.paths(), |path| files::is_folder(path, cx)))
+        }
         "$Copy" => item.set_enabled(true),
         "FindUsages" | "ShowUsages" => {}
         id if let Some(step) = crate::layout_code::Step::of(id) => {
@@ -389,11 +393,11 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "SafeDelete" => {}
         "CopyElement" | "Move" => {
             let paths = context.paths();
-            let folders = paths.iter().filter(|path| path.is_dir()).count();
+            let folders = paths.iter().filter(|path| files::is_folder(path, cx)).count();
             item.text = crate::workbench::action_text(&item.id, paths.len() - folders, folders).into();
             item.set_enabled(if item.id == "Move" {
                 // The project's own folder can't move while it is open.
-                !context.is_project_root && crate::workbench::can_move(paths)
+                !context.is_project_root && crate::workbench::can_move(paths, |path| files::is_folder(path, cx))
             } else {
                 crate::workbench::can_copy(paths)
             });
@@ -462,7 +466,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
             item.text = "Compare With\u{2026}".into()
         }
         // The Git group's actions, under it.
-        _ => return present_git(item, context),
+        _ => return present_git(item, context, cx),
     }
     // A group shows its actions even while they do not run.
     if item.submenu.is_some() {
@@ -484,7 +488,7 @@ pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> 
             item.set_enabled(true);
             true
         }
-        _ if is_symbol => present_symbol(item, context, &git_group),
+        _ if is_symbol => present_symbol(item, context, &git_group, cx),
         "ShowFilePath" => {
             present_open_in(item, false);
             true
@@ -504,7 +508,7 @@ pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> 
             true
         }
         CHANGE_LANGUAGE => present_change_language(item, context, cx),
-        _ => present_project_view(item, context, &new_group, &git_group),
+        _ => present_project_view(item, context, &new_group, &git_group, cx),
     })
 }
 
@@ -520,7 +524,7 @@ pub(crate) fn structure_view_menu(context: &FileContext, selected: bool, cx: &Ap
             item.set_enabled(selected);
             true
         }
-        _ => present_symbol(item, context, &git_group),
+        _ => present_symbol(item, context, &git_group, cx),
     })
 }
 
@@ -543,7 +547,7 @@ pub(crate) fn bookmarks_menu(view: &crate::bookmarks::BookmarksView, context: Op
     present(entries, &|item| match item.id.as_ref() {
         id if id.starts_with("BookmarksView.") || id == "OpenBookmarkGroup" => view.present(item, cx),
         CHANGE_LANGUAGE => context.is_some_and(|context| present_change_language(item, context, cx)),
-        _ => context.is_some_and(|context| present_project_view(item, context, &[], &git_group)),
+        _ => context.is_some_and(|context| present_project_view(item, context, &[], &git_group, cx)),
     })
 }
 
@@ -556,7 +560,7 @@ fn bookmarked_folder_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
         // `BookmarksDeleteProvider` deletes bookmarks only.
         "$Delete" => false,
         "$Cut" | "$Copy" | "PasteGroup" | "popup@ExpandableBookmarkContextMenu" => {
-            present_project_view(item, context, &new_group, &git_group);
+            present_project_view(item, context, &new_group, &git_group, cx);
             item.set_enabled(false);
             true
         }
@@ -565,7 +569,7 @@ fn bookmarked_folder_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
             true
         }
         CHANGE_LANGUAGE => present_change_language(item, context, cx),
-        _ => present_project_view(item, context, &new_group, &git_group),
+        _ => present_project_view(item, context, &new_group, &git_group, cx),
     })
 }
 
@@ -580,7 +584,7 @@ pub(crate) fn speed_search_entry(enabled: bool, cx: &App) -> MenuEntry {
 }
 
 /// An action on a server's symbol in the file `context` is about, which does nothing where it would act on the symbol.
-fn present_symbol(item: &mut MenuItem, context: &FileContext, git_group: &[MenuEntry]) -> bool {
+fn present_symbol(item: &mut MenuItem, context: &FileContext, git_group: &[MenuEntry], cx: &App) -> bool {
     match item.id.as_ref() {
         "FindUsages" | "RenameElement" | "$Cut" | "$Copy" => {
             item.set_enabled(false);
@@ -594,11 +598,11 @@ fn present_symbol(item: &mut MenuItem, context: &FileContext, git_group: &[MenuE
         // For files chosen in a view of files only.
         "OpenInRightSplit" => false,
         "PasteGroup" => {
-            present_project_view(item, context, &[], git_group);
+            present_project_view(item, context, &[], git_group, cx);
             item.set_enabled(false);
             true
         }
-        _ => present_project_view(item, context, &[], git_group),
+        _ => present_project_view(item, context, &[], git_group, cx),
     }
 }
 
@@ -640,7 +644,7 @@ pub(crate) fn hierarchy_menu(context: &FileContext, relation: jolt_lsp::Relation
             item.enabled = false;
             true
         }
-        _ => present_project_view(item, context, &[], &git_group),
+        _ => present_project_view(item, context, &[], &git_group, cx),
     })
 }
 
@@ -680,7 +684,7 @@ pub(crate) fn editor_menu(
             }
             // `SelectedBlockHistoryAction`: the editor's selected lines, or its caret's.
             "Vcs.ShowHistoryForBlock" => file.is_some_and(|file| file.vcs.as_ref().is_some_and(|vcs| vcs.tracked)),
-            id if file_actions.contains(id) => file.is_some_and(|file| present_git(item, file)),
+            id if file_actions.contains(id) => file.is_some_and(|file| present_git(item, file, cx)),
             "CopyAsRichText" => {
                 item.set_enabled(true);
                 selection && !jolt_editor::GeneralSettings::get(cx).rich_copy
@@ -860,13 +864,13 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
         // `RenameFileAction`: the Rename dialog for the file.
         "RenameFile" => item.set_enabled(true),
         // The file's own actions, as the Project view presents them.
-        _ => return present_project_view(item, &context.file, &[], git_group),
+        _ => return present_project_view(item, &context.file, &[], git_group, cx),
     }
     true
 }
 
 /// The Git group's actions for a file or folder (`Git.ContextMenu`).
-fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
+fn present_git(item: &mut MenuItem, context: &FileContext, cx: &App) -> bool {
     let Some(vcs) = &context.vcs else { return false };
     let file = context.is_file();
     match item.id.as_ref() {
@@ -889,7 +893,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         // `GitIgnoreFileActionGroup` (`IgnoreFileActionGroup.createActionsFor`).
         "Git.Ignore.File" => {
             let unversioned = vcs.untracked || (context.is_directory && !vcs.ignored);
-            return unversioned && present_ignore_group(item, context.paths(), &vcs.root);
+            return unversioned && present_ignore_group(item, context.paths(), &vcs.root, cx);
         }
         id if is_ignore_action(id) => {}
         "Git.RemoveFromVcs" => {
@@ -911,7 +915,7 @@ fn present_git(item: &mut MenuItem, context: &FileContext) -> bool {
         "Compare.Selected" | "Show.Current.Revision" => {}
         // `GitCompareWithRefAction`: shown with Git, for files it tracks.
         "Git.CompareWithBranch" => {}
-        "Vcs.ShowTabbedFileHistory" => item.set_enabled(context.can_show_history(context.paths())),
+        "Vcs.ShowTabbedFileHistory" => item.set_enabled(context.can_show_history(context.paths(), cx)),
         // `RollbackAction.update`: shown with a version control, enabled while the project has
         // changes anywhere (`hasReversibleFiles`); for a selection without changes it offers them
         // all.
@@ -1006,13 +1010,13 @@ pub(crate) fn is_ignore_action(id: &str) -> bool {
 /// `.gitignore` files that cover them all (named from the project's folder), or else a new one in the
 /// repository's root, and `.git/info/exclude` (`AddToGitExcludeAction`). One action shows as
 /// itself (`isPerformGroup`), more as a submenu.
-pub(crate) fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root: &Path) -> bool {
+pub(crate) fn present_ignore_group(item: &mut MenuItem, paths: &[PathBuf], root: &Path, cx: &App) -> bool {
     // `findSuitableIgnoreFiles`: those in a file's folder or a folder above it, for every file.
     let suitable = |path: &Path| {
         let mut found = Vec::new();
         let mut folder = path.parent();
         while let Some(dir) = folder.filter(|dir| dir.starts_with(root)) {
-            if dir.join(".gitignore").is_file() {
+            if files::known(&dir.join(".gitignore"), cx) == Some(FileKind::File) {
                 found.push(dir.join(".gitignore"));
             }
             folder = dir.parent();
@@ -1020,7 +1024,7 @@ pub(crate) fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root:
         found
     };
     // Files that none covers don't count.
-    let mut covered = files.iter().map(|path| suitable(path)).filter(|ignore_files| !ignore_files.is_empty());
+    let mut covered = paths.iter().map(|path| suitable(path)).filter(|ignore_files| !ignore_files.is_empty());
     let mut ignore_files = covered.next().unwrap_or_default();
     for others in covered {
         ignore_files.retain(|file| others.contains(file));
@@ -1032,7 +1036,7 @@ pub(crate) fn present_ignore_group(item: &mut MenuItem, files: &[PathBuf], root:
         .collect();
     // `createNewIgnoreFileAction`: none for the root itself (`getCommonIgnoreFileRoot`), nor when
     // the root has one.
-    if actions.is_empty() && !files.is_empty() && files.iter().all(|file| file != root) && !root.join(".gitignore").exists() {
+    if actions.is_empty() && !paths.is_empty() && paths.iter().all(|path| path != root) && !files::exists(&root.join(".gitignore"), cx) {
         actions.push(MenuItem::new("CreateNewIgnoreFileAction", "Add to .gitignore"));
     }
     actions.push(MenuItem::new("AddToGitExcludeAction", ".git/info/exclude"));
@@ -1125,11 +1129,11 @@ pub(crate) fn diff_items(can_show_diff: bool, cx: &App) -> Vec<MenuEntry> {
 pub(crate) fn changes_view_menu(context: &ChangesContext, cx: &App) -> Vec<MenuEntry> {
     let git_group = ActionGroups::entries_at("Git.ContextMenu", "ChangesViewPopup", cx);
     present(ActionGroups::entries_at("ChangesViewPopupMenu", "ChangesViewPopup", cx), &|item| {
-        present_changes_view(item, context, &git_group)
+        present_changes_view(item, context, &git_group, cx)
     })
 }
 
-fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry]) -> bool {
+fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group: &[MenuEntry], cx: &App) -> bool {
     let ChangesSelection { changelist, has_changes, changes, unversioned, has_ignored, on_disk, lead, .. } = &context.selection;
     let count = changes.len() + unversioned.len();
     let single = count == 1;
@@ -1190,7 +1194,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
         // `ScheduleForAdditionAction.getUnversionedFiles`.
         "Git.Ignore.File" => {
             let Some(vcs) = context.file.vcs.as_ref().filter(|_| !unversioned.is_empty()) else { return false };
-            return present_ignore_group(item, context.selection.to_ignore(), &vcs.root);
+            return present_ignore_group(item, context.selection.to_ignore(), &vcs.root, cx);
         }
         "Git.RemoveFromVcs" => {
             item.set_enabled(true);
@@ -1204,7 +1208,7 @@ fn present_changes_view(item: &mut MenuItem, context: &ChangesContext, git_group
             item.submenu = Some(git_group.to_vec());
         }
         "Vcs.ShowTabbedFileHistory" if context.file.selection.is_empty() => item.set_enabled(false),
-        _ => return present_git(item, &context.file),
+        _ => return present_git(item, &context.file, cx),
     }
     if item.submenu.is_some() {
         item.set_enabled(true);
@@ -1228,10 +1232,10 @@ pub(crate) struct StageContext {
 
 /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`).
 pub(crate) fn stage_menu(context: &StageContext, cx: &App) -> Vec<MenuEntry> {
-    present(ActionGroups::entries("Git.Stage.Tree.Menu", cx), &|item| present_stage(item, context))
+    present(ActionGroups::entries("Git.Stage.Tree.Menu", cx), &|item| present_stage(item, context, cx))
 }
 
-fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
+fn present_stage(item: &mut MenuItem, context: &StageContext, cx: &App) -> bool {
     let tracked = context.staged || context.unstaged || context.conflicted;
     let any = tracked || context.untracked;
     let on_disk = !context.on_disk.is_empty();
@@ -1283,7 +1287,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
         }
         "Git.Ignore.File" => {
             let Some(repository) = context.repository.as_ref().filter(|_| context.untracked) else { return false };
-            return present_ignore_group(item, &context.on_disk, repository.root());
+            return present_ignore_group(item, &context.on_disk, repository.root(), cx);
         }
         id if is_ignore_action(id) => {}
         // `updateStageDiffAvailability`: files that are not ignored.
@@ -1325,7 +1329,7 @@ fn present_stage(item: &mut MenuItem, context: &StageContext) -> bool {
 /// (`Git.Experimental.Branch.Popup.Actions`), then the branch list's (`Git.Branches.List`), each
 /// presented for the repository, the actions Jolt hasn't ported disabled.
 pub(crate) fn branches_popup_actions(context: &FileContext, cx: &App) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
-    let present_item = |item: &mut MenuItem| present_branches_popup(item, context);
+    let present_item = |item: &mut MenuItem| present_branches_popup(item, context, cx);
     (
         present(ActionGroups::entries("Git.Experimental.Branch.Popup.Actions", cx), &present_item),
         present(ActionGroups::entries("Git.Branches.List", cx), &present_item),
@@ -1333,13 +1337,13 @@ pub(crate) fn branches_popup_actions(context: &FileContext, cx: &App) -> (Vec<Me
 }
 
 /// One of Git's actions on a file in the main menu: whether it shows.
-pub(crate) fn present_main_menu_file(item: &mut MenuItem, context: &FileContext) -> bool {
-    present_git(item, context)
+pub(crate) fn present_main_menu_file(item: &mut MenuItem, context: &FileContext, cx: &App) -> bool {
+    present_git(item, context, cx)
 }
 
 /// The main menu's actions that the workbench runs, presented for the project's root (`update`
 /// in the main menu): whether each shows, or none for an action the workbench doesn't run.
-pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> Option<bool> {
+pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext, cx: &App) -> Option<bool> {
     let vcs = context.vcs.as_ref()?;
     Some(match item.id.as_ref() {
         // `GitBranchesAction`: any repository.
@@ -1367,7 +1371,9 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
             item.set_enabled(vcs.repository.has_remotes);
             true
         }
-        "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => present_branches_popup(item, context),
+        "Vcs.UpdateProject" | "CheckinProject" | "Git.Commit.Stage" | "GitCheckoutFromInputAction" => {
+            present_branches_popup(item, context, cx)
+        }
         "Git.Merge.Abort"
         | "Git.CherryPick.Abort"
         | "Git.Revert.Abort"
@@ -1381,10 +1387,10 @@ pub(crate) fn present_main_menu(item: &mut MenuItem, context: &FileContext) -> O
         | "Git.Merge"
         | "Git.Tag"
         | "Git.Reset"
-        | "Git.Configure.Remotes" => present_git(item, context),
-        "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context),
+        | "Git.Configure.Remotes" => present_git(item, context, cx),
+        "Git.Rebase" | "Git.Rebase.Continue" | "Git.Rebase.Skip" => present_git(item, context, cx),
         // The operations' other actions, and those on conflicts, show only when they apply, disabled until ported.
-        "Git.CherryPick.Continue" | "Git.ResolveConflicts" => present_git(item, context),
+        "Git.CherryPick.Continue" | "Git.ResolveConflicts" => present_git(item, context, cx),
         _ => return None,
     })
 }
@@ -1398,7 +1404,7 @@ fn present_update_project(item: &mut MenuItem, context: &FileContext) {
     }
 }
 
-fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
+fn present_branches_popup(item: &mut MenuItem, context: &FileContext, cx: &App) -> bool {
     let Some(vcs) = &context.vcs else { return false };
     match item.id.as_ref() {
         "Vcs.UpdateProject" => present_update_project(item, context),
@@ -1423,7 +1429,7 @@ fn present_branches_popup(item: &mut MenuItem, context: &FileContext) -> bool {
             // `disableActionIfAnyRepositoryIsFresh`.
             item.set_enabled(vcs.repository.has_commits);
         }
-        _ => return present_git(item, context),
+        _ => return present_git(item, context, cx),
     }
     true
 }
@@ -1438,7 +1444,7 @@ pub(crate) fn action_icon(reference: &str) -> MenuIcon {
 /// parts go down (`..` up, `~` to the home folder at its start), and none of them may be a file
 /// already, nor the last one a folder. An ignored name is an error for a file and a warning for
 /// a directory.
-pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) -> Option<InputMessage> {
+pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool, cx: &App) -> Option<InputMessage> {
     let error = |text: String| Some(InputMessage::Error(text.into()));
     let tokens: Vec<&str> = input.split(['/', '\\']).filter(|token| !token.is_empty()).collect();
     // `CreateFileAction.getFileName`: the part after the last separator.
@@ -1463,13 +1469,12 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
                 }
             } else if *token != "." {
                 let child = current.join(token);
-                if child.is_file() {
-                    return error(format!("A file with the name '{token}' already exists"));
-                }
-                if child.is_dir() && last {
-                    return error(format!("A directory with the name '{token}' already exists"));
-                }
-                folder = child.exists().then_some(child);
+                folder = match files::known(&child, cx) {
+                    Some(FileKind::File) => return error(format!("A file with the name '{token}' already exists")),
+                    Some(FileKind::Folder) if last => return error(format!("A directory with the name '{token}' already exists")),
+                    Some(FileKind::Folder) => Some(child),
+                    Some(FileKind::Missing) | None => None,
+                };
             }
         }
         if !is_directory && jolt_worker::is_ignored(file_name) {
@@ -1569,30 +1574,31 @@ mod tests {
         }
     }
 
-    fn message(input: &str, directory: &Path, is_directory: bool) -> Option<String> {
-        check_new_name(input, directory, is_directory).map(|message| match message {
+    fn message(input: &str, directory: &Path, is_directory: bool, cx: &mut gpui::TestAppContext) -> Option<String> {
+        cx.update(|cx| check_new_name(input, directory, is_directory, cx)).map(|message| match message {
             InputMessage::Error(text) => format!("error: {text}"),
             InputMessage::Warning(text) => format!("warning: {text}"),
         })
     }
 
-    #[test]
-    fn checks_new_names() {
+    #[gpui::test]
+    fn checks_new_names(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("jolt-new-name-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), "").unwrap();
-        assert_eq!(message("b.txt", &dir, false), None);
-        assert_eq!(message("sub/b.txt", &dir, false), None);
-        assert_eq!(message("a.txt", &dir, false).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
-        assert_eq!(message("sub", &dir, false).as_deref(), Some("error: A directory with the name 'sub' already exists"));
-        assert_eq!(message("a.txt/c", &dir, true).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
-        assert_eq!(message("sub/..", &dir, false).as_deref(), Some("error: '..' is an invalid file name"));
-        assert_eq!(message("sub/..", &dir, true).as_deref(), Some("error: '..' is an invalid directory name"));
-        assert_eq!(message("sub/new", &dir, true), None);
-        assert_eq!(message("", &dir, false), None);
+        let _files = crate::test_support::know(&dir, &["", "sub"], cx);
+        assert_eq!(message("b.txt", &dir, false, cx), None);
+        assert_eq!(message("sub/b.txt", &dir, false, cx), None);
+        assert_eq!(message("a.txt", &dir, false, cx).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
+        assert_eq!(message("sub", &dir, false, cx).as_deref(), Some("error: A directory with the name 'sub' already exists"));
+        assert_eq!(message("a.txt/c", &dir, true, cx).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
+        assert_eq!(message("sub/..", &dir, false, cx).as_deref(), Some("error: '..' is an invalid file name"));
+        assert_eq!(message("sub/..", &dir, true, cx).as_deref(), Some("error: '..' is an invalid directory name"));
+        assert_eq!(message("sub/new", &dir, true, cx), None);
+        assert_eq!(message("", &dir, false, cx), None);
         let ignored = "Trying to create a directory with an ignored name ('.git'); the result will not be visible";
-        assert_eq!(message(".git", &dir, false), Some(format!("error: {ignored}")));
-        assert_eq!(message(".git", &dir, true), Some(format!("warning: {ignored}")));
+        assert_eq!(message(".git", &dir, false, cx), Some(format!("error: {ignored}")));
+        assert_eq!(message(".git", &dir, true, cx), Some(format!("warning: {ignored}")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

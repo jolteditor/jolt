@@ -14,13 +14,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement, Render, Size, Styled, Window, div, size,
 };
 use jolt_diff::patch::{self, FilePatch, PatchContent, PatchStatus};
 use jolt_editor::charset::Charset;
+use jolt_protocol::FileOnDisk;
 use jolt_settings::{AppProperties, ProjectProperties};
 use jolt_ui::browse_field::{self, Browse, BrowseField};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
@@ -32,7 +32,11 @@ use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::validation_popup::ValidationTooltip;
 
 use crate::change_diff::{ChangeRequest, Revision};
+use crate::editor_area::Kinds;
+use crate::files;
 use crate::main_menu::{control_text, message};
+use crate::project_files::Entry;
+use crate::workers::{self, Order};
 
 const VCS: &str = "messages.VcsBundle";
 const IDE: &str = "messages.IdeBundle";
@@ -87,10 +91,12 @@ pub(crate) async fn build(
 ) -> Result<Vec<FilePatch>, String> {
     let is_partial = |change: &&ChangeRequest| change.local_path().is_some_and(|path| texts.partial.contains_key(path));
     let (partial, whole): (Vec<_>, Vec<_>) = changes.iter().partition(is_partial);
+    let paths = changes.iter().flat_map(|change| [&change.before, &change.after]).flatten().map(|(_, path)| path.clone());
+    let kinds = repository.kinds(paths.collect()).await;
     let mut patches = Vec::new();
     for change in partial.into_iter().chain(whole) {
         // A submodule is a folder.
-        if [&change.before, &change.after].into_iter().flatten().any(|(_, path)| path.is_dir()) {
+        if [&change.before, &change.after].into_iter().flatten().any(|(_, path)| kinds.is_folder(path)) {
             continue;
         }
         let sides = if reverse { [&change.after, &change.before] } else { [&change.before, &change.after] };
@@ -121,24 +127,33 @@ async fn read_side<'a>(
         // GitBundle `stage.content.staged`.
         Revision::Staged => (Some("Staged"), repository.file_content("", path).await.map_err(git)?),
         Revision::Local => {
+            let (bytes, stamp) = match repository.local_file(path).await {
+                Some(FileOnDisk::Content { content, stamp }) => (Ok(content), Some(stamp)),
+                Some(FileOnDisk::TooLarge(stamp)) => (Err("The file is too large".to_owned()), Some(stamp)),
+                Some(FileOnDisk::Missing) => (Err("The file does not exist".to_owned()), None),
+                Some(FileOnDisk::Failed(error)) => (Err(error), None),
+                None => (Err("No answer from the project's worker".to_owned()), None),
+            };
             // `getRevisionTimestamp`.
-            let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-            let modified = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-            let version = modified.map(|time| format!("(date {})", time.as_millis()));
-            let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
+            let version = stamp.map(|stamp| format!("(date {})", stamp.modified));
+            let bytes = bytes.map_err(|error| format!("{}: {error}", path.display()));
             if let Some(text) = texts.partial.get(path).or_else(|| texts.open.get(path)) {
                 return Ok(Side { path, version, text: Some(text.clone()), bytes: bytes.unwrap_or_default() });
             }
             let bytes = bytes?;
-            return Ok(Side { path, version, text: text_of(&bytes, path), bytes });
+            return Ok(Side { path, version, text: text_of(repository, &bytes, path).await, bytes });
         }
     };
-    Ok(Side { path, version: name.map(|name| format!("(revision {name})")), text: text_of(&bytes, path), bytes })
+    let text = text_of(repository, &bytes, path).await;
+    Ok(Side { path, version: name.map(|name| format!("(revision {name})")), text, bytes })
 }
 
 /// `IdeaTextPatchBuilder.isBinaryRevision`.
-pub(crate) fn text_of(bytes: &[u8], path: &Path) -> Option<String> {
-    jolt_editor::charset::is_text(bytes).then(|| crate::encodings::text_of_revision(bytes, path))
+pub(crate) async fn text_of(repository: &crate::git::Repository, bytes: &[u8], path: &Path) -> Option<String> {
+    if !jolt_editor::charset::is_text(bytes) {
+        return None;
+    }
+    Some(crate::encodings::text_of_revision(repository, bytes, path).await)
 }
 
 /// `TextPatchBuilder.createPatch`: nothing for a file with neither text nor name changed.
@@ -155,7 +170,10 @@ async fn file_patch(
     let versions = [first.version.clone(), last.version.clone()];
     let status = match (&before, &after) {
         // `GitPatchWriter.writeGitHeader`.
-        (None, _) => PatchStatus::Added { is_executable: is_executable(&base.join(&names[1])) },
+        (None, _) => {
+            let path = base.join(&names[1]);
+            PatchStatus::Added { is_executable: repository.kinds(vec![path.clone()]).await.is_executable(&path) }
+        }
         (_, None) => PatchStatus::Deleted,
         _ => PatchStatus::Modified,
     };
@@ -187,17 +205,6 @@ async fn file_patch(
 
 fn relative_path(base: &Path, path: &Path) -> String {
     jolt_git::with_slashes(path.strip_prefix(base).unwrap_or(path))
-}
-
-#[cfg(unix)]
-pub(crate) fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.metadata().is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_executable(_: &Path) -> bool {
-    false
 }
 
 /// `ChangesUtil.findCommonAncestor`: the folder with all the files of the changes; of one file, the file.
@@ -237,16 +244,16 @@ fn file_name_of(text: &str) -> String {
 }
 
 /// `ShelveChangesManager.suggestPatchName`: a file that isn't there yet.
-fn suggested_file(folder: &Path, message: &str) -> PathBuf {
+fn suggested_file(folder: &Path, message: &str, is_there: impl Fn(&Path) -> bool) -> PathBuf {
     let name = file_name_of(message);
     let name: String = if name.is_empty() { "unnamed".to_owned() } else { name.chars().take(MAX - 10).collect() };
     let numbered = (1..).map(|number| folder.join(format!("{name}{number}.patch")));
     let mut files = std::iter::once(folder.join(format!("{name}.patch"))).chain(numbered);
-    files.find(|file| !file.exists()).unwrap_or_default()
+    files.find(|file| !is_there(file)).unwrap_or_default()
 }
 
 /// Where the last patch was written, in this project or in another.
-fn patch_folder(project: &Path) -> PathBuf {
+pub(crate) fn patch_folder(project: &Path) -> PathBuf {
     let folder = |value: Option<serde_json::Value>| value?.as_str().filter(|path| !path.is_empty()).map(PathBuf::from);
     folder(ProjectProperties::get(project, PATCH_PATH))
         .or_else(|| folder(AppProperties::get(STORAGE_LOCATION)))
@@ -267,7 +274,7 @@ pub(crate) fn remember_to_clipboard(project: &Path, to_clipboard: bool) {
 type Problem = Option<(String, bool)>;
 
 /// `PatchNameChecker.validateName`, and whether the file is there.
-fn name_problem(name: &str, cx: &App) -> Problem {
+fn name_problem(name: &str, is_there: bool, cx: &App) -> Problem {
     let last = name.trim_end_matches(std::path::is_separator).rsplit(std::path::is_separator).next().unwrap_or_default();
     if last.trim().is_empty() {
         return Some((message(IDE, "error.name.cannot.be.empty", &[], cx), false));
@@ -275,16 +282,16 @@ fn name_problem(name: &str, cx: &App) -> Problem {
     if name.encode_utf16().count() > MAX_PATH {
         return Some((message(VCS, "patch.creation.name.too.long.error", &[], cx), false));
     }
-    Path::new(name).exists().then(|| (message(IDE, "error.file.with.name.already.exists", &[name], cx), true))
+    is_there.then(|| (message(IDE, "error.file.with.name.already.exists", &[name], cx), true))
 }
 
 /// `validateBaseDirPath`; `parent` is the folder with all the files.
-fn base_problem(base: &str, parent: Option<&Path>, cx: &App) -> Problem {
+fn base_problem(base: &str, is_there: bool, parent: Option<&Path>, cx: &App) -> Problem {
     let error = |key: &str, args: &[&str]| Some((message(VCS, key, args, cx), false));
     if base.is_empty() {
         return error("patch.creation.empty.base.path.error", &[]);
     }
-    if !Path::new(base).exists() {
+    if !is_there {
         return error("patch.creation.base.dir.does.not.exist.error", &[]);
     }
     let parent = parent.filter(|parent| !parent.starts_with(base))?;
@@ -304,13 +311,16 @@ pub(crate) struct PatchSettings {
     reverse: bool,
     charset: Entity<ComboBox>,
     problems: [Problem; 2],
+    checks: Order,
     tooltips: [ValidationTooltip; 2],
 }
 
 impl PatchSettings {
     /// `getAdditionalConfigurationUI`.
-    pub fn new(project: &Path, changes: &[ChangeRequest], message: &str, cx: &mut Context<Self>) -> Self {
-        let file = suggested_file(&patch_folder(project), message);
+    /// `taken` has the files in the folder that the patch goes to.
+    pub fn new(project: &Path, changes: &[ChangeRequest], message: &str, taken: &[Entry], cx: &mut Context<Self>) -> Self {
+        let is_taken = |path: &Path| taken.iter().any(|entry| entry.path == path);
+        let file = suggested_file(&patch_folder(project), message, is_taken);
         let base = base_folder(project, changes);
         let mut field = |path: &Path| {
             let field = cx.new(|cx| {
@@ -336,7 +346,8 @@ impl PatchSettings {
         // The fields' popups go with the dialog.
         cx.on_release(|this, cx| this.tooltips.iter().for_each(|tooltip| tooltip.close(cx))).detach();
         // `setCommonParentPath`.
-        let parent = common_ancestor(changes).and_then(|path| if path.is_dir() { Some(path) } else { path.parent().map(Into::into) });
+        let parent =
+            common_ancestor(changes).and_then(|path| if files::is_folder(&path, cx) { Some(path) } else { path.parent().map(Into::into) });
         Self {
             project: project.to_path_buf(),
             to_clipboard,
@@ -347,6 +358,7 @@ impl PatchSettings {
             reverse: false,
             charset,
             problems: Default::default(),
+            checks: Order::default(),
             tooltips: Default::default(),
         }
     }
@@ -362,8 +374,16 @@ impl PatchSettings {
 
     fn validate(&mut self, cx: &mut Context<Self>) {
         let (file, base) = (Self::path(&self.file, cx), Self::path(&self.base, cx));
-        self.problems = [name_problem(&file, cx), base_problem(&base, self.parent.as_deref(), cx)];
-        cx.notify();
+        let paths = [&file, &base].map(|path| self.project.join(path));
+        let kinds = Kinds::read(&self.project, paths.to_vec(), cx);
+        let number = self.checks.next();
+        workers::detach(workers::then(kinds, self, cx, move |this, kinds, cx| {
+            if this.checks.is_current(number) {
+                let [has_file, has_base] = paths.map(|path| kinds.exists(&path));
+                this.problems = [name_problem(&file, has_file, cx), base_problem(&base, has_base, this.parent.as_deref(), cx)];
+                cx.notify();
+            }
+        }));
     }
 
     /// `isOkToExecute`: also what is wrong with the file's name counts when the patch goes to the clipboard.
@@ -491,7 +511,7 @@ mod tests {
             ] {
                 git(&["config", key, value]);
             }
-            let repository = cx.update(|cx| crate::git::Repository::discover(folder.path(), cx)).unwrap();
+            let repository = cx.update(|cx| crate::git::Repository::in_folder(folder.path(), cx));
             Self { folder, repository, executor: cx.foreground_executor().clone() }
         }
 
@@ -643,7 +663,7 @@ mod tests {
     fn names_for_the_file() {
         assert_eq!(file_name_of("Add files: of *all* kinds?"), "Add_files__of__all__kinds_");
         let folder = tempfile::tempdir().unwrap();
-        let name = |message: &str| suggested_file(folder.path(), message).file_name().unwrap().to_string_lossy().into_owned();
+        let name = |message: &str| suggested_file(folder.path(), message, Path::exists).file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(name(""), "unnamed.patch");
         std::fs::write(folder.path().join("Fix_it.patch"), "").unwrap();
         assert_ne!(name("Fix it"), "Fix_it.patch");

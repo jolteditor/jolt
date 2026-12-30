@@ -8,14 +8,16 @@ use std::time::SystemTime;
 
 use gpui::{App, AppContext as _, Task};
 use jolt_git::FileStatus;
+use jolt_protocol::DescribeFile;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::documentation_pane::{Detail, Documentation, Location};
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::file_statuses::{self, FileStatuses, PathStatus};
+use crate::workers;
 
 /// The documentation of the file at `path` of the project in `root`; none of a folder.
-pub(crate) fn of(path: &Path, root: &Path, cx: &App) -> Task<Option<Documentation>> {
+pub(crate) fn of(path: &Path, root: &Path, cx: &mut App) -> Task<Option<Documentation>> {
     let label = |key: &str| ActionTexts::message("messages.CodeInsightBundle", &format!("documentation.file.{key}.label"), &[], cx);
     let detail = |key: &str, value: String| Detail { label: label(key).unwrap_or_default().to_string(), value, color: None };
     let kind = crate::file_type::of_file(path);
@@ -35,15 +37,16 @@ pub(crate) fn of(path: &Path, root: &Path, cx: &App) -> Task<Option<Documentatio
         icon: "expui/nodes/module.svg".into(),
         text: root.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
     });
+    let described = workers::ask(root, |_| DescribeFile { path: workers::folder(path) }, cx);
     let path = path.to_owned();
     cx.background_spawn(async move {
-        let attributes = std::fs::metadata(&path).ok().filter(|attributes| !attributes.is_dir())?;
-        let time = attributes.modified().ok()?;
+        let file = described.await??;
+        let time = file.modified;
         // As Java has it where the system doesn't tell.
-        let first = attributes.created().unwrap_or(time);
+        let first = file.created.unwrap_or(time);
         let details = [
             status,
-            Some(Detail { value: crate::project_view::file_size(attributes.len()), ..size }),
+            Some(Detail { value: crate::project_view::file_size(file.size), ..size }),
             Some(kind),
             Some(Detail { value: date(time), ..modified }),
             Some(Detail { value: date(first), ..created }),

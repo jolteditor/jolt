@@ -127,6 +127,7 @@ mod tests {
             jolt_ui::list_selection::bind_keys(cx);
             jolt_ui::speed_search::bind_keys(crate::commit_table::TABLE_KEY_CONTEXT, cx);
         });
+        let _files = crate::test_support::know(&root, &[""], cx);
         let of = HistoryOf { repository_root: root.clone(), path: "a.txt".into(), revision: None };
         let (view, mut cx) = cx.add_window_view(|window, cx| {
             let data = cx.new(|cx| crate::log_data::LogData::new(root.clone(), cx));

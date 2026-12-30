@@ -16,6 +16,7 @@ use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, present};
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::changes_tree::ChangesTree;
 use crate::context_menus::{COPY_AS_PATCH, CREATE_PATCH, diff_items};
+use crate::files;
 use crate::log_changes::{CommitChanges, LogChange};
 use crate::stage_tree::Kind;
 
@@ -64,14 +65,14 @@ pub(crate) fn tag_of(kind: Kind) -> usize {
 }
 
 /// The files of changes that are there now (`ChangesUtil.iterateFiles`).
-pub(crate) fn existing_files(changes: Vec<ChangeRequest>) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+pub(crate) fn existing_files(changes: Vec<ChangeRequest>, cx: &App) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     for (_, path) in changes.into_iter().flat_map(|change| [change.before, change.after]).flatten() {
-        if path.is_file() && !files.contains(&path) {
-            files.push(path);
+        if files::is_file(&path, cx) && !found.contains(&path) {
+            found.push(path);
         }
     }
-    files
+    found
 }
 
 impl<'a> CommitFiles<'a> {
@@ -161,14 +162,14 @@ impl<'a> CommitFiles<'a> {
 
     /// The selected changes' files that are there now.
     pub fn to_edit(&self, cx: &App) -> Vec<PathBuf> {
-        existing_files(self.selected(cx))
+        existing_files(self.selected(cx), cx)
     }
 
     /// The chain of `ShowDiffWithLocalAction`, or `ShowDiffBeforeWithLocalAction` (`before`).
     fn chain_with_local(&self, before: bool, cx: &App) -> Option<(Vec<ChangeRequest>, usize)> {
         let (changes, index) = self.listed(false, cx);
         let compared: Vec<_> =
-            changes.into_iter().map(|(_, change)| ChangeRequest::revisions(self.root, change).with_local(before)).collect();
+            changes.into_iter().map(|(_, change)| ChangeRequest::revisions(self.root, change).with_local(before, cx)).collect();
         // `ListSelection.map`.
         let index = compared[..index].iter().flatten().count();
         let chain: Vec<_> = compared.into_iter().flatten().collect();

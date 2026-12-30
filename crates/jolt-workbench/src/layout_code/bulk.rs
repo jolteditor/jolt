@@ -15,12 +15,11 @@ use std::time::{Duration, Instant};
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use jolt_editor::Document;
-use jolt_editor::document::Opened;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
 use super::edits::{Edits, edits_of};
 use super::{Part, Step, lay_out};
-use crate::editor_area::{EditorArea, FileChanges, changes_of};
+use crate::editor_area::{EditorArea, FileChanges};
 use crate::find_files::{FileMask, changed_files, files_under};
 use crate::language_servers::{LanguageServers, Loans, MESSAGES};
 use crate::main_menu::message;
@@ -46,11 +45,11 @@ pub(crate) enum Target {
 
 impl Target {
     /// Of what is selected in a view; none for several things with a folder among them (`isActionAvailable`).
-    pub fn of(paths: &[PathBuf]) -> Option<Self> {
+    pub fn of(paths: &[PathBuf], cx: &App) -> Option<Self> {
         match paths {
-            [folder] if folder.is_dir() => Some(Self::Folder(folder.clone())),
+            [folder] if crate::files::is_folder(folder, cx) => Some(Self::Folder(folder.clone())),
             [] => None,
-            files => files.iter().all(|path| path.is_file()).then(|| Self::Files(files.to_vec())),
+            files => files.iter().all(|path| crate::files::is_file(path, cx)).then(|| Self::Files(files.to_vec())),
         }
     }
 }
@@ -283,26 +282,24 @@ async fn lay_out_file(
     cx: &mut AsyncWindowContext,
 ) -> Option<Changed> {
     let shown = editors.read_with(cx, |editors, cx| Some(editors.cached_editor(&path)?.read(cx).document().clone()));
-    let read = {
-        let path = path.clone();
-        cx.background_spawn(async move {
-            let text = match shown {
-                Some(text) => text,
-                None => match jolt_editor::document::open(&path) {
-                    Opened::Text(text) => text,
-                    _ => return None,
-                },
-            };
-            // `isChangeNotTrackedForFile`.
-            let part = match only_changes.then(|| changes_of(&path, &text.contents())) {
-                None | Some(FileChanges::NoRepository | FileChanges::Untracked) => Part::Whole,
-                Some(FileChanges::Some) => Part::Changed,
-                Some(FileChanges::None) => return None,
-            };
-            text.language_features.then_some((text, part))
-        })
+    let text = match shown {
+        Some(text) => text,
+        None => cx.update(|_, cx| crate::editor_area::disk::texts(&path, vec![path.clone()], cx)).ok()?.await.remove(&path)?,
     };
-    let (text, part) = read.await?;
+    // `isChangeNotTrackedForFile`.
+    let part = if only_changes {
+        let base = cx.update(|_, cx| super::base_of(&path, cx)).ok()?.await;
+        match base.changes(&text.contents()) {
+            FileChanges::NoRepository | FileChanges::Untracked => Part::Whole,
+            FileChanges::Some => Part::Changed(base),
+            FileChanges::None => return None,
+        }
+    } else {
+        Part::Whole
+    };
+    if !text.language_features {
+        return None;
+    }
     servers.update(cx, |servers, _| loans.lend(servers, &path, &text)).ok()?;
     let part_of = |step: Step| if step == Step::OptimizeImports { Part::Whole } else { part.clone() };
     let steps = steps.iter().map(|step| (*step, part_of(*step))).collect();

@@ -9,6 +9,7 @@
 //! The project's bookmarks: files, folders and lines in named lists, each with an optional sign (a digit or a letter) and
 //! description. How lines follow their text is in `following.rs`.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -791,9 +792,9 @@ impl Bookmarks {
     }
 
     /// `Group.sort`: by `LineBookmarkProvider.compare`.
-    pub fn sort(&mut self, group: GroupId) {
+    pub fn sort(&mut self, group: GroupId, folders: &HashSet<PathBuf>) {
         if let Some(group) = self.group_mut(group) {
-            group.entries.sort_by(|a, b| compare(&a.bookmark, &b.bookmark));
+            group.entries.sort_by(|a, b| compare(&a.bookmark, &b.bookmark, folders));
             self.changes += 1;
         }
     }
@@ -923,7 +924,7 @@ impl Group {
 }
 
 /// `LineBookmarkProvider.compare`: folders first, then by the files' names, each file before its lines.
-fn compare(a: &Bookmark, b: &Bookmark) -> std::cmp::Ordering {
+fn compare(a: &Bookmark, b: &Bookmark, folders: &HashSet<PathBuf>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let valid = |bookmark: &Bookmark| !matches!(bookmark, Bookmark::Invalid(_));
     match (valid(a), valid(b)) {
@@ -937,7 +938,8 @@ fn compare(a: &Bookmark, b: &Bookmark) -> std::cmp::Ordering {
         return line(a).cmp(&line(b));
     }
     let name = |bookmark: &Bookmark| bookmark.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
-    b.path().is_dir().cmp(&a.path().is_dir()).then_with(|| jolt_ui::strings::natural_compare(&name(a), &name(b)))
+    let is_folder = |bookmark: &Bookmark| folders.contains(bookmark.path());
+    is_folder(b).cmp(&is_folder(a)).then_with(|| jolt_ui::strings::natural_compare(&name(a), &name(b)))
 }
 
 #[cfg(test)]

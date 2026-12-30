@@ -1,9 +1,11 @@
 //! Those of `proto/file.proto`.
 
+use jolt_git::Error;
+
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    ContentHash, FileChange, FileOnDisk, FileSaved, FileStamp, FileToSave, FileToggled, KnownFile, ReadChangedFiles, ReadFile, SaveFiles,
-    ToggleFilesReadOnly,
+    ContentHash, FileChange, FileOnDisk, FileSaved, FileStamp, FileToSave, FileToggled, KnownFile, OverwriteFile, ReadChangedFiles,
+    ReadFile, SaveFiles, ToggleFilesReadOnly,
 };
 use crate::wire;
 
@@ -12,12 +14,14 @@ messages! {
     ReadChangedFiles = ReadChangedFiles { files, most, is_thorough }
     SaveFiles = SaveFiles { files, most }
     ToggleFilesReadOnly = ToggleFilesReadOnly { paths }
+    OverwriteFile = OverwriteFile { path, content }
     FileStamp = FileStamp { modified, size, is_read_only }
     KnownFile = KnownFile { path, stamp, hash }
     FileToSave = FileToSave { path, expected, content }
 }
 
 wrapped! {
+    Result<(), Error> = OverwriteFileAnswer { error }
     FileOnDisk = ReadFileAnswer { file }
     Vec<FileChange> = ReadChangedFilesAnswer { files }
     Vec<FileSaved> = SaveFilesAnswer { files }

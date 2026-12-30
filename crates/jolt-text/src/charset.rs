@@ -320,13 +320,13 @@ pub fn set_source(source: Source) {
 }
 
 /// What is expected of the file at `path`.
-pub(crate) fn expected(path: &Path) -> Expected {
+pub fn expected(path: &Path) -> Expected {
     SOURCE.get().map(|source| source(path)).unwrap_or_default()
 }
 
 /// How the bytes of a file are to be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Reading {
+pub struct Reading {
     pub charset: Charset,
     pub detected: Option<Detected>,
 }
@@ -373,7 +373,7 @@ pub fn detected(bytes: &[u8]) -> Option<Detected> {
 
 /// `LoadTextUtil.detectInternalCharsetAndSetBOM`: how to read the bytes of a file of `language`, or nothing if they are no text
 /// (`FileTypeDetectionService`).
-pub(crate) fn detect(bytes: &[u8], language: Option<&str>, expected: Expected) -> Option<Reading> {
+pub fn detect(bytes: &[u8], language: Option<&str>, expected: Expected) -> Option<Reading> {
     if let Some(charset) = Charset::of_bom(bytes) {
         return Some(Reading { charset, detected: Some(Detected::Bom) });
     }
@@ -426,13 +426,8 @@ const PYTHON_START: usize = 256;
 const PYTHON_LINES: usize = 2;
 
 /// Whether texts in `language` may say what encoding they are in (`overridesExtractCharsetFromContent`).
-pub(crate) fn has_declarations(language: Option<&str>) -> bool {
+pub fn has_declarations(language: Option<&str>) -> bool {
     matches!(language, Some("xml" | "html" | "python"))
-}
-
-/// The same of the texts of files with this path.
-pub fn may_declare(path: &std::path::Path) -> bool {
-    has_declarations(jolt_syntax::Language::for_path(path).map(|language| language.name))
 }
 
 /// `CharsetUtil.extractCharsetFromFileContent`: the encoding that a text in `language` says it is in. XML is in UTF-8 unless it says

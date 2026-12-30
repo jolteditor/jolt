@@ -135,6 +135,7 @@ pub(crate) struct Done {
 pub(super) type Operation = (Vec<FileStep>, Option<String>);
 
 /// What is at paths.
+#[derive(Default)]
 pub(crate) struct Kinds(HashMap<PathBuf, PathKind>);
 
 impl Kinds {
@@ -165,6 +166,26 @@ impl Kinds {
     /// Whether there is something, a broken link too.
     pub fn is_there(&self, path: &Path) -> bool {
         self.0.get(path).is_some_and(PathKind::is_there)
+    }
+
+    pub fn is_executable(&self, path: &Path) -> bool {
+        self.0.get(path).is_some_and(|kind| kind.is_executable)
+    }
+
+    /// Those of the files that can't be written, each once.
+    pub fn protected(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            if self.0.get(path).is_some_and(|kind| kind.is_file() && kind.is_read_only) && !found.contains(path) {
+                found.push(path.clone());
+            }
+        }
+        found
+    }
+
+    /// Whether the worker said that there is nothing.
+    pub fn is_gone(&self, path: &Path) -> bool {
+        self.0.get(path).is_some_and(|kind| kind.r#type == PathType::Missing)
     }
 
     pub fn is_link(&self, path: &Path) -> bool {

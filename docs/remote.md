@@ -2,7 +2,7 @@
 
 How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
 first of its [steps](#steps) is done: a worker inside Jolt reads the branch and the changes of local projects. The second is
-under way, with Git.
+under way: Git, files and folders go through the worker, search and language servers don't.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -167,7 +167,8 @@ they are awaited.
   with that as its answer. Jolt asks, and sends another request with the decision.
 - **The worker keeps what outlives a request**, such as that local changes are in the stash until a rebase is continued or aborted.
 - **Git's messages for the Console** are a request that watches (`WatchGitConsole`), only for the project's repositories.
-- **`discover()` still finds the repository on the disk.** That changes when files are reached through the worker.
+- **The listing of a folder says which repository it is in**, so `discover()` has nothing to ask for in an open project. If a project's
+  first listing takes longer, the Git views read the repository once it is there.
 
 ### Files
 
@@ -198,6 +199,24 @@ they are awaited.
 - **`WatchDiskChanges` tells what other programs change**, with whether each file is excluded, and what changed in the repository.
 - **The worker reads `.analysisignore`, module files and other worktrees**, and marks what is excluded.
 - **Scratch files are asked for as a project of this computer**, whichever worker has the project.
+
+### What there is at a path
+
+- **`files.rs` in `jolt-workbench` answers what menus and dialogs ask**: whether there is a file or folder at a path. The copy of the
+  listings answers for the project's folders, and the worker for the rest.
+- **Without an answer in 20 ms a path counts as a file that exists**, so an action is offered and says why it failed if there is none.
+  Checks of a new name wait for no answer either: the worker refuses a name that is taken.
+- **Dialogs check their fields again** when an answer comes later, and drop the answers to older questions.
+- **Path fields and settings pages** ask through `jolt_ui::files`. The gallery and the tests of `jolt-ui` have one that reads the disk.
+- **The worker reads what depends on the server**: `.editorconfig` files, the files that a path in a text leads to, the sizes of
+  pictures, and Git's settings for signing.
+
+Jolt still reads some files itself:
+
+- **A worktree's `.git` file**, to know which repository's settings and trust it shares. This is needed before a project opens. With
+  servers, the worker tells it when the project is opened.
+- **`~` in a path field** is this computer's home folder.
+- **Settings, logs, recovery files, live templates and color schemes** belong to Jolt and stay on this computer.
 
 ### Encoding and versions
 

@@ -15,12 +15,14 @@
 //! The names of files as suggestions in paths. Asked for once, the folder that the path leads to is listed; asked for again, all
 //! files of the project whose names go on from what is typed, whose whole path is inserted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use jolt_syntax::{Language, PathFiles, PathKind, PathPlace, SHELL_SPECIAL};
-use jolt_ui::path_completion::{FileTypes, expand_user_home};
+use jolt_text::references::ReferencedFile;
+use jolt_ui::path_completion::FileTypes;
 
 use super::completion::CompletionItem;
 use super::*;
@@ -28,15 +30,40 @@ use super::*;
 /// `ImageFileTypeManager`'s, and pictures of SVG, which fit where a picture does too.
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "avif", "svg"];
 
+/// Where a path in a text can start at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PathStart {
+    Folder(PathBuf),
+    /// The user's home folder.
+    Home,
+    /// The folder that an environment variable names.
+    Variable(String),
+}
+
+/// What a folder has that the path in a text leads to.
+pub struct References {
+    pub starts: Vec<PathStart>,
+    /// The folder's, with slashes.
+    pub path: String,
+    pub with_pictures: bool,
+}
+
+pub type ListFiles = Arc<dyn Fn() -> BoxFuture<'static, Vec<String>> + Send + Sync>;
+pub type FindReferences = Arc<dyn Fn(References) -> BoxFuture<'static, Vec<ReferencedFile>> + Send + Sync>;
+/// The widths and heights of those that are pictures, in the order of the paths.
+pub type MeasurePictures = Arc<dyn Fn(Vec<PathBuf>) -> BoxFuture<'static, Vec<Option<(u32, u32)>>> + Send + Sync>;
+
 /// What suggestions need to know of the project.
 #[derive(Clone)]
 pub struct ProjectFiles {
     pub root: PathBuf,
     /// Lists its files, by their paths from the root with slashes.
-    pub list: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    pub list: ListFiles,
+    pub find: FindReferences,
+    pub measure: MeasurePictures,
     /// The files that are open.
     pub open: Rc<dyn Fn(&App) -> Vec<PathBuf>>,
-    /// The files opened last, the last one first (`EditorHistoryManager`).
+    /// The files opened last that are in the project and still there, the last one first (`EditorHistoryManager`).
     pub recent: Rc<dyn Fn(&App) -> Vec<PathBuf>>,
 }
 
@@ -52,7 +79,9 @@ struct Asked {
     open: Vec<PathBuf>,
     recent: Vec<PathBuf>,
     types: FileTypes,
-    list: Option<Arc<dyn Fn() -> Vec<String> + Send + Sync>>,
+    list: Option<ListFiles>,
+    find: Option<FindReferences>,
+    measure: Option<MeasurePictures>,
     /// How often it was asked: more than once is for the whole project, more than twice for files of any type.
     presses: usize,
 }
@@ -68,7 +97,7 @@ enum Replaces {
 }
 
 /// `MarkdownPathCompletionContributor`'s limits.
-const MAX_RECENT: usize = 100;
+pub const MAX_RECENT_FILES: usize = 100;
 const MAX_MENTIONED: usize = 200;
 
 /// A file or folder to suggest.
@@ -83,7 +112,8 @@ struct Found {
     /// Its place among the others (`ProximityWeigher`s).
     rank: u8,
     suits: bool,
-    icon: Option<&'static str>,
+    /// Where it is, and whether it is a folder.
+    file: (PathBuf, bool),
     /// A slash goes after it (`FILE_INSERT_HANDLER`).
     opens: bool,
 }
@@ -114,16 +144,24 @@ pub(super) struct Files {
     rest: usize,
     /// How much of the whole path is before the caret, and after it.
     around: (usize, usize),
+    types: FileTypes,
+    kind: PathKind,
 }
 
 impl Files {
+    /// For the main thread, as the icon of a file can depend on what it has.
     pub async fn items(self) -> Vec<CompletionItem> {
+        let icon = |(path, is_folder): &(PathBuf, bool)| match self.kind {
+            _ if *is_folder => Some("expui/nodes/folder.svg"),
+            PathKind::Shell => None,
+            _ => Some((self.types.icon)(path)),
+        };
         let (typed, rest) = (self.typed, self.rest);
         let around = self.around;
         let any_case = self.any_case;
         let item = |found: Found| CompletionItem {
             tail: found.tail.into(),
-            icon: found.icon.map(Into::into),
+            icon: icon(&found.file).map(Into::into),
             // `PrioritizedLookupElement` of the greatest priority.
             sort_text: found.suits.then(|| "".into()),
             before: Some(typed),
@@ -167,6 +205,7 @@ impl Editor {
         let project = self.project_files.as_ref();
         let (typed, rest) = (self.document.text(place.range.start, caret), self.document.text(caret, place.range.end));
         let name = typed.rsplit('/').next().unwrap_or_default().chars().count();
+        let types = FileTypes::get(cx);
         let asked = Asked {
             kind: place.kind,
             files: place.files,
@@ -174,8 +213,10 @@ impl Editor {
             root: project.map(|project| project.root.clone()),
             open: project.map(|project| (project.open)(cx)).unwrap_or_default(),
             recent: project.map(|project| (project.recent)(cx)).unwrap_or_default(),
-            types: FileTypes::get(cx),
+            types,
             list: project.map(|project| project.list.clone()),
+            find: project.map(|project| project.find.clone()),
+            measure: project.map(|project| project.measure.clone()),
             presses,
             typed,
         };
@@ -190,7 +231,9 @@ impl Editor {
             typed: name,
             rest: rest.split('/').next().unwrap_or_default().chars().count(),
             around: (caret - place.range.start, place.range.end - caret),
-            found: cx.background_spawn(async move { asked.find() }),
+            types,
+            kind: place.kind,
+            found: cx.background_spawn(async move { asked.find().await }),
         })
     }
 }
@@ -234,27 +277,20 @@ fn read(path: &str, kind: PathKind) -> String {
     }
 }
 
-/// `getTextWithEnvVarReplacement` and `expandUserHome`: where a path of a shell script starts.
-fn shell_path(path: &str) -> String {
-    let Some(variable) = path.strip_prefix('$') else { return expand_user_home(path) };
-    let (name, rest) = variable.split_once('/').unwrap_or((variable, ""));
-    std::env::var(name).map_or_else(|_| path.to_owned(), |value| format!("{value}/{rest}"))
+/// `getTextWithEnvVarReplacement` and `expandUserHome`: where a path of a shell script starts, and how it goes on.
+fn shell_start(path: &str) -> (PathStart, &str) {
+    let first = path.split('/').next().unwrap_or_default();
+    match first.strip_prefix('$') {
+        Some(name) => (PathStart::Variable(name.to_owned()), &path[first.len()..]),
+        None if first == "~" => (PathStart::Home, &path[first.len()..]),
+        None => (PathStart::Folder("/".into()), path),
+    }
 }
 
-/// The folder that `path` leads to from another. Its names have to be written as the folders are called, on file systems that
-/// ignore the case too.
-fn folder_at(from: &Path, path: &str) -> Option<PathBuf> {
-    let mut folder = from.to_owned();
-    for name in path.split('/').filter(|name| !name.is_empty() && *name != ".") {
-        if name == ".." {
-            folder = folder.parent()?.to_owned();
-            continue;
-        }
-        let mut names = std::fs::read_dir(&folder).ok()?.flatten().map(|entry| entry.file_name());
-        let found = names.find(|found| found.to_string_lossy() == name)?;
-        folder.push(found);
-    }
-    folder.is_dir().then_some(folder)
+/// The folder that `path`, which only has dots and slashes, leads to from another.
+fn above(folder: &Path, path: &str) -> Option<PathBuf> {
+    let levels = path.split('/').filter(|name| *name == "..").count();
+    folder.ancestors().nth(levels).map(Path::to_owned)
 }
 
 /// The path to a file from a folder, with slashes.
@@ -279,16 +315,6 @@ fn suits(name: &str, files: PathFiles) -> bool {
         PathFiles::Images => IMAGES.contains(&extension(name).as_str()),
         PathFiles::Of(language) => Language::for_path(Path::new(name)).is_some_and(|found| found.name == language),
     }
-}
-
-/// `ImageLookupInfoProvider`: a picture's size.
-fn picture_size(path: &Path) -> Option<String> {
-    let extension = extension(&path.file_name()?.to_string_lossy());
-    if extension == "svg" || !IMAGES.contains(&extension.as_str()) {
-        return None;
-    }
-    let (width, height) = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
-    Some(format!("{width}x{height}"))
 }
 
 impl Asked {
@@ -327,21 +353,20 @@ impl Asked {
         }
     }
 
-    fn icon(&self, path: &Path, is_folder: bool) -> Option<&'static str> {
-        match self.kind {
-            _ if is_folder => Some("expui/nodes/folder.svg"),
-            PathKind::Shell => None,
-            _ => Some((self.types.icon)(path)),
+    async fn files(&self) -> Vec<String> {
+        match &self.list {
+            Some(list) => list().await,
+            None => Vec::new(),
         }
     }
 
-    fn find(&self) -> Vec<Found> {
+    async fn find(&self) -> Vec<Found> {
         if self.is_extended() {
-            return self.in_project();
+            return self.in_project().await;
         }
-        let mut found = self.in_folders();
+        let mut found = self.in_folders().await;
         if matches!(self.kind, PathKind::Mention | PathKind::Prose) {
-            found.extend(self.by_paths());
+            found.extend(self.by_paths().await);
         }
         found
     }
@@ -353,7 +378,7 @@ impl Asked {
 
     /// `MarkdownPathCompletionContributor`: files of the project by their paths, the last ones that were open as long as nothing
     /// is typed. IntelliJ looks at a thousand names only, those of libraries among them.
-    fn by_paths(&self) -> Vec<Found> {
+    async fn by_paths(&self) -> Vec<Found> {
         let Some(root) = &self.root else { return Vec::new() };
         let typed = self.mentioned().to_lowercase();
         let parts: Vec<&str> = typed.split('/').filter(|part| !part.is_empty()).collect();
@@ -373,7 +398,7 @@ impl Asked {
             }
         };
         let start = &self.typed[..self.typed.len() - self.mentioned().len()];
-        let recent = self.recent.iter().take(MAX_RECENT).filter(|path| path.starts_with(root) && path.is_file());
+        let recent = self.recent.iter().take(MAX_RECENT_FILES).filter(|path| path.starts_with(root));
         let recent = recent.filter_map(|path| relative(root, path)).filter(|path| match parts[..] {
             // The list with these goes on while a name is typed, which can be a folder's.
             [name] if !typed.ends_with('/') => path.to_lowercase().contains(name),
@@ -381,7 +406,7 @@ impl Asked {
         });
         let mut paths: Vec<(String, bool)> = recent.map(|path| (path, false)).collect();
         let mut seen: HashSet<String> = paths.iter().map(|(path, _)| path.clone()).collect();
-        let files = if typed.is_empty() { Vec::new() } else { self.list.as_ref().map(|list| list()).unwrap_or_default() };
+        let files = if typed.is_empty() { Vec::new() } else { self.files().await };
         let folders = files.iter().flat_map(|path| path.match_indices('/').map(|(end, _)| path[..end].to_owned()));
         let folders: Vec<String> = folders.filter(|folder| seen.insert(folder.clone())).filter(matches).collect();
         paths.extend(folders.into_iter().map(|folder| (folder, true)));
@@ -389,7 +414,7 @@ impl Asked {
         let found = paths.into_iter().map(|(path, is_folder)| Found {
             rank: u8::MAX,
             suits: false,
-            icon: self.icon(&root.join(&path), is_folder),
+            file: (root.join(&path), is_folder),
             insert: format!("{start}{path}"),
             name: path.rsplit('/').next().map(str::to_owned),
             replaces: Replaces::Typed,
@@ -401,32 +426,34 @@ impl Asked {
     }
 
     /// `getFileReferenceCompletionVariants`: what is in the folders that the path leads to, each name once.
-    fn in_folders(&self) -> Vec<Found> {
-        let path = if self.kind == PathKind::Shell { shell_path(&self.typed) } else { self.typed.clone() };
-        let folder = path.rfind('/').map_or(String::new(), |slash| read(&path[..slash], self.kind));
-        let folders = self.starts().into_iter().filter_map(|start| folder_at(&start, &folder));
+    async fn in_folders(&self) -> Vec<Found> {
+        let Some(find) = &self.find else { return Vec::new() };
+        let (start, path) = if self.kind == PathKind::Shell { shell_start(&self.typed) } else { (PathStart::Home, self.typed.as_str()) };
+        let starts = match self.kind {
+            PathKind::Shell => vec![start],
+            _ => self.starts().into_iter().map(PathStart::Folder).collect(),
+        };
+        let path = path.rfind('/').map_or(String::new(), |slash| read(&path[..slash], self.kind));
+        let files = find(References { starts, path, with_pictures: self.kind != PathKind::Shell }).await;
         let mut names = HashSet::new();
         let mut found = Vec::new();
-        for entry in folders.filter_map(|folder| std::fs::read_dir(folder).ok()).flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for ReferencedFile { path, is_folder, picture } in files {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let is_ignored = self.kind != PathKind::Shell && (self.types.is_ignored)(&name);
             if is_ignored || !names.insert(name.clone()) {
                 continue;
             }
-            let path = entry.path();
-            let is_folder = path.is_dir();
             let text = written(&name, self.kind);
             let is_address = matches!(self.kind, PathKind::Address | PathKind::Link | PathKind::Image);
             let tail = if is_address && text != name {
                 format!(" ({name})")
             } else {
-                let size = if is_folder || self.kind == PathKind::Shell { None } else { picture_size(&path) };
-                size.map_or(String::new(), |size| format!(" ({size})"))
+                picture.map_or(String::new(), |(width, height)| format!(" ({width}x{height})"))
             };
             found.push(Found {
                 rank: self.rank(&path, is_folder),
                 suits: !is_folder && suits(&name, self.files),
-                icon: self.icon(&path, is_folder),
+                file: (path, is_folder),
                 insert: text.clone(),
                 name: None,
                 replaces: Replaces::Name,
@@ -440,13 +467,13 @@ impl Asked {
 
     /// `FilePathCompletionContributor`: the files of the project whose names start with what is typed, in any case, and whose
     /// folders have what is typed before it.
-    fn in_project(&self) -> Vec<Found> {
+    async fn in_project(&self) -> Vec<Found> {
         let Some((root, folder)) = self.root.as_ref().zip(self.file.parent()) else { return Vec::new() };
         let typed = read(&self.typed, self.kind);
         // `getRelativePathPrefix`.
         let is_relative = typed.starts_with("./") || typed.starts_with("../");
         let up = if is_relative { typed.find(|c| !matches!(c, '.' | '/')).unwrap_or(typed.rfind('/').map_or(0, |end| end + 1)) } else { 0 };
-        let within = is_relative.then(|| folder_at(folder, &typed[..up])).flatten();
+        let within = is_relative.then(|| above(folder, &typed[..up])).flatten();
         let typed = if within.is_some() { &typed[up..] } else { typed.as_str() };
         let (parts, prefix) = typed.rsplit_once('/').unwrap_or(("", typed));
         let (parts, prefix) = (parts.to_lowercase(), prefix.to_lowercase());
@@ -455,7 +482,7 @@ impl Asked {
             name.to_lowercase().starts_with(&prefix) && (is_any || suits(name, self.files))
         };
         let mut open = Vec::new();
-        for path in self.list.as_ref().map(|list| list()).unwrap_or_default() {
+        for path in self.files().await {
             let name = path.rsplit('/').next().unwrap_or(&path);
             let file = root.join(&path);
             if !is_wanted(name) || file == self.file || within.as_ref().is_some_and(|within| !file.starts_with(within)) {
@@ -473,14 +500,22 @@ impl Asked {
             }
             open.push((path.clone(), name.to_owned(), file));
         }
+        let pictures: Vec<_> =
+            open.iter().map(|(.., file)| file.clone()).filter(|file| suits(&file.to_string_lossy(), PathFiles::Images)).collect();
+        let sizes = match &self.measure {
+            Some(measure) if !pictures.is_empty() => measure(pictures.clone()).await,
+            _ => Vec::new(),
+        };
+        let sizes: HashMap<_, _> = pictures.into_iter().zip(sizes).collect();
         let found = open.into_iter().filter_map(|(path, name, file)| {
-            let details = picture_size(&file).into_iter().chain((path != name).then(|| path.clone()));
+            let size = sizes.get(&file).copied().flatten().map(|(width, height)| format!("{width}x{height}"));
+            let details = size.into_iter().chain((path != name).then(|| path.clone()));
             let details = details.collect::<Vec<_>>().join(", ");
             Some(Found {
                 rank: self.rank(&file, false),
                 suits: false,
-                icon: self.icon(&file, false),
                 insert: self.path_to(root, folder, &path, &file)?,
+                file: (file, false),
                 name: None,
                 replaces: Replaces::Path,
                 text: name,
@@ -512,6 +547,8 @@ impl Asked {
 
 #[cfg(test)]
 mod tests {
+    use jolt_text::references::files_at;
+
     use super::*;
 
     /// A folder with files in it, deleted afterwards.
@@ -531,7 +568,7 @@ mod tests {
         /// Asks at the `|` of a path in `file`.
         fn asked(&self, file: &str, path: &str, kind: PathKind, presses: usize) -> Asked {
             let root = self.0.clone();
-            let list = move || {
+            let list = move || -> BoxFuture<'static, Vec<String>> {
                 let mut found = Vec::new();
                 let mut open = vec![root.clone()];
                 while let Some(folder) = open.pop() {
@@ -539,7 +576,17 @@ mod tests {
                         if path.is_dir() { open.push(path) } else { found.push(relative(&root, &path).unwrap()) }
                     }
                 }
-                found
+                Box::pin(std::future::ready(found))
+            };
+            let find = |asked: References| -> BoxFuture<'static, Vec<ReferencedFile>> {
+                let folder = |start| match start {
+                    PathStart::Folder(folder) => folder,
+                    PathStart::Home => std::env::home_dir().unwrap(),
+                    PathStart::Variable(name) => std::env::var_os(name).unwrap().into(),
+                };
+                let starts = asked.starts.into_iter().map(folder);
+                let files = starts.flat_map(|start| files_at(&start, &asked.path, asked.with_pictures)).collect();
+                Box::pin(std::future::ready(files))
             };
             Asked {
                 typed: path.split('|').next().unwrap().to_owned(),
@@ -548,9 +595,11 @@ mod tests {
                 file: self.0.join(file),
                 root: Some(self.0.clone()),
                 open: Vec::new(),
-                recent: vec![self.0.join("docs/x.html"), self.0.join("gone")],
+                recent: vec![self.0.join("docs/x.html")],
                 types: FileTypes { icon: |_| "", is_ignored: |name| name == ".git" },
                 list: Some(Arc::new(list)),
+                find: Some(Arc::new(find)),
+                measure: None,
                 presses,
             }
         }
@@ -568,7 +617,7 @@ mod tests {
 
     /// What is found, in order: the text, the tail and what it inserts if that is something else.
     fn shown(asked: Asked) -> Vec<String> {
-        let mut found = asked.find();
+        let mut found = futures::executor::block_on(asked.find());
         found.sort_by(|a, b| (a.rank, &a.text, &a.insert).cmp(&(b.rank, &b.text, &b.insert)));
         let line = |found: Found| {
             let insert = if found.insert == found.text { String::new() } else { format!(" -> {}", found.insert) };

@@ -66,8 +66,8 @@ fn format_date(millis: i64) -> String {
 
 /// What the current branch changed in folders of the repository at `root`, or in all of it (`VcsLogDirectoryHistoryProvider`);
 /// none for files, or for both at once.
-pub(crate) fn of_folders(root: &Path, folders: &[PathBuf]) -> Option<Filters> {
-    let relative = folders.iter().map(|folder| folder.strip_prefix(root).ok().filter(|_| folder.is_dir()).map(system_independent));
+pub(crate) fn of_folders(root: &Path, folders: &[PathBuf], is_folder: impl Fn(&Path) -> bool) -> Option<Filters> {
+    let relative = folders.iter().map(|folder| folder.strip_prefix(root).ok().filter(|_| is_folder(folder)).map(system_independent));
     let relative: Vec<String> = relative.collect::<Option<_>>()?;
     let branch = Some(vec!["HEAD".to_owned()]);
     if !relative.is_empty() && relative.iter().all(String::is_empty) {
@@ -337,7 +337,7 @@ mod tests {
         std::fs::write(root.join("file"), "").unwrap();
         let of = |names: &[&str]| {
             let paths: Vec<_> = names.iter().map(|name| if name.is_empty() { root.clone() } else { root.join(name) }).collect();
-            of_folders(&root, &paths)
+            of_folders(&root, &paths, Path::is_dir)
         };
         let nested = Path::new("b").join("c");
         let both = of(&["a", nested.to_str().unwrap()]).unwrap();
@@ -348,7 +348,7 @@ mod tests {
         for others in [&[] as &[&str], &["file"], &["a", "file"], &["a", ""], &["gone"]] {
             assert_eq!(of(others), None);
         }
-        assert_eq!(of_folders(&root.join("a"), std::slice::from_ref(&root)), None);
+        assert_eq!(of_folders(&root.join("a"), std::slice::from_ref(&root), Path::is_dir), None);
     }
 
     #[test]

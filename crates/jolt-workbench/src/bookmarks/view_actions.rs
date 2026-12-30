@@ -14,6 +14,8 @@
 
 //! The actions of the Bookmarks tool window: its header's, its options and those on the selected rows.
 
+use std::collections::HashSet;
+
 use gpui::{App, Context, Window};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, MenuItem};
@@ -268,7 +270,10 @@ impl BookmarksView {
             }
             "BookmarksView.SortGroupBookmarks" => {
                 let groups = self.selected_groups(cx);
-                manager.update(cx, |manager, cx| manager.change(cx, |model| groups.into_iter().for_each(|group| model.sort(group))));
+                let paths: HashSet<_> = manager.read(cx).bookmarks().bookmarks().map(|bookmark| bookmark.path().to_owned()).collect();
+                let folders = paths.into_iter().filter(|path| crate::files::is_folder(path, cx)).collect();
+                let sort = |model: &mut super::model::Bookmarks| groups.into_iter().for_each(|group| model.sort(group, &folders));
+                manager.update(cx, |manager, cx| manager.change(cx, sort));
             }
             "OpenBookmarkGroup" => {
                 let nodes = self.selection(cx).iter().flat_map(|id| self.children(id, cx)).collect::<Vec<_>>();

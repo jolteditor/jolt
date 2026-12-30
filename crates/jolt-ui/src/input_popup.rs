@@ -73,7 +73,7 @@ pub enum InputMessage {
     Warning(SharedString),
 }
 
-type Validator = Box<dyn Fn(&str) -> Option<InputMessage>>;
+type Validator = Box<dyn Fn(&str, &App) -> Option<InputMessage>>;
 type KindMatcher = Box<dyn Fn(&str, &ItemKind) -> bool>;
 
 /// A kind that a new item can be of (`CreateWithTemplatesDialogPanel.TemplatePresentation`).
@@ -168,7 +168,7 @@ impl InputPopup {
     pub fn new(
         title: impl Into<SharedString>,
         live: bool,
-        validate: impl Fn(&str) -> Option<InputMessage> + 'static,
+        validate: impl Fn(&str, &App) -> Option<InputMessage> + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| {
@@ -179,7 +179,7 @@ impl InputPopup {
         // `DocumentAdapter.textChanged`.
         let subscription = cx.subscribe(&field, |this, field, _: &TextFieldEvent, cx| {
             let text = field.read(cx).text().to_owned();
-            this.message = if this.live { (this.validate)(&text) } else { None };
+            this.message = if this.live { (this.validate)(&text, cx) } else { None };
             if this.set_text.take().as_ref() != Some(&text) {
                 this.follow_text(&text, cx);
             }
@@ -369,7 +369,7 @@ impl InputPopup {
             return;
         }
         let own = self.chosen_kind(cx).and_then(|kind| kind.validate.clone());
-        let checked = |name: &str| match (self.validate)(name) {
+        let checked = |name: &str| match (self.validate)(name, cx) {
             Some(InputMessage::Error(error)) => Some(error),
             _ => match own.as_ref().and_then(|validate| validate(name)) {
                 Some(InputMessage::Error(error)) => Some(error),
@@ -561,7 +561,7 @@ mod tests {
     ) -> (Entity<InputPopup>, Answers, VisualTestContext) {
         cx.update(|cx| crate::init("Islands Dark", cx).expect("the theme"));
         let (popup, mut cx) = cx.add_window_view(|window, cx| {
-            let taken = |name: &str| (name == "taken").then(|| InputMessage::Error("It exists".into()));
+            let taken = |name: &str, _: &App| (name == "taken").then(|| InputMessage::Error("It exists".into()));
             let popup = InputPopup::new("New", false, taken, cx);
             window.focus(&popup.focus_handle(cx), cx);
             build(popup, cx)

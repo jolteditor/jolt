@@ -12,9 +12,11 @@
 //! Update groups, fetching tags, the credential helper and the Stash group. The staging area
 //! option switches the Commit tool window to staging.
 
+use futures::future::BoxFuture;
 use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use jolt_ui::answers;
 use jolt_ui::browse_field::{Browse, BrowseField};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
@@ -173,20 +175,36 @@ fn kept_update_paths(cx: &App) -> Option<Vec<String>> {
     LogProperties::of_updates(&project_root(cx)?).filter_values(PATHS)
 }
 
+/// Whether git signs the commits of a project, and with which key.
+pub struct GitSigning {
+    pub is_on: bool,
+    pub key: Option<String>,
+}
+
+/// Has the project's worker asked; there is nothing outside a repository. The workbench does that.
+#[derive(Clone, Copy)]
+pub struct ReadGitSigning(pub fn(&std::path::Path, &mut App) -> BoxFuture<'static, Option<GitSigning>>);
+
+impl gpui::Global for ReadGitSigning {}
+
+/// How the commits of the open project are signed.
+pub(super) fn read_signing(cx: &mut App) -> BoxFuture<'static, Option<GitSigning>> {
+    match project_root(cx).zip(cx.try_global::<ReadGitSigning>().copied()) {
+        Some((root, read)) => (read.0)(&root, cx),
+        None => Box::pin(std::future::ready(None)),
+    }
+}
+
 /// `GpgSignConfigurableRow.getStatusLabelText` for the project's repository: whether its commits
 /// are signed, and with which key.
-fn gpg_status(cx: &mut App) -> SharedString {
-    let Some(repository) = project_root(cx).as_deref().and_then(jolt_git::Repository::discover) else {
-        return message(GIT, "settings.label.sign.gpg.commits.no.roots.text", cx);
-    };
-    let enabled =
-        repository.config("commit.gpgsign").is_some_and(|value| matches!(value.to_lowercase().as_str(), "true" | "yes" | "on" | "1"));
-    if !enabled {
-        return message(GIT, "settings.label.sign.gpg.commits.not.configured.text", cx);
-    }
-    match repository.config("user.signingkey") {
-        Some(key) => message(GIT, "settings.label.sign.gpg.commits.enabled.text", cx).replace("{0}", &key).into(),
-        None => message(GIT, "settings.label.sign.gpg.commits.enabled.no.key.selected.text", cx),
+fn gpg_status(signing: Option<GitSigning>, cx: &mut App) -> SharedString {
+    match signing {
+        None => message(GIT, "settings.label.sign.gpg.commits.no.roots.text", cx),
+        Some(GitSigning { is_on: false, .. }) => message(GIT, "settings.label.sign.gpg.commits.not.configured.text", cx),
+        Some(GitSigning { key: Some(key), .. }) => {
+            message(GIT, "settings.label.sign.gpg.commits.enabled.text", cx).replace("{0}", &key).into()
+        }
+        Some(GitSigning { key: None, .. }) => message(GIT, "settings.label.sign.gpg.commits.enabled.no.key.selected.text", cx),
     }
 }
 
@@ -250,20 +268,25 @@ impl GitPage {
             page.options.fetch_tags = *index;
             cx.notify();
         }));
-        let gpg_status = gpg_status(cx);
-        Self {
+        let mut this = Self {
             options,
             executable,
             large_files,
             protected_branches,
             fetch_tags,
-            gpg_status,
+            gpg_status: SharedString::default(),
             update_paths: kept_update_paths(cx),
             filter_focus: cx.focus_handle().tab_stop(true),
             width: 0.,
             preferred_width: 0.,
             _subscriptions: subscriptions,
-        }
+        };
+        let signing = read_signing(cx);
+        answers::detach(answers::then(signing, &mut this, cx, |this, signing, cx| {
+            this.gpg_status = gpg_status(signing, cx);
+            cx.notify();
+        }));
+        this
     }
 
     /// The page's options with the fields' text; a size that does not parse keeps the applied one.

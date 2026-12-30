@@ -253,9 +253,13 @@ impl EditorArea {
                     Some(path) => Staged::read(&repository, path).await?,
                     None => None,
                 };
+                let staged_text = match &staged {
+                    Some(staged) => Some(crate::encodings::text_of_revision(&repository, &staged.bytes, &staged.path).await),
+                    None => None,
+                };
                 let texts = request.load(&repository, |revision| match revision {
                     Revision::Local => text.clone(),
-                    Revision::Staged => staged.as_ref().map(|staged| crate::encodings::text_of_revision(&staged.bytes, &staged.path)),
+                    Revision::Staged => staged_text.clone(),
                     Revision::Commit(_) => None,
                 });
                 let texts = texts.await?;

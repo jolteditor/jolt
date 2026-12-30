@@ -18,6 +18,7 @@ use crate::wire;
 
 mod file_commands;
 mod file_folders;
+mod file_info;
 mod files;
 mod git_branches;
 mod git_commits;
@@ -36,6 +37,7 @@ mod git_tags;
 
 pub use file_commands::*;
 pub use file_folders::*;
+pub use file_info::*;
 pub use files::*;
 pub use git_branches::*;
 pub use git_commits::*;
@@ -194,6 +196,7 @@ macro_rules! requests {
                         | Self::ChangeFiles(_)
                         | Self::RepeatFileCommand(_)
                         | Self::SaveGitStagedFile(_)
+                        | Self::OverwriteFile(_)
                 )
             }
 
@@ -298,6 +301,14 @@ requests! {
         PlanExclusions = "plan_exclusions" -> Vec<PlannedExclusions>;
         IncludeModuleFolder = "include_module_folder" -> Result<(), Error>, changes;
         ReadSourceFolders = "read_source_folders" -> Vec<SourceFolder>;
+        CheckTextFiles = "check_text_files" -> Vec<bool>;
+        InspectFolders = "inspect_folders" -> Vec<InspectedFolder>;
+        DescribeFile = "describe_file" -> Option<FileDescription>;
+        ReadFilesAbove = "read_files_above" -> Vec<FileAbove>;
+        OverwriteFile = "overwrite_file" -> Result<(), Error>, changes;
+        LookAroundPath = "look_around_path" -> PathSurroundings;
+        FindReferencedFiles = "find_referenced_files" -> Vec<ReferencedFile>;
+        MeasurePictures = "measure_pictures" -> Vec<MeasuredPicture>;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;
@@ -316,6 +327,7 @@ requests! {
         DeleteUnchangedGitWorktree = "delete_unchanged_git_worktree" -> GitWorktreeDeletion, changes;
         ReadGitFileState = "read_git_file_state" -> GitFileState;
         FindGitRoots = "find_git_roots" -> Vec<Option<WorkerPath>>;
+        ReadGitSigning = "read_git_signing" -> Option<GitSigning>;
         WatchGitLog = "watch_git_log" -> Option<GitLogState>, watches;
         RefreshGitLog = "refresh_git_log" -> u64, changes;
         ShowGitLog = "show_git_log" -> Option<GitLogView>;

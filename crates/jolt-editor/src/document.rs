@@ -573,6 +573,11 @@ pub fn opened(bytes: &[u8], path: &Path) -> Opened {
     decode(bytes, path).map_or(Opened::Binary, |document| Opened::Text(Arc::new(document)))
 }
 
+/// Whether the texts of files with this path may say what encoding they are in.
+pub fn may_declare_charset(path: &Path) -> bool {
+    crate::charset::has_declarations(Language::for_path(path).map(|language| language.name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

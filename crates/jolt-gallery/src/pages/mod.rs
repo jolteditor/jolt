@@ -186,6 +186,7 @@ const LETTERS: &str = "Alt and the underlined letter press a control; the underl
 const NOT_SHOWN: &[(&str, &str)] = &[
     ("advanced_settings", "settings"),
     ("animator", "timing"),
+    ("answers", "waiting for what a worker answers"),
     ("application_activation", "whether the application has the focus"),
     ("clipboard", "the clipboard"),
     ("copied_rows", "copying the selected rows of lists, tables and trees"),
@@ -196,6 +197,7 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("date_format", "text"),
     ("drag_image", "shows only during a drag: drag a tool window's button in Jolt"),
     ("easing", "timing"),
+    ("files", "what fields know of the files that paths name"),
     ("focus_order", "the order Tab goes in, where a component lists it"),
     ("focus_scope", "keeps Tab inside of a view"),
     ("fonts", "loads the fonts"),

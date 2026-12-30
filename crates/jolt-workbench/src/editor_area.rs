@@ -61,7 +61,8 @@ mod scratches;
 mod stage_changes;
 mod staged_documents;
 mod sticky_lines;
-pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges};
+pub(crate) use line_status::{Base, FileChanges, line_status_ranges};
+pub(crate) use partial_commits::PartialTexts;
 mod storage;
 pub(crate) mod tab_drag;
 mod tab_order;
@@ -100,6 +101,7 @@ use crate::line_status_popup::ChunkCommitState;
 use crate::problem_files::ProblemFiles;
 use crate::project_files::{Folders, ProjectFiles};
 use crate::project_view::file_icon_for;
+use crate::workers;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
 const DIFF_ICON: &str = "expui/vcs/diff.svg";
@@ -340,6 +342,8 @@ enum OpenMode {
 
 pub struct EditorArea {
     partial_changes: Entity<crate::partial_changes::PartialChanges>,
+    /// The open files that can't be written, for their editors.
+    protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<PathBuf>>>,
     /// The commits of the project, for tabs of the log.
     log: Option<Entity<crate::log_data::LogData>>,
     bookmarks: Entity<crate::bookmarks::BookmarksManager>,
@@ -504,9 +508,14 @@ impl EditorArea {
         Self::observe_bookmarks(&bookmarks, cx);
         let files = ProjectFiles::of(&root, cx);
         cx.observe(&files, |this, _, cx| this.take_folders(cx)).detach();
-        cx.observe_self(|this, cx| this.look_up_tabs(cx)).detach();
+        cx.observe_self(|this, cx| {
+            this.note_protected();
+            this.look_up_tabs(cx);
+        })
+        .detach();
         Self {
             partial_changes: cx.new(|_| Default::default()),
+            protected: Default::default(),
             log: None,
             bookmarks,
             groups: Default::default(),
@@ -937,9 +946,15 @@ impl EditorArea {
     }
 
     pub(crate) fn compare(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if left.canonicalize().ok() == right.canonicalize().ok() {
-            return;
-        }
+        let kinds = Kinds::read(&self.root, vec![left.clone(), right.clone()], cx);
+        workers::detach(workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
+            if !kinds.is_same_file(&left, &right) {
+                this.compare_others(left, right, window, cx);
+            }
+        }));
+    }
+
+    fn compare_others(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open(left.clone(), window, cx);
         let Some(TabContent::Editor(a)) = self.active.map(|i| &self.tabs[i].content) else { return };
         let a = a.clone();
@@ -968,12 +983,23 @@ impl EditorArea {
         cx.defer(move |cx| {
             let Some((root, editor)) = area.read_with(cx, |area, _| area.root.clone()).ok().zip(editor.upgrade()) else { return };
             let (listed, recent) = (root.clone(), area.clone());
+            let finding = workers::of_project(&root, cx);
+            let measuring = finding.clone();
             let files = jolt_editor::ProjectFiles {
                 root,
-                list: std::sync::Arc::new(move || crate::search_everywhere::project_files(&listed)),
+                list: std::sync::Arc::new(move || {
+                    let root = listed.clone();
+                    Box::pin(async move { crate::search_everywhere::project_files(&root) })
+                }),
+                find: std::sync::Arc::new(move |asked| crate::files::referenced(&finding, asked)),
+                measure: std::sync::Arc::new(move |paths| crate::files::picture_sizes(&measuring, paths)),
                 open: std::rc::Rc::new(move |cx| area.read_with(cx, |area, cx| area.open_text_files(cx)).unwrap_or_default()),
                 recent: std::rc::Rc::new(move |cx| {
-                    recent.read_with(cx, |area, _| area.history.files().cloned().collect()).unwrap_or_default()
+                    let files = |area: &Self| {
+                        let files = area.history.files().filter(|path| path.starts_with(&area.root));
+                        files.take(jolt_editor::MAX_RECENT_FILES).cloned().collect()
+                    };
+                    crate::files::existing(recent.read_with(cx, |area, _| files(area)).unwrap_or_default(), cx)
                 }),
             };
             editor.update(cx, |editor, _| editor.set_project_files(Some(files)));
@@ -1385,14 +1411,18 @@ impl EditorArea {
         }
     }
 
-    /// Closes the editors of files that are gone (`FileEditorManagerImpl` on a file's deletion).
     /// Closes the editors of deleted files, unsaved changes and all, as `FileEditorManagerImpl`
     /// closes a file's editors before its deletion.
     pub(crate) fn close_missing(&mut self, cx: &mut Context<Self>) {
-        while let Some(index) = self.tabs.iter().position(|tab| tab.is_file() && !tab.path.exists()) {
-            self.close(index, cx);
-        }
-        self.documents.retain(|document| document.path.exists());
+        let tabs = self.tabs.iter().filter(|tab| tab.is_file()).map(|tab| tab.path.clone());
+        let paths = tabs.chain(self.documents.iter().map(|document| document.path.clone())).collect();
+        let kinds = Kinds::read(&self.root, paths, cx);
+        workers::detach(workers::then(kinds, self, cx, |this, kinds, cx| {
+            while let Some(index) = this.tabs.iter().position(|tab| tab.is_file() && kinds.is_gone(&tab.path)) {
+                this.close(index, cx);
+            }
+            this.documents.retain(|document| !kinds.is_gone(&document.path));
+        }));
     }
 
     /// Follows a file or folder that moved from `old` to `new`: its editors, and those of the
@@ -1709,7 +1739,7 @@ impl EditorArea {
                 // recent directories.
                 let editor = matches!(tab.content, TabContent::Editor(_));
                 let path = tab.path.clone();
-                if editor && let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                if editor && let Some(parent) = path.parent().filter(|parent| crate::files::is_folder(parent, cx)) {
                     jolt_editor::FindHistory::remember(
                         window.window_handle().window_id(),
                         crate::find_files::RECENT_DIRECTORIES,

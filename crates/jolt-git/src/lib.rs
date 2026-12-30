@@ -796,23 +796,22 @@ impl Repository {
     /// no git command in it. It is the nearest ancestor with a `.git` directory, or a `.git` file
     /// pointing to one (a worktree or submodule).
     pub fn locate(path: &Path) -> Option<Self> {
-        let mut dir = Some(path);
-        while let Some(current) = dir {
-            let dot_git = current.join(".git");
-            if dot_git.is_dir() {
-                return Some(Self { root: current.to_path_buf(), git_dir: dot_git });
-            }
-            if dot_git.is_file()
-                && let Ok(text) = std::fs::read_to_string(&dot_git)
-                && let Some(target) = text.trim().strip_prefix("gitdir:")
-            {
-                let target = Path::new(target.trim());
-                let git_dir = if target.is_absolute() { target.to_path_buf() } else { current.join(target) };
-                return Some(Self { root: current.to_path_buf(), git_dir });
-            }
-            dir = current.parent();
+        path.ancestors().find_map(Self::at)
+    }
+
+    /// The repository with this very folder, only for reading its place and its files.
+    pub fn at(folder: &Path) -> Option<Self> {
+        let dot_git = folder.join(".git");
+        if dot_git.is_dir() {
+            return Some(Self { root: folder.to_path_buf(), git_dir: dot_git });
         }
-        None
+        if !dot_git.is_file() {
+            return None;
+        }
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let target = Path::new(text.trim().strip_prefix("gitdir:")?.trim());
+        let git_dir = if target.is_absolute() { target.to_path_buf() } else { folder.join(target) };
+        Some(Self { root: folder.to_path_buf(), git_dir })
     }
 
     pub fn root(&self) -> &Path {

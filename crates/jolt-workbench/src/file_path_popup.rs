@@ -47,7 +47,7 @@ pub(crate) fn show<V: 'static>(
 ) {
     let paths: Vec<PathBuf> = path.ancestors().filter(|_| name.is_none()).map(Path::to_path_buf).collect();
     let entry = |(index, path): (usize, &PathBuf)| {
-        let icon = if path.is_dir() { jolt_icons::expui::nodes::FOLDER } else { crate::file_type::file_icon_for(path) };
+        let icon = if crate::files::is_folder(path, cx) { jolt_icons::expui::nodes::FOLDER } else { crate::file_type::file_icon_for(path) };
         ListEntry::Item(ListItem::new(index.to_string(), presentable_name(path)).icon(icon))
     };
     // `EmptyIcon.ICON_16`.

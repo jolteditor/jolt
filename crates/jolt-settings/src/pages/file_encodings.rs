@@ -9,6 +9,7 @@
 
 use std::cell::{Cell as Shared, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -19,12 +20,14 @@ use gpui::{
 use jolt_actions::strip_mnemonic;
 use jolt_editor::charset::Charset;
 use jolt_ui::ActiveTheme as _;
+use jolt_ui::answers;
 use jolt_ui::browse_field::{Browse, choose_paths, initial_folder};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::combo_box_button::ComboBoxButton;
 use jolt_ui::editable_table::{CellKind, EditableModel, EditableTable};
+use jolt_ui::files::FileKind;
 use jolt_ui::list_popup::PopupChain;
 use jolt_ui::strings::{natural_compare, shorten_text_with_ellipsis};
 use jolt_ui::table::{CellState, Table, TableColumn, TableLook};
@@ -33,7 +36,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::CellPainter;
 
-use crate::encoding_choice::{self, Subject, Target, chosen, message};
+use crate::encoding_choice::{self, Refusal, Subject, Target, chosen, message};
 use crate::encodings::{self, ApplyEncodings, BomForNewFiles, Encodings, EncodingsApplied};
 use crate::form::{Cell, Padding, Row, SMALL_GAP, SMALL_ROW_GAP, layout};
 
@@ -73,9 +76,13 @@ struct Values {
 
 impl Values {
     fn read(root: Option<&Path>) -> Self {
-        let mut encodings = root.map(encodings::of_project).unwrap_or_default();
-        encodings.files.retain(|path, _| path.exists());
+        let encodings = root.map(encodings::of_project).unwrap_or_default();
         Self { global: encodings::global(), encodings }
+    }
+
+    fn with_those_there(mut self, looked: &HashMap<PathBuf, Looked>) -> Self {
+        self.encodings.files.retain(|path, _| looked.get(path).is_some_and(|looked| looked.kind != FileKind::Missing));
+        self
     }
 
     fn of(&self, what: Default) -> Option<Charset> {
@@ -95,6 +102,34 @@ impl Values {
     }
 }
 
+/// What the worker tells of a path.
+#[derive(Default)]
+struct Looked {
+    kind: FileKind,
+    /// Why the file's encoding can't be another.
+    refusal: Option<Refusal>,
+}
+
+fn look(paths: Vec<PathBuf>, cx: &App) -> impl Future<Output = HashMap<PathBuf, Looked>> + 'static {
+    let files = jolt_ui::files::get(cx);
+    async move {
+        let kinds = files.kinds(paths.clone()).await;
+        let looks = paths.into_iter().zip(kinds).map(|(path, kind)| {
+            let has_refusals = kind == FileKind::File && encoding_choice::may_refuse(&path);
+            let read = has_refusals.then(|| files.read(path.clone()));
+            async move {
+                let bytes = match read {
+                    Some(read) => read.await,
+                    None => None,
+                };
+                let refusal = bytes.and_then(|bytes| Subject::of(&path, bytes)?.refusal());
+                (path, Looked { kind, refusal })
+            }
+        });
+        futures::future::join_all(looks).await.into_iter().collect()
+    }
+}
+
 /// A row of the table.
 struct Mapping {
     path: PathBuf,
@@ -105,11 +140,9 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn new(path: PathBuf, charset: Charset, cx: &App) -> Self {
-        let is_folder = path.is_dir();
-        let has_refusals = !is_folder && encoding_choice::may_refuse(&path);
-        let refusal = has_refusals.then(|| Subject::read(&path)?.refusal()).flatten().map(|refusal| refusal.text(cx));
-        Self { path, charset, is_folder, refusal }
+    fn new(path: PathBuf, charset: Charset, looked: &Looked, cx: &App) -> Self {
+        let refusal = looked.refusal.as_ref().map(|refusal| refusal.text(cx));
+        Self { path, charset, is_folder: looked.kind == FileKind::Folder, refusal }
     }
 
     /// `renderValue`.
@@ -126,8 +159,8 @@ struct Mappings {
     /// In the natural order of their paths.
     rows: Vec<Mapping>,
     root: Option<PathBuf>,
-    /// Paths that were typed, whose files are to be looked at (`setValueAt` has nothing to do so with).
-    is_stale: bool,
+    /// Paths that were typed in the place of others, whose files are to be looked at (`setValueAt` has nothing to do so with).
+    typed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Mappings {
@@ -156,8 +189,9 @@ impl Mappings {
         collate(&text(row), &text(other))
     }
 
-    fn set(&mut self, encodings: &Encodings, cx: &App) {
-        self.rows = encodings.files.iter().map(|(path, charset)| Mapping::new(path.clone(), *charset, cx)).collect();
+    fn set(&mut self, encodings: &Encodings, looked: &HashMap<PathBuf, Looked>, cx: &App) {
+        let row = |(path, charset): (&PathBuf, &Charset)| Some(Mapping::new(path.clone(), *charset, looked.get(path)?, cx));
+        self.rows = encodings.files.iter().filter_map(row).collect();
         self.changed();
     }
 
@@ -207,9 +241,8 @@ impl EditableModel for Mappings {
         let mapping = &mut self.rows[row];
         if column == ENCODING {
             mapping.charset = Charset::named(&text).unwrap_or(mapping.charset);
-        } else if Path::new(&text) != mapping.path && Path::new(&text).exists() {
-            mapping.path = text.into();
-            self.is_stale = true;
+        } else if Path::new(&text) != mapping.path {
+            self.typed.push((mapping.path.clone(), text.into()));
         }
     }
 
@@ -263,12 +296,9 @@ pub fn search_hits(cx: &mut App) -> Vec<SharedString> {
 impl FileEncodingsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let root = cx.try_global::<crate::ProjectRoot>().and_then(|root| root.0.clone());
-        let saved = Values::read(root.as_deref());
-        let mut mappings = Mappings { rows: Vec::new(), root: root.clone(), is_stale: false };
-        mappings.set(&saved.encodings, cx);
-        let count = mappings.rows.len();
-        let mappings = Rc::new(RefCell::new(mappings));
-        let table = Self::table(&mappings, count, cx);
+        let saved = Values::read(root.as_deref()).with_those_there(&HashMap::new());
+        let mappings = Rc::new(RefCell::new(Mappings { rows: Vec::new(), root: root.clone(), typed: Vec::new() }));
+        let table = Self::table(&mappings, cx);
         let bom = cx.new(|cx| {
             let names = BomForNewFiles::ALL.map(|option| SharedString::from(option.name())).into();
             let mut bom = ComboBox::new(names, Self::bom_index(&saved), cx);
@@ -282,11 +312,28 @@ impl FileEncodingsPage {
                 cx.notify();
             }),
             cx.observe_global::<EncodingsApplied>(|this, cx| {
-                this.saved = Values::read(this.root.as_deref());
-                cx.notify();
+                this.read(cx, |this, saved, _, cx| {
+                    this.saved = saved;
+                    cx.notify();
+                });
             }),
         ];
-        Self { root, shown: saved.clone(), saved, mappings, table, bom, size: Rc::default(), _subscriptions: subscriptions }
+        let mut this = Self { root, shown: saved.clone(), saved, mappings, table, bom, size: Rc::default(), _subscriptions: subscriptions };
+        this.reset(cx);
+        this
+    }
+
+    /// Reads what is saved, of the files that there are (`getAllMappings`).
+    fn read(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Values, HashMap<PathBuf, Looked>, &mut Context<Self>) + 'static,
+    ) {
+        let values = Values::read(self.root.as_deref());
+        let looked = look(values.encodings.files.keys().cloned().collect(), cx);
+        answers::detach(answers::then(looked, self, cx, move |this, looked, cx| {
+            then(this, values.with_those_there(&looked), looked, cx);
+        }));
     }
 
     fn bom_index(values: &Values) -> usize {
@@ -294,7 +341,7 @@ impl FileEncodingsPage {
     }
 
     /// `setupPerFileTable`.
-    fn table(mappings: &Rc<RefCell<Mappings>>, count: usize, cx: &mut Context<Self>) -> Entity<EditableTable> {
+    fn table(mappings: &Rc<RefCell<Mappings>>, cx: &mut Context<Self>) -> Entity<EditableTable> {
         let columns = vec![
             TableColumn::new(message("file.encoding.option.path.column", &[], cx), COLUMN_WIDTH),
             TableColumn::new(message("file.encoding.option.encoding.column", &[], cx), COLUMN_WIDTH),
@@ -317,19 +364,29 @@ impl FileEncodingsPage {
                 cx,
             );
             table.on_choose(move |row, _, bounds, window, cx| {
-                let path = model.borrow().rows[row].path.clone();
-                let target = if path.is_dir() { Some(Target::Folder(path)) } else { Subject::read(&path).map(Rc::new).map(Target::File) };
+                let (path, is_folder) = {
+                    let mapping = &model.borrow().rows[row];
+                    (mapping.path.clone(), mapping.is_folder)
+                };
                 let choose = |this: &mut Self, charset: Option<Charset>, window: &mut Window, cx: &mut Context<Self>| {
                     if let Some(charset) = charset {
                         this.table.update(cx, |table, cx| table.choose(charset.name(), window, cx));
                     }
                 };
-                if let Some(target) = target {
-                    page.update(cx, |page, cx| page.show_encodings(target, bounds, choose, window, cx)).ok();
-                }
+                page.update(cx, |page, cx| {
+                    if is_folder {
+                        return page.show_encodings(Target::Folder(path), bounds, choose, window, cx);
+                    }
+                    let read = jolt_ui::files::get(cx).read(path.clone());
+                    answers::detach(answers::then_in(read, page, window, cx, move |page, bytes, window, cx| {
+                        if let Some(subject) = bytes.and_then(|bytes| Subject::of(&path, bytes)) {
+                            page.show_encodings(Target::File(Rc::new(subject)), bounds, choose, window, cx);
+                        }
+                    }));
+                })
+                .ok();
             });
             table.table().update(cx, |table, cx| {
-                table.set_row_count(count, cx);
                 table.set_empty_text(message("file.encodings.not.configured", &[], cx), cx);
             });
             table
@@ -349,10 +406,18 @@ impl FileEncodingsPage {
     }
 
     fn table_changed(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.mappings.borrow_mut().is_stale) {
-            for mapping in &mut self.mappings.borrow_mut().rows {
-                *mapping = Mapping::new(std::mem::take(&mut mapping.path), mapping.charset, cx);
-            }
+        let typed = std::mem::take(&mut self.mappings.borrow_mut().typed);
+        if !typed.is_empty() {
+            let looked = look(typed.iter().map(|(_, path)| path.clone()).collect(), cx);
+            answers::detach(answers::then(looked, self, cx, move |this, looked, cx| {
+                for (old, new) in typed {
+                    let Some(looked) = looked.get(&new).filter(|looked| looked.kind != FileKind::Missing) else { continue };
+                    if let Some(mapping) = this.mappings.borrow_mut().rows.iter_mut().find(|mapping| mapping.path == old) {
+                        *mapping = Mapping::new(new, mapping.charset, looked, cx);
+                    }
+                }
+                this.table.update(cx, |_, cx| cx.notify());
+            }));
         }
         cx.notify();
     }
@@ -380,9 +445,13 @@ impl FileEncodingsPage {
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.saved = Values::read(self.root.as_deref());
+        self.read(cx, Self::show);
+    }
+
+    fn show(&mut self, saved: Values, looked: HashMap<PathBuf, Looked>, cx: &mut Context<Self>) {
+        self.saved = saved;
         self.shown = self.saved.clone();
-        self.mappings.borrow_mut().set(&self.saved.encodings, cx);
+        self.mappings.borrow_mut().set(&self.saved.encodings, &looked, cx);
         let index = Self::bom_index(&self.saved);
         self.bom.update(cx, |bom, cx| bom.set_selected(index, cx));
         self.table.update(cx, |table, cx| {
@@ -469,17 +538,23 @@ impl FileEncodingsPage {
             page.update(cx, |page, cx| page.add_files(paths, cx)).ok();
         };
         let selected = self.table.read(cx).table().read(cx).selected_rows().first().copied();
-        let directory = selected.and_then(|row| initial_folder(&self.mappings.borrow().rows.get(row)?.path));
+        let directory = selected.and_then(|row| initial_folder(&self.mappings.borrow().rows.get(row)?.path, cx));
         choose_paths(Browse::Any, true, None, directory, window, cx, chosen);
     }
 
     /// `doAddFiles`.
     fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        for path in &paths {
+        let looked = look(paths.clone(), cx);
+        answers::detach(answers::then(looked, self, cx, move |this, looked, cx| this.add_looked(&paths, &looked, cx)));
+    }
+
+    fn add_looked(&mut self, paths: &[PathBuf], looked: &HashMap<PathBuf, Looked>, cx: &mut Context<Self>) {
+        for path in paths {
             if self.mappings.borrow().rows.iter().any(|mapping| mapping.path == *path) {
                 continue;
             }
-            let mapping = Mapping::new(path.clone(), self.new_mapping(path), cx);
+            let Some(looked) = looked.get(path) else { continue };
+            let mapping = Mapping::new(path.clone(), self.new_mapping(path), looked, cx);
             self.mappings.borrow_mut().rows.push(mapping);
         }
         let rows: Vec<usize> = {
@@ -577,7 +652,7 @@ mod tests {
         let mapping = |path: &str, charset| Mapping { path: path.into(), charset, is_folder: false, refusal: None };
         let rows =
             vec![mapping("/p/b10.txt", Charset::UTF_8), mapping("/p/b9.txt", Charset::ISO_8859_1), mapping("/q/a.txt", Charset::UTF_16)];
-        let mut mappings = Mappings { rows, root: Some("/p".into()), is_stale: false };
+        let mut mappings = Mappings { rows, root: Some("/p".into()), typed: Vec::new() };
         mappings.changed();
         // The rows keep the natural order, but the table sorts in its own.
         assert_eq!(mappings.rows[0].path, Path::new("/p/b9.txt"));

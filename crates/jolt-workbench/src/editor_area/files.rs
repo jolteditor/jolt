@@ -429,6 +429,7 @@ impl EditorArea {
         if changes.files.iter().any(|file| file.path.file_name().is_some_and(|name| name == crate::editor_config::FILE_NAME)) {
             crate::editor_config::refresh(cx);
         }
+        crate::file_type::forget_detected(|path| changes.concern(path));
         self.bookmarks.update(cx, |bookmarks, cx| bookmarks.files_changed(|path| changes.concern(path), cx));
         let changed: Vec<PathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
         if !changed.is_empty() {
@@ -444,6 +445,7 @@ impl EditorArea {
     /// leaves the same.
     fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
+            crate::file_type::forget_detected(|_| true);
             crate::editor_config::refresh(cx);
         }
         let mut known = Vec::new();
@@ -555,7 +557,14 @@ impl EditorArea {
 
     /// Makes this project's files writable (`ReadonlyStatusHandler.getInstance`); `area` is this one.
     pub(crate) fn read_only_handler(&self, area: gpui::WeakEntity<Self>) -> ReadonlyStatusHandler {
-        ReadonlyStatusHandler::new(&self.root, area)
+        ReadonlyStatusHandler::new(&self.root, area, self.protected.clone())
+    }
+
+    /// Notes which of the open files can't be written.
+    pub(super) fn note_protected(&self) {
+        let is_protected = |tab: &&EditorTab| tab.stamp.is_some_and(|stamp| stamp.is_read_only);
+        let protected = self.tabs.iter().chain(&self.documents).filter(is_protected).map(|tab| tab.path.clone()).collect();
+        self.protected.replace(protected);
     }
 
     /// Files have become writable, or not, by Jolt itself.
@@ -565,6 +574,7 @@ impl EditorArea {
                 tab.stamp = Some(*stamp);
             }
         }
+        self.note_protected();
         cx.notify();
     }
 

@@ -50,7 +50,7 @@ impl LinkProvider for Links {
             let Some(target) = asked.await else { return false };
             let followed = editors.update_in(cx, |editors, window, cx| match target {
                 LinkTarget::Web(address) => cx.open_url(&address),
-                LinkTarget::File(path, _) if path.is_dir() => cx.emit(EditorAreaEvent::SelectInProject(path)),
+                LinkTarget::File(path, _) if crate::files::is_folder(&path, cx) => cx.emit(EditorAreaEvent::SelectInProject(path)),
                 LinkTarget::File(path, place) => {
                     let range = jolt_lsp::types::Range::new(place, place);
                     editors.navigate_to_target(&jolt_lsp::Target { path, range }, window, cx);

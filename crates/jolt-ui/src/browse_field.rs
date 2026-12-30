@@ -17,6 +17,7 @@ use crate::help_tooltip::HelpTooltip;
 use crate::path_completion::{PathCompletion, expand_user_home};
 use crate::popup_menu::ActionTexts;
 use crate::text_field::TextField;
+use crate::{answers, files};
 
 /// What the chooser lets choose (`FileChooserDescriptor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +68,12 @@ pub fn choose_new_path(field: &Entity<TextField>, folder: &Path, window: &mut Wi
 
 /// Where a chooser starts to have `path` chosen (`BrowseFolderRunnable.getInitialFile`): there if it is a folder, else in the
 /// closest one above it that there is.
-pub fn initial_folder(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find(|folder| folder.is_dir()).filter(|_| path.is_absolute()).map(Into::into)
+pub fn initial_folder(path: &Path, cx: &App) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let around = answers::in_time(files::get(cx).around(path.to_owned()), cx).ok()?;
+    around.closest_folder().map(Path::to_owned)
 }
 
 /// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
@@ -81,7 +86,7 @@ pub fn browse(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let directory = initial_folder(expand_user_home(field.read(cx).text().trim()).as_ref());
+    let directory = initial_folder(expand_user_home(field.read(cx).text().trim()).as_ref(), cx);
     let field = field.clone();
     let chosen = move |paths: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
         let Some(path) = paths.into_iter().next() else { return };
@@ -325,7 +330,7 @@ mod tests {
                 None
             });
         }
-        assert_eq!(["", "src"].map(|path| initial_folder(path.as_ref())), [None, None]);
+        cx.update(|_, cx| assert_eq!(["", "src"].map(|path| initial_folder(path.as_ref(), cx)), [None, None]));
 
         // A disabled field's button does nothing.
         first.update(cx, |field, cx| field.set_enabled(false, cx));

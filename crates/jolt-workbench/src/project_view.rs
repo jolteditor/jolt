@@ -44,7 +44,9 @@ use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
 use crate::opened_files;
 use crate::project_files::{Entry, Folders, ProjectFiles};
+use crate::workers;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
+use jolt_protocol::DescribeFile;
 use jolt_protocol::{FolderAmount, ReadSourceFolders};
 use jolt_ui::ActiveTheme;
 use jolt_ui::advanced_settings::{self, SHOW_SCRATCHES};
@@ -389,14 +391,19 @@ impl ProjectView {
         cx.try_global::<jolt_settings::PreviewTabs>().is_some_and(|v| v.0)
     }
 
-    fn scroll_to_source(&self, path: PathBuf, cx: &mut Context<Self>) {
+    fn scroll_to_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let preview = Self::preview_enabled(cx);
-        if (preview || self.single_files)
-            && path.metadata().is_ok_and(|m| m.is_file() && m.len() <= jolt_editor::document::INTELLISENSE_LIMIT)
-            && file_icon_for(&path) != file_types::UNKNOWN
-        {
-            cx.emit(SelectFile { path, preview });
+        if !preview && !self.single_files {
+            return;
         }
+        let described = workers::ask(&self.root, |_| DescribeFile { path: workers::folder(&path) }, cx);
+        workers::detach(workers::then(described, self, cx, move |this, file, cx| {
+            let is_small = file.flatten().is_some_and(|file| file.size <= jolt_editor::document::INTELLISENSE_LIMIT);
+            // Another one may have been selected since.
+            if is_small && this.selected(cx) == Some(&path) && file_icon_for(&path) != file_types::UNKNOWN {
+                cx.emit(SelectFile { path, preview });
+            }
+        }));
     }
 
     /// Whether the tree is scrolled away from its top.

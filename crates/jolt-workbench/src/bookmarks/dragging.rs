@@ -14,6 +14,8 @@ use jolt_ui::tree::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop};
 use super::model::{Bookmark, GroupId, Occurrence};
 use super::tree::{NodeId, Rows};
 
+use crate::files;
+
 /// What a drag of rows is about.
 enum Attached {
     Bookmarks(Vec<Occurrence>),
@@ -90,7 +92,7 @@ fn place(rows: &Rows, what: DraggedOver<NodeId>, target: &NodeId, at: AtRow, cx:
                 _ if !rows.groups_lines(cx) => true,
                 Bookmark::File(_) => true,
                 Bookmark::Line(_) => false,
-                Bookmark::Invalid(invalid) => !invalid.path.exists(),
+                Bookmark::Invalid(invalid) => !files::exists(&invalid.path, cx),
             };
             (is_in_list && model.can_add_files(*group, files)).then_some(beside)
         }

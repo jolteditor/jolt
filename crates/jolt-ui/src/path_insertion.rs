@@ -9,6 +9,7 @@ use std::path::Path;
 use gpui::{App, Context, Div, Entity, InteractiveElement as _, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Window};
 
 use crate::browse_field::{Browse, choose_paths, initial_folder};
+use crate::files::{self, FileKind};
 use crate::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuItem};
 use crate::text_field::{TextField, TextFieldKey};
 
@@ -19,7 +20,8 @@ const SHORTCUT: &str = "ctrl-f";
 /// Has a path chosen, at first where the selected text says, and puts it in place of that (`actionPerformed`).
 pub fn insert_path(field: &Entity<TextField>, what: Browse, window: &mut Window, cx: &mut App) {
     let selected = field.read(cx).selected_text();
-    let directory = Some(Path::new(&selected)).filter(|path| path.exists()).and_then(initial_folder);
+    let directory = Some(Path::new(&selected)).filter(|path| files::kind(path, cx) != FileKind::Missing);
+    let directory = directory.and_then(|path| initial_folder(path, cx));
     let field = field.clone();
     choose_paths(what, false, None, directory, window, cx, move |paths, _, cx| {
         if let Some(path) = paths.first() {

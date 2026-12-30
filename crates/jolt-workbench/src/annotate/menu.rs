@@ -314,11 +314,15 @@ impl FileAnnotation {
             let same_file = changes.iter().position(|change| remains(change) && change.path == commit.path);
             let has_name = |change: &jolt_git::Change| remains(change) && change.path.file_name() == commit.path.file_name();
             let index = same_file.or_else(|| changes.iter().position(has_name));
-            let content = repository.file_content(&revision, &repository.root().join(&path)).await;
-            let start = index.and_then(|_| {
-                let text = content.ok();
-                let text = text.or_else(|| std::fs::read(&file).ok())?;
-                let text = crate::encodings::text_of_revision(&text, &file);
+            let bytes = match repository.file_content(&revision, &repository.root().join(&path)).await {
+                Ok(bytes) => Some(bytes),
+                Err(_) => repository.local_content(&file).await.ok(),
+            };
+            let text = match bytes.filter(|_| index.is_some()) {
+                Some(bytes) => Some(crate::encodings::text_of_revision(&repository, &bytes, &file).await),
+                None => None,
+            };
+            let start = text.and_then(|text| {
                 let is_of_commit =
                     |line: usize| lines.get(line).and_then(Option::as_ref).is_some_and(|line| line.commit.hash == commit.hash);
                 LineContext::of(&text.lines().collect::<Vec<_>>(), line, is_of_commit)

@@ -196,9 +196,9 @@ impl EditorTab {
 }
 
 impl EditorArea {
-    /// Whether `path` is a file on the disk or a revision opened before (`VirtualFile.isValid`).
-    pub(crate) fn has_file(&self, path: &Path) -> bool {
-        self.revisions.get(path).is_some() || path.is_file()
+    /// Whether `path` is a file on the disk, as far as is known, or a revision opened before (`VirtualFile.isValid`).
+    pub(crate) fn has_file(&self, path: &Path, cx: &App) -> bool {
+        self.revisions.get(path).is_some() || (!super::is_key_of_other(path) && crate::files::is_file(path, cx))
     }
 
     /// The revision that the selected tab shows, with the tab's path.

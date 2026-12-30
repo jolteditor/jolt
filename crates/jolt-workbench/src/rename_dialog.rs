@@ -43,6 +43,7 @@ const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 pub(crate) struct RenameDialog {
     path: PathBuf,
+    is_directory: bool,
     old_name: String,
     label: SharedString,
     name: Entity<ComboBox>,
@@ -62,7 +63,7 @@ impl RenameDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let is_directory = path.is_dir();
+        let is_directory = crate::files::is_folder(path, cx);
         let old_name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         // `getLabelText`: "Rename {type} '{name}' and its usages to:".
         let kind = if is_directory { "directory" } else { "file" };
@@ -86,6 +87,7 @@ impl RenameDialog {
         }
         Self {
             path: path.to_path_buf(),
+            is_directory,
             old_name,
             label: label.into(),
             name,
@@ -109,7 +111,7 @@ impl RenameDialog {
     /// Whether to rename what refers to it too, remembered for next time
     /// (`RenamePsiFileProcessor`'s dialog's `doAction`).
     pub fn take_references(&self) -> bool {
-        jolt_settings::AppProperties::set(references_setting(self.path.is_dir()), self.search_for_references.into());
+        jolt_settings::AppProperties::set(references_setting(self.is_directory), self.search_for_references.into());
         self.search_for_references
     }
 

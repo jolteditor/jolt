@@ -493,7 +493,7 @@ impl FileHistoryView {
             SHOW_ALL_AFFECTED => selected == 1,
             "Vcs.GetVersion" | "Vcs.Log.OpenRepositoryVersion" | "Vcs.Log.AnnotateRevisionAction" => self.selected_version(cx).is_some(),
             // `ShowDiffAfterWithLocalFromFileHistoryActionProvider`.
-            "Vcs.ShowDiffWithLocal" => self.selected_version(cx).is_some() && self.local_path().is_file(),
+            "Vcs.ShowDiffWithLocal" => self.selected_version(cx).is_some() && crate::files::is_file(&self.local_path(), cx),
             _ => selected > 0,
         }
     }

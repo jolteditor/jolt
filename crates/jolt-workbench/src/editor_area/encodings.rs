@@ -574,7 +574,7 @@ impl EditorArea {
         let is_content = |path: &Path| path.starts_with(&self.root) && !self.is_excluded(path);
         let files: BTreeMap<_, _> =
             chosen.files.iter().filter(|(path, _)| is_content(path)).map(|(path, charset)| (path.clone(), *charset)).collect();
-        let is_asked = |(path, charset): &(PathBuf, Charset)| !path.is_dir() && before.get(path) != Some(charset);
+        let is_asked = |(path, charset): &(PathBuf, Charset)| !crate::files::is_folder(path, cx) && before.get(path) != Some(charset);
         let asked = files.clone().into_iter().filter(is_asked).collect();
         chosen.files = files;
         self.ask_for_encodings(asked, chosen, window, cx);

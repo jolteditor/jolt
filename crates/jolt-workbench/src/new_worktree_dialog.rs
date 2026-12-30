@@ -16,6 +16,7 @@ use gpui::{
 };
 use jolt_editor::{EditorTextField, Outline as EditorOutline};
 use jolt_git::{NewWorktree, RefKind, ref_name};
+use jolt_protocol::FolderState;
 use jolt_protocol::{GitRefs, GitRepository, GitWorktree};
 use jolt_settings::trusted_projects;
 use jolt_ui::ActiveTheme as _;
@@ -29,9 +30,11 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::validation_popup::ValidationTooltip;
 
 use crate::branches_popup::{RefsState, ref_icon};
+use crate::files::Inspected;
 use crate::new_branch_dialog::same_branch;
 use crate::project_widget::path_to_display;
 use crate::transfer_dialogs::is_strictly_valid_file_name;
+use crate::workers;
 
 const FROM_LABEL: &str = "From branch:";
 const NEW_BRANCH: &str = "New branch:";
@@ -100,6 +103,7 @@ pub(crate) struct NewWorktreeDialog {
     /// OK was pressed: from then on all of it is checked (`DialogWrapper.startTrackingValidation`).
     validating: bool,
     tooltips: [ValidationTooltip; 4],
+    inspected: Inspected,
 }
 
 /// `computeRefsWithWorkingTrees`: the local branches, the remote ones and the tags, each by name.
@@ -192,8 +196,10 @@ impl NewWorktreeDialog {
             location: place,
             validating: false,
             tooltips: Default::default(),
+            inspected: Inspected::default(),
         };
         this.suggest_name(cx);
+        this.inspect(cx);
         this
     }
 
@@ -225,7 +231,24 @@ impl NewWorktreeDialog {
         if self.suggested.as_deref().is_some_and(|suggested| suggested != self.name.read(cx).text()) {
             self.suggested = None;
         }
+        self.inspect(cx);
         cx.notify();
+    }
+
+    /// The folder that the worktree is put into, and its own.
+    fn folders(&self, cx: &App) -> Vec<PathBuf> {
+        let location = self.location_path(cx);
+        vec![location.join(self.name.read(cx).text().trim()), location]
+    }
+
+    fn inspect(&mut self, cx: &mut Context<Self>) {
+        let folders = self.folders(cx).into_iter().filter(|folder| folder.is_absolute()).collect();
+        Inspected::ask(self, folders, |this| &mut this.inspected, cx);
+    }
+
+    /// Whether the worker has told what there is at the location.
+    fn is_inspected(&self, cx: &App) -> bool {
+        self.folders(cx).iter().all(|folder| !folder.is_absolute() || self.inspected.get(folder).is_some())
     }
 
     /// `suggestProjectName`: the repository's name and the last part of the branch's.
@@ -248,7 +271,8 @@ impl NewWorktreeDialog {
         if location.as_os_str().is_empty() || name.is_empty() {
             return None;
         }
-        Some(dunce::canonicalize(&location).unwrap_or(location).join(name))
+        let real = self.inspected.get(&location).and_then(|folder| Some(workers::path(folder.real_path.as_ref()?)));
+        Some(real.unwrap_or(location).join(name))
     }
 
     fn location_path(&self, cx: &App) -> PathBuf {
@@ -318,20 +342,24 @@ impl NewWorktreeDialog {
                 (!is_valid).then(|| "Name should contain only letters, digits, spaces, '_', '-', '.' characters".into())
             }
             Field::Location if !self.validating && is_blank(&self.location) => None,
-            Field::Location => location_problem(&self.location_path(cx), self.name.read(cx).text().trim(), self.validating),
+            Field::Location => {
+                location_problem(&self.location_path(cx), self.name.read(cx).text().trim(), self.validating.then_some(&self.inspected))
+            }
         }
     }
 
     /// `setOKActionEnabled`: OK waits for what is wrong to be fixed.
     pub fn is_ok_enabled(&self, cx: &App) -> bool {
-        FIELDS.into_iter().all(|field| self.problem(field, cx).is_none())
+        (!self.validating || self.is_inspected(cx)) && FIELDS.into_iter().all(|field| self.problem(field, cx).is_none())
     }
 
     /// OK was pressed: whether the dialog may close. If not, the first field that is wrong has the focus.
     pub fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.validating = true;
         cx.notify();
-        let Some(wrong) = FIELDS.into_iter().find(|field| self.problem(*field, cx).is_some()) else { return true };
+        let Some(wrong) = FIELDS.into_iter().find(|field| self.problem(*field, cx).is_some()) else {
+            return self.is_inspected(cx);
+        };
         let focus = self.focus_of(wrong, cx);
         window.focus(&focus, cx);
         false
@@ -489,9 +517,8 @@ fn wrapped(text: &str, width: f32, window: &Window, cx: &App) -> Vec<String> {
     lines
 }
 
-/// `validateWorktreePath`: why no worktree can be made in `location`, which is only looked at if `looks`.
-fn location_problem(location: &Path, name: &str, looks: bool) -> Option<String> {
-    use std::io::ErrorKind;
+/// `validateWorktreePath`: why no worktree can be made in `location`, which `inspected` tells of if that counts.
+fn location_problem(location: &Path, name: &str, inspected: Option<&Inspected>) -> Option<String> {
     if location.as_os_str().is_empty() {
         return Some("Provide a location for the worktree".into());
     }
@@ -499,32 +526,26 @@ fn location_problem(location: &Path, name: &str, looks: bool) -> Option<String> 
     if location.to_string_lossy().contains('\0') || !location.is_absolute() {
         return Some("Invalid directory path".into());
     }
-    if !looks {
-        return None;
-    }
+    let inspected = inspected?;
     let folder = location.join(name);
-    if !name.is_empty() {
-        match std::fs::read_dir(&folder) {
-            Ok(mut entries) => return entries.next().is_some().then(|| format!("'{}' is not empty", path_to_display(&folder))),
-            Err(error) if error.kind() == ErrorKind::NotADirectory && folder.exists() => {
-                return Some(format!("'{}' is a file", path_to_display(&folder)));
-            }
-            Err(_) => {}
+    if !name.is_empty()
+        && let Some(own) = inspected.get(&folder)
+    {
+        match own.state {
+            FolderState::Empty => return None,
+            FolderState::NotEmpty => return Some(format!("'{}' is not empty", path_to_display(&folder))),
+            FolderState::NotAFolder if own.real_path.is_some() => return Some(format!("'{}' is a file", path_to_display(&folder))),
+            _ => {}
         }
     }
-    match std::fs::read_dir(location) {
-        Ok(_) if !is_writable(location) => Some(format!("'{}' is not writable", path_to_display(location))),
-        Err(error) if error.kind() == ErrorKind::NotADirectory => Some(format!("'{}' is not a directory", path_to_display(location))),
+    let parent = inspected.get(location)?;
+    match parent.state {
+        FolderState::Empty | FolderState::NotEmpty if !parent.is_writable => {
+            Some(format!("'{}' is not writable", path_to_display(location)))
+        }
+        FolderState::NotAFolder => Some(format!("'{}' is not a directory", path_to_display(location))),
         _ => None,
     }
-}
-
-fn is_writable(folder: &Path) -> bool {
-    #[cfg(unix)]
-    return rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok();
-    // A folder's attribute says nothing there (`WindowsFileSystemProvider.checkAccess`).
-    #[cfg(not(unix))]
-    return folder.is_dir();
 }
 
 impl Render for NewWorktreeDialog {

@@ -74,7 +74,7 @@ pub(crate) fn is_available(step: Step, paths: &[PathBuf], folders: usize, server
 
 /// `ReformatCodeAction.actionPerformed` and `OptimizeImportsAction.actionPerformedImpl` without an editor.
 pub(crate) fn start(step: Step, paths: &[PathBuf], workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
-    let Some(target) = Target::of(paths) else { return };
+    let Some(target) = Target::of(paths, cx) else { return };
     match target {
         Target::Files(_) if step == Step::OptimizeImports => run(Run::of(step, target), workbench, window, cx),
         Target::Files(files) => {
@@ -91,9 +91,9 @@ pub(crate) fn start(step: Step, paths: &[PathBuf], workbench: &mut Workbench, wi
         Target::Folder(folder) => {
             let looked = {
                 let folder = folder.clone();
+                let reader = crate::project_files::Reader::new(workbench.root(), cx);
                 cx.background_spawn(async move {
-                    let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-                    let has_subfolders = entries.into_iter().any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+                    let has_subfolders = reader.read(&folder).await.iter().any(|entry| entry.is_folder && !entry.is_link);
                     (!changed_files(&folder).is_empty(), has_subfolders)
                 })
             };

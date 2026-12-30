@@ -8,6 +8,7 @@
 //! Asking to make write-protected files writable before they change.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -25,9 +26,10 @@ use jolt_ui::jb_list::JbList;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{Insets, Size};
 
-use crate::editor_area::{EditorArea, disk};
+use crate::editor_area::{EditorArea, Kinds, disk};
 use crate::main_menu::control_text;
 use crate::target_popup::{TargetCell, TargetPresentation};
+use crate::workers;
 
 const IDE: &str = "messages.IdeBundle";
 /// `ReadonlyStatusHandlerImpl.State.SHOW_DIALOG`, kept in the project.
@@ -46,11 +48,13 @@ const LABEL_SIZE: Size = Size { width: 34, height: 14 };
 pub(crate) struct ReadonlyStatusHandler {
     root: PathBuf,
     area: WeakEntity<EditorArea>,
+    /// The open files that can't be written.
+    protected: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 impl ReadonlyStatusHandler {
-    pub fn new(root: &Path, area: WeakEntity<EditorArea>) -> Self {
-        Self { root: root.to_owned(), area }
+    pub fn new(root: &Path, area: WeakEntity<EditorArea>, protected: Rc<RefCell<HashSet<PathBuf>>>) -> Self {
+        Self { root: root.to_owned(), area, protected }
     }
 
     pub fn of(area: &Entity<EditorArea>, cx: &App) -> Self {
@@ -67,20 +71,40 @@ impl ReadonlyStatusHandler {
         window: &mut Window,
         cx: &mut Context<T>,
     ) {
-        let mut protected = protected(&paths);
-        if protected.is_empty() {
-            return then(this, Ok(()), window, cx);
-        }
+        let (handler, kinds) = (self.clone(), Kinds::read(&self.root, paths.clone(), cx));
+        workers::detach(workers::then_in(kinds, this, window, cx, move |this, kinds, window, cx| {
+            let protected = kinds.protected(&paths);
+            if protected.is_empty() { then(this, Ok(()), window, cx) } else { handler.ask(paths, protected, this, then, window, cx) }
+        }));
+    }
+
+    fn ask<T: 'static>(
+        &self,
+        paths: Vec<PathBuf>,
+        mut protected: Vec<PathBuf>,
+        this: &mut T,
+        then: impl FnOnce(&mut T, Result<(), String>, &mut Window, &mut Context<T>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) {
+        let root = self.root.clone();
+        let answer = move |this: &mut T, window: &mut Window, cx: &mut Context<T>| {
+            let kinds = Kinds::read(&root, paths.clone(), cx);
+            workers::detach(workers::then_in(kinds, this, window, cx, move |this, kinds, window, cx| {
+                let protected = kinds.protected(&paths);
+                then(this, if protected.is_empty() { Ok(()) } else { Err(failed_message(&protected)) }, window, cx);
+            }));
+        };
         let shows = ProjectProperties::get(&self.root, SHOW_DIALOG).and_then(|shows| shows.as_bool()).unwrap_or(true);
         if !shows {
             self.make_writable(&mut protected, cx);
-            return then(this, answer(&paths), window, cx);
+            return answer(this, window, cx);
         }
         let (weak, handle) = (cx.weak_entity(), window.window_handle());
         let closed = move |cx: &mut App| {
             // Once the dialog is gone and the focus is back.
             cx.defer(move |cx| {
-                handle.update(cx, |_, window, cx| weak.update(cx, |this, cx| then(this, answer(&paths), window, cx)).ok()).ok();
+                handle.update(cx, |_, window, cx| weak.update(cx, |this, cx| answer(this, window, cx)).ok()).ok();
             });
         };
         self.show_dialog(protected, closed, window, cx);
@@ -103,6 +127,8 @@ impl ReadonlyStatusHandler {
                 Ok(stamp) => {
                     if stamp.is_read_only {
                         paths.push(path.clone());
+                    } else {
+                        self.protected.borrow_mut().remove(&path);
                     }
                     changed.push((path, stamp));
                 }
@@ -181,28 +207,8 @@ pub(crate) fn edited_files(changes: &[FileChange]) -> Vec<PathBuf> {
     changes.iter().filter_map(edited).collect()
 }
 
-/// The write-protected ones of `paths`, each once.
-fn protected(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        if is_protected(path) && !found.contains(path) {
-            found.push(path.clone());
-        }
-    }
-    found
-}
-
-fn is_protected(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.permissions().readonly())
-}
-
 /// `OperationStatusImpl.getReadonlyFilesMessage` of the files that are still protected (CoreBundle
 /// `failed.to.make.file.writable.error.message` and `failed.to.make.the.following.files.writable.error.message`).
-fn answer(paths: &[PathBuf]) -> Result<(), String> {
-    let protected = protected(paths);
-    if protected.is_empty() { Ok(()) } else { Err(failed_message(&protected)) }
-}
-
 pub(crate) fn failed_message(paths: &[PathBuf]) -> String {
     match paths {
         [path] => format!("Failed to make {} writable.", path.display()),
@@ -231,7 +237,7 @@ pub(crate) struct FileAccess {
 
 impl WriteAccess for FileAccess {
     fn is_writable(&self) -> bool {
-        !is_protected(&self.path)
+        !self.handler.protected.borrow().contains(&self.path)
     }
 
     fn ask(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
@@ -409,8 +415,12 @@ impl Render for ReadOnlyStatusDialog {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_files_that_exist_and_cannot_be_written_are_asked_about() {
+    #[gpui::test]
+    fn only_files_that_exist_and_cannot_be_written_are_asked_about(cx: &mut gpui::TestAppContext) {
+        let protected = |paths: &[PathBuf], cx: &mut gpui::TestAppContext| {
+            let kinds = cx.update(|cx| Kinds::read(&paths[4], paths.to_vec(), cx));
+            crate::test_support::wait(kinds, cx).protected(paths)
+        };
         let folder = std::env::temp_dir().join(format!("jolt-read-only-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (locked, open) = (folder.join("locked"), folder.join("open"));
@@ -424,10 +434,10 @@ mod tests {
         };
         lock(true);
         let paths = [locked.clone(), open, locked.clone(), folder.join("missing"), folder.clone()];
-        assert_eq!(protected(&paths), [locked.clone()]);
-        assert_eq!(answer(&paths), Err(format!("Failed to make {} writable.", locked.display())));
+        assert_eq!(protected(&paths, cx), [locked.clone()]);
+        assert_eq!(failed_message(&[locked.clone()]), format!("Failed to make {} writable.", locked.display()));
         lock(false);
-        assert_eq!(answer(&paths), Ok(()));
+        assert!(protected(&paths, cx).is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

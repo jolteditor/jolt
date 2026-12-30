@@ -32,7 +32,7 @@ use jolt_ui::balloon::Position;
 use jolt_ui::editor_hint::{EditorHint, HintLink};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 
-use crate::editor_area::{FileChanges, changed_lines, changes_of};
+use crate::editor_area::{Base, FileChanges};
 use crate::language_servers::LanguageServers;
 use crate::main_menu::message;
 pub(crate) use dialog::show as show_dialog;
@@ -90,16 +90,16 @@ impl Step {
 pub(crate) enum Part {
     Whole,
     /// What isn't the same in version control.
-    Changed,
+    Changed(Base),
     Selected(Range<usize>),
 }
 
 impl Part {
     /// The lines of it; none for all.
-    fn lines(&self, path: &Path, text: &Document, contents: &str) -> Option<Vec<Range<usize>>> {
+    fn lines(&self, text: &Document, contents: &str) -> Option<Vec<Range<usize>>> {
         match self {
             Self::Whole => None,
-            Self::Changed => Some(changed_lines(path, contents)),
+            Self::Changed(base) => Some(base.changed_lines(contents)),
             Self::Selected(range) => {
                 let ((first, _), (last, column)) = (text.position_of(range.start), text.position_of(range.end));
                 let ends_before = column == 0 && last > first;
@@ -162,7 +162,7 @@ impl LanguageServers {
             }
             let narrowed = executor.spawn(async move {
                 let (contents, new) = (text.contents(), edited(text.rope(), &edits));
-                part.lines(&path, &text, &contents).map_or(edits, |lines| edits_of(&contents, &new, &lines))
+                part.lines(&text, &contents).map_or(edits, |lines| edits_of(&contents, &new, &lines))
             });
             Ok(narrowed.await)
         };
@@ -310,6 +310,12 @@ fn selection(editor: &Entity<Editor>, cx: &App) -> Option<Range<usize>> {
     (start != end).then_some(start..end)
 }
 
+/// What `HEAD` has of a file.
+pub(crate) fn base_of(path: &Path, cx: &mut App) -> gpui::Task<Base> {
+    let (repository, path) = (crate::git::Repository::discover(path, cx), path.to_path_buf());
+    cx.background_spawn(async move { Base::of(repository.as_ref(), &path).await })
+}
+
 /// `ReformatCodeAction` in an editor: the selected text, or what the dialog was last told.
 pub(crate) fn reformat(servers: &WeakEntity<LanguageServers>, path: &Path, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
     let last = LastRun::load();
@@ -321,15 +327,14 @@ pub(crate) fn reformat(servers: &WeakEntity<LanguageServers>, path: &Path, edito
     if !last.only_changes {
         return run(servers, path, editor, options(Part::Whole), window, cx);
     }
-    let changes = {
-        let (path, text) = (path.clone(), editor.read(cx).document().clone());
-        cx.background_spawn(async move { changes_of(&path, &text.contents()) })
-    };
+    let base = base_of(&path, cx);
     window
         .spawn(cx, async move |cx| {
             // `isChangeNotTrackedForFile`.
-            let is_tracked = !matches!(changes.await, FileChanges::NoRepository | FileChanges::Untracked);
-            let options = options(if is_tracked { Part::Changed } else { Part::Whole });
+            let options = options(match base.await {
+                Base::NoRepository | Base::Untracked => Part::Whole,
+                base => Part::Changed(base),
+            });
             cx.update(|window, cx| run(servers, path, editor, options, window, cx)).ok();
         })
         .detach();
@@ -369,10 +374,11 @@ fn run_writable(
         true => ActionTexts::message(CODE_INSIGHT, "command.cleanup.code", &[], cx),
         false => Step::Reformat.name(cx),
     };
-    let only_changes = options.part == Part::Changed;
+    let base = if let Part::Changed(base) = &options.part { Some(base.clone()) } else { None };
+    let only_changes = base.is_some();
     let changes = {
-        let (path, text) = (path.clone(), text.clone());
-        cx.background_spawn(async move { !only_changes || changes_of(&path, &text.contents()) == FileChanges::Some })
+        let text = text.clone();
+        cx.background_spawn(async move { base.is_none_or(|base| base.changes(&text.contents()) == FileChanges::Some) })
     };
     servers
         .update(cx, |servers, cx| {
@@ -444,7 +450,7 @@ mod tests {
 
     fn lines(part: Part) -> Option<Vec<Range<usize>>> {
         let text = "ab\ncd\nef\n";
-        part.lines(Path::new(""), &Document::from_text(text), text)
+        part.lines(&Document::from_text(text), text)
     }
 
     #[test]
@@ -464,6 +470,7 @@ mod tests {
         assert_eq!(after(&[(0..2, "")]), Part::Selected(2..6));
         assert_eq!(after(&[(5..6, "xyz")]), Part::Selected(4..10));
         assert_eq!(after(&[(8..9, "xyz")]), Part::Selected(4..8));
-        assert_eq!(Part::Changed.after(&vec![(0..1, String::new())]), Part::Changed);
+        let changed = Part::Changed(Base::New);
+        assert_eq!(changed.clone().after(&vec![(0..1, String::new())]), changed);
     }
 }

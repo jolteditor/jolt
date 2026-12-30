@@ -329,7 +329,6 @@ mod tests {
     use crate::change_diff::{ChangeRequest, Revision};
     use crate::change_patches;
     use crate::change_patches::WantedVersion;
-    use crate::create_patch::is_executable;
     use crate::log_changes::CommitChanges;
 
     struct Project {
@@ -390,20 +389,29 @@ mod tests {
                     }
                 }
             }
+            #[cfg(unix)]
+            fn is_executable(path: &Path) -> bool {
+                use std::os::unix::fs::PermissionsExt;
+                fs::metadata(path).unwrap().permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            fn is_executable(_: &Path) -> bool {
+                false
+            }
             let mut files = BTreeMap::new();
             read(&self.root, &mut files);
             files
         }
 
         fn changes(&self, commit: &str, cx: &mut gpui::TestAppContext) -> Vec<ChangeRequest> {
-            let repository = cx.update(|cx| crate::git::Repository::discover(&self.root, cx)).unwrap();
+            let repository = cx.update(|cx| crate::git::Repository::in_folder(&self.root, cx));
             let parent = self.git(&["rev-parse", &format!("{commit}^")]);
             let changes = cx.foreground_executor().block_on(CommitChanges::read(&repository, commit, &[parent])).unwrap();
             changes.own.iter().map(|change| ChangeRequest::revisions(repository.root(), change)).collect()
         }
 
         fn patches(&self, commit: &str, reverse: bool, cx: &mut gpui::TestAppContext) -> Vec<FilePatch> {
-            let repository = cx.update(|cx| crate::git::Repository::discover(&self.root, cx)).unwrap();
+            let repository = cx.update(|cx| crate::git::Repository::in_folder(&self.root, cx));
             let changes = self.changes(commit, cx);
             let patches = cx.foreground_executor().block_on(change_patches::of_changes(&repository, changes, reverse, &self.root)).unwrap();
             let worker = cx.update(|cx| crate::workers::of_project(&self.root, cx));
@@ -569,7 +577,7 @@ mod tests {
     #[gpui::test]
     fn files_are_as_a_commit_has_them(cx: &mut gpui::TestAppContext) {
         let (project, commit, [before, _]) = changed("versions", cx);
-        let repository = cx.update(|cx| crate::git::Repository::discover(&project.root, cx)).unwrap();
+        let repository = cx.update(|cx| crate::git::Repository::in_folder(&project.root, cx));
         let worker = cx.update(|cx| crate::workers::of_project(&project.root, cx));
         let at = |path: &str| project.root.join(path);
         let old = |path: &str| Some((Revision::Commit(format!("{commit}^")), at(path)));
@@ -604,7 +612,7 @@ mod tests {
     #[gpui::test]
     fn a_file_goes_back_to_where_a_commit_has_it(cx: &mut gpui::TestAppContext) {
         let (project, commit, [before, _]) = changed("moved-back", cx);
-        let repository = cx.update(|cx| crate::git::Repository::discover(&project.root, cx)).unwrap();
+        let repository = cx.update(|cx| crate::git::Repository::in_folder(&project.root, cx));
         let worker = cx.update(|cx| crate::workers::of_project(&project.root, cx));
         let at = |path: &str| project.root.join(path);
         let version = Some((Revision::Commit(format!("{commit}^")), at("old")));

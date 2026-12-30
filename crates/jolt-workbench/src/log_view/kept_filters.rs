@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use gpui::App;
 use jolt_settings::LogProperties;
 use jolt_settings::log_properties::LogProperty;
 use jolt_vcs_log::{AppliedText, DateFilter, Filters};
@@ -33,7 +34,7 @@ impl LogFilters {
     }
 
     /// `getFilterFromProperties`.
-    pub(crate) fn kept(properties: &LogProperties) -> Self {
+    pub(crate) fn kept(properties: &LogProperties, cx: &App) -> Self {
         let values = |filter: &str| properties.filter_values(filter);
         let date = values("date").and_then(|values| {
             let [after, before] = values.as_slice() else { return None };
@@ -45,7 +46,10 @@ impl LogFilters {
             user: values("user"),
             date,
             paths: values("structure"),
-            root: values("roots").and_then(|values| values.into_iter().next()).map(PathBuf::from).filter(|root| root.is_dir()),
+            root: values("roots")
+                .and_then(|values| values.into_iter().next())
+                .map(PathBuf::from)
+                .filter(|root| crate::files::exists(root, cx)),
             no_merges: values("parent").is_some(),
         };
         let text = values("text").and_then(|values| values.into_iter().next()).filter(|text| !text.trim().is_empty());
@@ -85,14 +89,15 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn what_is_kept_comes_back() {
+    #[gpui::test]
+    fn what_is_kept_comes_back(cx: &mut gpui::TestAppContext) {
+        let kept = |properties: &LogProperties| cx.update(|cx| LogFilters::kept(properties, cx));
         let root = Path::new("/kept-filters-of-a-test");
         jolt_settings::ProjectProperties::keep_in_memory(root);
         let [log, tab] = [LogProperties::of_log(root), LogProperties::of_tab(root, 1)];
         let none = LogFilters::default();
         let folder = tempfile::tempdir().unwrap();
-        assert_eq!(LogFilters::kept(&tab), none);
+        assert_eq!(kept(&tab), none);
         let some = LogFilters {
             filters: Filters {
                 branch: Some(vec!["main".into(), "-old".into()]),
@@ -105,9 +110,9 @@ mod tests {
             text: AppliedText { text: "a|b".into(), is_regex: true, match_case: true },
         };
         some.keep(&tab);
-        assert_eq!((LogFilters::kept(&tab), LogFilters::kept(&log)), (some, none.clone()));
+        assert_eq!((kept(&tab), kept(&log)), (some, none.clone()));
         none.keep(&tab);
-        assert_eq!(LogFilters::kept(&tab), none);
-        assert!(LogFilters::kept(&tab).is_empty());
+        assert_eq!(kept(&tab), none);
+        assert!(kept(&tab).is_empty());
     }
 }

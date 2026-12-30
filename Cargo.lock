@@ -3489,11 +3489,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "encoding_rs",
+ "futures",
  "gpui",
- "image",
  "jolt-diff",
  "jolt-icons",
  "jolt-syntax",
+ "jolt-text",
  "jolt-theme",
  "jolt-ui",
  "log",
@@ -3626,6 +3627,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dunce",
+ "futures",
  "gpui",
  "jolt-actions",
  "jolt-editor",
@@ -3673,6 +3675,15 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-xml",
  "tree-sitter-yaml",
+]
+
+[[package]]
+name = "jolt-text"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "regex",
 ]
 
 [[package]]
@@ -3779,6 +3790,7 @@ dependencies = [
  "jolt-protocol",
  "jolt-settings",
  "jolt-syntax",
+ "jolt-text",
  "jolt-theme",
  "jolt-ui",
  "jolt-update",
@@ -3803,6 +3815,7 @@ dependencies = [
  "futures",
  "jolt-git",
  "jolt-protocol",
+ "jolt-text",
  "jolt-util",
  "jolt-vcs-log",
  "log",

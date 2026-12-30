@@ -99,7 +99,7 @@ impl Workbench {
         if focus {
             return self.edit_files(&files, window, cx);
         }
-        for file in files.into_iter().filter(|file| file.is_file()) {
+        for file in files.into_iter().filter(|file| crate::files::is_file(file, cx)).collect::<Vec<_>>() {
             self.editors.update(cx, |editors, cx| editors.select_from_tree(file, false, window, cx));
         }
     }
@@ -302,7 +302,7 @@ impl Workbench {
 
     /// `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
     pub(super) fn annotate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if path.is_dir() {
+        if crate::files::is_folder(&path, cx) {
             return;
         }
         self.editors.update(cx, |editors, cx| {
@@ -313,7 +313,7 @@ impl Workbench {
 
     /// `OpenInEditorAction.openEditor`: the files in the editor, the first one last to be selected.
     pub(super) fn edit_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        for file in files.iter().filter(|file| file.is_file()) {
+        for file in files.iter().filter(|file| crate::files::is_file(file, cx)).collect::<Vec<_>>() {
             self.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
         }
     }
@@ -443,7 +443,7 @@ impl Workbench {
             unstaged: has(Kind::Unstaged),
             untracked: has(Kind::Untracked),
             conflicted: has(Kind::Conflicted),
-            on_disk: files.iter().map(|(.., path)| view.absolute_path(path)).filter(|path| path.exists()).collect(),
+            on_disk: crate::files::existing(files.iter().map(|(.., path)| view.absolute_path(path)).collect(), cx),
             repository: view.repository().cloned(),
         }
     }

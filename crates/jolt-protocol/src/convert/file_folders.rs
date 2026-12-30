@@ -13,7 +13,7 @@ use crate::wire;
 messages! {
     WatchFolders = WatchFolders { project, folders, options }
     FolderOptions = FolderOptions { default_exclusions, with_details }
-    FolderListing = FolderListing { folder, version, is_there, is_excluded, files }
+    FolderListing = FolderListing { folder, version, is_there, is_excluded, files, repository }
     FolderFile = FolderFile { name, is_folder, is_link, is_excluded, contents, details }
     FolderContents = FolderContents { all, included }
     FileDetails = FileDetails { size, modified }

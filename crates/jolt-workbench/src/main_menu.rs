@@ -704,7 +704,7 @@ fn present_action(
     }
     let context = state.context.as_ref()?;
     let mut item = MenuItem { enabled: false, unported: true, ..MenuItem::new(id.to_owned(), text.to_owned()) };
-    let visible = crate::context_menus::present_main_menu(&mut item, context)?;
+    let visible = crate::context_menus::present_main_menu(&mut item, context, cx)?;
     Some(MenuPresentation {
         checked: item.icon.state() == Some(true),
         visible,

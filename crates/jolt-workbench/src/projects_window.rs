@@ -328,7 +328,7 @@ impl ProjectsWindow {
             ended.detach();
         } else {
             let known = |before| self.project(before).map(|project| project.root.clone());
-            match clone.before.and_then(|before| known(before).or_else(|| self.nearest(self.projects.len()))) {
+            match clone.before.and_then(|before| known(before).or_else(|| self.nearest(self.projects.len(), cx))) {
                 Some(before) => {
                     ended.detach();
                     self.open(before, Showing::InFront, window, cx);
@@ -379,7 +379,7 @@ impl ProjectsWindow {
 
     /// Lists the projects at `roots` as open ones. Each loads once it is selected, as after a start.
     fn open_waiting(&mut self, mut roots: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
-        roots.retain(|root| root.is_dir() && self.projects.iter().all(|project| project.root != *root));
+        roots.retain(|root| crate::files::exists(root, cx) && self.projects.iter().all(|project| project.root != *root));
         OpenProjects::wait(window.window_handle().window_id(), &roots, cx);
         self.projects.extend(roots.into_iter().map(|root| Project::new(root, None)));
         self.arrange(cx);
@@ -478,10 +478,12 @@ impl ProjectsWindow {
 
     /// The project to show instead of the one at `index`: the one after it, or else the one before it. One that is waiting only if
     /// there is no other. Without a project it is this computer's home, not the scratch files.
-    fn nearest(&self, index: usize) -> Option<PathBuf> {
+    fn nearest(&self, index: usize, cx: &App) -> Option<PathBuf> {
         let near = || self.projects.iter().skip(index + 1).chain(self.projects.iter().take(index).rev());
         let near = || near().filter(|project| !crate::scratches::is_place(&project.root));
-        let found = near().find(|project| project.workbench.is_some()).or_else(|| near().find(|project| project.root.is_dir()))?;
+        let found = near()
+            .find(|project| project.workbench.is_some())
+            .or_else(|| near().find(|project| crate::files::exists(&project.root, cx)))?;
         Some(found.root.clone())
     }
 
@@ -522,7 +524,7 @@ impl ProjectsWindow {
         match self.projects[index].workbench.clone() {
             Some(workbench) => {
                 if self.front == Some(workbench.entity_id()) {
-                    match self.nearest(index) {
+                    match self.nearest(index, cx) {
                         Some(next) => _ = self.open(next, Showing::InFront, window, cx),
                         None => self.leave_front(window, cx),
                     }

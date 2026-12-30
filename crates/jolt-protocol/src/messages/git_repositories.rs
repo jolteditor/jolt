@@ -324,3 +324,15 @@ pub struct CloneGitRepository {
     pub folder: WorkerPath,
     pub url: String,
 }
+
+/// Whether git signs the commits of the repository that a folder is in. Answered with none outside a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadGitSigning {
+    pub folder: WorkerPath,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitSigning {
+    pub is_on: bool,
+    pub key: Option<String>,
+}

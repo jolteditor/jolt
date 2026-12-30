@@ -14,8 +14,11 @@ use jolt_editor::{Document, Editor};
 use jolt_settings::actions_on_save::{ActionsOnSave, ApplicableTypes, FileTypeChoice, TypedAction};
 use jolt_ui::popup_menu::ActionTexts;
 
+use crate::editor_area::Base;
 use crate::file_type;
+use crate::git::Repository;
 use crate::language_servers::{LanguageServers, Loans};
+use crate::layout_code::base_of;
 use crate::layout_code::{Part, Step, lay_out_editor};
 
 /// A file with what to do to it.
@@ -24,7 +27,7 @@ struct Work {
     editor: Entity<Editor>,
     /// Its text when it was saved.
     text: Arc<Document>,
-    steps: Vec<(Step, Part)>,
+    steps: Vec<Step>,
 }
 
 fn is_on(step: Step, actions: &ActionsOnSave, file_type: &str) -> bool {
@@ -40,28 +43,32 @@ impl LanguageServers {
     pub(crate) fn act_on_save(&self, saved: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let actions = ActionsOnSave::of(self.root());
         // `FormatOnSaveAction`: only in a project with version control (`VcsFacade.hasActiveVcss`).
-        let only_changed_lines = actions.only_changed_lines && crate::git::Repository::discover(self.root(), cx).is_some();
-        let part = |step: Step| if step == Step::Reformat && only_changed_lines { Part::Changed } else { Part::Whole };
+        let only_changed_lines = actions.only_changed_lines && Repository::discover(self.root(), cx).is_some();
         let editors = self.editors().read(cx);
         let work = saved.iter().filter(|path| path.starts_with(self.root()) && !editors.is_excluded(path)).filter_map(|path| {
             let file_type = file_type::of_file(path).name;
             let steps = [Step::OptimizeImports, Step::CleanUp, Step::Reformat].into_iter();
             let steps = steps.filter(|step| is_on(*step, &actions, file_type) && self.can_change(path, |client| step.can(client), cx));
-            let steps: Vec<_> = steps.map(|step| (step, part(step))).collect();
+            let steps: Vec<_> = steps.collect();
             let editor = editors.cached_editor(path).filter(|_| !steps.is_empty())?;
             let text = editor.read(cx).document().clone();
             Some(Work { path: path.clone(), editor, text, steps })
         });
         let work: Vec<_> = work.collect();
+        let work: Vec<_> = work.into_iter().map(|work| (only_changed_lines.then(|| base_of(&work.path, cx)), work)).collect();
         if work.is_empty() {
             return;
         }
         let loans = Rc::new(Loans::default());
         let lent = loans.clone();
         let done = cx.spawn_in(window, async move |this, cx| {
-            for work in work {
+            for (base, work) in work {
                 let path = work.path.clone();
-                if act_on(&this, &loans, work, cx).await.is_none() {
+                let base = match base {
+                    Some(base) => Some(base.await),
+                    None => None,
+                };
+                if act_on(&this, &loans, work, base, cx).await.is_none() {
                     log::debug!("{}: edited before the actions on save were done", path.display());
                 }
             }
@@ -78,8 +85,16 @@ impl LanguageServers {
 
 /// Does all to one file, as one step to undo in its editor, and saves it (`runDocumentUpdatingActionsOnSaveAndSaveDocument`);
 /// none if it was edited meanwhile, which ends it.
-async fn act_on(servers: &WeakEntity<LanguageServers>, loans: &Loans, work: Work, cx: &mut AsyncWindowContext) -> Option<()> {
+async fn act_on(
+    servers: &WeakEntity<LanguageServers>,
+    loans: &Loans,
+    work: Work,
+    base: Option<Base>,
+    cx: &mut AsyncWindowContext,
+) -> Option<()> {
     let Work { path, editor, text, steps } = work;
+    let part = |step: Step| base.clone().filter(|_| step == Step::Reformat).map_or(Part::Whole, Part::Changed);
+    let steps = steps.into_iter().map(|step| (step, part(step))).collect();
     // The servers know only the files in tabs, but others are saved too, as after Replace in Files.
     servers.update(cx, |servers, _| loans.lend(servers, &path, &text)).ok()?;
     let done = lay_out_editor(servers, &path, &editor, text.clone(), steps, None, cx).await;

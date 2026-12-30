@@ -80,7 +80,7 @@ impl GitTabs {
         for number in LogProperties::open_tabs(root) {
             let properties = LogProperties::of_tab(root, number);
             // `closeTabsWithoutFilters`: one of those is enough.
-            if LogFilters::kept(&properties).is_empty() && std::mem::replace(&mut has_unfiltered, true) {
+            if LogFilters::kept(&properties, cx).is_empty() && std::mem::replace(&mut has_unfiltered, true) {
                 properties.forget();
             } else {
                 restored.add(root, log, number, None, window, cx);

@@ -16,17 +16,19 @@ mod glob;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::SystemTime;
 
 use gpui::App;
 use jolt_editor::charset::Charset;
 use jolt_editor::code_style::{CodeStyle, CodeStylesChanged};
 use jolt_editor::document::Endings;
+use jolt_protocol::{FileAbove, ReadFilesAbove};
 use jolt_settings::ProjectProperties;
 
 use file::ConfigFile;
 
 pub(crate) const FILE_NAME: &str = ".editorconfig";
+
+use crate::workers;
 
 /// `EditorConfigSettings.ENABLED` and `CodeStyleSettings.AUTODETECT_INDENTS`, of a project.
 const ENABLED: &str = "editorconfig.enabled";
@@ -45,7 +47,8 @@ struct Project {
 
 /// A folder's file, as it was read.
 struct Folder {
-    stamp: Option<(Option<SystemTime>, u64)>,
+    /// `None` without a file. The inner one is `None` if it can't be read.
+    content: Option<Option<Vec<u8>>>,
     config: Config,
 }
 
@@ -63,6 +66,8 @@ struct State {
     /// The files whose own indentation was rejected (`myDiscardedOptions`).
     rejected: HashSet<PathBuf>,
     folders: HashMap<PathBuf, Folder>,
+    /// The folders for which the worker hasn't answered.
+    asked: HashSet<PathBuf>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -71,9 +76,30 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn stamp(folder: &Path) -> Option<(Option<SystemTime>, u64)> {
-    let found = std::fs::metadata(folder.join(FILE_NAME)).ok().filter(|found| found.is_file())?;
-    Some((found.modified().ok(), found.len()))
+fn asked_for(folder: &Path) -> ReadFilesAbove {
+    ReadFilesAbove { path: workers::folder(&folder.join(FILE_NAME)), name: FILE_NAME.to_owned() }
+}
+
+/// Has the files read that are for the one at `path`, unless they are known. Without an answer in time they count once it is there.
+fn learn(path: &Path) {
+    let Some(folder) = path.parent().filter(|folder| folder.is_absolute()) else { return };
+    let is_new = {
+        let mut state = state();
+        !state.folders.contains_key(folder) && state.asked.insert(folder.to_owned())
+    };
+    if !is_new {
+        return;
+    }
+    let of = folder.to_owned();
+    let answered = move |files, cx: Option<&mut App>| {
+        let has_changed = state().take(&of, files);
+        if let Some(cx) = cx.filter(|_| has_changed) {
+            changed(cx);
+        }
+    };
+    if !workers::ask_from_anywhere(asked_for(folder), answered) {
+        state().asked.remove(folder);
+    }
 }
 
 impl State {
@@ -82,27 +108,39 @@ impl State {
         self.projects.iter().filter(|project| path.starts_with(&project.root)).max_by_key(|project| project.root.as_os_str().len())
     }
 
-    fn config_of(&mut self, folder: &Path) -> Config {
-        if let Some(folder) = self.folders.get(folder) {
-            return folder.config.clone();
+    fn config_of(&self, folder: &Path) -> Config {
+        self.folders.get(folder).map_or(Config::Missing, |folder| folder.config.clone())
+    }
+
+    /// Takes what was read in `folder` and in those that it is in. Whether something counts that didn't, or the other way round.
+    fn take(&mut self, folder: &Path, files: Vec<FileAbove>) -> bool {
+        self.asked.remove(folder);
+        let mut files: HashMap<PathBuf, _> = files.into_iter().map(|file| (workers::path(&file.folder), file.content)).collect();
+        let mut has_changed = false;
+        for folder in folder.ancestors() {
+            let content = files.remove(folder);
+            if self.folders.get(folder).is_some_and(|known| known.content == content) {
+                continue;
+            }
+            let config = match &content {
+                None => Config::Missing,
+                Some(Some(bytes)) => {
+                    ConfigFile::parse(&String::from_utf8_lossy(bytes)).map_or(Config::Broken, |file| Config::Read(Arc::new(file)))
+                }
+                Some(None) => {
+                    log::warn!("Cannot read {}", folder.join(FILE_NAME).display());
+                    Config::Broken
+                }
+            };
+            has_changed |= content.is_some();
+            let before = self.folders.insert(folder.to_owned(), Folder { content, config });
+            has_changed |= before.is_some();
         }
-        let stamp = stamp(folder);
-        let config = match stamp.map(|_| std::fs::read(folder.join(FILE_NAME))) {
-            None => Config::Missing,
-            Some(Ok(bytes)) => {
-                ConfigFile::parse(&String::from_utf8_lossy(&bytes)).map_or(Config::Broken, |file| Config::Read(Arc::new(file)))
-            }
-            Some(Err(error)) => {
-                log::warn!("Cannot read {}: {error}", folder.join(FILE_NAME).display());
-                Config::Broken
-            }
-        };
-        self.folders.insert(folder.to_owned(), Folder { stamp, config: config.clone() });
-        config
+        has_changed
     }
 
     /// The files that are for the one at `path`, with their folders, the closest first (`relevantEditorConfigsFor`).
-    fn files_for(&mut self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
+    fn files_for(&self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
         let mut files = Vec::new();
         for folder in path.ancestors().skip(1) {
             match self.config_of(folder) {
@@ -121,7 +159,7 @@ impl State {
     }
 
     /// Those that count (`Utils.isEnabled`).
-    fn active_files_for(&mut self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
+    fn active_files_for(&self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
         if self.project_of(path).is_none_or(|project| project.enabled) { self.files_for(path) } else { Vec::new() }
     }
 
@@ -202,7 +240,8 @@ fn apply(properties: &HashMap<String, String>, language: Option<&str>, style: &m
 const DEFAULT_TAB_SIZE: usize = 4;
 
 fn style_of(path: &Path) -> Arc<CodeStyle> {
-    let mut state = state();
+    learn(path);
+    let state = state();
     let mut style = CodeStyle { detects_indents: state.detects_indents(path), ..CodeStyle::default() };
     let files = state.active_files_for(path);
     drop(state);
@@ -267,13 +306,30 @@ pub(crate) fn set_rejected(path: &Path, rejected: bool, cx: &mut App) {
 
 /// Reads again the files that were changed, made or deleted since they were read.
 pub(crate) fn refresh(cx: &mut App) {
-    let mut state = state();
-    let before = state.folders.len();
-    state.folders.retain(|folder, read| stamp(folder) == read.stamp);
-    let is_changed = state.folders.len() < before;
-    drop(state);
-    if is_changed {
-        changed(cx);
+    let folders: Vec<PathBuf> = {
+        let state = state();
+        let above: HashSet<_> = state.folders.keys().filter_map(|folder| folder.parent()).collect();
+        // Each is read with those that it is in.
+        state.folders.keys().filter(|folder| !above.contains(folder.as_path())).cloned().collect()
+    };
+    let answers: Vec<_> = folders.iter().map(|folder| workers::ask(folder, |_| asked_for(folder), cx)).collect();
+    let take = move |answers: Vec<Option<Vec<FileAbove>>>, cx: &mut App| {
+        let mut has_changed = false;
+        for (folder, files) in folders.iter().zip(answers) {
+            has_changed |= files.is_some_and(|files| state().take(folder, files));
+        }
+        if has_changed {
+            changed(cx);
+        }
+    };
+    match workers::in_time(futures::future::join_all(answers), cx) {
+        Ok(answers) => take(answers, cx),
+        Err(later) => cx
+            .spawn(async move |cx| {
+                let answers = later.await;
+                cx.update(|cx| take(answers, cx));
+            })
+            .detach(),
     }
 }
 
@@ -289,7 +345,8 @@ pub(crate) enum IndentSource {
 }
 
 pub(crate) fn indent_source(path: &Path) -> IndentSource {
-    let mut state = state();
+    learn(path);
+    let state = state();
     let files = state.active_files_for(path);
     if !files.is_empty() {
         return IndentSource::EditorConfig(files.into_iter().map(|(folder, _)| folder.join(FILE_NAME)).collect());
@@ -305,7 +362,8 @@ pub(crate) fn is_active_for(path: &Path) -> bool {
 
 /// Whether there are files for one at `path` that don't count because the project doesn't use them.
 pub(crate) fn is_disabled_for(path: &Path) -> bool {
-    let mut state = state();
+    learn(path);
+    let state = state();
     state.project_of(path).is_some_and(|project| !project.enabled) && !state.files_for(path).is_empty()
 }
 
@@ -358,6 +416,13 @@ mod tests {
         assert_eq!(style("[*.c]\nmax_line_length = 80\n", "a"), CodeStyle::default());
     }
 
+    /// As the worker reads them.
+    fn files_above(folder: &Path) -> Vec<FileAbove> {
+        let file =
+            |folder: &Path| Some(FileAbove { folder: workers::folder(folder), content: Some(std::fs::read(folder.join(FILE_NAME)).ok()?) });
+        folder.ancestors().filter_map(file).collect()
+    }
+
     #[test]
     fn folders() {
         let root = tempfile::tempdir().unwrap();
@@ -374,6 +439,8 @@ mod tests {
         let mut state = State::default();
         let mut found = |name: &str| {
             let path = root.join(name);
+            let folder = path.parent().unwrap();
+            state.take(folder, files_above(folder));
             let files = state.active_files_for(&path);
             let mut style = CodeStyle::default();
             apply(&merged(&path, &files), None, &mut style);

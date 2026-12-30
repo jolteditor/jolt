@@ -140,7 +140,7 @@ impl EditorArea {
         let has_unfiltered = self.editor_logs().any(is_unfiltered);
         let properties = LogProperties::of_tab(&self.root, number);
         // `closeTabsWithoutFilters`: one of those is enough.
-        if has_unfiltered && LogFilters::kept(&properties).is_empty() {
+        if has_unfiltered && LogFilters::kept(&properties, cx).is_empty() {
             properties.forget();
             return None;
         }

@@ -33,6 +33,8 @@ pub(crate) struct Listing {
     version: u64,
     pub is_there: bool,
     is_excluded: bool,
+    /// The folder of the Git repository that it is in.
+    repository: Option<PathBuf>,
     pub entries: Vec<Entry>,
     /// Where the entries are, by their names.
     names: HashMap<PathBuf, usize>,
@@ -54,7 +56,14 @@ impl Listing {
             .collect();
         let name = |(index, entry): (usize, &Entry)| Some((PathBuf::from(entry.path.file_name()?), index));
         let names = entries.iter().enumerate().filter_map(name).collect();
-        Self { version: listing.version, is_there: listing.is_there, is_excluded: listing.is_excluded, entries, names }
+        Self {
+            version: listing.version,
+            is_there: listing.is_there,
+            is_excluded: listing.is_excluded,
+            repository: listing.repository.as_ref().map(workers::path),
+            entries,
+            names,
+        }
     }
 
     fn entry(&self, path: &Path) -> Option<&Entry> {
@@ -87,6 +96,17 @@ impl Folders {
             return Some(listing.entry(path).is_some());
         }
         self.get(path).map(|listing| listing.is_there)
+    }
+
+    /// The folder of the Git repository that a path is in, if there is one. `None` if it isn't known.
+    pub fn repository(&self, path: &Path) -> Option<Option<PathBuf>> {
+        let of = |listing: &Listing| listing.repository.clone();
+        if let Some(listing) = self.get(path) {
+            return Some(of(listing));
+        }
+        let listing = self.get(path.parent()?)?;
+        // Another folder may be one of a repository in the repository.
+        listing.entry(path).is_none_or(|entry| !entry.is_folder).then(|| of(listing))
     }
 
     /// Whether the path, or a folder it is in, is known not to be there.
@@ -163,6 +183,22 @@ impl ProjectFiles {
             watching: Vec::new(),
             waiting: Vec::new(),
             revision: 0,
+        }
+    }
+
+    /// What the open projects know of something.
+    pub fn find<T>(cx: &App, find: impl Fn(&Folders) -> Option<T>) -> Option<T> {
+        let mut files = cx.try_global::<All>()?.0.values().filter_map(WeakEntity::upgrade);
+        files.find_map(|files| find(files.read(cx).folders()))
+    }
+
+    /// Has the folder of a path told to the project that it is in.
+    pub fn learn(path: &Path, cx: &mut App) {
+        let Some(folder) = path.parent().map(Path::to_owned) else { return };
+        let files = cx.default_global::<All>().0.iter().filter(|(root, _)| folder.starts_with(root));
+        let innermost = files.max_by_key(|(root, _)| root.as_os_str().len()).and_then(|(_, files)| files.upgrade());
+        if let Some(files) = innermost {
+            files.update(cx, |files, cx| files.load([folder], cx));
         }
     }
 
@@ -347,6 +383,19 @@ impl Reader {
         Self { project: workers::of_project(root, cx), scratches }
     }
 
+    /// What several folders of the project have.
+    pub async fn read_all(&self, folders: Vec<PathBuf>) -> Vec<(PathBuf, Vec<Entry>)> {
+        let options = FolderOptions { default_exclusions: default_lines(), with_details: false };
+        let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: 0 }).collect();
+        let listings = self.project.ask(RefreshFolders { project: self.project.folder(), folders, options }).await;
+        let listing = |listing: FolderListing| {
+            let folder = workers::path(&listing.folder);
+            let entries = Listing::of(&folder, listing).entries;
+            (folder, entries)
+        };
+        listings.into_iter().flatten().map(listing).collect()
+    }
+
     pub async fn read(&self, folder: &Path) -> Vec<Entry> {
         let options = FolderOptions { default_exclusions: default_lines(), with_details: false };
         let folders = vec![KnownFolder { folder: workers::folder(folder), version: 0 }];
@@ -375,7 +424,7 @@ impl Folders {
         };
         let entries: Vec<_> = names.iter().map(entry).collect();
         let names = entries.iter().enumerate().map(|(index, entry)| (entry.path.file_name().unwrap().into(), index)).collect();
-        let listing = Listing { version: 1, is_there: true, is_excluded: false, entries, names };
+        let listing = Listing { version: 1, is_there: true, entries, names, ..Listing::default() };
         Self(HashMap::from([(folder.to_owned(), listing.into())]).into())
     }
 

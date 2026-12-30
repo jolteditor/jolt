@@ -4,11 +4,15 @@
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/history/EditorHistoryManager.kt
 // - platform/editor-ui-api/src/com/intellij/ide/ui/UISettingsState.kt
 
+use super::Kinds;
 use super::*;
+use crate::workers;
 use jolt_editor::ViewState;
 use jolt_settings::ProjectProperties;
 use jolt_ui::advanced_settings::{MAX_RECENT_FILES, OPEN_README};
 use serde_json::{Value, json};
+
+use crate::files;
 type Location = (PathBuf, usize);
 const KEY: &str = "editor.workspace";
 /// The places kept for the next start.
@@ -151,7 +155,7 @@ impl EditorArea {
         if let Some(tabs) = data["tabs"].as_array() {
             let mut places = Vec::new();
             for row in tabs {
-                let path = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+                let path = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && files::exists(p, cx));
                 let i = match path {
                     Some(path) => self.open_tab(0, None, path, false, window, cx),
                     None => {
@@ -225,14 +229,20 @@ impl EditorArea {
         if cfg!(target_os = "linux") {
             names.extend(names.clone().iter().map(|name| name.to_lowercase()));
         }
-        if let Some(readme) = names.iter().map(|name| self.root.join(name)).find(|path| path.exists()).filter(|path| path.is_file()) {
-            self.open_at_path(readme, OpenMode::Focus, window, cx);
-        }
+        let names: Vec<PathBuf> = names.iter().map(|name| self.root.join(name)).collect();
+        let kinds = Kinds::read(&self.root, names.clone(), cx);
+        workers::detach(workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
+            // Something else may be open by now.
+            let is_empty = this.tabs.is_empty() && this.groups.floating.is_empty();
+            if let Some(readme) = names.into_iter().find(|path| kinds.exists(path)).filter(|path| is_empty && kinds.is_file(path)) {
+                this.open_at_path(readme, OpenMode::Focus, window, cx);
+            }
+        }));
     }
 
     /// `OpenFileDescriptor.navigate`: opens the file, the caret at a line's start.
     pub(super) fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_file(&path) {
+        if !self.has_file(&path, cx) {
             return;
         }
         self.remember(cx);
@@ -243,25 +253,25 @@ impl EditorArea {
     }
     /// Whether Recent Files lists what the tab of `path` shows, or showed: a file that still exists, or a comparison or log that
     /// is open (`isAllowedInRecentFilesModel`; `DefaultVcsLogFile` ends with its tab).
-    fn is_listed(&self, path: &Path) -> bool {
-        self.has_file(path) || self.tabs.iter().any(|tab| tab.path == path)
+    fn is_listed(&self, path: &Path, cx: &App) -> bool {
+        self.has_file(path, cx) || self.tabs.iter().any(|tab| tab.path == path)
     }
 
     /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first (`RecentlySelectedEditorListener`).
     pub(crate) fn switcher_items(&self, recent: bool, cx: &App) -> crate::switcher::Items {
         let open: Vec<&PathBuf> = self.tabs.iter().map(|tab| &tab.path).collect();
         let item = |path: &PathBuf| self.recent_file(path, cx);
-        let history = self.history.recent.iter().filter(|path| if recent { self.is_listed(path) } else { open.contains(path) });
+        let history = self.history.recent.iter().filter(|path| if recent { self.is_listed(path, cx) } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
         if !recent && files.len() < 2 {
             // Too few tabs to switch between: the files that were open too.
-            files = self.history.recent.iter().filter(|path| self.is_listed(path)).map(item).collect();
+            files = self.history.recent.iter().filter(|path| self.is_listed(path, cx)).map(item).collect();
         }
         let current = self.active.and_then(|index| self.tabs.get(index)).map(|tab| tab.path.clone());
         crate::switcher::Items {
             files,
-            edited: self.history.changed.iter().filter(|path| path.is_file()).map(item).collect(),
+            edited: self.history.changed.iter().filter(|path| files::is_file(path, cx)).map(item).collect(),
             tools: Vec::new(),
             current,
         }
@@ -299,7 +309,7 @@ impl EditorArea {
         self.history
             .recent
             .iter()
-            .filter(|path| self.is_listed(path) && !super::is_diff_key(path))
+            .filter(|path| self.is_listed(path, cx) && !super::is_diff_key(path))
             .map(|path| self.recent_file(path, cx))
             .collect()
     }
@@ -314,11 +324,11 @@ impl EditorArea {
     ) {
         use crate::switcher::OpenIn;
         self.remember(cx);
-        if open == OpenIn::RightSplit && paths.iter().any(|path| self.has_file(path)) {
-            return self.open_all_in_right_split(paths.into_iter().filter(|path| self.has_file(path)).collect(), window, cx);
+        if open == OpenIn::RightSplit && paths.iter().any(|path| self.has_file(path, cx)) {
+            return self.open_all_in_right_split(paths.into_iter().filter(|path| self.has_file(path, cx)).collect(), window, cx);
         }
         for path in paths.into_iter() {
-            if self.has_file(&path) {
+            if self.has_file(&path, cx) {
                 // `openEditorForFile` turns `reuseNotModifiedTabs` off meanwhile.
                 let before = match self.before_opening(self.side(), &path, window, cx) {
                     opening::BeforeOpening::Reused(selected) => opening::BeforeOpening::Selected(Some(selected)),

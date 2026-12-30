@@ -175,7 +175,9 @@ impl Editor {
         let copied = copied.trim();
         let is_file = || {
             let folder = self.document.path().and_then(|path| path.parent());
-            !copied.is_empty() && !copied.contains('\n') && folder.is_some_and(|folder| folder.join(copied).exists())
+            !copied.is_empty()
+                && !copied.contains('\n')
+                && folder.is_some_and(|folder| jolt_ui::files::kind(&folder.join(copied), cx) != jolt_ui::files::FileKind::Missing)
         };
         let address = crate::smart_keys::markdown_pasting::address(copied);
         address.map(str::to_owned).or_else(|| is_file().then(|| copied.to_owned()))

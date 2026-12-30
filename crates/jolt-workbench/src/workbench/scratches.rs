@@ -31,7 +31,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = path.map(|path| if path.is_dir() { path } else { path.parent().map(Path::to_path_buf).unwrap_or_default() });
+        let folder = path.and_then(|path| crate::files::folder_of(&path, cx));
         let title = scratches::new_file_text(cx);
         let selection = selected.as_ref().map(|(language, _)| *language);
         let popup = scratches::languages_popup(title.clone(), selection, &self.root, window, cx);

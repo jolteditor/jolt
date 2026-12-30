@@ -268,7 +268,7 @@ impl RecentLocations {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(area) = self.area.upgrade() else { return };
         let places = match self.source {
-            Source::History => area.read(cx).recent_places(self.only_edited),
+            Source::History => area.read(cx).recent_places(self.only_edited, cx),
             Source::Scratches => {
                 let edited = self.only_edited.then(|| area.read(cx).edited_files());
                 let mut files = crate::scratches::files();

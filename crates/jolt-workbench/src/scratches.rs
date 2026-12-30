@@ -19,6 +19,7 @@ use jolt_ui::text_metrics::{FontMetrics, java_string_width};
 
 use crate::file_type::{self, FileType};
 use crate::main_menu::message;
+use crate::project_files::Entry;
 use crate::project_view::scratch_dir;
 
 /// `ScratchChangeLanguageAction`.
@@ -184,11 +185,12 @@ pub(crate) fn folder_for(folder: Option<&Path>) -> Option<PathBuf> {
     Some(folder.filter(|folder| folder.starts_with(&scratches)).map_or(scratches, Path::to_path_buf))
 }
 
-/// `getNextAvailableName`: `name` with `extension`, and a number where a file of that name is there, whatever its extension.
-pub(crate) fn next_available(folder: &Path, name: &str, extension: &str) -> PathBuf {
+/// `getNextAvailableName`: `name` with `extension`, and a number where one of the folder's `files` has that name,
+/// whatever its extension.
+pub(crate) fn next_available(folder: &Path, name: &str, extension: &str, files: &[Entry]) -> PathBuf {
     let mut taken = std::collections::HashSet::new();
-    for file in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !path.is_dir()) {
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    for file in files.iter().filter(|entry| !entry.is_folder) {
+        let stem = file.path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
         let Some(rest) = stem.strip_prefix(&name.to_lowercase()) else { continue };
         if rest.is_empty() {
             taken.insert(0);
@@ -204,7 +206,7 @@ pub(crate) fn next_available(folder: &Path, name: &str, extension: &str) -> Path
 
 /// The text of Change Language for files; none unless all of them are scratch files (`ChangeLanguageAction.update`).
 pub(crate) fn change_language_text(files: &[PathBuf], cx: &App) -> Option<String> {
-    if files.is_empty() || !files.iter().all(|file| is_scratch(file) && !file.is_dir()) {
+    if files.is_empty() || !files.iter().all(|file| is_scratch(file) && !crate::files::is_folder(file, cx)) {
         return None;
     }
     let mut names: Vec<_> = files.iter().map(|file| file_type::of_file(file).language_name()).collect();
@@ -218,7 +220,7 @@ pub(crate) fn change_language_text(files: &[PathBuf], cx: &App) -> Option<String
 }
 
 /// The names that files get in another language (`updateFileExtension`); those that have it already stay.
-pub(crate) fn renamed_for(files: &[PathBuf], language: &'static FileType) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn renamed_for(files: &[PathBuf], language: &'static FileType, is_there: impl Fn(&Path) -> bool) -> Vec<(PathBuf, PathBuf)> {
     let Some(extension) = language.default_extension() else { return Vec::new() };
     let mut files: Vec<_> = files.iter().filter(|file| file_type::of_file(file) != language).collect();
     files.sort_by_key(|file| file.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
@@ -227,7 +229,7 @@ pub(crate) fn renamed_for(files: &[PathBuf], language: &'static FileType) -> Vec
         // `VfsUtil.getNextAvailableName`, once the files before have their new names.
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
         let is_taken =
-            |path: &PathBuf| renamed.iter().any(|(_, new)| new == path) || path.exists() && !renamed.iter().any(|(old, _)| old == path);
+            |path: &PathBuf| renamed.iter().any(|(_, new)| new == path) || is_there(path) && !renamed.iter().any(|(old, _)| old == path);
         let numbered = (1..).map(|number| file.with_file_name(format!("{stem}_{number}.{extension}")));
         let mut names = std::iter::once(file.with_file_name(format!("{stem}.{extension}"))).chain(numbered);
         let Some(new) = names.find(|name| !is_taken(name)) else { continue };
@@ -259,6 +261,16 @@ pub(crate) fn files() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entries(folder: &Path) -> Vec<Entry> {
+        let name = |entry: std::fs::DirEntry| {
+            let mark = if entry.path().is_dir() { "/" } else { "" };
+            entry.file_name().into_string().unwrap() + mark
+        };
+        let names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| name(entry.unwrap())).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        crate::project_files::Folders::of_test(folder, &names).get(folder).unwrap().entries.clone()
+    }
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
@@ -304,13 +316,13 @@ mod tests {
     fn free_names() {
         let folder = std::env::temp_dir().join(format!("jolt-scratch-names-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
-        assert_eq!(next_available(&folder, "scratch", "txt"), folder.join("scratch.txt"));
+        assert_eq!(next_available(&folder, "scratch", "txt", &entries(&folder)), folder.join("scratch.txt"));
         for name in ["Scratch.rs", "scratch_1.txt", "scratch_3.txt", "scratchy.txt"] {
             std::fs::write(folder.join(name), "").unwrap();
         }
         std::fs::create_dir(folder.join("scratch_2")).unwrap();
-        assert_eq!(next_available(&folder, "scratch", "txt"), folder.join("scratch_2.txt"));
-        assert_eq!(next_available(&folder, "buffer", "txt"), folder.join("buffer.txt"));
+        assert_eq!(next_available(&folder, "scratch", "txt", &entries(&folder)), folder.join("scratch_2.txt"));
+        assert_eq!(next_available(&folder, "buffer", "txt", &entries(&folder)), folder.join("buffer.txt"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -323,7 +335,7 @@ mod tests {
         }
         let files = ["scratch.txt", "scratch.rs", "b.txt", "a.go"].map(|name| folder.join(name));
         let rust = languages().into_iter().find(|language| language.name == "Rust").unwrap();
-        let found: Vec<_> = renamed_for(&files, rust).into_iter().map(|(_, new)| new).collect();
+        let found: Vec<_> = renamed_for(&files, rust, Path::exists).into_iter().map(|(_, new)| new).collect();
         assert_eq!(found, ["a.rs", "b.rs", "scratch_1.rs"].map(|name| folder.join(name)));
         std::fs::remove_dir_all(folder).unwrap();
     }

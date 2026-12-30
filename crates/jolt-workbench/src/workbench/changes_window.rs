@@ -147,7 +147,7 @@ impl Workbench {
                 let source = if id == "Diff.ShowDiff" { DiffSource::Changes } else { DiffSource::Chain };
                 self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, source, window, cx));
             }
-            "EditSource" => self.edit_files(&existing_files(shown.selected(cx)), window, cx),
+            "EditSource" => self.edit_files(&existing_files(shown.selected(cx), cx), window, cx),
             CREATE_PATCH => self.create_patch(shown.selected_or_all(cx), None, window, cx),
             GET => {
                 let (files, title) = (shown.wanted_versions(cx), shown.get_title(cx));

@@ -14,6 +14,7 @@
 //! folders and tracked files in a tree, each with a check box; the checked ones become the filter.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +26,10 @@ use gpui::{
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
+
+use crate::editor_area::Kinds;
+use crate::project_files::Reader;
+use crate::workers;
 
 /// `MAX_FOLDERS`: how many paths the filter takes.
 const MAX_FOLDERS: usize = 100;
@@ -107,68 +112,74 @@ pub(crate) struct StructureChooser {
 /// The tree's folders and tracked files (`FileSystemTreeImpl` with the chooser's descriptor: hidden
 /// files shown, the IDE's ignored names and Git's ignored and untracked files left out, the root
 /// itself not shown), folders first, then by path, case ignored.
-fn build_nodes(
-    root: &Path,
-    dir: &Path,
-    tracked: &HashSet<PathBuf>,
-    ignored: &HashSet<PathBuf>,
-    dirs: &mut HashSet<PathBuf>,
-) -> Vec<TreeNode<PathBuf>> {
-    let Ok(entries) = std::fs::read_dir(root.join(dir)) else { return Vec::new() };
-    let mut children: Vec<(bool, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .filter(|entry| !jolt_worker::is_ignored(&entry.file_name().to_string_lossy()))
-        .filter_map(|entry| {
-            let relative = dir.join(entry.file_name());
-            let is_dir = entry.file_type().ok()?.is_dir();
-            if ignored.contains(&relative) {
-                return None;
-            }
-            (is_dir || tracked.contains(&relative)).then_some((is_dir, relative))
-        })
-        .collect();
-    children.sort_by(|(a_dir, a), (b_dir, b)| {
-        b_dir.cmp(a_dir).then_with(|| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()))
-    });
-    children
-        .into_iter()
+fn build_nodes(dir: &Path, files: &ProjectFolders, dirs: &mut HashSet<PathBuf>) -> Vec<TreeNode<PathBuf>> {
+    let Some(entries) = files.folders.get(dir) else { return Vec::new() };
+    entries
+        .iter()
         .map(|(is_dir, path)| {
-            if is_dir {
+            if *is_dir {
                 dirs.insert(path.clone());
-                let nodes = build_nodes(root, &path, tracked, ignored, dirs);
+                let nodes = build_nodes(path, files, dirs);
                 // A folder with nothing to show has no expand control.
-                if nodes.is_empty() { TreeNode::leaf(path) } else { TreeNode::branch(path, nodes) }
+                if nodes.is_empty() { TreeNode::leaf(path.clone()) } else { TreeNode::branch(path.clone(), nodes) }
             } else {
-                TreeNode::leaf(path)
+                TreeNode::leaf(path.clone())
             }
         })
         .collect()
 }
 
-impl StructureChooser {
-    /// The chooser for the repository at `root`, with `initial` (relative paths, folders ending in a
-    /// slash) checked where they exist.
-    pub(crate) fn new(root: &Path, initial: &[String], cx: &mut Context<Self>) -> Self {
-        let repository = jolt_git::Repository::discover(root).ok_or(());
-        let tracked: HashSet<PathBuf> = repository
-            .as_ref()
-            .ok()
-            .and_then(|repository| repository.tracked_files(Path::new(".")).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let ignored: HashSet<PathBuf> =
-            repository.as_ref().ok().and_then(|repository| repository.ignored_paths().ok()).unwrap_or_default().into_iter().collect();
-        let mut dirs = HashSet::new();
-        let nodes = build_nodes(root, Path::new(""), &tracked, &ignored, &mut dirs);
-        let selection = Rc::new(RefCell::new(Selection::default()));
-        // `setSelection`: the existing paths of the filter.
-        for path in initial {
-            let path = PathBuf::from(path.trim_end_matches('/'));
-            if root.join(&path).exists() {
-                selection.borrow_mut().selected.insert(path);
+/// What the tree shows, by the folders' paths from the root.
+struct ProjectFolders {
+    /// What each has, sorted, and whether that is a folder.
+    folders: HashMap<PathBuf, Vec<(bool, PathBuf)>>,
+}
+
+impl ProjectFolders {
+    async fn read(root: PathBuf, reader: Reader, repository: Option<crate::git::Repository>) -> Self {
+        let (tracked, ignored) = match &repository {
+            Some(repository) => futures::join!(repository.tracked_files(), repository.ignored_paths()),
+            None => (Ok(Vec::new()), Ok(Vec::new())),
+        };
+        let set = |paths: jolt_git::Result<Vec<PathBuf>>| paths.unwrap_or_default().into_iter().collect::<HashSet<_>>();
+        let (tracked, ignored) = (set(tracked), set(ignored));
+        let mut folders = HashMap::new();
+        let mut level = vec![root.clone()];
+        while !level.is_empty() {
+            let mut next = Vec::new();
+            for (folder, entries) in reader.read_all(std::mem::take(&mut level)).await {
+                let mut children: Vec<(bool, PathBuf)> = Vec::new();
+                for entry in entries {
+                    let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                    let Ok(relative) = entry.path.strip_prefix(&root) else { continue };
+                    let is_dir = entry.is_folder && !entry.is_link;
+                    if jolt_worker::is_ignored(&name) || ignored.contains(relative) || !is_dir && !tracked.contains(relative) {
+                        continue;
+                    }
+                    children.push((is_dir, relative.to_owned()));
+                    if is_dir {
+                        next.push(entry.path.clone());
+                    }
+                }
+                children.sort_by(|(a_dir, a), (b_dir, b)| {
+                    b_dir.cmp(a_dir).then_with(|| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()))
+                });
+                folders.insert(folder.strip_prefix(&root).unwrap_or(&folder).to_owned(), children);
             }
+            level = next;
         }
+        Self { folders }
+    }
+}
+
+impl StructureChooser {
+    /// The chooser for the repository at `root`, with the paths `initial` checked.
+    fn new(root: &Path, files: &ProjectFolders, initial: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let mut dirs = HashSet::new();
+        let nodes = build_nodes(Path::new(""), files, &mut dirs);
+        let selection = Rc::new(RefCell::new(Selection::default()));
+        // `setSelection`.
+        selection.borrow_mut().selected.extend(initial);
         let dirs = Rc::new(dirs);
         let view = cx.entity().downgrade();
         let tree = cx.new(|cx| {
@@ -403,8 +414,37 @@ pub(crate) fn show(
     cx: &mut App,
     on_ok: impl FnOnce(Vec<String>, &mut App) + 'static,
 ) {
-    let (root, place_root) = (root.to_path_buf(), root);
-    let content = cx.new(|cx| StructureChooser::new(&root, &initial, cx));
+    let root = root.to_path_buf();
+    let initial: Vec<_> = initial.iter().map(|path| PathBuf::from(path.trim_end_matches('/'))).collect();
+    let repository = crate::git::Repository::discover(&root, cx);
+    let files = ProjectFolders::read(root.clone(), Reader::new(&root, cx), repository);
+    let kinds = Kinds::read(&root, initial.iter().map(|path| root.join(path)).collect(), cx);
+    let read = async move { futures::join!(files, kinds) };
+    let open = move |(files, kinds): (ProjectFolders, Kinds), window: &mut Window, cx: &mut App| {
+        // The filter's paths that are there.
+        let initial = initial.into_iter().filter(|path| kinds.exists(&root.join(path))).collect();
+        open(root, &files, initial, window, cx, on_ok);
+    };
+    match workers::in_time(read, cx) {
+        Ok(read) => open(read, window, cx),
+        Err(later) => window
+            .spawn(cx, async move |cx| {
+                let read = later.await;
+                cx.update(|window, cx| open(read, window, cx)).ok();
+            })
+            .detach(),
+    }
+}
+
+fn open(
+    root: PathBuf,
+    files: &ProjectFolders,
+    initial: Vec<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+    on_ok: impl FnOnce(Vec<String>, &mut App) + 'static,
+) {
+    let content = cx.new(|cx| StructureChooser::new(&root, files, initial, cx));
     let read = content.clone();
     let enabled = content.downgrade();
     let focus = content.read(cx).tree.read(cx).focus_handle(cx);
@@ -417,7 +457,7 @@ pub(crate) fn show(
         // `getPreferredFocusedComponent`: the tree.
         focus: Some(focus),
         content_min_size: Some(StructureChooser::minimum_size()),
-        place: Some(jolt_settings::window_state::dialog_place(&place_root, "git4idea.history.wholeTree.VcsStructureChooser", window, cx)),
+        place: Some(jolt_settings::window_state::dialog_place(&root, "git4idea.history.wholeTree.VcsStructureChooser", window, cx)),
         ..jolt_ui::dialog::DialogOptions::new("Select Paths to Filter by", content, StructureChooser::preferred_size())
     };
     jolt_ui::dialog::DialogWrapper::open(

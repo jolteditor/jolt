@@ -68,8 +68,8 @@ pub use kept_splitter::{kept_proportion, kept_splitter};
 pub use log_options::{LogOption, LogOptions};
 pub use log_properties::{LogColumn, LogProperties, LogPropertiesChanged};
 pub use pages::{
-    AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, LIVE_TEMPLATES, MainMenuMode, NavBarLocation,
-    PRESENTATION_ASSISTANT, STICKY_LINES, UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template,
+    AppearanceOptions, DiffSettings, FileIcons, GeneralOptions, GitOptions, GitSigning, LIVE_TEMPLATES, MainMenuMode, NavBarLocation,
+    PRESENTATION_ASSISTANT, ReadGitSigning, STICKY_LINES, UPDATES, UpdateOptions, UpdateService, edit_live_template, edit_postfix_template,
     save_as_live_template, set_shows_intention_preview, shows_breadcrumbs_for, shows_intention_preview,
 };
 pub use paths_filter::{PathsFilter, PathsFilterUi};

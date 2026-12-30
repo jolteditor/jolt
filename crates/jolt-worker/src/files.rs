@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use jolt_protocol::{
-    ContentHash, FileChange, FileOnDisk, FileSaved, FileStamp, FileToSave, FileToggled, KnownFile, ReadChangedFiles, ReadFile, SaveFiles,
-    ToggleFilesReadOnly, WorkerPath,
+    ContentHash, FileChange, FileOnDisk, FileSaved, FileStamp, FileToSave, FileToggled, KnownFile, OverwriteFile, ReadChangedFiles,
+    ReadFile, SaveFiles, ToggleFilesReadOnly, WorkerPath,
 };
 use tempfile::NamedTempFile;
 
@@ -188,6 +188,15 @@ pub fn replace(path: &Path, expected: Option<ContentHash>, content: &[u8]) -> Re
         staged.persist_noclobber(&target).map_err(|error| error.error)?;
     }
     Ok(true)
+}
+
+/// `OverwriteFile`
+pub fn write(request: &OverwriteFile) -> io::Result<()> {
+    let path = request.path.to_path_buf().ok_or_else(|| io::Error::other(OTHER_SYSTEM))?;
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(path, &request.content)
 }
 
 /// Gives what was written to the drive. On macOS it may stay in the drive's own memory, as emptying that takes some

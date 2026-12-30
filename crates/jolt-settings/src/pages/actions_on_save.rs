@@ -171,7 +171,6 @@ impl ActionsOnSavePage {
             let types = root.as_deref().map(|root| ApplicableTypes::of(root, action, cx)).unwrap_or_default();
             (action, types)
         });
-        let has_vcs = root.as_deref().is_some_and(|root| jolt_git::Repository::discover(root).is_some());
         let page = cx.weak_entity();
         let measured = page.clone();
         let table = cx.new(|cx| {
@@ -189,8 +188,16 @@ impl ActionsOnSavePage {
             table.set_row_count(ACTIONS.len(), cx);
             table
         });
-        let shown = Shown { options: saved.clone(), types: Rc::new(types), has_vcs };
-        Self { root, shown, saved, table, types_popup: None, menu: ContextMenu::default(), has_row_height: false }
+        let shown = Shown { options: saved.clone(), types: Rc::new(types), has_vcs: false };
+        let mut this = Self { root, shown, saved, table, types_popup: None, menu: ContextMenu::default(), has_row_height: false };
+        let signing = super::git::read_signing(cx);
+        jolt_ui::answers::detach(jolt_ui::answers::then(signing, &mut this, cx, |this, signing, cx| {
+            // Only a project in a repository has some.
+            this.shown.has_vcs = signing.is_some();
+            this.table.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }));
+        this
     }
 
     pub fn is_modified(&self, _: &App) -> bool {

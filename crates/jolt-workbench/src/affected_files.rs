@@ -246,6 +246,7 @@ mod tests {
         std::fs::create_dir(root.join("in")).unwrap();
         std::fs::rename(root.join("old"), root.join("in/new")).unwrap();
         commit(folder.path(), &[("a", "two\n")], "second");
+        let _files = crate::test_support::know(&root, &["", "in"], cx);
         let hash = repository.head().unwrap();
         let last = CommitHash::parse(&hash).unwrap();
         let of = |file: Option<&str>| AffectedFilesOf { repository: at.clone(), commit: last, file: file.map(Into::into) };

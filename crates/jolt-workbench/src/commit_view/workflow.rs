@@ -24,7 +24,9 @@ use super::{AfterCommit, CommitStarted, CommitView};
 use crate::amend_commit::AmendData;
 use crate::background_processes::Status;
 use crate::commit_message::{self, CommitMessage, message_text, set_message};
+use crate::editor_area::PartialTexts;
 use crate::editor_area::SaveReason;
+use crate::git::Repository;
 use crate::git_operations::VCS_NOTIFICATIONS;
 use crate::main_menu::{control_text, message};
 use crate::message_history;
@@ -121,7 +123,7 @@ impl CommitView {
     }
 
     /// What the commit takes, and the texts that open files have in it, by their full paths.
-    fn what(&self, cx: &mut Context<Self>) -> (What, Vec<(PathBuf, Arc<String>)>) {
+    fn what(&self, partial: &PartialTexts, cx: &mut Context<Self>) -> (What, Vec<(PathBuf, Arc<String>)>) {
         if self.staging {
             return (What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all(cx)) }, Vec::new());
         }
@@ -131,7 +133,7 @@ impl CommitView {
         let mut texts = Vec::new();
         for change in self.status.changes.iter().filter(|change| included.contains(&change.path)) {
             let path = self.absolute(&change.path);
-            let part = self.editors.update(cx, |editors, cx| editors.partial_content(&path, cx)).ok().flatten();
+            let part = self.editors.update(cx, |editors, cx| editors.partial_content(&path, partial, cx)).ok().flatten();
             if let Some((text, part)) = part {
                 texts.push((path.clone(), text));
                 let old_path = change.old_path.as_ref().map(|old| self.absolute(old));
@@ -172,12 +174,31 @@ impl CommitView {
         cx.emit(CommitStarted);
         // `FileDocumentManager.saveAllDocuments`. A file that can't be saved doesn't stop the commit.
         self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx)).ok();
+        self.is_committing = true;
+        let paths = if self.staging { Vec::new() } else { self.included.borrow().files().iter().map(|path| self.absolute(path)).collect() };
+        let partial = self.editors.update(cx, |editors, cx| editors.read_partial(paths, cx));
+        let partial = async move {
+            match partial {
+                Ok(partial) => partial.await,
+                Err(_) => PartialTexts::default(),
+            }
+        };
+        workers::detach(workers::then(partial, self, cx, move |this, partial, cx| this.commit_with(repository, text, partial, after, cx)));
+    }
+
+    fn commit_with(
+        &mut self,
+        repository: Repository,
+        text: String,
+        partial: PartialTexts,
+        after: Option<AfterCommit>,
+        cx: &mut Context<Self>,
+    ) {
         let (amend, staging) = (self.amend, self.staging);
         let included = self.included.borrow().files().clone();
-        let (what, texts) = self.what(cx);
+        let (what, texts) = self.what(&partial, cx);
         // `saveCommitMessageBeforeCommit`.
         self.message_policy.before_commit(&text);
-        self.is_committing = true;
         let title = if staging {
             message(GIT, "stage.commit.process", &[], cx)
         } else {
@@ -194,7 +215,7 @@ impl CommitView {
                 repository.commit(&text, content, amend).await
             }
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let result = task.await.map_err(|error| error.to_string());
             this.update(cx, |this, cx| {
                 this.is_committing = false;

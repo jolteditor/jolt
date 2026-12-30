@@ -134,7 +134,7 @@ impl EditorArea {
     pub(crate) fn go_to_bookmark(&mut self, bookmark: &Bookmark, window: &mut Window, cx: &mut Context<Self>) {
         match bookmark {
             Bookmark::Line(line) => self.jump(line.path.clone(), Some(line.line), window, cx),
-            Bookmark::File(path) if path.is_dir() => cx.emit(EditorAreaEvent::SelectInProject(path.clone())),
+            Bookmark::File(path) if crate::files::is_folder(path, cx) => cx.emit(EditorAreaEvent::SelectInProject(path.clone())),
             Bookmark::File(path) => self.jump(path.clone(), None, window, cx),
             Bookmark::Invalid(_) => {}
         }

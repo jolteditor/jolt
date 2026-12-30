@@ -12,6 +12,7 @@
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkContext, BookmarkState};
 use crate::changes_tree::ChangesTree;
+use crate::files;
 use crate::layout_code::Step;
 use crate::main_menu::{FileState, PROJECT_ACTION, separator_of};
 use jolt_editor::document::FileFormat;
@@ -148,9 +149,7 @@ impl Workbench {
         let (paths, in_editor) = self.current_files(window, cx);
         let in_project_view = self.project_view.focus_handle(cx).contains_focused(window, cx);
         let editor = editors.active_path().map(|path| self.root.join(path));
-        let is_read_only = |path: &&PathBuf| {
-            editors.is_read_only(path).unwrap_or_else(|| std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()))
-        };
+        let is_read_only = |path: &&PathBuf| editors.is_read_only(path).unwrap_or_else(|| files::is_read_only(path, cx));
         let single = match paths.as_slice() {
             [path] => Some(path),
             _ => None,
@@ -159,8 +158,8 @@ impl Workbench {
         let known = crate::main_menu::last_files(cx).filter(|last| paths.len() > 1 && last.paths == paths);
         let known = known.map(|last| (last.folders, last.read_only, last.can_copy, last.can_move));
         let (folders, read_only, can_copy, can_move) = known.unwrap_or_else(|| {
-            let folders = if in_editor { 0 } else { paths.iter().filter(|path| path.is_dir()).count() };
-            let can_move = !paths.contains(&self.root) && super::can_move(&paths);
+            let folders = if in_editor { 0 } else { paths.iter().filter(|path| files::is_folder(path, cx)).count() };
+            let can_move = !paths.contains(&self.root) && super::can_move(&paths, |path| files::is_folder(path, cx));
             (folders, paths.iter().filter(is_read_only).count(), super::can_copy(&paths), can_move)
         });
         FileState {
@@ -294,7 +293,7 @@ impl Workbench {
         };
         if !needs_git {
             // At once, as the next keys may be for its dialog.
-            let info = FileInfo::without_git(path.is_dir());
+            let info = FileInfo::without_git(files::is_folder(&path, cx));
             return perform(self, path, info, window, cx);
         }
         let info = FileInfo::read(&path, None, cx);

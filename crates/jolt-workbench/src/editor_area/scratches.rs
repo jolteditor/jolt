@@ -6,10 +6,14 @@
 
 //! Making scratch files, and changing their languages.
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::file_type::FileType;
 use crate::main_menu::message;
+use crate::project_files::Reader;
 use crate::scratches;
+use crate::workers;
 
 /// `ide.scratch.buffers`.
 const BUFFERS: usize = 5;
@@ -26,7 +30,7 @@ impl EditorArea {
     /// scratch files. `then` gets where it is.
     pub(crate) fn create_scratch(
         &mut self,
-        language: &FileType,
+        language: &'static FileType,
         text: String,
         folder: Option<&Path>,
         window: &mut Window,
@@ -34,8 +38,12 @@ impl EditorArea {
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some((folder, extension)) = scratches::folder_for(folder).zip(language.default_extension()) else { return };
-        let path = scratches::next_available(&folder, "scratch", extension);
-        self.create_opened(path, text, window, cx, then);
+        let (reader, read) = (Reader::new(&self.root, cx), folder.clone());
+        let files = async move { reader.read(&read).await };
+        workers::detach(workers::then_in(files, self, window, cx, move |this, files, window, cx| {
+            let path = scratches::next_available(&folder, "scratch", extension, &files);
+            this.create_opened(path, text, window, cx, then);
+        }));
     }
 
     fn create_opened(
@@ -64,25 +72,19 @@ impl EditorArea {
     pub(crate) fn new_scratch_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = scratches::folder_for(None) else { return };
         let path = folder.join(format!("buffer{}.txt", next_buffer()));
-        if !path.is_file() {
+        if !crate::files::is_file(&path, cx) {
             self.create_opened(path, String::new(), window, cx, |_, _, _, _| {});
             return;
         }
         self.with_document(&path.clone(), window, cx, move |this, editor, window, cx| {
-            if let Some(editor) = editor {
-                let length = editor.read(cx).document().len_chars();
-                let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
-                if length > 0 {
-                    this.run_command(
-                        &command,
-                        true,
-                        Done::default(),
-                        vec![(path.clone(), editor, vec![(0..length, String::new())])],
-                        None,
-                        cx,
-                    );
-                    this.save_again(&path, window, cx);
-                }
+            // It may only now be known not to be there.
+            let Some(editor) = editor else { return this.create_opened(path, String::new(), window, cx, |_, _, _, _| {}) };
+            let length = editor.read(cx).document().len_chars();
+            let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
+            if length > 0 {
+                let edits = vec![(path.clone(), editor, vec![(0..length, String::new())])];
+                this.run_command(&command, true, Done::default(), edits, None, cx);
+                this.save_again(&path, window, cx);
             }
             this.open(path, window, cx);
         });
@@ -97,7 +99,25 @@ impl EditorArea {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<(PathBuf, PathBuf)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let renamed = scratches::renamed_for(files, language);
+        let folders: HashSet<_> = files.iter().filter_map(|file| file.parent()).map(Path::to_owned).collect();
+        let (reader, files) = (Reader::new(&self.root, cx), files.to_vec());
+        let there = async move {
+            let read = futures::future::join_all(folders.iter().map(|folder| reader.read(folder))).await;
+            read.into_iter().flatten().map(|entry| entry.path).collect::<HashSet<_>>()
+        };
+        workers::detach(workers::then_in(there, self, window, cx, move |this, there, window, cx| {
+            let renamed = scratches::renamed_for(&files, language, |path| there.contains(path));
+            this.rename_for_language(renamed, window, cx, then);
+        }));
+    }
+
+    fn rename_for_language(
+        &mut self,
+        renamed: Vec<(PathBuf, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<(PathBuf, PathBuf)>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let command = message("messages.LangBundle", "command.name.change.language", &[], cx);
         // `changeLanguageWithUndo` passes over files that can't be renamed.
         self.rename_files(&command, renamed.clone(), window, cx, |this, done, window, cx| {

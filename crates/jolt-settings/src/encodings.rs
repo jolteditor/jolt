@@ -20,7 +20,7 @@ use crate::{AppProperties, ProjectProperties};
 const PROPERTY: &str = "encodings";
 const GLOBAL: &str = "default.encoding";
 /// `EncodingProjectManagerImpl`'s file, and what it calls the project's encoding (`PROJECT_URL`).
-const FILE: &str = ".idea/encodings.xml";
+pub const FILE: &str = ".idea/encodings.xml";
 const PROJECT_URL: &str = "PROJECT";
 
 /// `BOMForNewUTF8Files`: whether new files in UTF-8 start with a byte order mark.
@@ -74,12 +74,12 @@ impl Encodings {
         *self = Self { asked: std::mem::take(&mut self.asked), ..chosen };
     }
 
-    fn read(root: &Path) -> Self {
+    /// `xml` is the project's [`FILE`], for one that Jolt has nothing of.
+    fn read(root: &Path, xml: Option<&str>) -> Self {
         if let Some(Value::Object(saved)) = ProjectProperties::get(root, PROPERTY) {
             return Self::from_json(root, &saved);
         }
-        let file = std::fs::read_to_string(root.join(FILE)).ok();
-        file.and_then(|text| Self::from_xml(root, &text)).unwrap_or_default()
+        xml.and_then(|text| Self::from_xml(root, text)).unwrap_or_default()
     }
 
     fn from_json(root: &Path, saved: &Map<String, Value>) -> Self {
@@ -173,9 +173,9 @@ impl State {
     }
 }
 
-/// Before the files of the project in `root` are opened.
-pub fn project_opened(root: &Path) {
-    let encodings = Encodings::read(root);
+/// Before the files of the project in `root` are opened. `xml` is what its [`FILE`] has.
+pub fn project_opened(root: &Path, xml: Option<&str>) {
+    let encodings = Encodings::read(root, xml);
     let projects = &mut state().projects;
     projects.retain(|(project, _)| project != root);
     projects.push((root.to_owned(), encodings));
@@ -207,7 +207,7 @@ pub fn of(path: &Path) -> Charset {
 pub fn of_project(root: &Path) -> Encodings {
     let of = |state: &State| Some(state.projects.iter().find(|(project, _)| project == root)?.1.clone());
     let known = of(&state());
-    known.unwrap_or_else(|| Encodings::read(root))
+    known.unwrap_or_else(|| Encodings::read(root, None))
 }
 
 /// Changes what is chosen in the project in `root`, and keeps it.
@@ -221,7 +221,7 @@ pub fn change(root: &Path, change: impl FnOnce(&mut Encodings)) {
         projects.retain(|(project, _)| project != root);
         // The repository's other worktrees that are open have the same.
         for (project, encodings) in projects.iter_mut().filter(|(project, _)| ProjectProperties::are_shared(project, root)) {
-            *encodings = Encodings::read(project);
+            *encodings = Encodings::read(project, None);
         }
         projects.push((root.to_owned(), encodings));
     }
@@ -318,7 +318,7 @@ mod tests {
     fn follow_their_files() {
         let root = Path::new("/jolt-test-encodings");
         ProjectProperties::keep_in_memory(root);
-        project_opened(root);
+        project_opened(root, None);
         let cyrillic = Charset::named("windows-1251").unwrap();
         change(root, |encodings| {
             encodings.files.insert(root.join("a/b.txt"), cyrillic);

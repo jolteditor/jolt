@@ -53,7 +53,7 @@ pub use file_encodings::{FileEncodingsPage, FileIcons};
 pub use folding::CodeFoldingPage;
 pub use font::FontPage;
 pub use general::{GeneralOptions, GeneralPage};
-pub use git::{GitOptions, GitPage};
+pub use git::{GitOptions, GitPage, GitSigning, ReadGitSigning};
 pub use inlay_hints::InlayHintsPage;
 pub use live_templates::{ID as LIVE_TEMPLATES, LiveTemplatesPage, edit_live_template, save_as_live_template};
 pub use log::LogPage;

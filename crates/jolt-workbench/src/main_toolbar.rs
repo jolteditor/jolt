@@ -19,11 +19,16 @@
 
 pub mod contents;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+
 use gpui::{
     AnyElement, App, Div, Edges, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder as _, px,
 };
+use jolt_protocol::{FileOnDisk, ReadFile};
 use jolt_settings::{AppearanceOptions, MainMenuMode};
 use jolt_ui::avatar_icon::AvatarIcon;
 use jolt_ui::current_theme::{main_toolbar, popup, run_widget, window as window_theme};
@@ -394,7 +399,29 @@ impl MainToolbarModel {
 /// The color index the project's `.idea/workspace.xml` stores: the `ProjectColorInfo` component
 /// holds JSON with an `associatedIndex` (`ProjectColorInfoManager`), -1 or out of range for none.
 pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
-    let workspace = std::fs::read_to_string(root.join(".idea/workspace.xml")).ok()?;
+    /// Of the projects that were asked for, none until the worker has answered.
+    static COLORS: LazyLock<Mutex<HashMap<PathBuf, Option<usize>>>> = LazyLock::new(Mutex::default);
+    let colors = || COLORS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(color) = colors().get(root) {
+        return *color;
+    }
+    let of = root.to_owned();
+    let answered = move |file: FileOnDisk, cx: Option<&mut App>| {
+        let color = crate::files::content(file).and_then(|workspace| color_index_in(&String::from_utf8_lossy(&workspace)));
+        colors().insert(of, color);
+        if let Some(cx) = cx.filter(|_| color.is_some()) {
+            cx.refresh_windows();
+        }
+    };
+    let path = crate::workers::folder(&root.join(".idea/workspace.xml"));
+    colors().insert(root.to_owned(), None);
+    if !crate::workers::ask_from_anywhere(ReadFile { path, most: jolt_editor::document::CONTENT_LOAD_LIMIT }, answered) {
+        colors().remove(root);
+    }
+    colors().get(root).copied().flatten()
+}
+
+fn color_index_in(workspace: &str) -> Option<usize> {
     let start = workspace.find("<component name=\"ProjectColorInfo\">")?;
     let component = &workspace[start..];
     let component = &component[..component.find("</component>")?];
@@ -1616,21 +1643,15 @@ mod compression_tests {
 
     #[test]
     fn reads_the_stored_project_color() {
-        let dir = std::env::temp_dir().join(format!("jolt-color-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join(".idea")).unwrap();
         let workspace = |index: &str| {
             format!(
                 "<project version=\"4\">\n  <component name=\"ProjectColorInfo\">{{\n  &quot;associatedIndex&quot;: {index},\n  &quot;fromUser&quot;: false\n}}</component>\n</project>\n"
             )
         };
-        std::fs::write(dir.join(".idea/workspace.xml"), workspace("2")).unwrap();
-        assert_eq!(stored_color_index(&dir), Some(2));
-        std::fs::write(dir.join(".idea/workspace.xml"), workspace("-1")).unwrap();
-        assert_eq!(stored_color_index(&dir), None);
-        std::fs::write(dir.join(".idea/workspace.xml"), workspace("9")).unwrap();
-        assert_eq!(stored_color_index(&dir), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(stored_color_index(&dir), None);
+        assert_eq!(color_index_in(&workspace("2")), Some(2));
+        assert_eq!(color_index_in(&workspace("-1")), None);
+        assert_eq!(color_index_in(&workspace("9")), None);
+        assert_eq!(color_index_in(""), None);
     }
 
     /// A window with the toolbar, and the widgets that were clicked in it.

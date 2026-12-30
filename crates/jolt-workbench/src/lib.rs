@@ -65,6 +65,7 @@ mod file_statuses;
 mod file_structure_popup;
 mod file_type;
 mod file_watcher;
+mod files;
 mod filter_popups;
 mod find_files;
 mod folding;
@@ -236,6 +237,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
+    workers::start(cx);
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: jolt_worker::is_ignored });
     annotate::follow_log_options(cx);
     update_info_filter::init(cx);
@@ -316,7 +318,7 @@ pub fn open_or_activate(root: PathBuf, cx: &mut App) {
 /// `ReopenProjectAction`: opens a recent project, or says over `frame` that its folder is gone and offers to forget it.
 pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
-        if path.exists() {
+        if files::exists(&path, cx) {
             return open_or_activate(path, cx);
         }
         let message = |key: &str, args: &[&str], cx: &App| {

@@ -20,7 +20,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::titled_separator::TitledSeparator;
 
 use super::{CODE_CLEANUP_KEY, CODE_INSIGHT, LastRun, OPTIMIZE_IMPORTS_KEY, Options, PROCESS_CHANGED_TEXT_KEY, Part, Step, run, selection};
-use crate::editor_area::{FileChanges, changes_of};
+use crate::editor_area::{Base, FileChanges};
 use crate::language_servers::LanguageServers;
 use crate::main_menu::{control_text, message};
 
@@ -203,15 +203,13 @@ impl Render for LayoutCodeDialog {
 /// `ShowReformatFileDialog`: asks, and then reformats.
 pub(crate) fn show(servers: &WeakEntity<LanguageServers>, path: &Path, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
     let text = editor.read(cx).document().clone();
-    let changes = {
-        let path = path.to_path_buf();
-        cx.background_spawn(async move { changes_of(&path, &text.contents()) })
-    };
+    let base = super::base_of(path, cx);
     let (servers, path) = (servers.clone(), path.to_path_buf());
     window
         .spawn(cx, async move |cx| {
-            let changes = changes.await;
-            cx.update(|window, cx| open(servers, &path, editor, changes, window, cx)).ok();
+            let base = base.await;
+            let changes = base.changes(&text.contents());
+            cx.update(|window, cx| open(servers, &path, editor, base, changes, window, cx)).ok();
         })
         .detach();
 }
@@ -220,6 +218,7 @@ fn open(
     servers: WeakEntity<LanguageServers>,
     path: &Path,
     editor: Entity<Editor>,
+    base: Base,
     changes: FileChanges,
     window: &mut Window,
     cx: &mut App,
@@ -267,7 +266,7 @@ fn open(
         let dialog = content.read(cx);
         dialog.save();
         let part = match (dialog.scope, selected) {
-            (Scope::Changed, _) => Part::Changed,
+            (Scope::Changed, _) => Part::Changed(base.clone()),
             (Scope::Selected, Some(range)) => Part::Selected(range),
             _ => Part::Whole,
         };

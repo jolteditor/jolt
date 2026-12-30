@@ -15,6 +15,7 @@ use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::{Document, DocumentChange};
 
 use super::model::{Bookmark, Bookmarks, InvalidBookmark, LineBookmark};
+use crate::editor_area::Kinds;
 
 /// The changed bookmarks, and what each is now, if anything (`BookmarksManager.update`'s map).
 pub type Updates = Vec<(Bookmark, Option<Bookmark>)>;
@@ -246,28 +247,37 @@ impl Bookmarks {
     }
 }
 
+/// What the files of bookmarks have on the disk.
+pub struct OnDisk {
+    pub kinds: Kinds,
+    /// Those of files that aren't open.
+    pub texts: HashMap<PathBuf, Arc<Document>>,
+}
+
+/// The files that aren't open whose texts [`validated`] needs.
+pub fn wanted_texts(bookmarks: &[Bookmark], just_loaded: bool, is_open: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let wanted = bookmarks.iter().filter_map(|bookmark| match bookmark {
+        Bookmark::Line(line) if just_loaded && line.expected_text.is_some() => Some(&line.path),
+        Bookmark::Invalid(invalid) if invalid.line.is_some() && invalid.expected_text.is_some() => Some(&invalid.path),
+        _ => None,
+    });
+    let wanted: HashSet<_> = wanted.filter(|path| !is_open(path)).cloned().collect();
+    wanted.into_iter().collect()
+}
+
 /// `validateAndUpdate`: looks at the files of the bookmarks. Those that are gone make their bookmarks invalid, and invalid
 /// ones whose text is back are valid again. `documents` are the open files' texts. For a background thread.
-pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Document>>, just_loaded: bool) -> Updates {
-    let mut read: HashMap<PathBuf, Option<Arc<Document>>> = HashMap::new();
-    let mut document = |path: &Path| match documents.get(path) {
-        Some(document) => Some(document.clone()),
-        None => read
-            .entry(path.to_owned())
-            .or_insert_with(|| match jolt_editor::document::open(path) {
-                jolt_editor::Opened::Text(document) => Some(document),
-                _ => None,
-            })
-            .clone(),
-    };
+pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Document>>, on_disk: &OnDisk, just_loaded: bool) -> Updates {
+    let OnDisk { kinds, texts } = on_disk;
+    let document = |path: &Path| documents.get(path).or_else(|| texts.get(path)).cloned();
     let mut updates = Updates::new();
     for bookmark in bookmarks {
         let new = match &bookmark {
-            Bookmark::File(path) if !path.exists() => {
+            Bookmark::File(path) if kinds.is_gone(path) => {
                 let (path, none) = (path.clone(), None::<String>);
                 Bookmark::Invalid(InvalidBookmark { path, line: None, expected_text: none.clone(), memorial_key: none, is_memorial: false })
             }
-            Bookmark::Line(line) if !line.path.exists() => line.invalidated(),
+            Bookmark::Line(line) if kinds.is_gone(&line.path) => line.invalidated(),
             // `createBookmark(map)`: the file may have changed since the bookmarks were stored.
             Bookmark::Line(line) if just_loaded => {
                 let Some(expected) = &line.expected_text else { continue };
@@ -278,8 +288,8 @@ pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Docu
                     None => line.invalidated(),
                 }
             }
-            Bookmark::Invalid(InvalidBookmark { path, line: None, .. }) if path.exists() => Bookmark::File(path.clone()),
-            Bookmark::Invalid(invalid @ InvalidBookmark { line: Some(line), .. }) if invalid.path.exists() => {
+            Bookmark::Invalid(InvalidBookmark { path, line: None, .. }) if kinds.exists(path) => Bookmark::File(path.clone()),
+            Bookmark::Invalid(invalid @ InvalidBookmark { line: Some(line), .. }) if kinds.exists(&invalid.path) => {
                 let found = match &invalid.expected_text {
                     None => Some(*line),
                     Some(expected) => document(&invalid.path).and_then(|document| line_with_text(&document, expected, *line)),
@@ -294,20 +304,13 @@ pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Docu
     updates
 }
 
-/// The texts of lines in files that aren't open. For a background thread.
-pub fn read_lines(lines: Vec<(PathBuf, usize)>) -> Vec<((PathBuf, usize), String)> {
-    let mut read: HashMap<PathBuf, Option<Arc<Document>>> = HashMap::new();
-    let mut texts = Vec::new();
-    for (path, line) in lines {
-        let document = read.entry(path.clone()).or_insert_with(|| match jolt_editor::document::open(&path) {
-            jolt_editor::Opened::Text(document) => Some(document),
-            _ => None,
-        });
-        if let Some(text) = document.as_ref().and_then(|document| line_text(document, line)) {
-            texts.push(((path, line), text));
-        }
-    }
-    texts
+/// The texts of lines in files that aren't open.
+pub fn read_lines(lines: Vec<(PathBuf, usize)>, documents: &HashMap<PathBuf, Arc<Document>>) -> Vec<((PathBuf, usize), String)> {
+    let text = |(path, line): (PathBuf, usize)| {
+        let text = line_text(documents.get(&path)?, line)?;
+        Some(((path, line), text))
+    };
+    lines.into_iter().filter_map(text).collect()
 }
 
 #[cfg(test)]
@@ -399,7 +402,8 @@ mod tests {
         let documents = HashMap::from([("a".into(), Arc::new(Document::from_text("x\ny\ntwo\n")))]);
         let invalid = bookmarks.bookmarks().find(|bookmark| !bookmark.is_line()).unwrap().clone();
         // Only for a file that exists.
-        assert!(validated(vec![invalid], &documents, false).is_empty());
+        let on_disk = OnDisk { kinds: Kinds::default(), texts: HashMap::new() };
+        assert!(validated(vec![invalid], &documents, &on_disk, false).is_empty());
     }
 
     #[test]

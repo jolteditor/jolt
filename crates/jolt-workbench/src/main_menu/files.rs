@@ -323,7 +323,7 @@ impl FileState {
         let count = self.paths.len().min(2).to_string();
         match self.paths.first() {
             Some(first) if !self.in_editor => {
-                let key = if first.is_dir() { "action.selected.directory.text" } else { "action.selected.file.text" };
+                let key = if crate::files::is_folder(first, cx) { "action.selected.directory.text" } else { "action.selected.file.text" };
                 message(BUNDLE, key, &[&count], cx)
             }
             _ => message("messages.VcsBundle", "group.mainmenu.vcs.current.file.text", &[], cx),
@@ -356,7 +356,7 @@ impl MainMenuContext {
         if let Some(file) = self.file.as_ref().filter(|_| !has_files && id == "Vcs.ShowTabbedFileHistory") {
             let mut item = MenuItem::new(id.to_owned(), text.to_owned());
             item.enabled = false;
-            let visible = crate::context_menus::present_main_menu_file(&mut item, file);
+            let visible = crate::context_menus::present_main_menu_file(&mut item, file, cx);
             let name = file.path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
             let text = message("messages.ActionsBundle", "action.Vcs.ShowTabbedFileHistory.for.file.text", &[&name], cx);
             let text = if item.enabled { text.replace('_', "") } else { item.text.to_string() };
@@ -381,10 +381,10 @@ impl MainMenuContext {
             // `SelectedBlockHistoryAction`: for an editor's lines.
             "Vcs.ShowHistoryForBlock" => self.window.files.in_editor,
             "Vcs.ShowTabbedFileHistory" => {
-                item.set_enabled(file.can_show_history(&self.window.files.paths));
+                item.set_enabled(file.can_show_history(&self.window.files.paths, cx));
                 file.vcs.is_some()
             }
-            _ => crate::context_menus::present_main_menu_file(&mut item, file),
+            _ => crate::context_menus::present_main_menu_file(&mut item, file, cx),
         };
         Some(MenuPresentation {
             checked: item.icon.state() == Some(true),
@@ -416,7 +416,7 @@ impl MainMenuContext {
             "Git.Ignore.File" => {
                 let mut item = MenuItem::new(id.to_owned(), text.to_owned());
                 let file = self.file.as_ref().filter(|_| !self.window.files.paths.is_empty())?;
-                crate::context_menus::present_main_menu_file(&mut item, file).then_some(MenuEntry::Item(item))
+                crate::context_menus::present_main_menu_file(&mut item, file, cx).then_some(MenuEntry::Item(item))
             }
             _ => return None,
         })

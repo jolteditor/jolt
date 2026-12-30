@@ -39,6 +39,7 @@ use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, INCLUDE_WHOLE, RevisionLabel, SimpleDiffViewer, Start};
+use crate::files;
 use crate::partial_changes::PartialChanges;
 
 /// Emitted to show another change of the comparison's chain (`Diff.PrevChange`, `Diff.NextChange`), from its first or last
@@ -75,7 +76,7 @@ impl ChainPlace {
         Self {
             chain,
             counter,
-            source_paths: request.source_paths(),
+            source_paths: request.source_paths(cx),
             change_list: request.change_list(),
             accept_texts: request.accept_texts(cx),
             paths: request.title_paths(),
@@ -220,7 +221,7 @@ impl ClipboardDiff {
         let mut diff = Self::with_viewer(title, [left, right], ChangeList::None, DiffPlace::Default, window, cx);
         if let Some(path) = path {
             diff.viewer.update(cx, |viewer, cx| viewer.set_language(&path, cx));
-            diff.source_paths[1] = Some(path.clone()).filter(|path| path.is_file());
+            diff.source_paths[1] = Some(path.clone()).filter(|path| files::is_file(path, cx));
             diff.revisions[1] = is_whole_file.then_some((Revision::Local, path));
         }
         diff.viewer.update(cx, |viewer, _| viewer.start_at(Start::Line(1, caret_line)));

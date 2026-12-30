@@ -442,3 +442,18 @@ message CloneGitRepository {
 message CloneGitRepositoryAnswer {
   GitEnded ended = 1;
 }
+
+// Whether git signs the commits of the repository that a folder is in.
+message ReadGitSigning {
+  Path folder = 1;
+}
+
+// None outside a repository.
+message ReadGitSigningAnswer {
+  GitSigning signing = 1;
+}
+
+message GitSigning {
+  bool is_on = 1;
+  optional string key = 2;
+}

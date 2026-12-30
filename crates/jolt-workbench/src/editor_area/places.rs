@@ -10,6 +10,7 @@
 //! Going to where the caret was, to where the text was edited, and to what changed since the last commit.
 
 use super::*;
+use crate::files;
 use crate::place_history::Place;
 use jolt_editor::line_status::{self, LineStatusRange};
 use jolt_ui::advanced_settings::MAX_RECENT_LOCATIONS;
@@ -82,7 +83,7 @@ impl EditorArea {
     }
 
     /// The places the caret was at, or those edited, the last one first (`createPlaceLinePairs`).
-    pub(crate) fn recent_places(&self, edited: bool) -> Vec<Place> {
+    pub(crate) fn recent_places(&self, edited: bool, cx: &App) -> Vec<Place> {
         let mut found: Vec<Place> = Vec::new();
         let places: &mut dyn Iterator<Item = &Place> =
             if edited { &mut self.places.change_places() } else { &mut self.places.back_places() };
@@ -90,7 +91,7 @@ impl EditorArea {
             if found.len() >= MAX_RECENT_LOCATIONS.most() {
                 break;
             }
-            if !found.iter().any(|other| other.is_same(place)) && place.path.is_file() {
+            if !found.iter().any(|other| other.is_same(place)) && files::is_file(&place.path, cx) {
                 found.push(place.clone());
             }
         }
@@ -118,7 +119,7 @@ impl EditorArea {
 
     pub(super) fn go_to_place(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let revisions = &self.revisions;
-        self.places.retain(|path| revisions.get(path).is_some() || path.is_file());
+        self.places.retain(|path| revisions.get(path).is_some() || files::exists(path, cx));
         let current = self.place(cx);
         let target = if back { self.places.go_back(current) } else { self.places.go_forward(current) };
         if let Some(target) = target {
@@ -129,7 +130,7 @@ impl EditorArea {
     /// `JumpToLastEditAction` and `JumpToNextEditAction`.
     pub(super) fn go_to_edit(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let revisions = &self.revisions;
-        self.places.retain(|path| revisions.get(path).is_some() || path.is_file());
+        self.places.retain(|path| revisions.get(path).is_some() || files::exists(path, cx));
         let current = self.place(cx);
         let Some(target) = self.places.go_to_change(next, current.as_ref()) else { return };
         // Opening a file is a selection that changed, even that of the file shown.

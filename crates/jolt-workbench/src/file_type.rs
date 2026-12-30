@@ -8,9 +8,15 @@
 //! The names are IntelliJ's for the types its plugins register; the languages it leaves to TextMate
 //! bundles are types of their own here.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use gpui::App;
+use jolt_protocol::CheckTextFiles;
 use jolt_ui::icons::{file_types, nodes};
+
+use crate::workers;
 
 /// `FileType`.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,10 +164,35 @@ pub(crate) fn of_file(path: &Path) -> &'static FileType {
     of_name(&name).unwrap_or_else(|| if holds_text(path) { &PLAIN_TEXT } else { &UNKNOWN })
 }
 
+/// Which files without a known type hold text, as the worker found them. `None` for those that it was asked about
+/// (`FileTypeDetectionService` keeps it with the file).
+static DETECTED: LazyLock<Mutex<HashMap<PathBuf, Option<bool>>>> = LazyLock::new(Mutex::default);
+
+fn detected() -> MutexGuard<'static, HashMap<PathBuf, Option<bool>>> {
+    DETECTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Not before the worker has told, for which the windows are drawn again.
 fn holds_text(path: &Path) -> bool {
-    let mut head = [0u8; 1024];
-    let read = std::fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut head)).unwrap_or(0);
-    read > 0 && jolt_editor::charset::is_text(&head[..read])
+    if let Some(known) = detected().get(path) {
+        return known.unwrap_or_default();
+    }
+    detected().insert(path.to_owned(), None);
+    let of = path.to_owned();
+    let answered = move |answer: Vec<bool>, cx: Option<&mut App>| {
+        detected().insert(of, answer.first().copied());
+        cx.into_iter().for_each(|cx| cx.refresh_windows());
+    };
+    let is_asked = workers::ask_from_anywhere(CheckTextFiles { paths: vec![workers::folder(path)] }, answered);
+    if !is_asked {
+        detected().remove(path);
+    }
+    detected().get(path).copied().flatten().unwrap_or_default()
+}
+
+/// Has the files looked at again that have changed: these and those in them.
+pub(crate) fn forget_detected(has_changed: impl Fn(&Path) -> bool) {
+    detected().retain(|path, _| !has_changed(path));
 }
 
 /// The icon of a file: its type's, with a mark for a scratch file.

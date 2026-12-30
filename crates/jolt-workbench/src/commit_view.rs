@@ -989,7 +989,7 @@ impl CommitView {
         };
         // Many files aren't asked about at each frame.
         if files.len() == 1 {
-            files.retain(|file| file.exists());
+            files.retain(|file| crate::files::exists(file, cx));
         }
         files
     }

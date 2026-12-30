@@ -148,7 +148,7 @@ pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
     Content::new(|_, _| {
         let popup = |name: &'static str, text: &'static str| {
             opened(name, move |_, window, cx| {
-                let validate = |name: &str| match name {
+                let validate = |name: &str, _: &App| match name {
                     "main.rs" => Some(InputMessage::Error("A file with this name exists".into())),
                     name if name.starts_with('.') => Some(InputMessage::Warning("The file will be hidden".into())),
                     _ => None,
@@ -160,7 +160,7 @@ pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
                 input_popup::show(popup, window, cx);
             })
         };
-        let taken = |name: &str| (name == "index.html").then(|| InputMessage::Error("A file with this name exists".into()));
+        let taken = |name: &str, _: &App| (name == "index.html").then(|| InputMessage::Error("A file with this name exists".into()));
         let kinds = |name: &'static str, kinds: fn() -> Vec<ItemKind>, chosen: &'static str| {
             opened(name, move |_, window, cx| {
                 let popup = cx.new(|cx| InputPopup::new("New File", false, taken, cx).with_kinds(kinds(), Some(chosen), cx));
@@ -183,7 +183,7 @@ pub fn input_popup(_: &mut Window, _: &mut App) -> Content {
                     let icon = if source == "Source" { "expui/nodes/sourceRoot.svg" } else { "expui/nodes/testRoot.svg" };
                     Suggestion { name: name.into(), icon: Some(icon.into()), source: format!("{source} folders").into() }
                 });
-                let popup = cx.new(|cx| InputPopup::new("New Directory", true, |_| None, cx).with_suggestions(all.into(), cx));
+                let popup = cx.new(|cx| InputPopup::new("New Directory", true, |_, _| None, cx).with_suggestions(all.into(), cx));
                 show_new_item(popup, window, cx);
             })
         };

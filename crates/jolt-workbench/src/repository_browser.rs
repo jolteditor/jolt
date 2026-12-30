@@ -231,8 +231,8 @@ impl RepositoryBrowser {
     }
 
     /// `createChangeVsLocal`.
-    fn against_local(&self, file: &Path) -> ChangeRequest {
-        ChangeRequest::file_with_local(self.commit.root(), &self.commit.hash, &self.commit.root().join(file))
+    fn against_local(&self, file: &Path, cx: &App) -> ChangeRequest {
+        ChangeRequest::file_with_local(self.commit.root(), &self.commit.hash, &self.commit.root().join(file), cx)
     }
 
     /// Edit Source and Compare with Local.
@@ -259,7 +259,7 @@ impl RepositoryBrowser {
         match id {
             EDIT_SOURCE => self.open(cx),
             COMPARE_WITH_LOCAL => {
-                let chain = files.iter().map(|file| self.against_local(file)).collect();
+                let chain = files.iter().map(|file| self.against_local(file, cx)).collect();
                 cx.emit(RepositoryBrowserEvent::CompareWithLocal(chain));
             }
             _ => return false,

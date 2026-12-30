@@ -352,8 +352,13 @@ impl UsagePreview {
     /// The editor's VCS change markers, against the text it shows.
     fn mark(editor: &Entity<Editor>, path: &Arc<PathBuf>, document: &Arc<Document>, cx: &mut Context<Self>) -> Task<()> {
         let (path, document, target) = (path.clone(), document.clone(), editor.downgrade());
+        let repository = crate::git::Repository::discover(&path, cx);
         cx.spawn(async move |_, cx| {
-            let ranges = cx.background_spawn(async move { crate::editor_area::line_status_ranges(&path, &document.contents()) }).await;
+            let ranges =
+                cx.background_spawn(
+                    async move { crate::editor_area::Base::of(repository.as_ref(), &path).await.ranges(&document.contents()) },
+                );
+            let ranges = ranges.await;
             target.update(cx, |editor, cx| editor.set_line_status(ranges, cx)).ok();
         })
     }

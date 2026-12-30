@@ -1442,7 +1442,7 @@ impl FindFiles {
             return Some(self.root.clone());
         }
         let path = PathBuf::from(self.directory.read(cx).selected_text(cx).as_ref());
-        path.is_dir().then_some(path)
+        crate::files::is_folder(&path, cx).then_some(path)
     }
 
     /// Which files under the scope's folder are searched.

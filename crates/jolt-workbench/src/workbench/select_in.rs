@@ -77,7 +77,7 @@ impl Workbench {
     /// What can show the file or folder at `path`, in the order of `StandardTargetWeights`. `is_plain` says that nothing but
     /// its path is known (`FileSelectInContext` without an editor).
     fn select_in_targets(&self, path: &Path, is_plain: bool, cx: &mut App) -> Vec<ListEntry> {
-        let is_file = path.is_file();
+        let is_file = crate::files::is_file(path, cx);
         self.project_view.update(cx, |view, cx| view.look_up(path, cx));
         let shows_it = self.project_view.read(cx).panes_with(path, self.editors.read(cx).tab_paths(), cx);
         let project =
@@ -136,7 +136,9 @@ impl Workbench {
             SCOPE => self.select_in_first_pane(path, is_scope, window, cx),
             layout::STRUCTURE => {
                 // `FileEditorProvider.openFileEditor`, which has none for a folder.
-                if path.is_file() && self.editors.read(cx).active_path().map(|active| self.root.join(active)).as_deref() != Some(path) {
+                if crate::files::is_file(path, cx)
+                    && self.editors.read(cx).active_path().map(|active| self.root.join(active)).as_deref() != Some(path)
+                {
                     self.open_file(path.to_path_buf(), window, cx);
                 }
                 self.show_tool_window(layout::STRUCTURE, window, cx);

@@ -265,7 +265,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                             .collect(),
                         // `text2Path`: relative to the root, a folder when it ends with a slash or
                         // is one.
-                        FilterKind::Paths => values.into_iter().map(|value| structure_path(&value, root.as_deref())).collect(),
+                        FilterKind::Paths => values.into_iter().map(|value| structure_path(&value, root.as_deref(), cx)).collect(),
                         _ => values,
                     };
                     if values.is_empty() {
@@ -509,7 +509,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
 
 /// `StructureFilterPopupComponent.text2Path` then `path2Text`: a typed path relative to `root`
 /// (an absolute one under it made relative), ending with a slash when it names a folder.
-fn structure_path(text: &str, root: Option<&Path>) -> String {
+fn structure_path(text: &str, root: Option<&Path>, cx: &App) -> String {
     let folder = text.ends_with('/');
     let plain = text.trim_end_matches('/');
     let relative = match root {
@@ -518,7 +518,7 @@ fn structure_path(text: &str, root: Option<&Path>) -> String {
         }
         _ => plain.to_owned(),
     };
-    let is_folder = folder || root.is_some_and(|root| root.join(&relative).is_dir());
+    let is_folder = folder || root.is_some_and(|root| crate::files::is_folder(&root.join(&relative), cx));
     if is_folder { format!("{relative}/") } else { relative }
 }
 

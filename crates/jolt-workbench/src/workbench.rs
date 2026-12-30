@@ -27,9 +27,14 @@
 
 use crate::branch_widget::BranchWidget;
 use crate::file_path_popup::PopupPlace;
+use crate::files;
+use crate::project_files::ProjectFiles;
 use crate::tab_navigation::TabStep;
+use crate::workers;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
@@ -40,6 +45,7 @@ use jolt_protocol::{
     FileExclusion, GitAppliedCommits, GitInfo, GitMerge, GitMergeOption, GitMerged, GitRange, GitRebaseStep, GitRemoteBranch,
     IncludeModuleFolder, PlanExclusions, PlannedExclusions,
 };
+use jolt_protocol::{FileOnDisk, ReadFile};
 use jolt_ui::advanced_settings::{DRAG_BY_HEADER, NO_DOUBLE_MODIFIERS};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -273,6 +279,54 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    /// Has the Git views read the repository once the worker has told which one the project is in, if it hasn't by now.
+    fn await_repository(root: &Path, cx: &mut Context<Self>) {
+        let files = ProjectFiles::of(root, cx);
+        let root = root.to_owned();
+        let is_told = move |files: &Entity<ProjectFiles>, cx: &App| files.read(cx).folders().get(&root).is_some();
+        if is_told(&files, cx) {
+            return;
+        }
+        let told = Rc::new(RefCell::new(None));
+        let subscription = cx.observe(&files, {
+            let told = told.clone();
+            move |this, files, cx| {
+                if is_told(&files, cx) && told.take().is_some() {
+                    this.refresh_branch(cx);
+                    this.editors.update(cx, |editors, cx| editors.reload_line_status_bases(cx));
+                }
+            }
+        });
+        told.replace(Some(subscription));
+    }
+
+    /// Reads the encodings that IntelliJ keeps in the project, before files are opened. Without an answer in time, those that are open by
+    /// then are read again.
+    fn read_encodings(root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let path = workers::folder(&root.join(jolt_settings::encodings::FILE));
+        let read = workers::ask(root, |_| ReadFile { path, most: jolt_editor::document::CONTENT_LOAD_LIMIT }, cx);
+        let take = |file: Option<FileOnDisk>, root: &Path| {
+            let xml = file.and_then(files::content).map(|xml| String::from_utf8_lossy(&xml).into_owned());
+            jolt_settings::encodings::project_opened(root, xml.as_deref());
+        };
+        let root = root.to_owned();
+        match workers::in_time(read, cx) {
+            Ok(file) => take(file, &root),
+            Err(later) => {
+                take(None, &root);
+                cx.spawn_in(window, async move |this, cx| {
+                    let file = later.await;
+                    this.update_in(cx, |this, window, cx| {
+                        take(file, &root);
+                        this.editors.update(cx, |editors, cx| editors.read_again_in_their_encodings(window, cx));
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
     /// The project's folder.
     pub fn root(&self) -> &std::path::Path {
         &self.root
@@ -291,7 +345,7 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         crate::OpenProjects::opened(window_id, root.clone(), cx.weak_entity(), cx);
         crate::editor_config::project_opened(&root);
-        jolt_settings::encodings::project_opened(&root);
+        Self::read_encodings(&root, window, cx);
         // `RecentProjectsManagerBase.projectOpened`.
         jolt_settings::recent_projects::project_opened(&root);
         crate::find_files::project_opened(&root, cx);
@@ -363,6 +417,7 @@ impl Workbench {
             project_name.to_string()
         };
         let project_view = cx.new(|cx| ProjectView::new(root.clone(), window, cx));
+        Self::await_repository(&root, cx);
         cx.observe(&project_view, |_, _, cx| cx.notify()).detach();
         let editors = cx.new(|cx| EditorArea::new(root.clone(), cx));
         cx.on_app_quit(|this, cx| {
@@ -2638,7 +2693,7 @@ impl Workbench {
     fn project_new(&mut self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
         // NewGroup needs the destination only. Avoid querying Git on the UI thread.
-        let context = FileContext { is_directory: path.is_dir(), ..FileContext::of(path) };
+        let context = FileContext { is_directory: files::is_folder(path, cx), ..FileContext::of(path) };
         let items = context_menus::new_items(&context, &self.root, cx);
         self.activate(layout::PROJECT, window, cx);
         self.header_menu_tool = Some(layout::PROJECT);
@@ -2678,7 +2733,8 @@ impl Workbench {
         let mut context = self.file_context(path, info, cx);
         if selection.len() > 1 && selection.contains(&context.path) {
             context.bookmark = self.bookmark_state(&selection, cx);
-            context.layout_actions = self.layout_actions(&selection, selection.iter().filter(|path| path.is_dir()).count(), cx);
+            context.layout_actions =
+                self.layout_actions(&selection, selection.iter().filter(|path| files::is_folder(path, cx)).count(), cx);
             context.selection = selection;
         }
         context
@@ -3093,7 +3149,12 @@ impl Workbench {
                 let title = if file { "New File" } else { "New Directory" };
                 // `CreateDirectoryOrPackagePopup` checks the name as it is typed.
                 let popup = cx.new(|cx| {
-                    jolt_ui::input_popup::InputPopup::new(title, !file, move |name| context_menus::check_new_name(name, &check, !file), cx)
+                    jolt_ui::input_popup::InputPopup::new(
+                        title,
+                        !file,
+                        move |name, cx| context_menus::check_new_name(name, &check, !file, cx),
+                        cx,
+                    )
                 });
                 jolt_ui::popup_menu::ContextMenu::show_input(
                     self,
@@ -3305,7 +3366,7 @@ impl Workbench {
             ],
             button_order: jolt_ui::dialog::ButtonOrder::Reversed,
             // `RenamePsiElementProcessorBase.getHelpID`.
-            help: Some(if path.is_dir() { "refactoring.renameDialogs" } else { "refactoring.renameFile" }),
+            help: Some(if files::is_folder(&path, cx) { "refactoring.renameDialogs" } else { "refactoring.renameFile" }),
             focus: Some(focus),
             error: Some(std::rc::Rc::new(move |cx| check.upgrade().and_then(|dialog| dialog.read(cx).error(cx)))),
             // `RefactoringDialog.doRefactorAction`: the rename runs while the dialog is open, which

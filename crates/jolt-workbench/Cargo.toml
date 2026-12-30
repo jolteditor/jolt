@@ -16,6 +16,7 @@ chrono.workspace = true
 gpui.workspace = true
 jolt-editor.workspace = true
 jolt-syntax.workspace = true
+jolt-text.workspace = true
 jolt-actions.workspace = true
 jolt-diff.workspace = true
 jolt-env.workspace = true

@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use crate::browse_field::Browse;
+use crate::files::{self, Child, Surroundings};
 use crate::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupWindow};
 use crate::name_matcher::{MatchingMode, build_matcher};
 use crate::popup_menu::ActionKeystrokes;
@@ -57,22 +58,8 @@ impl FileTypes {
 }
 
 /// `FileChooserDescriptor.isFileVisible`: folders always, as what is chosen may be in them.
-fn is_visible(path: &Path, what: Browse, hidden: bool, types: FileTypes) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    (path.is_dir() || what != Browse::Folder && path.exists()) && !(types.is_ignored)(&name) && (hidden || !is_hidden(path, &name))
-}
-
-/// `FileElement.isFileHidden`.
-fn is_hidden(_path: &Path, name: &str) -> bool {
-    #[cfg(windows)]
-    {
-        const FILE_ATTRIBUTE_HIDDEN: u32 = 2;
-        let attributes = std::fs::metadata(_path).map(|data| std::os::windows::fs::MetadataExt::file_attributes(&data));
-        if attributes.is_ok_and(|attributes| attributes & FILE_ATTRIBUTE_HIDDEN != 0) {
-            return true;
-        }
-    }
-    cfg!(unix) && name.starts_with('.')
+fn is_visible(child: &Child, what: Browse, hidden: bool, types: FileTypes) -> bool {
+    (child.is_folder || what != Browse::Folder) && !(types.is_ignored)(&child.name.to_string_lossy()) && (hidden || !child.is_hidden)
 }
 
 /// `OSAgnosticPathUtil.expandUserHome`: `path` with the user's home for a `~` at its start.
@@ -86,6 +73,8 @@ pub fn expand_user_home(path: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Suggestions {
     variants: Vec<PathBuf>,
+    /// Which of the variants are folders.
+    are_folders: Vec<bool>,
     /// The variants' icons.
     icons: Vec<&'static str>,
     preselected: Option<usize>,
@@ -130,41 +119,33 @@ fn find(path: &Path) -> PathBuf {
 }
 
 /// `getClosestParent`.
-fn closest_parent(typed: &str) -> Option<PathBuf> {
-    let normalized = normalize(typed);
-    let mut last = find(&normalized);
-    if typed.is_empty() {
-        return Some(last);
+fn closest_parent(typed: &str, around: &Surroundings) -> Option<PathBuf> {
+    let is_there = around.closest == find(&normalize(typed));
+    if !typed.is_empty() && is_there && !typed.ends_with(SEPARATOR) {
+        return around.closest.parent().map(Path::to_owned);
     }
-    if last.exists() {
-        return if typed.ends_with(SEPARATOR) { Some(last) } else { last.parent().map(Path::to_owned) };
-    }
-    let mut full = PathBuf::new();
-    for part in normalized.components() {
-        full.push(part);
-        let file = find(&full);
-        if !file.exists() {
-            break;
-        }
-        last = file;
-    }
-    Some(last)
+    Some(around.closest.clone())
 }
 
-/// `getMatchingChildren`.
-fn matching_children(prefix: &str, parent: &Path, current: &Path, accepts: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+/// `getMatchingChildren`, and whether each is a folder.
+fn matching_children(
+    prefix: &str,
+    parent: &Path,
+    current: &Path,
+    around: &Surroundings,
+    accepts: &dyn Fn(&Child) -> bool,
+) -> Vec<(PathBuf, bool)> {
     let matcher = build_matcher(&format!("*{prefix}"), MatchingMode::IgnoreCase);
-    let Ok(children) = std::fs::read_dir(parent) else { return Vec::new() };
-    let children = children.filter_map(|child| Some(child.ok()?.path()));
-    let mut children: Vec<_> = children.filter(|child| child != current && matcher.matches(&name(child)) && accepts(child)).collect();
-    children.sort_by_cached_key(|child| if IGNORES_CASE { name(child).to_lowercase() } else { name(child) });
+    let children = around.children(parent).iter().filter(|child| accepts(child)).map(|child| (parent.join(&child.name), child.is_folder));
+    let mut children: Vec<_> = children.filter(|(child, _)| child != current && matcher.matches(&name(child))).collect();
+    children.sort_by_cached_key(|(child, _)| if IGNORES_CASE { name(child).to_lowercase() } else { name(child) });
     children
 }
 
 /// `processCompletion`, without path variables.
-fn suggest(typed: &str, previous: Option<&Path>, accepts: &dyn Fn(&Path) -> bool) -> Suggestions {
+fn suggest(typed: &str, previous: Option<&Path>, around: &Surroundings, accepts: &dyn Fn(&Child) -> bool) -> Suggestions {
     let text = normalize(typed).display().to_string();
-    let Some(current) = closest_parent(typed) else { return Suggestions::default() };
+    let Some(current) = closest_parent(typed, around) else { return Suggestions::default() };
     let parent_text = current.display().to_string();
     let same = |a: &str, b: &str| if IGNORES_CASE { a.to_lowercase() == b.to_lowercase() } else { a == b };
     let is_parent = same(&text, &parent_text);
@@ -178,16 +159,19 @@ fn suggest(typed: &str, previous: Option<&Path>, accepts: &dyn Fn(&Path) -> bool
         None if typed.ends_with(SEPARATOR) => "",
         None => rest,
     };
-    let mut variants = matching_children(prefix, &current, &current, accepts);
+    let mut variants = matching_children(prefix, &current, &current, around, accepts);
     let after_separator = if is_parent && !closed && !typed.is_empty() { variants.clone() } else { Vec::new() };
     let mut siblings = Vec::new();
     if let Some(grandparent) = current.parent().filter(|_| is_parent && !closed) {
         let start = format!("{}{SEPARATOR}", grandparent.display());
         if text.starts_with(&start) {
-            siblings = matching_children(&parent_text[start.len()..], grandparent, &current, accepts);
+            siblings = matching_children(&parent_text[start.len()..], grandparent, &current, around, accepts);
             variants.splice(0..0, siblings.iter().cloned());
         }
     }
+    let paths = |found: Vec<(PathBuf, bool)>| found.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    let after_separator = paths(after_separator);
+    let (variants, are_folders): (Vec<_>, Vec<_>) = variants.into_iter().unzip();
     let previous = previous.and_then(|previous| variants.iter().position(|variant| variant == previous));
     let preselected = if is_parent && !siblings.is_empty() {
         None
@@ -196,13 +180,12 @@ fn suggest(typed: &str, previous: Option<&Path>, accepts: &dyn Fn(&Path) -> bool
         let upper = || variants.iter().position(|variant| !prefix.is_empty() && name(variant).to_uppercase().starts_with(prefix));
         previous.or_else(upper).or((!variants.is_empty()).then_some(0))
     };
-    Suggestions { variants, preselected, after_separator, icons: Vec::new() }
+    Suggestions { variants, are_folders, preselected, after_separator, icons: Vec::new() }
 }
 
 /// `processChosenFromCompletion`: the text and its caret once `chosen` is taken for what is at `caret`, all of the text or, when
 /// `name_only`, the name there.
-fn take(text: &str, caret: usize, chosen: &Path, name_only: bool) -> (String, usize) {
-    let is_folder = chosen.is_dir();
+fn take(text: &str, caret: usize, chosen: &Path, is_folder: bool, name_only: bool) -> (String, usize) {
     let mut path = chosen.display().to_string();
     if is_folder && !path.ends_with(SEPARATOR) {
         path.push(SEPARATOR);
@@ -371,8 +354,9 @@ impl PathCompletion {
 
     fn choose(&mut self, index: usize, name_only: bool, cx: &mut Context<Self>) {
         let Some(chosen) = self.suggestions.variants.get(index).cloned() else { return };
+        let is_folder = self.suggestions.are_folders[index];
         self.field.update(cx, |field, cx| {
-            let (text, caret) = take(field.text(), field.caret(), &chosen, name_only);
+            let (text, caret) = take(field.text(), field.caret(), &chosen, is_folder, name_only);
             field.set_text(&text, cx);
             field.select_range(caret, caret, cx);
         });
@@ -389,6 +373,7 @@ impl PathCompletion {
         self.automatic |= explicit;
         self.request += 1;
         let (request, what, hidden, types) = (self.request, self.what, self.hidden, FileTypes::get(cx));
+        let files = files::get(cx);
         let selected = match &self.shown {
             Some(Shown::List { popup, .. }) => popup.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok()),
             _ => None,
@@ -397,20 +382,20 @@ impl PathCompletion {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DELAY).await;
             let Ok(Some(base)) = this.read_with(cx, |this, cx| (this.request == request).then(|| this.base(cx))) else { return };
-            // Off the main thread, as folders can be slow to list.
+            let path = find(&normalize(&base));
+            let around = files.around(path.clone()).await;
+            // A complete path already (IDEA-78996).
+            if around.closest == path && !around.is_folder {
+                return;
+            }
             let found = cx.background_spawn(async move {
-                let path = find(&normalize(&base));
-                // A complete path already (IDEA-78996).
-                let is_complete = path.exists() && !path.is_dir();
-                (!is_complete).then(|| {
-                    let mut found = suggest(&base, previous.as_deref(), &|path| is_visible(path, what, hidden, types));
-                    // `LookupFile.getIcon`.
-                    let icon = |path: &PathBuf| if path.is_dir() { crate::icons::nodes::FOLDER } else { (types.icon)(path) };
-                    found.icons = found.variants.iter().map(icon).collect();
-                    (found, base)
-                })
+                let suggestions = suggest(&base, previous.as_deref(), &around, &|child| is_visible(child, what, hidden, types));
+                (suggestions, base)
             });
-            let Some((suggestions, base)) = found.await else { return };
+            let (mut suggestions, base) = found.await;
+            // `LookupFile.getIcon`.
+            let icon = |(path, is_folder): (&PathBuf, &bool)| if *is_folder { crate::icons::nodes::FOLDER } else { (types.icon)(path) };
+            suggestions.icons = suggestions.variants.iter().zip(&suggestions.are_folders).map(icon).collect();
             this.update_in(cx, |this, window, cx| {
                 if this.request == request && this.field.read(cx).is_focused(window) {
                     this.show(suggestions, &base, explicit, window, cx);
@@ -552,7 +537,8 @@ mod tests {
     }
 
     fn listed(typed: &str) -> (Vec<String>, Option<usize>) {
-        let found = suggest(typed, None, &|path| path.is_dir());
+        let around = Surroundings::of(&find(&normalize(typed)));
+        let found = suggest(typed, None, &around, &|child| child.is_folder);
         (found.variants.iter().map(|path| found.text(path)).collect(), found.preselected)
     }
 
@@ -583,7 +569,10 @@ mod tests {
         let types = FileTypes { icon: |_| "", is_ignored: |name| name == "skipped" };
         let shown = |what, hidden| {
             let names = ["build", ".cache", "skipped", "build.sh", ".profile", "missing"];
-            names.into_iter().filter(|name| is_visible(&root.path().join(name), what, hidden, types)).collect::<Vec<_>>()
+            let around = Surroundings::of(root.path());
+            let is_shown = |child: &Child| is_visible(child, what, hidden, types);
+            let shown = |name: &&str| around.children(root.path()).iter().any(|child| child.name == Path::new(name) && is_shown(child));
+            names.into_iter().filter(shown).collect::<Vec<_>>()
         };
         assert_eq!(shown(Browse::Folder, true), ["build", ".cache"]);
         assert_eq!(shown(Browse::File, true), ["build", ".cache", "build.sh", ".profile"]);
@@ -608,12 +597,12 @@ mod tests {
         let start = base.chars().count() + 1;
         let second = root.join("second");
         let text = native(format!("{base}/sec/main"));
-        assert_eq!(take(&text, start + 2, &second, true), (native(format!("{base}/second/main")), start + 7));
+        assert_eq!(take(&text, start + 2, &second, true, true), (native(format!("{base}/second/main")), start + 7));
         // Right before a separator, the name after it is the one looked at.
-        assert_eq!(take(&text, start + 3, &second, true), (native(format!("{base}/sec/second/main")), start + 11));
-        assert_eq!(take(&text, start + 2, &second, false), (native(format!("{base}/second/")), start + 7));
+        assert_eq!(take(&text, start + 3, &second, true, true), (native(format!("{base}/sec/second/main")), start + 11));
+        assert_eq!(take(&text, start + 2, &second, true, false), (native(format!("{base}/second/")), start + 7));
         // A name that doesn't go on with what is before the caret joins it.
-        assert_eq!(take(&native(format!("{base}/x")), start + 1, &second, true), (native(format!("{base}/xsecond/")), start + 8));
-        assert_eq!(take("x", 1, &second, true).0, second.display().to_string());
+        assert_eq!(take(&native(format!("{base}/x")), start + 1, &second, true, true), (native(format!("{base}/xsecond/")), start + 8));
+        assert_eq!(take("x", 1, &second, false, true).0, second.display().to_string());
     }
 }

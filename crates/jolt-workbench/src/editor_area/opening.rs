@@ -254,16 +254,18 @@ mod tests {
             advanced_settings::load([(advanced_settings::OPEN_README.id, is_on)]);
             let (folder, area) = area(cx);
             std::fs::write(folder.path().join(name), "# Title\n").expect("the file");
+            area.update(cx, |area, window, cx| area.open_readme_once(window, cx)).expect("the window");
+            cx.run_until_parked();
             let opened = area.update(cx, |area, window, cx| {
-                area.open_readme_once(window, cx);
                 let first = shown(area, cx);
                 if let Some(index) = area.active {
                     area.close(index, cx);
                 }
                 area.open_readme_once(window, cx);
-                assert!(area.tabs.is_empty());
                 first
             });
+            cx.run_until_parked();
+            area.update(cx, |area, _, _| assert!(area.tabs.is_empty())).expect("the window");
             assert_eq!(opened.expect("the window"), expected, "{is_on} {name}");
         }
         advanced_settings::load([]);

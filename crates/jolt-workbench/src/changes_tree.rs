@@ -41,6 +41,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
 use crate::commit_files::COPY_REVISION;
 use crate::context_menus::diff_items;
+use crate::files;
 use crate::problem_files::ProblemFiles;
 use crate::stage_tree::{self, FileEntry, Grouping, Kind, Node, NodeId, Operation, Place};
 
@@ -560,7 +561,7 @@ impl ChangesTree {
     /// The selected files that are there now (`VIRTUAL_FILE_ARRAY` of `VcsTreeModelData.uiDataSnapshot`).
     pub fn files_on_disk(&self, cx: &App) -> Vec<PathBuf> {
         let files = self.selected_files(cx).into_iter().filter(|file| file.status != Some(jolt_git::FileStatus::Deleted));
-        files.map(|file| self.place.root.join(&file.path)).filter(|path| path.exists()).collect()
+        files::existing(files.map(|file| self.place.root.join(&file.path)).collect(), cx)
     }
 
     /// The file or the folder of the row selected last, if it is there now (`VIRTUAL_FILE`: `findSelectedVirtualFile`).
@@ -571,7 +572,7 @@ impl ChangesTree {
             NodeId::File(..) => &node.file.as_ref().filter(|file| file.status != Some(jolt_git::FileStatus::Deleted))?.path,
             NodeId::Kind(_) | NodeId::Module(_) => return None,
         };
-        Some(self.place.root.join(path)).filter(|path| path.exists())
+        Some(self.place.root.join(path)).filter(|path| files::exists(path, cx))
     }
 
     /// Every file, in the tree's order (`all(tree).userObjects()`).
@@ -893,6 +894,7 @@ mod tests {
         ProjectProperties::keep_in_memory(&root);
         std::fs::create_dir(root.join("in")).unwrap();
         std::fs::write(root.join("in/there"), "").unwrap();
+        let _files = crate::test_support::know(&root, &["", "in"], cx);
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: root.clone(),

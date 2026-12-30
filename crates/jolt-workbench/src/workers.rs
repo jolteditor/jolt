@@ -1,15 +1,16 @@
 //! The connections to the workers, which have the projects' files and run their programs (`docs/remote.md`). The one for this
 //! computer's projects runs in Jolt.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
-use gpui::{App, BackgroundExecutor, Context, Global, Task, Window};
+use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
 use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Watch, Watching, WorkerPath, pipe};
+pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_worker::ChangesOnDisk;
 
 struct Workers {
@@ -17,18 +18,6 @@ struct Workers {
 }
 
 impl Global for Workers {}
-
-/// How long the window may wait for an answer that is part of what it draws next. A worker on this computer takes less than a
-/// millisecond for something small. What is far away is shown later.
-const IN_TIME: Duration = Duration::from_millis(20);
-
-/// How long answers aren't waited for after a late one.
-const AFTER_LATE: Duration = Duration::from_secs(1);
-
-thread_local! {
-    /// When an answer came late last.
-    static LATE: Cell<Option<Instant>> = const { Cell::new(None) };
-}
 
 /// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
 /// answer if the connection ends.
@@ -108,9 +97,17 @@ fn no_answer(error: impl std::fmt::Display) -> Error {
 
 fn client(cx: &mut App) -> &Client {
     if !cx.has_global::<Workers>() {
-        cx.set_global(Workers { local: local(cx.background_executor()) });
+        let local = local(cx.background_executor());
+        ANYWHERE.set(Some((local.clone(), cx.to_async())));
+        jolt_ui::files::set(std::sync::Arc::new(crate::files::OfWorker(local.clone())), cx);
+        cx.set_global(Workers { local });
     }
     &cx.global::<Workers>().local
+}
+
+/// Starts the worker for this computer's projects, which what can only ask it needs.
+pub(crate) fn start(cx: &mut App) {
+    client(cx);
 }
 
 /// Asks the worker for this computer's projects.
@@ -119,64 +116,33 @@ pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, 
     Box::pin(async move { answer.await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok() })
 }
 
-/// The answer if it comes in time for what is drawn next, or else what waits for it. After one that didn't, the next ones aren't
-/// waited for either for a moment, so that many of them don't add up.
-pub(crate) fn in_time<T: 'static>(answer: impl Future<Output = T> + 'static, cx: &App) -> Result<T, impl Future<Output = T> + 'static> {
-    let is_late = !cx.background_executor().is_test() && LATE.get().is_some_and(|late| late.elapsed() < AFTER_LATE);
-    let answer = cx.foreground_executor().block_with_timeout(if is_late { Duration::ZERO } else { IN_TIME }, answer);
-    if answer.is_err() && !is_late {
-        LATE.set(Some(Instant::now()));
+/// The answer to a request, if it comes in time.
+pub(crate) fn now<R: Ask>(request: R, cx: &App) -> Option<R::Answer> {
+    let answer = cx.try_global::<Workers>()?.local.ask(request);
+    in_time(answer, cx).ok()?.ok()
+}
+
+thread_local! {
+    /// The worker and the app, for what answers without being told the app.
+    static ANYWHERE: RefCell<Option<(Client, AsyncApp)>> = const { RefCell::new(None) };
+}
+
+/// Asks where the app isn't at hand. `answered` hears the answer at once if it comes in time, and later with the app. It gives whether it could ask:
+/// another thread than the main one can't.
+pub(crate) fn ask_from_anywhere<R: Ask>(request: R, answered: impl FnOnce(R::Answer, Option<&mut App>) + 'static) -> bool {
+    let Some((client, app)) = ANYWHERE.with_borrow(Clone::clone) else { return false };
+    match in_time_on(client.ask(request), app.foreground_executor(), app.background_executor().is_test()) {
+        Ok(Ok(answer)) => answered(answer, None),
+        Ok(Err(error)) => log::error!("no answer from the worker: {error}"),
+        Err(later) => app
+            .spawn(async move |cx| {
+                if let Ok(answer) = later.await {
+                    cx.update(|cx| answered(answer, Some(cx)));
+                }
+            })
+            .detach(),
     }
-    answer
-}
-
-/// Has `this` go on with an answer: at once if that comes in time for what is drawn next. Otherwise this gives what waits for it,
-/// which is over if that is dropped.
-pub(crate) fn then<T: 'static, A: 'static>(
-    answer: impl Future<Output = A> + 'static,
-    this: &mut T,
-    cx: &mut Context<T>,
-    go_on: impl FnOnce(&mut T, A, &mut Context<T>) + 'static,
-) -> Option<Task<()>> {
-    let later = match in_time(answer, cx) {
-        Ok(answer) => {
-            go_on(this, answer, cx);
-            return None;
-        }
-        Err(later) => later,
-    };
-    Some(cx.spawn(async move |this, cx| {
-        let answer = later.await;
-        this.update(cx, |this, cx| go_on(this, answer, cx)).ok();
-    }))
-}
-
-/// The same for what needs its window.
-pub(crate) fn then_in<T: 'static, A: 'static>(
-    answer: impl Future<Output = A> + 'static,
-    this: &mut T,
-    window: &mut Window,
-    cx: &mut Context<T>,
-    go_on: impl FnOnce(&mut T, A, &mut Window, &mut Context<T>) + 'static,
-) -> Option<Task<()>> {
-    let later = match in_time(answer, cx) {
-        Ok(answer) => {
-            go_on(this, answer, window, cx);
-            return None;
-        }
-        Err(later) => later,
-    };
-    Some(cx.spawn_in(window, async move |this, cx| {
-        let answer = later.await;
-        this.update_in(cx, |this, window, cx| go_on(this, answer, window, cx)).ok();
-    }))
-}
-
-/// For what goes on whatever becomes of `this`.
-pub(crate) fn detach(waiting: Option<Task<()>>) {
-    if let Some(waiting) = waiting {
-        waiting.detach();
-    }
+    true
 }
 
 /// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.
@@ -222,7 +188,7 @@ fn local(executor: &BackgroundExecutor) -> Client {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_DELAY: Cell<u64> = const { Cell::new(0) };
+    static TEST_DELAY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Has the workers that this thread's tests start from now on answer after so many turns ([`waiting`]). [`in_time`] waits for up to

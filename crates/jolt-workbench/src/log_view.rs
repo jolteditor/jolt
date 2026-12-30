@@ -359,7 +359,7 @@ impl GitLogView {
     /// The project's log, filtered as when it was last open.
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let (data, properties) = (cx.new(|cx| LogData::new(root.clone(), cx)), LogProperties::of_log(&root));
-        let filters = LogFilters::kept(&properties);
+        let filters = LogFilters::kept(&properties, cx);
         let mut view = Self::with(root, data, properties, filters, Some(SHOW_BRANCHES), cx);
         view.is_in_front = true;
         view.refresh(cx);
@@ -372,7 +372,7 @@ impl GitLogView {
         if let Some(filters) = &filters {
             filters.keep(&properties);
         }
-        let filters = filters.unwrap_or_else(|| LogFilters::kept(&properties));
+        let filters = filters.unwrap_or_else(|| LogFilters::kept(&properties, cx));
         Self::with(root, data, properties, filters, Some(SHOW_BRANCHES_IN_TAB), cx).behind(cx)
     }
 
@@ -2209,10 +2209,7 @@ impl Render for GitLogView {
 
 /// A commit's file icon: the file's own, or by its name when it is gone (`VcsUtil.getIcon`).
 pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
-    if path.is_file() {
-        return crate::project_view::file_icon_for(path);
-    }
-    crate::project_view::file_icon(&path.file_name().unwrap_or_default().to_string_lossy())
+    crate::project_view::file_icon_for(path)
 }
 
 /// The offset `MigLayout`'s "center" gives a part `height` tall in a row `row` tall: the room

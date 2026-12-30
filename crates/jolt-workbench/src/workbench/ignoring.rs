@@ -10,7 +10,9 @@
 
 use super::*;
 use crate::context_menus::{IGNORE_FILE_ACTION, is_ignore_action};
+use crate::editor_area::Kinds;
 use crate::main_menu::message;
+use jolt_protocol::{ChangeFiles, FileAction, FileOperation, IfFileExists};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::notification_balloon::NotificationType;
 
@@ -22,17 +24,18 @@ pub(super) fn is_action(id: &str) -> bool {
     id == "Git.RemoveFromVcs" || is_ignore_action(id)
 }
 
-/// An ignore file's `text` with entries for `files` at its end (`addNewElements`), relative to `folder`.
-fn with_entries(text: &str, folder: &Path, files: &[PathBuf]) -> String {
+/// An ignore file's `text` with entries for `files` at its end (`addNewElements`), relative to `folder`. Each has whether it
+/// is a folder.
+fn with_entries(text: &str, folder: &Path, files: &[(PathBuf, bool)]) -> String {
     let mut text = text.to_owned();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    for file in files {
+    for (file, is_folder) in files {
         // `buildIgnoreEntryContent`; a folder's path ends with a slash (`IgnoredBeanFactory.ignoreUnderDirectory`).
         let Ok(path) = file.strip_prefix(folder) else { continue };
         let path: Vec<_> = path.components().map(|part| part.as_os_str().to_string_lossy()).collect();
-        let slash = if file.is_dir() && !path.is_empty() { "/" } else { "" };
+        let slash = if *is_folder && !path.is_empty() { "/" } else { "" };
         let path = if path.is_empty() { ".".to_owned() } else { path.join("/") };
         text += &format!("/{path}{slash}\n");
     }
@@ -55,9 +58,13 @@ impl Workbench {
             "Git.RemoveFromVcs" => self.remove_from_repository(repository.clone(), &files, window, cx),
             "AddToGitExcludeAction" => {
                 let repository = repository.clone();
-                let exclude = Box::pin(async move { repository.exclude_file().await });
+                let worker = crate::workers::of_project(&self.root, cx);
+                let exclude = Box::pin(async move {
+                    let file = repository.exclude_file().await?;
+                    Kinds::ask(&worker, vec![file.clone()]).await.exists(&file).then_some(file)
+                });
                 crate::workers::detach(crate::workers::then_in(exclude, self, window, cx, move |this, exclude, window, cx| {
-                    if let Some(exclude) = exclude.filter(|file| file.exists()) {
+                    if let Some(exclude) = exclude {
                         this.add_ignore_entries(exclude, &root, &files, window, cx);
                     }
                 }));
@@ -79,6 +86,21 @@ impl Workbench {
             return;
         }
         let (folder, files) = (folder.to_owned(), files.to_vec());
+        let kinds = Kinds::read(&self.root, files.clone(), cx);
+        crate::workers::detach(crate::workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
+            let files = files.into_iter().map(|file| (kinds.is_folder(&file), file)).map(|(is_folder, file)| (file, is_folder)).collect();
+            this.write_ignore_entries(ignore_file, folder, files, window, cx);
+        }));
+    }
+
+    fn write_ignore_entries(
+        &mut self,
+        ignore_file: PathBuf,
+        folder: PathBuf,
+        files: Vec<(PathBuf, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (commit_view, file) = (self.commit_view.clone(), ignore_file.clone());
         let written = move |_: &mut EditorArea, written: Result<bool, String>, _: &mut Window, cx: &mut Context<EditorArea>| {
             if let Err(error) = written {
@@ -112,11 +134,21 @@ impl Workbench {
                 return;
             }
             let ignore_file = root.join(NAME);
-            if let Err(error) = std::fs::File::create_new(&ignore_file) {
-                return log::error!("cannot create {}: {error}", ignore_file.display());
-            }
-            let add = |window: &mut Window, cx: &mut App| {
-                workbench.update(cx, |this, cx| this.add_ignore_entries(ignore_file, &root, &files, window, cx)).ok();
+            let action =
+                FileAction::Create { path: crate::workers::folder(&ignore_file), content: Vec::new(), if_exists: IfFileExists::Fail };
+            let create = ChangeFiles { operations: vec![FileOperation { group: 0, action }], is_all_or_nothing: true };
+            let created = crate::workers::change(&root, |_| create, &jolt_git::Progress::default(), cx);
+            let add = move |window: &mut Window, cx: &mut App| {
+                let added =
+                    workbench.update(cx, |this, cx| {
+                        crate::workers::detach(crate::workers::then_in(created, this, window, cx, move |this, created, window, cx| {
+                            match created.map(|created| created.operations.into_iter().find_map(|done| done.error)) {
+                                Ok(None) => this.add_ignore_entries(ignore_file, &root, &files, window, cx),
+                                failed => log::error!("cannot create {}: {failed:?}", ignore_file.display()),
+                            }
+                        }));
+                    });
+                added.ok();
             };
             handle.update(cx, |_, window, cx| add(window, cx)).ok();
         };
@@ -131,7 +163,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let recursive = files.iter().any(|file| file.is_dir());
+        let recursive = files.iter().any(|file| crate::files::is_folder(file, cx));
         let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(repository.root()).ok()?.to_path_buf())).collect();
         if paths.is_empty() {
             return;
@@ -163,12 +195,10 @@ mod tests {
 
     #[test]
     fn entries_go_to_the_end_of_the_file() {
-        let folder = std::env::temp_dir().join(format!("jolt-ignoring-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("some dir")).unwrap();
-        let files = [folder.join("a.txt"), folder.join("some dir"), PathBuf::from("/elsewhere/b.txt")];
+        let folder = PathBuf::from("/project");
+        let files = [(folder.join("a.txt"), false), (folder.join("some dir"), true), (PathBuf::from("/elsewhere/b.txt"), false)];
         assert_eq!(with_entries("", &folder, &files), "/a.txt\n/some dir/\n");
         assert_eq!(with_entries("*.log", &folder, &files[..1]), "*.log\n/a.txt\n");
-        assert_eq!(with_entries("*.log\n", &folder, &[folder.join("some dir/x")]), "*.log\n/some dir/x\n");
-        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(with_entries("*.log\n", &folder, &[(folder.join("some dir/x"), false)]), "*.log\n/some dir/x\n");
     }
 }

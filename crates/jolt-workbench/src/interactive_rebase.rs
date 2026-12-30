@@ -706,7 +706,7 @@ mod tests {
             cx.update(|window, cx| {
                 let model = TodoModel::new(&commits, false, &[]);
                 let done = move |entries, _: &mut App| *given.borrow_mut() = Some(entries);
-                let repository = crate::git::Repository::discover(&root, cx).expect("the repository");
+                let repository = crate::git::Repository::in_folder(&root, cx);
                 InteractiveRebaseDialog::show(repository, &root, commits, model, window, done, cx);
             });
             cx.run_until_parked();

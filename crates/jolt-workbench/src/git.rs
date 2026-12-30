@@ -15,30 +15,33 @@ use jolt_protocol::{
     CheckGitTracked, CherryPickGitCommits, ClearGitStashes, CommitGitMerge, CommitToGit, CompareGitRevisions, CountGitCommits,
     CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag,
     DeleteGitTag, DropGitStash, FetchFromGit, FetchGitBranch, FileOnDisk, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile,
-    FindGitLastRevision, FindGitRemoteBranches, FindGitRemoteCommit, GitAppliedCommits, GitBranchUpdate, GitCommitsToRebase, GitCommitted,
-    GitHead, GitInfo, GitLocalChanges, GitMerge, GitMergeOption, GitMerged, GitOperation, GitOperationDone, GitPushed, GitRebase,
-    GitRebaseStep, GitReceivedCommits, GitRemoteBranch, GitStagedSaved, GitStashedChanges, GitUpdate, GitUpdateMethod, HashGitContent,
-    ListGitCommitsAfter, ListGitFolder, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, MergeInGit, PushToGit,
-    ReadFile, ReadGitChangesToParents, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages,
-    ReadGitCommitSubjects, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions,
-    ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ReadGitStagedFile,
-    ReadGitStatus, RebaseGit, RebaseGitBranch, RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision,
-    RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation,
-    SaveGitStagedFile, StashGitChanges, TagGitCommit, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
+    FindGitLastRevision, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRoots, GitAppliedCommits, GitBranchUpdate, GitCommitsToRebase,
+    GitCommitted, GitHead, GitInfo, GitLocalChanges, GitMerge, GitMergeOption, GitMerged, GitOperation, GitOperationDone, GitPushed,
+    GitRebase, GitRebaseStep, GitReceivedCommits, GitRemoteBranch, GitStagedSaved, GitStashedChanges, GitUpdate, GitUpdateMethod,
+    HashGitContent, InspectFolders, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
+    ListGitTrackedFiles, ListGitUnmergedBranches, MergeInGit, PushToGit, ReadFile, ReadGitChangesToParents, ReadGitCommit,
+    ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommitsBetween,
+    ReadGitCommitsToRebase, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
+    ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, RebaseGit, RebaseGitBranch,
+    RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
+    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveGitStagedFile, StashGitChanges, TagGitCommit,
+    UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
 };
 
+use crate::editor_area::Kinds;
+use crate::project_files::ProjectFiles;
 use crate::workers::{self, ProjectWorker};
 
 /// A repository of a project. Its worker does what this is asked for. There is none in a project that isn't trusted.
 #[derive(Clone)]
 pub(crate) struct Repository {
     worker: ProjectWorker,
-    here: jolt_git::Repository,
+    root: PathBuf,
 }
 
 impl PartialEq for Repository {
     fn eq(&self, other: &Self) -> bool {
-        self.here == other.here
+        self.root == other.root
     }
 }
 
@@ -49,31 +52,60 @@ impl std::fmt::Debug for Repository {
 }
 
 impl Repository {
-    /// The repository that a file or folder is in. This is the one place where the user interface looks for one on the disk.
+    /// The repository that a file or folder is in, as far as that is known. If the worker doesn't answer in time, it is taken to be the
+    /// one of the closest folder that is known.
     pub fn discover(path: &Path, cx: &mut App) -> Option<Self> {
-        let here = jolt_git::Repository::discover(path)?;
-        Some(Self { worker: workers::of_project(here.root(), cx), here })
+        if !jolt_git::is_trusted(path) {
+            return None;
+        }
+        let known = |path: &Path, cx: &App| ProjectFiles::find(cx, |folders| folders.repository(path));
+        let root = known(path, cx).or_else(|| {
+            let asked = workers::ask(path, |path| FindGitRoots { paths: vec![path] }, cx);
+            let found = workers::in_time(asked, cx).ok()?;
+            Some(found?.pop()?.as_ref().map(workers::path))
+        });
+        let root = root.or_else(|| path.ancestors().skip(1).find_map(|folder| known(folder, cx)))??;
+        Some(Self { worker: workers::of_project(&root, cx), root })
     }
 
     pub fn root(&self) -> &Path {
-        self.here.root()
+        &self.root
+    }
+
+    /// The one in a folder, which isn't asked for.
+    #[cfg(test)]
+    pub fn in_folder(root: &Path, cx: &mut App) -> Self {
+        Self { worker: workers::of_project(root, cx), root: root.to_owned() }
     }
 
     #[cfg(test)]
-    pub fn here(&self) -> &jolt_git::Repository {
-        &self.here
+    pub fn here(&self) -> jolt_git::Repository {
+        jolt_git::Repository::locate(&self.root).expect("the repository")
+    }
+
+    pub(crate) async fn local_file(&self, path: &Path) -> Option<FileOnDisk> {
+        self.worker.ask(ReadFile { path: workers::folder(path), most: u64::MAX }).await
     }
 
     /// What a file has on disk.
     pub(crate) async fn local_content(&self, path: &Path) -> std::result::Result<Vec<u8>, String> {
-        let read = ReadFile { path: workers::folder(path), most: u64::MAX };
-        match self.worker.ask(read).await {
+        match self.local_file(path).await {
             Some(FileOnDisk::Content { content, .. }) => Ok(content),
             Some(FileOnDisk::Missing) => Err("The file does not exist".into()),
             Some(FileOnDisk::TooLarge(_)) => Err("The file is too large".into()),
             Some(FileOnDisk::Failed(error)) => Err(error),
             None => Err("No answer from the project's worker".into()),
         }
+    }
+
+    pub(crate) async fn kinds(&self, paths: Vec<PathBuf>) -> Kinds {
+        Kinds::ask(&self.worker, paths).await
+    }
+
+    /// The path of a folder without links, if it is there.
+    pub(crate) async fn real_path(&self, folder: &Path) -> Option<PathBuf> {
+        let folders = self.worker.ask(InspectFolders { folders: vec![workers::folder(folder)] }).await?;
+        folders.first()?.real_path.as_ref().map(workers::path)
     }
 
     /// A path in full for the worker. It may be given from the repository's root.
@@ -372,6 +404,18 @@ impl Repository {
     }
 
     /// The file that says what to ignore in this clone only.
+    /// The tracked files, from the repository's root.
+    pub async fn tracked_files(&self) -> Result<Vec<PathBuf>> {
+        let folder = self.worker.folder();
+        self.read(ListGitTrackedFiles { folder, path: workers::folder(Path::new(".")) }).await
+    }
+
+    /// The files and folders that git ignores, from the repository's root.
+    pub async fn ignored_paths(&self) -> Result<Vec<PathBuf>> {
+        let folder = self.worker.folder();
+        self.read(ListGitIgnoredPaths { folder }).await
+    }
+
     pub async fn exclude_file(&self) -> Option<PathBuf> {
         let folder = self.worker.folder();
         self.ask(FindGitExcludeFile { folder }).await

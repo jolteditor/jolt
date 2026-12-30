@@ -18,8 +18,9 @@ use jolt_editor::{Document, DocumentChange, GutterBookmark};
 use jolt_settings::ProjectProperties;
 use jolt_ui::popup_menu::ActionShortcuts;
 
-use super::following::{read_lines, validated};
+use super::following::{OnDisk, read_lines, validated, wanted_texts};
 use super::model::{Bookmark, Bookmarks, GroupId};
+use crate::editor_area::{Kinds, disk};
 use crate::main_menu::message;
 
 pub(crate) const BUNDLE: &str = "messages.BookmarkBundle";
@@ -212,7 +213,14 @@ impl BookmarksManager {
                 (this.model.bookmarks().cloned().collect::<Vec<_>>(), texts.collect::<HashMap<_, _>>())
             });
             let Ok((bookmarks, texts)) = state else { return };
-            let updates = cx.background_spawn(async move { validated(bookmarks, &texts, just_loaded) }).await;
+            let paths = bookmarks.iter().map(|bookmark| bookmark.path().to_owned()).collect();
+            let wanted = wanted_texts(&bookmarks, just_loaded, |path| texts.contains_key(path));
+            let Ok((kinds, read)) = this.update(cx, |this, cx| (Kinds::read(&this.root, paths, cx), disk::texts(&this.root, wanted, cx)))
+            else {
+                return;
+            };
+            let on_disk = OnDisk { kinds: kinds.await, texts: read.await };
+            let updates = cx.background_spawn(async move { validated(bookmarks, &texts, &on_disk, just_loaded) }).await;
             let unread = this.update(cx, |this, cx| {
                 this.change(cx, |model| {
                     model.update(updates);
@@ -221,7 +229,11 @@ impl BookmarksManager {
             });
             let Ok(unread) = unread else { return };
             if !unread.is_empty() {
-                let texts = cx.background_spawn(async move { read_lines(unread) }).await;
+                let files: HashSet<_> = unread.iter().map(|(path, _)| path.clone()).collect();
+                let read = this.update(cx, |this, cx| disk::texts(&this.root, files.into_iter().collect(), cx));
+                let Ok(read) = read else { return };
+                let read = read.await;
+                let texts = cx.background_spawn(async move { read_lines(unread, &read) }).await;
                 this.update(cx, |this, cx| this.change(cx, |model| model.set_texts(texts))).ok();
             }
         }));

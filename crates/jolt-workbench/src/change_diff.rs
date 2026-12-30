@@ -9,6 +9,7 @@
 
 //! A change's two revisions, compared in an editor tab (`ChangeDiffRequestProducer`).
 
+use gpui::App;
 use std::path::{Path, PathBuf};
 
 use jolt_editor::document::FileFormat;
@@ -16,6 +17,7 @@ use jolt_git::{ContentVersion, StatusRecord};
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::diff_viewer::ChangeList;
+use crate::files;
 
 /// Where one side of a change comes from (`ContentRevision`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,8 +135,8 @@ impl ChangeRequest {
     }
 
     /// Each side's file in the work tree (`FileContextByPath`), if there is one at its path: Jump to Source opens it.
-    pub(crate) fn source_paths(&self) -> [Option<PathBuf>; 2] {
-        [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.clone()).filter(|path| path.is_file()))
+    pub(crate) fn source_paths(&self, cx: &App) -> [Option<PathBuf>; 2] {
+        [&self.before, &self.after].map(|side| side.as_ref().map(|(_, path)| path.clone()).filter(|path| files::is_file(path, cx)))
     }
 
     /// Each side's path as its title shows it (`DiffTitleWithDetailsCustomizers.getTitleCustomizers`):
@@ -226,9 +228,9 @@ impl ChangeRequest {
     }
 
     /// The change's file after it, or `before` it, against the one on the disk (`ShowDiffWithLocalAction.getChangeWithLocal`).
-    pub(crate) fn with_local(self, before: bool) -> Option<Self> {
+    pub(crate) fn with_local(self, before: bool, cx: &App) -> Option<Self> {
         let (revision, other) = if before { (self.before, self.after) } else { (self.after, self.before) };
-        let local = [&revision, &other].into_iter().flatten().find(|(_, path)| path.is_file());
+        let local = [&revision, &other].into_iter().flatten().find(|(_, path)| files::is_file(path, cx));
         let local = local.map(|(_, path)| (Revision::Local, path.clone()));
         let is_empty = revision.is_none() && local.is_none();
         (!is_empty).then_some(Self { before: revision, after: local, is_with_local: true, ..self })
@@ -236,11 +238,11 @@ impl ChangeRequest {
 
     /// The file at `path` as a commit has it against the one on the disk, if there is one
     /// (`RepositoryBrowserPanel.createChangeVsLocal`).
-    pub(crate) fn file_with_local(root: &Path, hash: &str, path: &Path) -> Self {
+    pub(crate) fn file_with_local(root: &Path, hash: &str, path: &Path, cx: &App) -> Self {
         Self {
             root: root.to_path_buf(),
             before: Some((Revision::Commit(hash.to_owned()), path.to_owned())),
-            after: path.is_file().then(|| (Revision::Local, path.to_owned())),
+            after: files::is_file(path, cx).then(|| (Revision::Local, path.to_owned())),
             is_with_local: true,
             is_of_browsed_file: true,
             ..Self::default()
@@ -322,7 +324,7 @@ impl ChangeRequest {
                 Revision::Staged => repository.file_content("", path).await.map_err(|e| e.0)?,
                 Revision::Local => repository.local_content(path).await?,
             };
-            let document = crate::encodings::document_of_revision(&bytes, path);
+            let document = crate::encodings::document_of_revision(repository, &bytes, path).await;
             Ok(Some((document.rope().to_string(), Some(document.format))))
         };
         let (before, after) = futures::future::join(read(&self.before), read(&self.after)).await;
@@ -406,25 +408,27 @@ mod tests {
         assert!(!change(at("1", "a"), staged.clone()).is_of_same_file(&change(staged, local("a"))));
     }
 
-    #[test]
-    fn a_change_compares_with_the_file_there_is_now() {
+    #[gpui::test]
+    fn a_change_compares_with_the_file_there_is_now(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str| folder.path().join(name);
         std::fs::write(file("new.rs"), "now").unwrap();
+        let _files = crate::test_support::know(folder.path(), &[""], cx);
         let commit = |hash: &str, name: &str| Some((Revision::Commit(hash.into()), file(name)));
         let change = |before, after| ChangeRequest { before, after, ..Default::default() };
         let local = Some((Revision::Local, file("new.rs")));
+        let with_local = |request: ChangeRequest, before, cx: &mut gpui::TestAppContext| cx.update(|cx| request.with_local(before, cx));
         // A renamed file, from before it was renamed.
-        let compared = change(commit("1", "old.rs"), commit("2", "new.rs")).with_local(true).unwrap();
+        let compared = with_local(change(commit("1", "old.rs"), commit("2", "new.rs")), true, cx).unwrap();
         assert_eq!((&compared.before, &compared.after), (&commit("1", "old.rs"), &local));
         assert_eq!(compared.change_list(), ChangeList::None);
         // One that was added, before it was there.
-        let compared = change(None, commit("2", "new.rs")).with_local(true).unwrap();
+        let compared = with_local(change(None, commit("2", "new.rs")), true, cx).unwrap();
         assert_eq!((compared.before, compared.after), (None, local));
         // One that isn't there any more, after and before it was deleted.
         let deleted = change(commit("1", "gone.rs"), None);
-        assert_eq!(deleted.clone().with_local(false), None);
-        assert_eq!(deleted.with_local(true).unwrap().after, None);
+        assert_eq!(with_local(deleted.clone(), false, cx), None);
+        assert_eq!(with_local(deleted, true, cx).unwrap().after, None);
     }
 
     #[test]
