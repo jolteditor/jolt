@@ -15,7 +15,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Render, Size, Styled, Window,
     div, px, size,
 };
-use jolt_git::{Change, FileStatus, Repository};
+use jolt_git::{Change, FileStatus};
 use jolt_settings::AppProperties;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::checkbox::{self, CheckBox};
@@ -28,6 +28,7 @@ use crate::changes_tree::{
     ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, browser_panel, browser_size, show_browser_menu,
 };
 use crate::changes_ui::{LegendCounts, legend_fragments};
+use crate::git::Repository;
 use crate::project_view::file_icon_for;
 use crate::stage_tree::{self, Place};
 
@@ -47,6 +48,7 @@ pub(crate) struct RollbackDialog {
     repository: Repository,
     project_root: PathBuf,
     changes: Vec<Change>,
+    head: Option<String>,
     /// The changes the rollback takes, by path from the repository root.
     included: Inclusion,
     tree: Entity<ChangesTree>,
@@ -60,10 +62,9 @@ impl RollbackDialog {
     fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (chain, index) = {
             let (files, index) = self.tree.read(cx).selection_or_all(cx);
-            let head = self.repository.head();
             let changes: HashMap<&Path, &Change> = self.changes.iter().map(|change| (change.path.as_path(), change)).collect();
             let changes = files.into_iter().filter_map(|file| changes.get(file.path.as_path()));
-            let request = |change: &&Change| ChangeRequest::local(self.repository.root(), change, head.as_deref());
+            let request = |change: &&Change| ChangeRequest::local(self.repository.root(), change, self.head.as_deref());
             (changes.map(request).collect::<Vec<_>>(), index)
         };
         if !chain.is_empty() {
@@ -72,8 +73,14 @@ impl RollbackDialog {
     }
 
     /// The dialog over the repository's changes, `include` checked (`setIncludedChangesBy`).
-    pub fn new(repository: Repository, project_root: &Path, include: &[PathBuf], cx: &mut Context<Self>) -> Self {
-        let changes = repository.status(false).map(|status| status.changes).unwrap_or_default();
+    pub fn new(
+        repository: Repository,
+        changes: Vec<Change>,
+        head: Option<String>,
+        project_root: &Path,
+        include: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Self {
         let included: Inclusion = Default::default();
         for change in changes.iter().filter(|change| include.contains(&change.path)) {
             included.borrow_mut().set(&change.path, true);
@@ -105,7 +112,16 @@ impl RollbackDialog {
             tree.reset_state(cx);
         });
         let delete_added = AppProperties::get(DELETE_ADDED_KEY).and_then(|value| value.as_bool()).unwrap_or(false);
-        Self { repository, project_root: project_root.to_owned(), changes, included, tree, menu: ContextMenu::default(), delete_added }
+        Self {
+            repository,
+            project_root: project_root.to_owned(),
+            changes,
+            head,
+            included,
+            tree,
+            menu: ContextMenu::default(),
+            delete_added,
+        }
     }
 
     pub fn tree_focus(&self, cx: &App) -> FocusHandle {

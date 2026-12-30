@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, BorrowAppContext as _, Context, Global, Task};
-use jolt_git::{Progress, Repository, Signature, Unverified};
+use gpui::{App, BorrowAppContext as _, Context, Global, Task};
+use jolt_git::{Progress, Signature, Unverified};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::notification_balloon::escape_html;
 
+use crate::git::Repository;
 use crate::main_menu::git_message;
 
 /// How long after its last use a signature is forgotten, and how many are kept.
@@ -118,18 +119,15 @@ impl SignatureLoader {
             return known;
         }
         let progress = Progress::default();
-        let (repository, stopped) = (repository.clone(), progress.clone());
+        let repository = repository.clone();
         let task = cx.spawn(async move |this, cx| {
-            let root = repository.clone();
-            let signatures = cx.background_spawn(async move { repository.signatures(&missing, &stopped) }).await;
-            let signatures = match signatures {
-                Ok(Some(signatures)) => signatures,
-                Ok(None) => return,
+            let signatures = match repository.signatures(&missing).await {
+                Ok(signatures) => signatures,
                 Err(error) => return log::info!("Failed to load commit signatures: {}", error.0),
             };
             this.update(cx, |this, cx| {
                 let now = cx.background_executor().now();
-                cx.update_default_global(|cache: &mut Cache, _| cache.add(&root, &signatures, now));
+                cx.update_default_global(|cache: &mut Cache, _| cache.add(&repository, &signatures, now));
                 loaded(this, signatures, cx);
             })
             .ok();

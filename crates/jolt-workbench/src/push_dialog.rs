@@ -35,7 +35,7 @@ use gpui::{
     ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, point, px, size,
 };
 use jolt_editor::{Editor, EditorEvent, FieldValues, ValuesKind};
-use jolt_git::{Commit, Progress, Ref, RefKind, Repository, ref_name};
+use jolt_git::{Commit, Progress, Ref, RefKind, ref_name};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::balloon::Position;
 use jolt_ui::checkbox::CheckBox;
@@ -58,9 +58,11 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
 use crate::changes_tree::with_view_options;
 use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details;
+use crate::git::Repository;
 use crate::main_menu::{control_text, git_message, message};
 use crate::push_divergence::{self, PushDivergence, dvcs_message};
 use crate::{push_targets, update_process};
+use jolt_protocol::GitInfo;
 
 /// `PushLog`'s preferred size (`setPreferredSize(new JBDimension(800, 450))`).
 const LOG_WIDTH: f32 = 800.;
@@ -158,10 +160,9 @@ impl PushTarget {
     }
 
     /// What a push without a dialog pushes, and where to.
-    pub(crate) fn of_push(repository: &Repository) -> Option<(PushSource, Self)> {
-        let (source, current) = (PushSource::current(repository)?, repository.current_branch());
-        let (refs, remotes) = (repository.refs().ok()?, repository.remotes().ok()?);
-        let target = Self::default_for(&source, current.as_deref(), &refs, &remotes)?;
+    pub(crate) fn of_push(repository: &GitInfo) -> Option<(PushSource, Self)> {
+        let source = PushSource::current(repository)?;
+        let target = Self::default_for(&source, repository.head.branch.as_deref(), &repository.refs, &repository.remote_names())?;
         Some((source, target))
     }
 
@@ -210,8 +211,9 @@ pub(crate) enum PushSource {
 
 impl PushSource {
     /// `GitPushSupport.getSource`: the current branch, or HEAD's commit while no branch is checked out.
-    fn current(repository: &Repository) -> Option<Self> {
-        repository.current_branch().map(Self::Branch).or_else(|| repository.head().map(Self::Detached))
+    fn current(repository: &GitInfo) -> Option<Self> {
+        let head = repository.head.clone();
+        head.branch.map(Self::Branch).or(head.commit.map(Self::Detached))
     }
 
     pub(crate) fn branch(&self) -> Option<&str> {
@@ -390,6 +392,7 @@ impl PushDialog {
     /// `source` is what is checked out unless given, and `target` where that goes by itself.
     pub fn new(
         repository: Repository,
+        info: GitInfo,
         root: PathBuf,
         source: Option<PushSource>,
         target: Option<PushTarget>,
@@ -397,11 +400,10 @@ impl PushDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let root_name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let current = repository.current_branch();
-        let source = source.or_else(|| PushSource::current(&repository));
+        let (current, remotes) = (info.head.branch.clone(), info.remote_names());
+        let source = source.or_else(|| PushSource::current(&info));
         let current_source = matches!(&source, Some(PushSource::Branch(branch)) if Some(branch) == current.as_ref());
-        let refs = repository.refs().unwrap_or_default();
-        let remotes = repository.remotes().unwrap_or_default();
+        let refs = info.refs;
         // Whether the remote has the given one by now is known better here.
         let given = target
             .map(|target| PushTarget { sets_upstream: target.sets_upstream, ..PushTarget::named(&target.remote, &target.branch, &refs) });
@@ -767,8 +769,8 @@ impl PushDialog {
         cx.notify();
         let (repository, fetched_target) = (self.repository.clone(), target.clone());
         let task = cx.background_spawn(async move {
-            let fetched = repository.fetch_branch(&target.remote, &target.branch, &progress).unwrap_or(Ok(()));
-            (fetched, repository.refs())
+            let fetched = repository.here().fetch_branch(&target.remote, &target.branch, &progress).unwrap_or(Ok(()));
+            (fetched, repository.refs().await)
         });
         cx.spawn(async move |this, cx| {
             let (fetched, refs) = task.await;
@@ -861,8 +863,8 @@ impl PushDialog {
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
             let known = format!("refs/remotes/{}", target.remote_branch());
-            let commits = repository.outgoing_commits(&source.revision(), &known, &target.remote, target.new_branch)?;
-            Ok::<_, jolt_git::Error>((commits, push_divergence::detect(&repository, &source, &target, None)))
+            let commits = repository.outgoing_commits(&source.revision(), &known, &target.remote, target.new_branch).await?;
+            Ok::<_, jolt_git::Error>((commits, push_divergence::detect(&repository, &source, &target, None).await))
         });
         cx.spawn(async move |this, cx| {
             let ((commits, divergence), load_error) = match task.await {
@@ -908,7 +910,7 @@ impl PushDialog {
         let (Some(source), Some(target)) = (self.source.clone(), self.target.clone().filter(|_| self.asks_remote)) else { return };
         let (repository, progress, loading) = (self.repository.clone(), Progress::default(), self.loading);
         self.remote_check = Some(Running(progress.clone()));
-        let task = cx.background_spawn(async move { push_divergence::detect(&repository, &source, &target, Some(&progress)) });
+        let task = cx.background_spawn(async move { push_divergence::detect(&repository, &source, &target, Some(&progress)).await });
         cx.spawn(async move |this, cx| {
             let divergence = task.await;
             this.update(cx, |this, cx| {
@@ -1016,14 +1018,14 @@ impl PushDialog {
         let add = move |name: String, url: String, _, window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.add_remote(name, url, window, cx)).ok();
         };
-        crate::remotes_dialog::define_remote(&self.repository, "origin", "", window, cx, add);
+        crate::remotes_dialog::define_remote(&self.repository, self.remotes.clone(), ["origin", ""], window, cx, add);
     }
 
     fn add_remote(&mut self, name: String, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            repository.add_remote(&name, &url)?;
-            Ok::<_, jolt_git::Error>((repository.refs()?, repository.remotes()?))
+            repository.here().add_remote(&name, &url)?;
+            Ok::<_, jolt_git::Error>((repository.refs().await?, repository.remotes().await?))
         });
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
@@ -1268,7 +1270,7 @@ impl PushDialog {
         let Some(commit) = commit else { return };
         let repository = self.repository.clone();
         let hash = commit.hash.clone();
-        let task = cx.background_spawn(async move { repository.commit_details(&hash) });
+        let task = cx.background_spawn(async move { repository.commit_details(&hash).await });
         cx.spawn(async move |this, cx| {
             let Ok(git) = task.await else { return };
             this.update(cx, |this, cx| {
@@ -1642,6 +1644,7 @@ fn commit_tooltip(commit: &Commit, cx: &App) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{on_worker, wait};
 
     #[gpui::test]
     fn addresses_in_a_commit_are_links(cx: &mut gpui::TestAppContext) {
@@ -1699,7 +1702,13 @@ mod tests {
     }
 
     /// A project on `main`, which tracks a remote's branch, with a commit to push and another remote.
-    fn project() -> (tempfile::TempDir, Repository) {
+    fn with_info(repository: &jolt_git::Repository, cx: &mut gpui::TestAppContext) -> (Repository, GitInfo) {
+        let repository = on_worker(repository, cx);
+        let info = wait(repository.info(), cx);
+        (repository, info)
+    }
+
+    fn project() -> (tempfile::TempDir, jolt_git::Repository) {
         use crate::test_support::{commit, git, repository};
         let (folder, repository) = repository(&[("a.txt", "a")]);
         let root = repository.root();
@@ -1733,7 +1742,8 @@ mod tests {
             crate::test_support::load_texts(cx);
         });
         let root = repository.root().to_owned();
-        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, None, window, cx));
+        let (repository, info) = with_info(&repository, cx);
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, info, root, None, None, window, cx));
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked_with_frame();
@@ -1812,6 +1822,7 @@ mod tests {
             crate::test_support::load_texts(cx);
         });
         let root = repository.root().to_owned();
+        let at = on_worker(&repository, cx);
         let hash = |revision: &str| git(&root, &["rev-parse", revision]);
         let known = hash("origin/work");
 
@@ -1823,16 +1834,16 @@ mod tests {
             remote_tip: known.clone(),
             log_branches: vec!["main".into(), "origin/work".into()],
         };
-        assert_eq!(push_divergence::detect(&repository, &source, &target, None), Some(one));
+        assert_eq!(wait(push_divergence::detect(&at, &source, &target, None), cx), Some(one));
         // Nothing to push, or nothing there that the source lacks.
         let first = PushSource::Detached(hash("main~1"));
-        assert_eq!(push_divergence::detect(&repository, &first, &target, None), None);
+        assert_eq!(wait(push_divergence::detect(&at, &first, &target, None), cx), None);
         let new = PushTarget::named("origin", "new", &repository.refs().unwrap());
-        assert_eq!(push_divergence::detect(&repository, &source, &new, None), None);
+        assert_eq!(wait(push_divergence::detect(&at, &source, &new, None), cx), None);
 
         let (dialog, mut cx) = {
-            let (repository, root) = (repository.clone(), root.clone());
-            cx.add_window_view(|window, cx| PushDialog::new(repository, root, None, None, window, cx))
+            let ((repository, info), root) = (with_info(&repository, cx), root.clone());
+            cx.add_window_view(|window, cx| PushDialog::new(repository, info, root, None, None, window, cx))
         };
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
@@ -1942,6 +1953,7 @@ mod tests {
     fn recent_targets_are_suggested_first(cx: &mut gpui::TestAppContext) {
         let (_folder, repository) = project();
         cx.update(crate::test_support::load_texts);
+        let at = on_worker(&repository, cx);
         let (root, refs, remotes) = (repository.root().to_owned(), repository.refs().unwrap(), repository.remotes().unwrap());
         let push = |branch: &str, remote: &str| {
             let request = PushRequest {
@@ -1954,7 +1966,7 @@ mod tests {
                 tracked_target: false,
                 current_source: true,
             };
-            crate::push_targets::remember(&root, &repository, &request);
+            wait(crate::push_targets::remember(&root, &at, &request), cx);
         };
         push("other", "one");
         push("review", "one");
@@ -1962,7 +1974,7 @@ mod tests {
         // The proposed one isn't kept.
         push("main", "one");
         let suggested = |source: &str, remote: &str| {
-            let values = cx.update(|cx| crate::push_targets::suggested(&root, &repository, Some(source), remote, &refs, &remotes, cx));
+            let values = cx.update(|cx| crate::push_targets::suggested(&root, &at, Some(source), remote, &refs, &remotes, cx));
             let shown = |value: jolt_editor::FieldValue| format!("{}{}", value.text, if value.icon.is_some() { "*" } else { "" });
             values.into_iter().map(shown).collect::<Vec<_>>().join(" ")
         };

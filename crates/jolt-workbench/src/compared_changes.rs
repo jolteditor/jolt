@@ -14,7 +14,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, prelude::*,
 };
-use jolt_git::{Change, FileStatus, Repository};
+use jolt_git::{Change, FileStatus};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::documentation_pane::HtmlPane;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -28,6 +28,7 @@ use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPE
 use crate::changes_window::ChangesContentEvent;
 use crate::commit_view::PreviewChange;
 use crate::context_menus::{CREATE_PATCH, action_icon, diff_items};
+use crate::git::Repository;
 use crate::loading_changes::LoadingChanges;
 use crate::main_menu::message;
 use crate::project_view::file_icon_for;
@@ -94,17 +95,17 @@ impl Comparison {
     }
 
     /// The changes from the commit, and which that is.
-    fn read(&self) -> jolt_git::Result<(String, Vec<Change>)> {
+    async fn read(&self) -> jolt_git::Result<(String, Vec<Change>)> {
         match &self.of {
             Compared::Commits { from, to, paths } => {
-                let changes = self.repository.differences(from, to.as_deref(), paths.as_deref().unwrap_or_default());
+                let changes = self.repository.differences(from, to.as_deref(), paths.as_deref().unwrap_or_default()).await;
                 changes.map(|changes| (from.clone(), changes))
             }
             Compared::Branch { revision, name, .. } => {
                 // `GitChangeUtils.resolveReference`.
-                let commit = self.repository.resolve(revision);
+                let commit = self.repository.resolve(revision).await;
                 let commit = commit.ok_or_else(|| jolt_git::Error(format!("Can not resolve reference {name}")))?;
-                let changes = self.repository.differences(&commit, None, &[])?;
+                let changes = self.repository.differences(&commit, None, &[]).await?;
                 Ok((commit, changes))
             }
         }
@@ -182,7 +183,7 @@ impl ComparedChanges {
     /// `loadChangesInBackground`.
     pub fn read(&mut self, cx: &mut Context<Self>) {
         let of = self.of.clone();
-        let changes = cx.background_spawn(async move { of.read() });
+        let changes = cx.background_spawn(async move { of.read().await });
         self.loading.start(|this: &mut Self| &mut this.loading, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
             let changes = changes.await;
@@ -448,6 +449,7 @@ mod tests {
             load_texts(cx);
         });
         let (folder, repository) = repository(&[("a", "one\n"), ("in/b", "b\n"), ("old", "1\n2\n3\n4\n5\n6\n")]);
+        let at = crate::test_support::on_worker(&repository, cx);
         let root = repository.root().to_path_buf();
         jolt_settings::ProjectProperties::keep_in_memory(&root);
         let first = git(folder.path(), &["rev-parse", "HEAD"]).trim().to_owned();
@@ -466,7 +468,7 @@ mod tests {
         let compare = |from: &str, to: Option<&str>, paths: Option<&[&str]>, cx: &mut TestAppContext| {
             let paths = paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect());
             let of = Compared::Commits { from: from.to_owned(), to: to.map(str::to_owned), paths };
-            views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
+            views.update(cx, |views, cx| views.compare(Comparison { repository: at.clone(), of }, cx));
             let files = read(&views, cx);
             (cx.read(|cx| views.read(cx).contents().tabs[0].title.to_string()), files)
         };
@@ -521,7 +523,7 @@ mod tests {
         // A branch's, from the files on the disk to its own at first.
         git(folder.path(), &["branch", "other", &first]);
         let of = Compared::Branch { revision: "refs/heads/other".into(), name: "other".into(), checked_out: "main".into() };
-        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of: of.clone() }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: at.clone(), of: of.clone() }, cx));
         let view = shown(&views, cx);
         assert!(!cx.read(|cx| view.read(cx).has_get()), "nothing has been read");
         assert_eq!(read(&views, cx), ["in/c", "a", "old"]);
@@ -555,11 +557,11 @@ mod tests {
         view.update(cx, |view, cx| view.tree.update(cx, |tree, cx| tree.select_files(&["a"], cx)));
         let swapped = [pair("", "local in/c"), pair("commit old", "local in/new"), pair("commit a", "local a")];
         assert_eq!(sides(cx), swapped);
-        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: at.clone(), of }, cx));
         assert_eq!(read(&views, cx), ["in/c", "in/new", "a"]);
         view.update(cx, |view, cx| view.swap(cx));
         let of = Compared::Branch { revision: "refs/heads/gone".into(), name: "gone".into(), checked_out: "main".into() };
-        views.update(cx, |views, cx| views.compare(Comparison { repository: repository.clone(), of }, cx));
+        views.update(cx, |views, cx| views.compare(Comparison { repository: at.clone(), of }, cx));
         assert!(read(&views, cx).is_empty());
         let failed = events.borrow_mut().pop();
         assert!(matches!(failed, Some(ChangesContentEvent::Failed(text)) if text.starts_with("Could not load diff with gone: ")));

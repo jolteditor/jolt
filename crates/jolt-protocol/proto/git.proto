@@ -4,8 +4,10 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "git_branches.proto";
 import "git_commits.proto";
 import "git_file_history.proto";
+import "git_files.proto";
 import "git_log.proto";
 import "git_repositories.proto";
 
@@ -41,6 +43,45 @@ message GitRequest {
     ReadGitContainingBranches read_git_containing_branches = 28;
     CheckGitLinearHistory check_git_linear_history = 29;
     ReadGitFileHistory read_git_file_history = 30;
+    ReadGitFileContent read_git_file_content = 31;
+    ReadGitStagedFile read_git_staged_file = 32;
+    FindGitCommittedPath find_git_committed_path = 33;
+    FindGitLastRevision find_git_last_revision = 34;
+    CheckGitTracked check_git_tracked = 35;
+    CheckGitIgnored check_git_ignored = 36;
+    ReadGitFileModes read_git_file_modes = 37;
+    HashGitContent hash_git_content = 38;
+    ListGitTrackedFiles list_git_tracked_files = 39;
+    ListGitUntrackedFiles list_git_untracked_files = 40;
+    ListGitIgnoredPaths list_git_ignored_paths = 41;
+    ListGitFolder list_git_folder = 42;
+    AnnotateGitFile annotate_git_file = 43;
+    ReadGitFileRevisions read_git_file_revisions = 44;
+    ReadGitCommitChanges read_git_commit_changes = 45;
+    ReadGitChangesToParents read_git_changes_to_parents = 46;
+    CompareGitRevisions compare_git_revisions = 47;
+    ReadGitCommit read_git_commit = 48;
+    ReadGitCommitDetails read_git_commit_details = 49;
+    ReadGitCommitsBetween read_git_commits_between = 50;
+    ReadGitOutgoingCommits read_git_outgoing_commits = 51;
+    FindGitCommits find_git_commits = 52;
+    ReadGitCommitMessages read_git_commit_messages = 53;
+    ReadGitCommitSubjects read_git_commit_subjects = 54;
+    ReadGitLastMessage read_git_last_message = 55;
+    ReadGitSignatures read_git_signatures = 56;
+    ResolveGitRevision resolve_git_revision = 57;
+    FindGitMergeBase find_git_merge_base = 58;
+    CountGitCommits count_git_commits = 59;
+    CountGitDivergence count_git_divergence = 60;
+    FindGitRemoteBranches find_git_remote_branches = 61;
+    ReadGitHead read_git_head = 62;
+    ListGitRefs list_git_refs = 63;
+    ListGitRemotes list_git_remotes = 64;
+    ListGitUnmergedBranches list_git_unmerged_branches = 65;
+    ListGitStashes list_git_stashes = 66;
+    ReadGitStatus read_git_status = 67;
+    CheckGitRemote check_git_remote = 68;
+    ReadGitInfo read_git_info = 69;
   }
 }
 
@@ -77,5 +118,44 @@ message GitResponse {
     ReadGitContainingBranchesAnswer read_git_containing_branches = 28;
     CheckGitLinearHistoryAnswer check_git_linear_history = 29;
     ReadGitFileHistoryAnswer read_git_file_history = 30;
+    ReadGitFileContentAnswer read_git_file_content = 31;
+    ReadGitStagedFileAnswer read_git_staged_file = 32;
+    FindGitCommittedPathAnswer find_git_committed_path = 33;
+    FindGitLastRevisionAnswer find_git_last_revision = 34;
+    CheckGitTrackedAnswer check_git_tracked = 35;
+    CheckGitIgnoredAnswer check_git_ignored = 36;
+    ReadGitFileModesAnswer read_git_file_modes = 37;
+    HashGitContentAnswer hash_git_content = 38;
+    ListGitTrackedFilesAnswer list_git_tracked_files = 39;
+    ListGitUntrackedFilesAnswer list_git_untracked_files = 40;
+    ListGitIgnoredPathsAnswer list_git_ignored_paths = 41;
+    ListGitFolderAnswer list_git_folder = 42;
+    AnnotateGitFileAnswer annotate_git_file = 43;
+    ReadGitFileRevisionsAnswer read_git_file_revisions = 44;
+    ReadGitCommitChangesAnswer read_git_commit_changes = 45;
+    ReadGitChangesToParentsAnswer read_git_changes_to_parents = 46;
+    CompareGitRevisionsAnswer compare_git_revisions = 47;
+    ReadGitCommitAnswer read_git_commit = 48;
+    ReadGitCommitDetailsAnswer read_git_commit_details = 49;
+    ReadGitCommitsBetweenAnswer read_git_commits_between = 50;
+    ReadGitOutgoingCommitsAnswer read_git_outgoing_commits = 51;
+    FindGitCommitsAnswer find_git_commits = 52;
+    ReadGitCommitMessagesAnswer read_git_commit_messages = 53;
+    ReadGitCommitSubjectsAnswer read_git_commit_subjects = 54;
+    ReadGitLastMessageAnswer read_git_last_message = 55;
+    ReadGitSignaturesAnswer read_git_signatures = 56;
+    ResolveGitRevisionAnswer resolve_git_revision = 57;
+    FindGitMergeBaseAnswer find_git_merge_base = 58;
+    CountGitCommitsAnswer count_git_commits = 59;
+    CountGitDivergenceAnswer count_git_divergence = 60;
+    FindGitRemoteBranchesAnswer find_git_remote_branches = 61;
+    ReadGitHeadAnswer read_git_head = 62;
+    ListGitRefsAnswer list_git_refs = 63;
+    ListGitRemotesAnswer list_git_remotes = 64;
+    ListGitUnmergedBranchesAnswer list_git_unmerged_branches = 65;
+    ListGitStashesAnswer list_git_stashes = 66;
+    ReadGitStatusAnswer read_git_status = 67;
+    CheckGitRemoteAnswer check_git_remote = 68;
+    ReadGitInfoAnswer read_git_info = 69;
   }
 }

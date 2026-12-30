@@ -129,7 +129,7 @@ mod tests {
         });
         let of = HistoryOf { repository_root: root.clone(), path: "a.txt".into(), revision: None };
         let (view, mut cx) = cx.add_window_view(|window, cx| {
-            let data = cx.new(|_| crate::log_data::LogData::new(root.clone()));
+            let data = cx.new(|cx| crate::log_data::LogData::new(root.clone(), cx));
             FileHistoryView::new(of, &root, data, window, cx)
         });
         let cx = &mut cx;

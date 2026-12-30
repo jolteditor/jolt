@@ -178,7 +178,7 @@ impl Workbench {
 
     fn perform_on_changes(&mut self, id: &str, context: &ChangesContext, window: &mut Window, cx: &mut Context<Self>) {
         if super::ignoring::is_action(id)
-            && let Some(repository) = context.file.vcs.as_ref().and_then(|vcs| vcs.repository())
+            && let Some(repository) = context.file.vcs.as_ref().and_then(|vcs| vcs.repository(cx))
         {
             let files = if id == "Git.RemoveFromVcs" { &context.selection.on_disk } else { context.selection.to_ignore() };
             if self.perform_ignoring(id, &repository, files, window, cx) {
@@ -232,13 +232,13 @@ impl Workbench {
         &self,
         title: String,
         text: String,
-        work: impl FnOnce() -> T + Send + 'static,
+        work: impl Future<Output = T> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<T> {
         let processes = self.processes.clone();
         let status = crate::background_processes::Status { text: text.into(), ..Default::default() };
         let process = processes.update(cx, |processes, cx| processes.start(title, None, status, cx));
-        let task = cx.background_spawn(async move { work() });
+        let task = cx.background_spawn(work);
         cx.spawn(async move |_, cx| {
             let done = task.await;
             processes.update(cx, |processes, cx| processes.finish(process, cx));
@@ -249,14 +249,14 @@ impl Workbench {
     /// `RollbackWorker.doRollback`: the changes rolled back in the background.
     pub(super) fn roll_back(
         &mut self,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
         changes: Vec<jolt_git::Change>,
         delete_added: bool,
         cx: &mut Context<Self>,
     ) {
         let operation = message(VCS, "changes.action.rollback.text", &[], cx);
         let status = message(VCS, "changes.progress.text.vcs.name.performing.operation.name", &["Git", &operation.to_lowercase()], cx);
-        let task = self.run_in_background(operation.clone(), status, move || repository.rollback(&changes, delete_added), cx);
+        let task = self.run_in_background(operation.clone(), status, async move { repository.here().rollback(&changes, delete_added) }, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -284,7 +284,7 @@ impl Workbench {
         }
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
         let title = message(VCS, "progress.title.adding.files.to.vcs", &[], cx);
-        let task = self.run_in_background(title, String::new(), move || repository.add(&paths), cx);
+        let task = self.run_in_background(title, String::new(), async move { repository.here().add(&paths) }, cx);
         cx.spawn_in(window, async move |this, cx| {
             let added = task.await;
             this.update(cx, |this, cx| {

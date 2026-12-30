@@ -12,19 +12,39 @@ mod worktrees;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
 
-use jolt_git::{CheckedOut, Commit, CommitHash, Error, Pending, Progress};
+use jolt_git::{
+    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, Error, FileRevision, FolderEntry, Pending, Progress, Ref, Signature,
+    StagedFile, StashInfo, Status,
+};
 use jolt_protocol::{
-    AddGitWorktree, AddedGitWorktree, Answers, ChangeGitLogView, ChangedGitLogView, CheckGitLinearHistory, DeleteGitWorktree,
-    DeleteUnchangedGitWorktree, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitChanges,
-    GitFileHistory, GitFileState, GitLogRows, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome,
-    GitWorktreeDeletion, GitWorktreeLoss, MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitCheckedOut, ReadGitCommits,
-    ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileHistory, ReadGitFileState, ReadGitLogHashes, ReadGitLogRows,
-    ReadGitLogUsers, ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending,
-    RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
+    AddGitWorktree, AddedGitWorktree, AnnotateGitFile, Answers, ChangeGitLogView, ChangedGitLogView, CheckGitIgnored,
+    CheckGitLinearHistory, CheckGitRemote, CheckGitTracked, CompareGitRevisions, CountGitCommits, CountGitDivergence, DeleteGitWorktree,
+    DeleteUnchangedGitWorktree, FindGitCommits, FindGitCommittedPath, FindGitLastRevision, FindGitLogCommit, FindGitLogFragment,
+    FindGitMergeBase, FindGitRemoteBranches, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitChanges, GitFileHistory, GitFileState,
+    GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitWorktreeDeletion,
+    GitWorktreeLoss, HashGitContent, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles,
+    ListGitUnmergedBranches, ListGitUntrackedFiles, MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut,
+    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits,
+    ReadGitCommitsBetween, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
+    ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
+    ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitSignatures,
+    ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, RefreshGitLog, ResolveGitRevision, ShowGitLog, Updates,
+    WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
+
+/// A path as this computer has it. One of another system is none here.
+fn path_buf(path: &WorkerPath) -> PathBuf {
+    path.to_path_buf().unwrap_or_default()
+}
+
+fn path_bufs(paths: &[WorkerPath]) -> Vec<PathBuf> {
+    paths.iter().map(path_buf).collect()
+}
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
 pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
@@ -157,6 +177,201 @@ impl Answers for Worker {
 
     fn ReadGitFileHistory(&self, request: ReadGitFileHistory, _: &Progress) -> Result<GitFileHistory, HistoryError> {
         self.git_logs.history(request)
+    }
+
+    fn ReadGitFileContent(&self, request: ReadGitFileContent, _: &Progress) -> Result<Vec<u8>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.file_content(&request.revision, &path_buf(&request.path))
+    }
+
+    fn ReadGitStagedFile(&self, request: ReadGitStagedFile, _: &Progress) -> Result<Option<StagedFile>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.staged_file(&path_buf(&request.path))
+    }
+
+    fn FindGitCommittedPath(&self, request: FindGitCommittedPath, _: &Progress) -> PathBuf {
+        let Some(repository) = git::repository(&request.folder) else { return PathBuf::default() };
+        repository.last_commit_path(&path_buf(&request.path))
+    }
+
+    fn FindGitLastRevision(&self, request: FindGitLastRevision, _: &Progress) -> Option<String> {
+        let repository = git::repository(&request.folder)?;
+        repository.last_revision(&path_buf(&request.path))
+    }
+
+    fn CheckGitTracked(&self, request: CheckGitTracked, _: &Progress) -> bool {
+        let Some(repository) = git::repository(&request.folder) else { return bool::default() };
+        repository.is_tracked(&path_buf(&request.path))
+    }
+
+    fn CheckGitIgnored(&self, request: CheckGitIgnored, _: &Progress) -> bool {
+        let Some(repository) = git::repository(&request.folder) else { return bool::default() };
+        repository.is_ignored(&path_buf(&request.path))
+    }
+
+    fn ReadGitFileModes(&self, request: ReadGitFileModes, _: &Progress) -> Result<HashMap<PathBuf, String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.file_modes(&request.revision, &path_bufs(&request.paths))
+    }
+
+    fn HashGitContent(&self, request: HashGitContent, _: &Progress) -> Result<String, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.blob_hash(&request.content)
+    }
+
+    fn ListGitTrackedFiles(&self, request: ListGitTrackedFiles, _: &Progress) -> Result<Vec<PathBuf>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.tracked_files(&path_buf(&request.path))
+    }
+
+    fn ListGitUntrackedFiles(&self, request: ListGitUntrackedFiles, _: &Progress) -> Result<HashSet<PathBuf>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.untracked_files(&path_bufs(&request.paths))
+    }
+
+    fn ListGitIgnoredPaths(&self, request: ListGitIgnoredPaths, _: &Progress) -> Result<Vec<PathBuf>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.ignored_paths()
+    }
+
+    fn ListGitFolder(&self, request: ListGitFolder, _: &Progress) -> Result<Vec<FolderEntry>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.list_folder(&request.revision, &path_buf(&request.at))
+    }
+
+    fn AnnotateGitFile(&self, request: AnnotateGitFile, _: &Progress) -> Result<Vec<Option<BlameLine>>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.blame(&path_buf(&request.path), request.revision.as_deref(), request.options)
+    }
+
+    fn ReadGitFileRevisions(&self, request: ReadGitFileRevisions, _: &Progress) -> Result<Vec<FileRevision>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.file_history(&request.path, &request.revision)
+    }
+
+    fn ReadGitCommitChanges(&self, request: ReadGitCommitChanges, _: &Progress) -> Result<Vec<Change>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commit_changes(&request.hash)
+    }
+
+    fn ReadGitChangesToParents(&self, request: ReadGitChangesToParents, _: &Progress) -> Result<Vec<Vec<Change>>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.changes_to_parents(&request.hash, &request.parents)
+    }
+
+    fn CompareGitRevisions(&self, request: CompareGitRevisions, _: &Progress) -> Result<Vec<Change>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.differences(&request.from, request.to.as_deref(), &request.paths)
+    }
+
+    fn ReadGitCommit(&self, request: ReadGitCommit, _: &Progress) -> Result<Option<Commit>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commit_with(&request.revision)
+    }
+
+    fn ReadGitCommitDetails(&self, request: ReadGitCommitDetails, _: &Progress) -> Result<CommitDetails, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commit_details(&request.hash)
+    }
+
+    fn ReadGitCommitsBetween(&self, request: ReadGitCommitsBetween, _: &Progress) -> Result<Vec<Commit>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commits_between(&request.from, &request.to)
+    }
+
+    fn ReadGitOutgoingCommits(&self, request: ReadGitOutgoingCommits, _: &Progress) -> Result<Vec<Commit>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.outgoing_commits(&request.source, &request.target, &request.remote, request.new_branch)
+    }
+
+    fn FindGitCommits(&self, request: FindGitCommits, _: &Progress) -> Result<HashMap<String, String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.commits_by_hash(&request.hashes)
+    }
+
+    fn ReadGitCommitMessages(&self, request: ReadGitCommitMessages, _: &Progress) -> Result<HashMap<String, String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.messages(&request.commits)
+    }
+
+    fn ReadGitCommitSubjects(&self, request: ReadGitCommitSubjects, _: &Progress) -> Result<Vec<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.subjects(&request.commits)
+    }
+
+    fn ReadGitLastMessage(&self, request: ReadGitLastMessage, _: &Progress) -> Result<String, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.last_commit_message()
+    }
+
+    fn ReadGitSignatures(&self, request: ReadGitSignatures, progress: &Progress) -> Result<HashMap<String, Signature>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        Ok(repository.signatures(&request.hashes, progress)?.unwrap_or_default())
+    }
+
+    fn ResolveGitRevision(&self, request: ResolveGitRevision, _: &Progress) -> Option<String> {
+        let repository = git::repository(&request.folder)?;
+        repository.resolve(&request.revision)
+    }
+
+    fn FindGitMergeBase(&self, request: FindGitMergeBase, _: &Progress) -> Option<String> {
+        let repository = git::repository(&request.folder)?;
+        repository.merge_base(&request.a, &request.b)
+    }
+
+    fn CountGitCommits(&self, request: CountGitCommits, _: &Progress) -> Option<usize> {
+        let repository = git::repository(&request.folder)?;
+        repository.count_commits(&request.range)
+    }
+
+    fn CountGitDivergence(&self, request: CountGitDivergence, _: &Progress) -> Option<(usize, usize)> {
+        let repository = git::repository(&request.folder)?;
+        repository.left_right_count(&request.left, &request.right)
+    }
+
+    fn FindGitRemoteBranches(&self, request: FindGitRemoteBranches, _: &Progress) -> Vec<String> {
+        git::repository(&request.folder).map(|repository| repository.remote_branches_with(&request.hash)).unwrap_or_default()
+    }
+
+    fn ReadGitInfo(&self, request: ReadGitInfo, _: &Progress) -> GitInfo {
+        let Some(repository) = git::repository(&request.folder) else { return GitInfo::default() };
+        let (refs, remotes) = (repository.refs().unwrap_or_default(), repository.remotes_with_urls().unwrap_or_default());
+        GitInfo { head: git::head(&repository), refs, remotes }
+    }
+
+    fn ReadGitHead(&self, request: ReadGitHead, _: &Progress) -> GitHead {
+        let Some(repository) = git::repository(&request.folder) else { return GitHead::default() };
+        git::head(&repository)
+    }
+
+    fn ListGitRefs(&self, request: ListGitRefs, _: &Progress) -> Result<Vec<Ref>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.refs()
+    }
+
+    fn ListGitRemotes(&self, request: ListGitRemotes, _: &Progress) -> Result<Vec<(String, Vec<String>)>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.remotes_with_urls()
+    }
+
+    fn ListGitUnmergedBranches(&self, request: ListGitUnmergedBranches, _: &Progress) -> Result<HashSet<String>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.unmerged_branches()
+    }
+
+    fn ListGitStashes(&self, request: ListGitStashes, _: &Progress) -> Result<Vec<StashInfo>, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.stash_list()
+    }
+
+    fn ReadGitStatus(&self, request: ReadGitStatus, _: &Progress) -> Result<Status, Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.status(request.with_ignored)
+    }
+
+    fn CheckGitRemote(&self, request: CheckGitRemote, _: &Progress) -> Result<(), Error> {
+        let repository = git::changeable(&request.folder)?;
+        repository.ls_remote(&request.url)
     }
 }
 

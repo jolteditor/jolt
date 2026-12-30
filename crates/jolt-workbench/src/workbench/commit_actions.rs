@@ -15,7 +15,7 @@
 //! The log's menu for the selected commits, and what its entries do with them, the branch and the tags.
 
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, Pixels, SharedString, WeakEntity, Window};
-use jolt_git::{Commit, RefKind, Repository, ResetMode, UpdateFailure};
+use jolt_git::{Commit, RefKind, ResetMode, UpdateFailure};
 use jolt_protocol::ReadGitRefs;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -34,6 +34,7 @@ use crate::commit_files::FilesRequest;
 use crate::commit_table::{GO_TO_CHILD, GO_TO_PARENT};
 use crate::context_menus;
 use crate::editor_area::DiffSource;
+use crate::git::Repository;
 use crate::log_refs;
 use crate::log_view::GitLogView;
 use crate::main_menu::message;
@@ -42,6 +43,7 @@ use crate::repository_browser::BROWSE_REPOSITORY;
 use crate::reset_to_commit_dialog::ResetToCommitDialog;
 use crate::smart_operation::Operation;
 use crate::workers;
+use jolt_protocol::GitHead;
 
 const GIT: &str = "messages.GitBundle";
 const LOG_MENU: &str = "Vcs.Log.ContextMenu";
@@ -336,7 +338,7 @@ impl Workbench {
             };
             return self.with_log(commits, window, cx, edit);
         }
-        let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root)) else { return };
+        let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root, cx)) else { return };
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
         if parse_ref_action(id).is_some() {
             let id = id.to_owned();
@@ -349,8 +351,11 @@ impl Workbench {
         match id {
             CHECKOUT_REVISION => branch_actions::run(repository, BranchAction::Checkout(commit.hash.clone()), handle, workbench, cx),
             REBASE_ONTO => {
-                let Some(current) = repository.current_branch() else { return };
-                branch_actions::run(repository, BranchAction::RebaseOnto { current, onto: commit.hash.clone() }, handle, workbench, cx)
+                let onto = commit.hash.clone();
+                self.with_info(repository, window, cx, move |_, repository, info, _, cx| {
+                    let Some(current) = info.head.branch else { return };
+                    branch_actions::run(repository, BranchAction::RebaseOnto { current, onto }, handle, workbench, cx);
+                })
             }
             NEW_BRANCH => {
                 let title = message(GIT, "action.Git.New.Branch.dialog.title", &[short_hash(&commit.hash)], cx);
@@ -397,7 +402,7 @@ impl Workbench {
                 // `GitCreateNewTagOperation` in `GitBrancherImpl.createNewTag`'s task.
                 let progress = message(GIT, "branch.checking.out.new.branch.process", &[&name], cx);
                 let (repository, name) = (repository.clone(), name.clone());
-                this.run_in_background(progress, String::new(), move || repository.create_tag_on(&name, &commit), cx)
+                this.run_in_background(progress, String::new(), async move { repository.here().create_tag_on(&name, &commit) }, cx)
             });
             let Ok(task) = task else { return };
             let (workbench, root) = (workbench.clone(), repository.root().display().to_string());
@@ -421,9 +426,16 @@ impl Workbench {
 
     /// `GitResetAction`: asks how to reset the current branch to `commit`, and does it.
     fn reset_to(&mut self, repository: Repository, commit: &Commit, window: &mut Window, cx: &mut Context<Self>) {
+        let commit = commit.clone();
+        self.with_info(repository, window, cx, move |this, repository, info, window, cx| {
+            this.reset_to_dialog(repository, info.head, &commit, window, cx);
+        });
+    }
+
+    fn reset_to_dialog(&mut self, repository: Repository, head: GitHead, commit: &Commit, window: &mut Window, cx: &mut Context<Self>) {
         let saved = jolt_settings::ProjectProperties::get(&self.root, RESET_MODE_KEY);
         let mode = saved.as_ref().and_then(|mode| ResetMode::of_name(mode.as_str()?)).unwrap_or_default();
-        let content = cx.new(|cx| ResetToCommitDialog::new(&repository, commit, mode, cx));
+        let content = cx.new(|cx| ResetToCommitDialog::new(head, commit, mode, cx));
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
         let options = DialogOptions {
             buttons: vec![
@@ -448,11 +460,17 @@ impl Workbench {
 
     /// `GitUncommitAction`: takes the last commit back, leaving its changes staged and its message for the next one.
     fn undo_commit(&mut self, repository: Repository, of: InLog, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_info(repository, window, cx, move |this, repository, info, window, cx| {
+            this.undo_commit_at(repository, info.head, of, window, cx);
+        });
+    }
+
+    fn undo_commit_at(&mut self, repository: Repository, head: GitHead, of: InLog, window: &mut Window, cx: &mut Context<Self>) {
         // `actionPerformedAfterChecks`: it may have been pushed since, or another be the last one now.
         let problem = of.why_not_rewritable(cx);
         let Some(commit) = of.commits.into_iter().next() else { return };
         let problem = problem.or_else(|| {
-            let is_last = repository.head().as_ref() == Some(&commit.hash);
+            let is_last = head.commit.as_ref() == Some(&commit.hash);
             (!is_last).then(|| message(GIT, "git.undo.action.description", &[], cx))
         });
         if let Some(problem) = problem {
@@ -494,7 +512,8 @@ async fn reset(
     let (name, progress) = cx.update(|cx| (message(GIT, texts.operation, &[], cx), message(GIT, texts.progress, &[], cx)));
     let force = Some("git.reset.hard.button");
     let operation = Operation { repository, name, force, progress, window, workbench: workbench.clone() };
-    let attempt = move |repository: &Repository, force: bool| repository.reset_head(if force { ResetMode::Hard } else { mode }, &commit);
+    let attempt =
+        move |repository: &Repository, force: bool| repository.here().reset_head(if force { ResetMode::Hard } else { mode }, &commit);
     let result = operation.run(attempt, cx).await;
     let is_done = result.is_ok();
     operation.in_window(cx, |_, _, cx| match result {

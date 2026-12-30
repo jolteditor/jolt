@@ -4,13 +4,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use jolt_git::{Error, Ref, RefKind, Repository};
-use jolt_protocol::{GitChanges, GitChangesByKind, GitRefs, LocalGitBranch, ReadGitChanges, WorkerPath};
+use jolt_protocol::{GitChanges, GitChangesByKind, GitHead, GitRefs, LocalGitBranch, ReadGitChanges, WorkerPath};
 
 use crate::unsaved::Unsaved;
 
 /// The repository that a project's folder is in, if the project is trusted.
 pub(crate) fn repository(folder: &WorkerPath) -> Option<Repository> {
     Repository::discover(&folder.to_path_buf()?)
+}
+
+/// What a repository has checked out.
+pub(crate) fn head(repository: &Repository) -> GitHead {
+    let (commit, branch) = (repository.head(), repository.current_branch());
+    GitHead { commit, branch, rebased_branch: repository.rebased_branch(), state: repository.state() }
 }
 
 /// The same for what changes something, whose user is told why there is none.
@@ -72,5 +78,6 @@ pub(crate) fn changes(request: ReadGitChanges) -> Option<GitChanges> {
         changes: changes.map_err(|error| error.to_string()),
         prepared_message: repository.prepared_message(),
         commit_template: repository.commit_template(),
+        head: repository.head(),
     })
 }

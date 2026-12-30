@@ -39,13 +39,14 @@ use std::path::{Path, PathBuf};
 use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
+use crate::git::Repository;
 use crate::log_filters;
 use crate::opened_files;
 use crate::scratches::CHANGE_LANGUAGE;
 use crate::workers;
 use futures::future::BoxFuture;
 use gpui::{App, Context, Window};
-use jolt_git::{FileStatus, Repository, RepositoryState};
+use jolt_git::{FileStatus, RepositoryState};
 use jolt_protocol::{FindGitRoots, GitFileState, GitRepositoryStatus, ReadGitFileState, WorkerPath};
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
@@ -108,8 +109,8 @@ pub(crate) struct VcsContext {
 
 impl VcsContext {
     /// For what the worker doesn't do.
-    pub fn repository(&self) -> Option<Repository> {
-        Repository::discover(&self.root)
+    pub fn repository(&self, cx: &mut App) -> Option<Repository> {
+        Repository::discover(&self.root, cx)
     }
 
     /// Whether there is something to annotate (`AnnotateLocalFileAction.isEnabled`): neither an unversioned file nor one that
@@ -1210,7 +1211,7 @@ pub(crate) struct StageContext {
     pub on_disk: Vec<PathBuf>,
     /// Just one file is selected, which a commit has.
     pub has_history: bool,
-    pub repository: Option<jolt_git::Repository>,
+    pub repository: Option<crate::git::Repository>,
 }
 
 /// The staging area tree's popup menu (`Git.Stage.Tree.Menu`).

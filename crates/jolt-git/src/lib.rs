@@ -204,8 +204,9 @@ pub struct Change {
 }
 
 /// `Repository.State`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RepositoryState {
+    #[default]
     Normal,
     Merging,
     Rebasing,
@@ -2029,13 +2030,12 @@ impl Repository {
     /// The origin of each line that a file has in `HEAD` (`GitAnnotationProvider`: `git blame --porcelain -l -t`).
     /// For a file that `HEAD` has under another name, those of its lines in the work tree, the ones not committed yet having
     /// none.
-    pub fn blame(&self, path: &Path, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
-        self.blame_with(&["HEAD"], path, options).or_else(|_| self.blame_with(&[], path, options))
-    }
-
-    /// The same for the lines that a file has in a commit (`GitAnnotationProvider.annotate` with a revision).
-    pub fn blame_at(&self, path: &Path, commit: &str, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
-        self.blame_with(&[commit], path, options)
+    /// With a `revision` those of the lines that it has there (`GitAnnotationProvider.annotate`).
+    pub fn blame(&self, path: &Path, revision: Option<&str>, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
+        match revision {
+            Some(revision) => self.blame_with(&[revision], path, options),
+            None => self.blame_with(&["HEAD"], path, options).or_else(|_| self.blame_with(&[], path, options)),
+        }
     }
 
     fn blame_with(&self, revision: &[&str], path: &Path, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {

@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use jolt_git::{Commit, CommitHash, Repository};
+use jolt_git::{Commit, CommitHash};
 use jolt_protocol::{ReadGitCommits, ReadGitContainingBranches};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
@@ -24,6 +24,7 @@ use crate::commit_details::{self, Details, DetailsRef, MessageText, RefsState, S
 use crate::commit_links::{self, PrefixLinks};
 use crate::commit_signatures::{SignatureLoader, Signatures};
 use crate::commit_table::labels::RefColor;
+use crate::git::Repository;
 use crate::workers;
 
 /// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
@@ -214,7 +215,7 @@ impl CommitDetailsList {
         if unknown.is_empty() {
             return;
         }
-        let found = cx.background_spawn(async move { repository.commits_by_hash(&unknown) });
+        let found = cx.background_spawn(async move { repository.commits_by_hash(&unknown).await });
         self.looks_up = Some(cx.spawn(async move |this, cx| {
             let Ok(found) = found.await else { return };
             let show = |this: &mut Self, cx: &mut Context<Self>| {

@@ -22,7 +22,7 @@ use gpui::{
     App, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, Keystroke, ParentElement as _, Pixels, Point, Render, Size,
     Styled as _, Subscription, Window, div, px,
 };
-use jolt_git::{Commit, RebaseEntry, Repository};
+use jolt_git::{Commit, RebaseEntry};
 use jolt_settings::{ProjectProperties, kept_splitter};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::button::{Button, OptionButton, OptionList};
@@ -37,6 +37,7 @@ use jolt_ui::{ActiveTheme as _, current_theme};
 
 use crate::commit_message::CommitMessage;
 use crate::full_commit_details::FullCommitDetails;
+use crate::git::Repository;
 use crate::main_menu::{git_message, message};
 use crate::rebase_todo::{TodoList, TodoModel};
 use message_editor::Editing;
@@ -705,6 +706,7 @@ mod tests {
             cx.update(|window, cx| {
                 let model = TodoModel::new(&commits, false, &[]);
                 let done = move |entries, _: &mut App| *given.borrow_mut() = Some(entries);
+                let repository = crate::git::Repository::discover(&root, cx).expect("the repository");
                 InteractiveRebaseDialog::show(repository, &root, commits, model, window, done, cx);
             });
             cx.run_until_parked();

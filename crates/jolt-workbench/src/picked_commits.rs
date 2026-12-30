@@ -7,15 +7,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jolt_git::{Commit, Repository};
+use crate::git::Repository;
+use jolt_git::Commit;
 
 /// The commits of `branch` that `target` has neither itself nor picked (`getCommitsByIndexFast`).
-pub(crate) fn not_picked(repository: &Repository, branch: &str, target: &str) -> jolt_git::Result<HashSet<String>> {
-    let commits = repository.commits_between(target, branch)?;
+pub(crate) async fn not_picked(repository: &Repository, branch: &str, target: &str) -> jolt_git::Result<HashSet<String>> {
+    let commits = repository.commits_between(target, branch).await?;
     if commits.is_empty() {
         return Ok(HashSet::new());
     }
-    let picked = picked(&commits, &repository.commits_between(branch, target)?);
+    let picked = picked(&commits, &repository.commits_between(branch, target).await?);
     Ok(commits.iter().map(|commit| &commit.hash).filter(|hash| !picked.contains(hash.as_str())).cloned().collect())
 }
 

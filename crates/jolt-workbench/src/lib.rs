@@ -70,6 +70,7 @@ mod find_files;
 mod folding;
 mod frame_bounds;
 mod full_commit_details;
+mod git;
 mod git_operations;
 mod git_options;
 mod go_to_ref;

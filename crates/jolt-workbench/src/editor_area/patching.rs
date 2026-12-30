@@ -266,8 +266,6 @@ impl EditorArea {
 mod tests {
     use std::collections::BTreeMap;
 
-    use jolt_git::Repository;
-
     use super::*;
     use crate::change_diff::{ChangeRequest, Revision};
     use crate::change_patches;
@@ -337,16 +335,17 @@ mod tests {
             files
         }
 
-        fn changes(&self, commit: &str) -> Vec<ChangeRequest> {
-            let repository = Repository::discover(&self.root).unwrap();
+        fn changes(&self, commit: &str, cx: &mut gpui::TestAppContext) -> Vec<ChangeRequest> {
+            let repository = cx.update(|cx| crate::git::Repository::discover(&self.root, cx)).unwrap();
             let parent = self.git(&["rev-parse", &format!("{commit}^")]);
-            let changes = CommitChanges::read(&repository, commit, &[parent]).unwrap();
+            let changes = cx.foreground_executor().block_on(CommitChanges::read(&repository, commit, &[parent])).unwrap();
             changes.own.iter().map(|change| ChangeRequest::revisions(repository.root(), change)).collect()
         }
 
-        fn patches(&self, commit: &str, reverse: bool) -> Vec<FilePatch> {
-            let repository = Repository::discover(&self.root).unwrap();
-            let patches = change_patches::of_changes(&repository, self.changes(commit), reverse, &self.root).unwrap();
+        fn patches(&self, commit: &str, reverse: bool, cx: &mut gpui::TestAppContext) -> Vec<FilePatch> {
+            let repository = cx.update(|cx| crate::git::Repository::discover(&self.root, cx)).unwrap();
+            let changes = self.changes(commit, cx);
+            let patches = cx.foreground_executor().block_on(change_patches::of_changes(&repository, changes, reverse, &self.root)).unwrap();
             let checked = change_patches::check(patches, &[&self.root]);
             assert_eq!((checked.failed.len(), checked.overwriting.len(), checked.skipped), (0, 0, 0), "{checked:?}");
             checked.ready
@@ -440,7 +439,7 @@ mod tests {
         for path in ["windows", "text", "in/a/new"] {
             project.open(path, cx);
         }
-        let reverted = project.apply(project.patches(&commit, true), cx);
+        let reverted = project.apply(project.patches(&commit, true, cx), cx);
         assert_eq!((reverted.status, reverted.failed, reverted.messages), (Some(ApplyStatus::Success), vec![], vec![]));
         assert_eq!(project.files(), before);
         assert_eq!((project.text("windows", cx), project.text("text", cx)), ("one\ntwo\n".to_owned(), lines(1..=30)));
@@ -452,7 +451,7 @@ mod tests {
         project.repeat(true, cx);
         assert_eq!(project.files(), before);
 
-        let applied = project.apply(project.patches(&commit, false), cx);
+        let applied = project.apply(project.patches(&commit, false, cx), cx);
         assert_eq!(applied.status, Some(ApplyStatus::Success));
         assert_eq!(project.files(), after);
         assert_eq!(project.git(&["status", "--porcelain"]), "");
@@ -464,7 +463,7 @@ mod tests {
         let mine = lines(1..=30).replace("line 12\n", "line twelve\n").replace("line 1\n", "mine\nline 1\n");
         project.write("text", mine.replace('\n', "\r\n"));
         project.write("in/a/new", format!("mine\n{}", lines(1..=21)));
-        let applied = project.apply(project.patches(&commit, true), cx);
+        let applied = project.apply(project.patches(&commit, true, cx), cx);
         assert_eq!(applied.status, Some(ApplyStatus::Success));
         let expected = lines(1..=30).replace("line 1\n", "mine\nline 1\n").replace('\n', "\r\n");
         assert_eq!(String::from_utf8(fs::read(project.root.join("text")).unwrap()).unwrap(), expected);
@@ -477,7 +476,7 @@ mod tests {
         project.write("text", "nothing of it\n");
         project.open("text", cx);
         let files = project.files();
-        let applied = project.apply(project.patches(&commit, true), cx);
+        let applied = project.apply(project.patches(&commit, true, cx), cx);
         assert_eq!((applied.status, applied.failed), (Some(ApplyStatus::Failure), vec![project.root.join("text")]));
         assert_ne!(project.files(), files);
         assert_eq!(project.text("text", cx), "nothing of it\n");
@@ -487,7 +486,7 @@ mod tests {
         assert!(project.area.update(cx, |area, window, cx| area.roll_back_patches(command, window, cx)).unwrap().is_err());
 
         // It alone: nothing was done.
-        let patches = project.patches(&commit, true).into_iter().filter(|patch| patch.path() == project.root.join("text")).collect();
+        let patches = project.patches(&commit, true, cx).into_iter().filter(|patch| patch.path() == project.root.join("text")).collect();
         let applied = project.apply(patches, cx);
         assert_eq!((applied.status, applied.command), (Some(ApplyStatus::Failure), None));
         assert_eq!(project.files(), files);
@@ -496,7 +495,7 @@ mod tests {
     #[gpui::test]
     fn files_are_as_a_commit_has_them(cx: &mut gpui::TestAppContext) {
         let (project, commit, [before, _]) = changed("versions", cx);
-        let repository = Repository::discover(&project.root).unwrap();
+        let repository = cx.update(|cx| crate::git::Repository::discover(&project.root, cx)).unwrap();
         let at = |path: &str| project.root.join(path);
         let old = |path: &str| Some((Revision::Commit(format!("{commit}^")), at(path)));
         project.open("windows", cx);
@@ -511,7 +510,7 @@ mod tests {
             (at("never"), None),
         ];
         let files = files.map(|(path, version)| WantedVersion::in_place(path, version));
-        let patches = change_patches::of_versions(&repository, &files, &project.root).unwrap();
+        let patches = crate::test_support::wait(change_patches::of_versions(&repository, &files, &project.root), cx).unwrap();
         assert_eq!(patches.len(), 5);
         let files = project.files();
         let done = project.apply(patches, cx);
@@ -530,12 +529,12 @@ mod tests {
     #[gpui::test]
     fn a_file_goes_back_to_where_a_commit_has_it(cx: &mut gpui::TestAppContext) {
         let (project, commit, [before, _]) = changed("moved-back", cx);
-        let repository = Repository::discover(&project.root).unwrap();
+        let repository = cx.update(|cx| crate::git::Repository::discover(&project.root, cx)).unwrap();
         let at = |path: &str| project.root.join(path);
         let version = Some((Revision::Commit(format!("{commit}^")), at("old")));
         let wanted = [WantedVersion { path: at("in/a/new"), version, moves_back: true }];
         let files = project.files();
-        let patches = change_patches::of_versions(&repository, &wanted, &project.root).unwrap();
+        let patches = crate::test_support::wait(change_patches::of_versions(&repository, &wanted, &project.root), cx).unwrap();
         let done = project.apply(patches.clone(), cx);
         assert_eq!((done.status, done.messages), (Some(ApplyStatus::Success), Vec::new()));
         assert_eq!(project.files()[&at("old")], before[&at("old")]);
@@ -549,7 +548,7 @@ mod tests {
             if !is_there {
                 std::fs::remove_file(at("in/a/new")).unwrap();
             }
-            let patches = change_patches::of_versions(&repository, &wanted, &project.root).unwrap();
+            let patches = crate::test_support::wait(change_patches::of_versions(&repository, &wanted, &project.root), cx).unwrap();
             let done = project.apply(patches, cx);
             assert_eq!((done.status, done.command), (Some(ApplyStatus::Failure), None));
             assert_eq!(done.messages, [format!("Target \"{}\" already exists", at("old").display())]);

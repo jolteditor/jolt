@@ -1,0 +1,124 @@
+// Branches, tags, remotes and stashes.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_log.proto";
+import "git_repositories.proto";
+import "shared.proto";
+
+// What a repository has checked out. This only reads files.
+message ReadGitHead {
+  Path folder = 1;
+}
+
+message ReadGitHeadAnswer {
+  GitHead head = 1;
+}
+
+// All branches and tags.
+message ListGitRefs {
+  Path folder = 1;
+}
+
+message ListGitRefsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitRef refs = 2;
+}
+
+// The remotes with their URLs, in the order of the configuration.
+message ListGitRemotes {
+  Path folder = 1;
+}
+
+message ListGitRemotesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitRemote remotes = 2;
+}
+
+// The branches that have commits which the current one lacks.
+message ListGitUnmergedBranches {
+  Path folder = 1;
+}
+
+message ListGitUnmergedBranchesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated string branches = 2;
+}
+
+// The stashes, the last one first.
+message ListGitStashes {
+  Path folder = 1;
+}
+
+message ListGitStashesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitStash stashes = 2;
+}
+
+// The changed, unversioned and, if wanted, ignored files.
+message ReadGitStatus {
+  Path folder = 1;
+  bool with_ignored = 2;
+}
+
+message ReadGitStatusAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitStatus status = 2;
+}
+
+// Whether a remote repository answers.
+message CheckGitRemote {
+  Path folder = 1;
+  string url = 2;
+}
+
+message CheckGitRemoteAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+}
+
+// What the interface shows of a repository in many places, read together.
+message ReadGitInfo {
+  Path folder = 1;
+}
+
+message ReadGitInfoAnswer {
+  GitInfo info = 1;
+}
+
+message GitInfo {
+  GitHead head = 1;
+  repeated GitRef refs = 2;
+  repeated GitRemote remotes = 3;
+}
+
+message GitHead {
+  // The hash of the commit that is checked out, and its branch.
+  optional string commit = 1;
+  optional string branch = 2;
+  // During a rebase, the branch that is rebased.
+  optional string rebased_branch = 3;
+  GitRepositoryState state = 4;
+}
+
+message GitRemote {
+  string name = 1;
+  repeated string urls = 2;
+}
+
+message GitStash {
+  string hash = 1;
+  // Its name, such as `stash@{0}`.
+  string stash = 2;
+  optional string branch = 3;
+  string message = 4;
+  // In seconds since 1970.
+  int64 author_time = 5;
+}

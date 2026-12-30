@@ -18,9 +18,13 @@ const GIT: &str = "messages.GitBundle";
 impl Workbench {
     /// "Select Source Branch" (`selectBranchAndPerformAction`).
     pub(super) fn choose_branch_to_compare(&mut self, log: &Entity<GitLogView>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let log = log.clone();
+        self.with_repository(window, cx, move |_, _, info, window, cx| Self::branch_to_compare(&log, &info.refs, window, cx));
+    }
+
+    fn branch_to_compare(log: &Entity<GitLogView>, refs: &[jolt_git::Ref], window: &mut Window, cx: &mut Context<Self>) {
         let is_favorite = |kind, name: &str| crate::branches_popup::is_favorite(kind, name, cx);
-        let actions = log_filters::branch_actions(&repository.refs().unwrap_or_default(), &[], is_favorite);
+        let actions = log_filters::branch_actions(refs, &[], is_favorite);
         let title: SharedString = git_message("git.log.cherry.picked.highlighter.select.branch.popup", cx).into();
         let entries = move |group: Option<&str>, _: &App| {
             let of_group = |action: &BranchAction| match action {
@@ -50,10 +54,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let title = git_message("git.log.cherry.picked.highlighter.process", cx);
         let source = branch.clone();
-        let compare = move || crate::picked_commits::not_picked(&repository, &source, &target);
+        let compare = async move { crate::picked_commits::not_picked(&repository, &source, &target).await };
         let comparison = self.run_in_background(title, String::new(), compare, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = comparison.await;

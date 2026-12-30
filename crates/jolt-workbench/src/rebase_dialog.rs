@@ -11,16 +11,20 @@
 //! branch's field. Rebase checks that the revisions exist.
 
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Size,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Size,
     StatefulInteractiveElement as _, Styled, Window, div, px, size,
 };
 use jolt_editor::box_editor::editor_of;
-use jolt_git::{RefKind, Repository};
+use jolt_git::RefKind;
 use jolt_ui::combo_box::{ComboBox, Flat};
+use jolt_ui::dialog::{DialogResult, DialogWrapper};
 use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, icon};
 
+use crate::git::Repository;
 use crate::git_options::{CMD_COMPONENT_GAP, GitOption, MIDDLE_FIELD, Options, command_label, row_height};
+use crate::workers;
+use jolt_protocol::GitInfo;
 
 /// `CmdLabel`s' widths: "git rebase" 85, "--onto" 80.
 const CMD_WIDTH: f32 = 85.;
@@ -189,6 +193,8 @@ pub(crate) struct RebaseDialog {
     updated: usize,
     /// Rebase was pressed: revisions are checked from then on (`okActionTriggered`).
     ok_triggered: bool,
+    is_rebasing: bool,
+    accepted: bool,
     /// The revisions found not to exist, as last checked.
     invalid: Vec<(Field, String)>,
     /// What is wrong with each field, and the popup that says so.
@@ -197,8 +203,8 @@ pub(crate) struct RebaseDialog {
 }
 
 impl RebaseDialog {
-    pub fn new(repository: &Repository, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let refs = repository.refs().unwrap_or_default();
+    pub fn new(repository: &Repository, info: &GitInfo, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let refs = &info.refs;
         let sorted = |kind: RefKind| {
             let mut names: Vec<String> = refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();
             names.sort_by(|a, b| jolt_ui::strings::natural_compare(a, b));
@@ -225,11 +231,21 @@ impl RebaseDialog {
         let saved = jolt_settings::ProjectProperties::get(&root, SETTINGS_KEY);
         let options = Options::new(Options::restore(saved.as_ref().and_then(|value| value.get("options").cloned())));
         let new_base = saved.as_ref().and_then(|value| value.get("newBase")).and_then(|value| value.as_str()).map(str::to_owned);
-        if let Some(base) = new_base.filter(|base| !base.is_empty() && repository.resolves(base)) {
-            upstream.update(cx, |combo, cx| combo.set_value(&base, cx));
-            if let Some(editor) = editor_of(&upstream, cx) {
-                editor.update(cx, |field, cx| field.select_all(cx));
-            }
+        if let Some(base) = new_base.filter(|base| !base.is_empty()) {
+            let (repository, of) = (repository.clone(), base.clone());
+            let is_known = Box::pin(async move { repository.resolves(&of).await });
+            // Unless something is typed by then.
+            upstream.update(cx, |combo, cx| {
+                let known = workers::then_in(is_known, combo, window, cx, move |combo, is_known, _, cx| {
+                    if is_known && combo.editor().is_some_and(|editor| editor.read(cx).text().is_empty()) {
+                        combo.set_value(&base, cx);
+                        if let Some(editor) = combo.editor() {
+                            editor.update(cx, |field, cx| field.select_all(cx));
+                        }
+                    }
+                });
+                workers::detach(known);
+            });
         }
         cx.on_release(|this: &mut Self, cx| {
             this.tooltips.iter().for_each(|tooltip| tooltip.close(cx));
@@ -256,6 +272,8 @@ impl RebaseDialog {
             natural_branch,
             updated: 0,
             ok_triggered: false,
+            is_rebasing: info.head.state == jolt_git::RepositoryState::Rebasing,
+            accepted: false,
             invalid: Vec::new(),
             errors: Default::default(),
             tooltips: Default::default(),
@@ -334,7 +352,7 @@ impl RebaseDialog {
         if !all {
             return errors;
         }
-        if self.repository.state() == jolt_git::RepositoryState::Rebasing {
+        if self.is_rebasing {
             errors.push((None, "Interactive rebase is already in progress for this Git root".into()));
         }
         if self.switch_branch() {
@@ -359,20 +377,53 @@ impl RebaseDialog {
         errors.into_iter().find(|(field, _)| field.is_none()).map(|(_, message)| message.into())
     }
 
-    /// Rebase was pressed: the revisions checked (`RevValidator`), then everything. The first field that
-    /// is wrong takes the focus (`OkAction.doAction`).
+    /// Rebase was pressed: the revisions checked (`RevValidator`), then everything. Whether the dialog closes now; it closes later if
+    /// the repository's worker takes long to tell that they exist.
     pub fn try_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.accepted {
+            return true;
+        }
         self.ok_triggered = true;
-        self.invalid.clear();
         let mut fields = vec![(Field::Upstream, Self::text(&self.upstream, cx))];
         if self.show_onto() {
             fields.push((Field::Onto, Self::text(&self.onto, cx)));
         }
-        for (field, revision) in fields {
-            if !revision.is_empty() && !self.repository.resolves(&revision) {
-                self.invalid.push((field, revision));
+        let repository = self.repository.clone();
+        let unknown = Box::pin(async move {
+            let mut unknown = Vec::new();
+            for (field, revision) in fields {
+                if !revision.is_empty() && !repository.resolves(&revision).await {
+                    unknown.push((field, revision));
+                }
             }
-        }
+            unknown
+        });
+        let later = match workers::in_time(unknown, cx) {
+            Ok(unknown) => return self.checked(unknown, window, cx),
+            Err(later) => later,
+        };
+        let dialog = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let unknown = later.await;
+            cx.update_window(dialog, |_, window, cx| {
+                let accepted = this.update(cx, |this, cx| {
+                    this.accepted = this.checked(unknown, window, cx);
+                    this.accepted
+                });
+                // Closed once the dialog is no longer being updated: closing asks it again.
+                if accepted.unwrap_or_default() {
+                    DialogWrapper::close_window(DialogResult::Button(1), window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        false
+    }
+
+    /// Whether everything is right, now that it is known which revisions there aren't.
+    fn checked(&mut self, unknown: Vec<(Field, String)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.invalid = unknown;
         cx.notify();
         let errors = self.validation(true, cx);
         let field = errors.first().and_then(|(field, _)| *field).map(|field| match field {

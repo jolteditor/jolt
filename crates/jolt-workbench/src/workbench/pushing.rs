@@ -12,10 +12,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use jolt_git::{Progress, Repository};
+use jolt_git::Progress;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, SouthAdditional};
 
 use super::*;
+use crate::git::Repository;
 use crate::main_menu::message;
 use crate::push_dialog::{PushDialog, PushOutcome, PushSource, PushTarget};
 use crate::push_divergence::{self, PushDivergence};
@@ -30,14 +31,14 @@ impl Workbench {
     /// The Push dialog for `source`, or else what is checked out (`GitPushBranchAction`, `VcsPushAction`). It pushes in the
     /// background (`GitPushOperation`) and reports the result (`GitPushResultNotification`).
     pub(crate) fn push_branch(&mut self, source: Option<PushSource>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(content) = self.push_content(source, None, window, cx) else { return };
-        self.open_push_dialog(content, window, cx);
+        self.with_push_content(source, None, window, cx, |this, content, window, cx| this.open_push_dialog(content, window, cx));
     }
 
     /// The Push dialog for a push that the remote rejected, whose commits are fetched now.
     pub(crate) fn review_push(&mut self, source: PushSource, target: PushTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(content) = self.push_content(Some(source), Some(target), window, cx) else { return };
-        self.open_push_dialog(content, window, cx);
+        self.with_push_content(Some(source), Some(target), window, cx, |this, content, window, cx| {
+            this.open_push_dialog(content, window, cx)
+        });
     }
 
     /// "Commit and Push" (`GitPushAfterCommitDialog.showOrPush`): the settings tell whether the dialog shows. If it doesn't the
@@ -48,11 +49,11 @@ impl Workbench {
         if options.push_dialog && !options.push_dialog_protected_only {
             return self.show_or_push(false, window, cx);
         }
-        let Some(repository) = Repository::discover(&self.root) else { return };
+        let Some(repository) = Repository::discover(&self.root, cx) else { return };
         let progress = Progress::default();
         let text = message("messages.GitBundle", "push.after.commit.checking.remote", &[], cx);
         let running = RunningProcess::start(text, String::new(), progress.clone(), self.processes.clone(), cx);
-        let task = cx.background_spawn(async move { has_diverged(&repository, &progress) });
+        let task = cx.background_spawn(async move { has_diverged(&repository, &progress).await });
         cx.spawn_in(window, async move |this, cx| {
             let has_diverged = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -65,8 +66,13 @@ impl Workbench {
     }
 
     pub(crate) fn show_or_push(&mut self, has_diverged: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_push_content(None, None, window, cx, move |this, content, window, cx| {
+            this.show_content_or_push(content, has_diverged, window, cx);
+        });
+    }
+
+    fn show_content_or_push(&mut self, content: Entity<PushDialog>, has_diverged: bool, window: &mut Window, cx: &mut Context<Self>) {
         let options = crate::update_process::git_options(cx);
-        let Some(content) = self.push_content(None, None, window, cx) else { return };
         content.update(cx, |dialog, _| dialog.after_commit(options.push_dialog));
         // `shouldShow`.
         let dialog = content.read(cx);
@@ -78,15 +84,19 @@ impl Workbench {
         }
     }
 
-    fn push_content(
-        &self,
+    fn with_push_content(
+        &mut self,
         source: Option<PushSource>,
         target: Option<PushTarget>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<PushDialog>> {
-        let (repository, root) = (Repository::discover(&self.root)?, self.root.clone());
-        Some(cx.new(|cx| PushDialog::new(repository, root, source, target, window, cx)))
+        go_on: impl FnOnce(&mut Self, Entity<PushDialog>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.with_repository(window, cx, move |this, repository, info, window, cx| {
+            let root = this.root.clone();
+            let content = cx.new(|cx| PushDialog::new(repository, info, root, source, target, window, cx));
+            go_on(this, content, window, cx);
+        });
     }
 
     /// Pushes what the dialog has, shown or not.
@@ -166,12 +176,12 @@ impl Workbench {
 
 /// `hasDivergedDefaultPush`: whether a push of what is checked out would be rejected for commits that the remote has. It asks
 /// the remote, and fetches them to compare. One that was stopped counts as rejected, so that nothing is pushed unseen.
-fn has_diverged(repository: &Repository, progress: &Progress) -> bool {
-    let Some((source, target)) = PushTarget::of_push(repository) else { return false };
-    let found = push_divergence::detect(repository, &source, &target, Some(progress));
+async fn has_diverged(repository: &Repository, progress: &Progress) -> bool {
+    let Some((source, target)) = PushTarget::of_push(&repository.info().await) else { return false };
+    let found = push_divergence::detect(repository, &source, &target, Some(progress)).await;
     let is_fetched = matches!(found, Some(PushDivergence::FetchRequired { .. }))
-        && matches!(repository.fetch_branch(&target.remote, &target.branch, progress), Some(Ok(())));
-    let found = if is_fetched { push_divergence::detect(repository, &source, &target, None) } else { found };
+        && matches!(repository.here().fetch_branch(&target.remote, &target.branch, progress), Some(Ok(())));
+    let found = if is_fetched { push_divergence::detect(repository, &source, &target, None).await } else { found };
     found.is_some() || progress.is_cancelled()
 }
 
@@ -180,20 +190,22 @@ mod tests {
     use super::*;
     use crate::test_support::{diverged_project, git};
 
-    #[test]
-    fn a_push_without_the_dialog_looks_at_the_remote_first() {
+    #[gpui::test]
+    fn a_push_without_the_dialog_looks_at_the_remote_first(cx: &mut gpui::TestAppContext) {
         let (_folder, _others, repository) = diverged_project();
+        let at = crate::test_support::on_worker(&repository, cx);
+        let has_diverged = |progress: &Progress| crate::test_support::wait(has_diverged(&at, progress), cx);
         let known = || git(repository.root(), &["rev-parse", "origin/work"]);
         let before = known();
         // One that is stopped hasn't seen that it could go on.
         let stopped = Progress::default();
         stopped.cancel();
-        assert!(has_diverged(&repository, &stopped));
+        assert!(has_diverged(&stopped));
         assert_eq!(known(), before);
         // Someone else's last commit gets fetched for it.
-        assert!(has_diverged(&repository, &Progress::default()));
+        assert!(has_diverged(&Progress::default()));
         assert_ne!(known(), before);
         git(repository.root(), &["rebase", "-q", "origin/work"]);
-        assert!(!has_diverged(&repository, &Progress::default()));
+        assert!(!has_diverged(&Progress::default()));
     }
 }

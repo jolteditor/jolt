@@ -1,0 +1,248 @@
+// Files as the repository, its index or a revision has them, and who changed their lines.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git_commits.proto";
+import "shared.proto";
+
+// A file as a revision has it, or the index without one.
+message ReadGitFileContent {
+  Path folder = 1;
+  string revision = 2;
+  Path path = 3;
+}
+
+message ReadGitFileContentAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  bytes content = 2;
+}
+
+// What the index has of a file, if it has it and without conflicts.
+message ReadGitStagedFile {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message ReadGitStagedFileAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitStagedFile file = 2;
+}
+
+// The path that a file has in the last commit, from the repository's root: its old one if it was renamed since.
+message FindGitCommittedPath {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message FindGitCommittedPathAnswer {
+  bytes path = 1;
+}
+
+// The last commit that changed a file.
+message FindGitLastRevision {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message FindGitLastRevisionAnswer {
+  optional string hash = 1;
+}
+
+// Whether git tracks a file.
+message CheckGitTracked {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message CheckGitTrackedAnswer {
+  bool is_tracked = 1;
+}
+
+// Whether git ignores a file.
+message CheckGitIgnored {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message CheckGitIgnoredAnswer {
+  bool is_ignored = 1;
+}
+
+// The modes that files have at a revision, as the index writes them: `100755` for one that can be run, `120000` for a link.
+message ReadGitFileModes {
+  Path folder = 1;
+  string revision = 2;
+  repeated Path paths = 3;
+}
+
+message ReadGitFileModesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitFileMode files = 2;
+}
+
+// The hash that git has for a file with a content.
+message HashGitContent {
+  Path folder = 1;
+  bytes content = 2;
+}
+
+message HashGitContentAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  string hash = 2;
+}
+
+// The tracked files at or under a path, from the repository's root.
+message ListGitTrackedFiles {
+  Path folder = 1;
+  Path path = 2;
+}
+
+message ListGitTrackedFilesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated bytes files = 2;
+}
+
+// Which files at or under paths git neither tracks nor ignores, from the repository's root.
+message ListGitUntrackedFiles {
+  Path folder = 1;
+  repeated Path paths = 2;
+}
+
+message ListGitUntrackedFilesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated bytes files = 2;
+}
+
+// The files and folders that git ignores, from the repository's root.
+message ListGitIgnoredPaths {
+  Path folder = 1;
+}
+
+message ListGitIgnoredPathsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated bytes paths = 2;
+}
+
+// What a folder holds at a revision.
+message ListGitFolder {
+  Path folder = 1;
+  string revision = 2;
+  Path at = 3;
+}
+
+message ListGitFolderAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitFolderEntry entries = 2;
+}
+
+// Which commit each line of a file comes from, as the file is in a revision, or in the last commit without one.
+message AnnotateGitFile {
+  Path folder = 1;
+  Path path = 2;
+  optional string revision = 3;
+  GitAnnotationOptions options = 4;
+}
+
+message AnnotateGitFileAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitAnnotation annotation = 2;
+}
+
+// The commits that changed the file at a path in a revision, the newest first, also under its older names.
+message ReadGitFileRevisions {
+  Path folder = 1;
+  bytes path = 2;
+  string revision = 3;
+}
+
+message ReadGitFileRevisionsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitFileRevision revisions = 2;
+}
+
+message GitStagedFile {
+  // As git writes it, such as `100644`.
+  string mode = 1;
+  // The hash of its content.
+  string blob = 2;
+}
+
+message GitFileMode {
+  bytes path = 1;
+  string mode = 2;
+}
+
+message GitFolderEntry {
+  // From the repository's root.
+  bytes path = 1;
+  GitFolderEntryKind kind = 2;
+}
+
+enum GitFolderEntryKind {
+  GIT_FOLDER_ENTRY_KIND_UNSPECIFIED = 0;
+  GIT_FOLDER_ENTRY_KIND_FOLDER = 1;
+  GIT_FOLDER_ENTRY_KIND_FILE = 2;
+  GIT_FOLDER_ENTRY_KIND_SUBMODULE = 3;
+}
+
+message GitAnnotationOptions {
+  bool ignore_whitespaces = 1;
+  GitMovements movements = 2;
+}
+
+// Where else a line is looked for that was moved or copied.
+enum GitMovements {
+  GIT_MOVEMENTS_UNSPECIFIED = 0;
+  GIT_MOVEMENTS_NONE = 1;
+  GIT_MOVEMENTS_IN_FILE = 2;
+  GIT_MOVEMENTS_IN_COMMIT = 3;
+}
+
+message GitAnnotation {
+  repeated GitAnnotationCommit commits = 1;
+  repeated GitAnnotationLine lines = 2;
+}
+
+message GitAnnotationCommit {
+  string hash = 1;
+  string author = 2;
+  string author_mail = 3;
+  // In seconds since 1970.
+  int64 author_time = 4;
+  int64 committer_time = 5;
+  string summary = 6;
+  // The file's path in that commit, from the repository's root.
+  bytes path = 7;
+  GitAnnotationPrevious previous = 8;
+}
+
+// The commit before, and the file's path in it.
+message GitAnnotationPrevious {
+  string hash = 1;
+  bytes path = 2;
+}
+
+message GitAnnotationLine {
+  // The place of its commit in the annotation's. None for a line that isn't committed.
+  optional uint32 commit = 1;
+  // Its number in that commit's file, from 0.
+  uint64 original_line = 2;
+}
+
+message GitFileRevision {
+  GitCommit commit = 1;
+  bytes path = 2;
+  bool is_deleted = 3;
+}

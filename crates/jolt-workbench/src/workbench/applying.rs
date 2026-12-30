@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, SharedString, WeakEntity, size};
 use jolt_diff::patch_applier::ApplyStatus;
-use jolt_git::Repository;
+
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::form_layout::COMPONENT_GAP;
@@ -29,6 +29,7 @@ use crate::change_patches::{self, Checked, Obstacle};
 use crate::changes_tree::{ChangesTree, browser_size, pane_size};
 use crate::editor_area::{FilePatch, Patched, SaveReason};
 use crate::file_statuses::FileStatuses;
+use crate::git::Repository;
 use crate::main_menu::{control_text, message};
 use crate::select_files_dialog::{SelectFilesDialog, files_tree};
 use crate::stage_tree::Kind;
@@ -40,8 +41,8 @@ const OVERWRITE: &str = "Overwrite";
 const SHOWN_PATH: usize = 40;
 
 /// Reads something of the repository that `root` is in.
-fn repository_at(root: &Path) -> Result<Repository, String> {
-    Repository::discover(root).ok_or_else(|| format!("{} is in no Git repository", root.display()))
+fn repository_at(root: &Path, cx: &mut App) -> Result<Repository, String> {
+    Repository::discover(root, cx).ok_or_else(|| format!("{} is in no Git repository", root.display()))
 }
 
 /// `SplitByLetterPolicy.getPresentableName`: `path` in no more than `count` characters, with dots in its middle.
@@ -131,9 +132,10 @@ impl Workbench {
         let title = message(VCS, "changes.progress.title.choice.revert.apply.changes", &[which], cx);
         let failed = ActionTexts::message(VCS, "changes.dialog.message.failed.to.revert.apply.changes", &[which], cx).unwrap_or_default();
         let project = self.root.clone();
-        let work = move || {
-            let repository = repository_at(&root)?;
-            let patches = change_patches::of_changes(&repository, changes, reverse, &project)?;
+        let repository = repository_at(&root, cx);
+        let work = async move {
+            let repository = repository?;
+            let patches = change_patches::of_changes(&repository, changes, reverse, &project).await?;
             Ok((change_patches::check(patches, &[&project, repository.root()]), repository.root().to_owned()))
         };
         let checked = self.run_in_background(title.clone(), String::new(), work, cx);
@@ -331,7 +333,8 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
 async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersion>, cx: &mut AsyncWindowContext) -> Option<()> {
     let load = this.update(cx, |this, cx| {
         let project = this.root.clone();
-        let work = move || change_patches::of_versions(&repository_at(&root)?, &files, &project);
+        let repository = repository_at(&root, cx);
+        let work = async move { change_patches::of_versions(&repository?, &files, &project).await };
         this.run_in_background(message(VCS, "show.diff.progress.title", &[], cx), String::new(), work, cx)
     });
     let title = cx.update(|_, cx| message(VCS, "message.title.get.revision.content", &[], cx)).ok()?;

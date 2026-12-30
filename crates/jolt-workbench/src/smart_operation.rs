@@ -22,7 +22,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render, Size, Styled as _,
     Subscription, WeakEntity, Window, div, px, size,
 };
-use jolt_git::{Change, Overwritten, Repository, UpdateFailure};
+use jolt_git::{Change, Overwritten, UpdateFailure};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, Follow, PackCheck};
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -38,6 +38,7 @@ use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Tre
 use crate::context_menus::{action_icon, diff_items};
 use crate::editor_area::SaveReason;
 use crate::file_statuses::FileStatuses;
+use crate::git::Repository;
 use crate::main_menu::{control_text, message};
 use crate::project_view::file_icon_for;
 use crate::select_files_dialog::{SelectFilesDialog, files_tree};
@@ -159,7 +160,7 @@ impl Operation {
     /// Does `work` as a process of the status bar's; without a workbench any more it isn't done.
     async fn in_background<T: Send + 'static>(&self, cx: &mut AsyncApp, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let progress = self.progress.clone();
-        let task = self.workbench.update(cx, |this, cx| this.run_in_background(progress, String::new(), work, cx)).ok()?;
+        let task = self.workbench.update(cx, |this, cx| this.run_in_background(progress, String::new(), async move { work() }, cx)).ok()?;
         Some(task.await)
     }
 
@@ -170,7 +171,8 @@ impl Operation {
         // `GitUtil.findLocalChangesForPaths`.
         let changes = {
             let files = files.clone();
-            let changes = cx.background_spawn(async move { repository.status(false).map(|status| status.changes).unwrap_or_default() });
+            let changes =
+                cx.background_spawn(async move { repository.here().status(false).map(|status| status.changes).unwrap_or_default() });
             let is_blocked =
                 |change: &Change| files.contains(&change.path) || change.old_path.as_ref().is_some_and(|old| files.contains(old));
             changes.await.into_iter().filter(is_blocked).collect::<Vec<_>>()
@@ -385,7 +387,7 @@ impl Question {
             return;
         }
         let repository = self.repository.clone();
-        let changes = cx.background_spawn(async move { repository.status(false).map(|status| status.changes) });
+        let changes = cx.background_spawn(async move { repository.here().status(false).map(|status| status.changes) });
         cx.spawn(async move |this, cx| {
             let changes = changes.await;
             this.update(cx, |this, cx| {
@@ -429,7 +431,7 @@ impl Question {
 
     fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (files, index) = self.tree.read(cx).selection_or_all(cx);
-        let head = self.repository.head();
+        let head = self.repository.here().head();
         let changes = files.into_iter().filter_map(|file| self.changes.iter().find(|change| change.path == file.path));
         let chain = changes.map(|change| ChangeRequest::local(self.repository.root(), change, head.as_deref())).collect();
         crate::diff_window::open(chain, index, &self.project_root, cx.entity_id(), cx);
@@ -522,8 +524,8 @@ mod tests {
         std::fs::read_to_string(folder.path().join("a.txt")).expect("the file")
     }
 
-    #[test]
-    fn local_changes_come_back_after_a_checkout() {
+    #[gpui::test]
+    fn local_changes_come_back_after_a_checkout(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
         git(folder.path(), &["checkout", "-q", "-b", "other"]);
         commit(folder.path(), &[("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\n")], "second");
@@ -532,21 +534,25 @@ mod tests {
         let target = Checkout::Reference("other".to_owned());
         let refused = repository.checkout(&target, false).expect_err("the change is in the way");
         assert!(matches!(refused, UpdateFailure::LocalChangesOverwritten(blocked) if blocked.files == ["a.txt"]));
-        let (result, notice) = preserving(&repository, "checkout", false, |repository| repository.checkout(&target, false));
+        let (result, notice) = preserving(&crate::test_support::on_worker(&repository, cx), "checkout", false, |repository| {
+            repository.here().checkout(&target, false)
+        });
         assert_eq!((result, notice.is_none()), (Some(Ok(())), true));
         assert_eq!(repository.current_branch().as_deref(), Some("other"));
         assert_eq!(text(&folder), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
         assert_eq!(git(folder.path(), &["stash", "list"]), "");
     }
 
-    #[test]
-    fn changes_that_do_not_fit_any_more_are_told_about() {
+    #[gpui::test]
+    fn changes_that_do_not_fit_any_more_are_told_about(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n")]);
         let first = repository.head().expect("a commit");
         commit(folder.path(), &[("a.txt", "2\n")], "second");
         std::fs::write(folder.path().join("a.txt"), "3\n").expect("written");
         assert!(repository.reset_head(ResetMode::Keep, &first).is_err());
-        let (result, notice) = preserving(&repository, "reset", false, |repository| repository.reset_head(ResetMode::Keep, &first));
+        let (result, notice) = preserving(&crate::test_support::on_worker(&repository, cx), "reset", false, |repository| {
+            repository.here().reset_head(ResetMode::Keep, &first)
+        });
         assert_eq!((result, notice.is_some()), (Some(Ok(())), true));
         assert_eq!(repository.head(), Some(first));
         assert!(text(&folder).contains("<<<<<<<"));

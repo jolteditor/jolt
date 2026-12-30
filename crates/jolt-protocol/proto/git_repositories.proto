@@ -392,6 +392,8 @@ message GitChanges {
   // The message that git prepared for a merge.
   optional string prepared_message = 4;
   optional string commit_template = 5;
+  // The hash of the commit that is checked out.
+  optional string head = 6;
 }
 
 // The paths in it are from the repository's root.

@@ -17,7 +17,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, SharedString, Task,
     Window, div, prelude::*,
 };
-use jolt_git::{FolderEntry, FolderEntryKind, Repository};
+use jolt_git::{FolderEntry, FolderEntryKind};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
@@ -26,6 +26,7 @@ use jolt_ui::{ActiveTheme as _, PerformAction, current_theme};
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::contents::{Content, ContentManager, Contents};
 use crate::context_menus::action_icon;
+use crate::git::Repository;
 use crate::main_menu::message;
 
 pub(crate) const BROWSE_REPOSITORY: &str = "Git.BrowseRepoAtRevision";
@@ -63,11 +64,21 @@ impl BrowsedCommit {
     }
 
     /// What a folder holds, in the tree's order (`cachedChildren`).
-    pub fn folder(&self, folder: &Path) -> jolt_git::Result<Arc<[FolderEntry]>> {
+    pub async fn folder(&self, folder: &Path) -> jolt_git::Result<Arc<[FolderEntry]>> {
         if let Some(known) = self.known(folder) {
             return Ok(known);
         }
-        let mut entries = self.repository.list_folder(&self.hash, folder)?;
+        let mut entries = self.repository.list_folder(&self.hash, folder).await?;
+        sort(&mut entries);
+        Ok(self.folders.lock().unwrap().entry(folder.to_owned()).or_insert(entries.into()).clone())
+    }
+
+    /// The same at once, for the popups of the navigation bar, which can't wait yet.
+    pub fn folder_here(&self, folder: &Path) -> jolt_git::Result<Arc<[FolderEntry]>> {
+        if let Some(known) = self.known(folder) {
+            return Ok(known);
+        }
+        let mut entries = self.repository.here().list_folder(&self.hash, folder)?;
         sort(&mut entries);
         Ok(self.folders.lock().unwrap().entry(folder.to_owned()).or_insert(entries.into()).clone())
     }
@@ -165,7 +176,7 @@ impl RepositoryBrowser {
         }
         let entries = cx.background_spawn({
             let (commit, folder) = (self.commit.clone(), folder.clone());
-            async move { commit.folder(&folder) }
+            async move { commit.folder(&folder).await }
         });
         let read = cx.spawn({
             let folder = folder.clone();
@@ -409,8 +420,9 @@ mod tests {
             })
             .detach();
         });
+        let at = crate::test_support::on_worker(&repository, cx);
         let browse = |hash: &str, cx: &mut TestAppContext| {
-            browsers.update(cx, |browsers, cx| browsers.browse(repository.clone(), hash.to_owned(), cx));
+            browsers.update(cx, |browsers, cx| browsers.browse(at.clone(), hash.to_owned(), cx));
             cx.run_until_parked();
             cx.read(|cx| browsers.read(cx).contents().selected().unwrap().view.clone())
         };
@@ -451,11 +463,11 @@ mod tests {
         assert_eq!(events.take(), ["hide"]);
     }
 
-    #[test]
-    fn the_navigation_bar_goes_through_its_folders() {
+    #[gpui::test]
+    fn the_navigation_bar_goes_through_its_folders(cx: &mut gpui::TestAppContext) {
         let (_folder, repository) = repository(&FILES);
         let hash = repository.head().unwrap();
-        let commit = BrowsedCommit::new(repository, hash.clone());
+        let commit = BrowsedCommit::new(crate::test_support::on_worker(&repository, cx), hash.clone());
         let entry = FolderEntry { path: "src/in/deep/x.rs".into(), kind: FolderEntryKind::File };
         let item = Item::Browsed(BrowsedItem::new(commit.clone(), entry));
         let texts = |items: &[Item]| items.iter().map(|item| item.text().to_string()).collect::<Vec<_>>();

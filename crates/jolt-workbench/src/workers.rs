@@ -142,6 +142,13 @@ pub(crate) fn then_in<T: 'static, A: 'static>(
     }))
 }
 
+/// For what goes on whatever becomes of `this`.
+pub(crate) fn detach(waiting: Option<Task<()>>) {
+    if let Some(waiting) = waiting {
+        waiting.detach();
+    }
+}
+
 /// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.
 #[derive(Default)]
 pub(crate) struct Order {

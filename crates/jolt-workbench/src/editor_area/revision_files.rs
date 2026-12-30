@@ -18,12 +18,13 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use jolt_editor::WriteAccess;
 use jolt_editor::document::{Opened, opened};
-use jolt_git::Repository;
+
 use jolt_ui::popup_menu::ActionTexts;
 
 use super::*;
 use crate::annotate::AnnotateRevision;
 use crate::change_diff::{ChangeRequest, Revision, short_hash};
+use crate::git::Repository;
 use crate::repository_browser::BrowsedCommit;
 
 /// `ProgressUIUtil.DEFAULT_PROGRESS_DELAY_MILLIS`.
@@ -53,8 +54,8 @@ pub(crate) enum RevisionTab {
 }
 
 impl RevisionFile {
-    pub fn read(repository: &Repository, hash: String, path: PathBuf) -> Result<Self, String> {
-        let bytes = repository.file_content(&hash, &path).map_err(|error| error.0)?;
+    pub async fn read(repository: &Repository, hash: String, path: PathBuf) -> Result<Self, String> {
+        let bytes = repository.file_content(&hash, &path).await.map_err(|error| error.0)?;
         // `CharsetToolkit.guessEncoding`.
         let encoding = (!bytes.is_empty() && bytes.is_ascii()).then_some("US-ASCII");
         Ok(Self { opened: opened(&bytes, &path), hash, path, encoding, browsed: None })
@@ -223,15 +224,19 @@ impl EditorArea {
 
     /// `OpenRepositoryVersionAction`: the files as their changes left them, each in a tab.
     pub(crate) fn open_repository_versions(&mut self, changes: Vec<ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
-        let files = move || {
-            let read = |change: ChangeRequest| {
-                let (Revision::Commit(hash), path) = change.after? else { return None };
-                let repository = Repository::discover(&change.root)?;
-                let file = RevisionFile::read(&repository, hash, path.clone()).map_err(|error| (path, error));
+        let of_change = |change: ChangeRequest| {
+            let (Revision::Commit(hash), path) = change.after? else { return None };
+            Some((Repository::discover(&change.root, cx)?, hash, path))
+        };
+        let versions: Vec<_> = changes.into_iter().filter_map(of_change).collect();
+        let files = async move {
+            let mut files = Vec::new();
+            for (repository, hash, path) in versions {
+                let file = RevisionFile::read(&repository, hash, path.clone()).await.map_err(|error| (path, error));
                 // `ContentRevisionVirtualFile` takes every text for UTF-8.
-                Some(file.map(|file| RevisionFile { encoding: None, ..file }))
-            };
-            changes.into_iter().filter_map(read).collect()
+                files.push(file.map(|file| RevisionFile { encoding: None, ..file }));
+            }
+            files
         };
         self.open_read(files, RevisionTab::Shared, window, cx);
     }
@@ -240,12 +245,14 @@ impl EditorArea {
     /// (`RepositoryBrowserPanel`'s OK action).
     pub(crate) fn open_browsed(&mut self, commit: Arc<BrowsedCommit>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let tab = RevisionTab::Browsed(commit.clone());
-        let files = move || {
-            let read = |path: PathBuf| {
+        let files = async move {
+            let mut files = Vec::new();
+            for path in paths {
                 let path = commit.root().join(path);
-                RevisionFile::read(commit.repository(), commit.hash().to_owned(), path.clone()).map_err(|error| (path, error))
-            };
-            paths.into_iter().map(read).collect()
+                let file = RevisionFile::read(commit.repository(), commit.hash().to_owned(), path.clone()).await;
+                files.push(file.map_err(|error| (path, error)));
+            }
+            files
         };
         self.open_read(files, tab, window, cx);
     }
@@ -253,12 +260,12 @@ impl EditorArea {
     /// Opens what `files` reads in the background: files, or the path of one that can't be read and why.
     fn open_read(
         &mut self,
-        files: impl FnOnce() -> Vec<Result<RevisionFile, (PathBuf, String)>> + Send + 'static,
+        files: impl Future<Output = Vec<Result<RevisionFile, (PathBuf, String)>>> + Send + 'static,
         tab: RevisionTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = cx.background_spawn(async move { files() });
+        let files = cx.background_spawn(files);
         cx.spawn_in(window, async move |area, cx| {
             for file in files.await {
                 super::floating::update_here(&area, cx, |area, window, cx| match file {
@@ -288,11 +295,12 @@ impl EditorArea {
     /// Opens a file as a commit has it, with its lines annotated. Its text comes first when git takes long.
     pub(crate) fn annotate_revision(&mut self, asked: AnnotateRevision, window: &mut Window, cx: &mut Context<Self>) {
         let AnnotateRevision { root, hash, path, line, text } = asked;
+        let repository = Repository::discover(&root, cx);
         let file = cx.background_spawn({
             let (hash, path) = (hash.clone(), path.clone());
             async move {
-                let repository = Repository::discover(&root).ok_or("Not a Git repository")?;
-                let file = RevisionFile::read(&repository, hash, path)?;
+                let repository = repository.ok_or("Not a Git repository")?;
+                let file = RevisionFile::read(&repository, hash, path).await?;
                 let line = file.text().map_or(line, |new| jolt_editor::line_status::approximate_line(&text, &new, line));
                 Ok::<_, String>((file, line))
             }
@@ -312,9 +320,10 @@ impl EditorArea {
                     area.show_revision(key.clone(), Some(line), window, cx);
                 }
             };
+            let repository = cx.update(|_, cx| Repository::discover(&path, cx)).ok().flatten();
             let lines = cx.background_spawn({
                 let path = path.clone();
-                async move { crate::annotate::read(&path, Some(hash), options) }
+                async move { crate::annotate::read(repository?, &path, Some(hash), options).await }
             });
             let lines = match select(lines, cx.background_executor().timer(PROGRESS_DELAY)).await {
                 Either::Left((lines, _)) => lines,

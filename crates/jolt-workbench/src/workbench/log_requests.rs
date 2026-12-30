@@ -39,7 +39,7 @@ impl Workbench {
             LogRequest::OpenInEditor => self.open_log_in_editor(view.read(cx).filters(), window, cx),
             LogRequest::CollapseBranches(collapses) => self.collapse_branches(view.clone(), *collapses, window, cx),
             LogRequest::BranchMenu { kind, name, position } => {
-                let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+                let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
                 let (view, kind, name, position) = (view.clone(), *kind, name.clone(), *position);
                 let show = move |this: &mut Self, refs: RefsState, cx: &mut Context<Self>| {
                     let entries = ref_menu(kind, &name, &refs, cx);
@@ -115,7 +115,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let owner = window.window_handle();
         let mut run = |action: &'static str, on: &[(jolt_git::RefKind, String)], cx: &mut Context<Self>| {
             let (repository, on) = (repository.clone(), on.to_vec());

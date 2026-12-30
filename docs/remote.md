@@ -151,6 +151,19 @@ sorts and collapses it, and finds commits.
 A graph in Jolt was the other choice. Filters would need no answer from the worker, but all commits would have to be sent
 first, about 5 MB for 100,000.
 
+### Repositories in the UI
+
+`crate::git::Repository` in `jolt-workbench` stands for a repository of a project. Its operations are requests to the worker, so
+they are awaited.
+
+- **`ReadGitInfo` answers what many places show**, in one message: the commit and branch that are checked out, a rebase or merge
+  in progress, the branches, the tags and the remotes. Dialogs such as Push and Merge open once they have it.
+- **A dialog opens at once if the answer takes less than 20 ms**, as it does for local projects. Otherwise it opens when the answer
+  is there. Nothing shows meanwhile, which needs an indicator before the SSH step.
+- **`here()` gives direct access** to what isn't a request so far: everything that changes something, and what goes with files, such
+  as saving staged files, the navigation bar and search. It is removed at the end of the second step.
+- **`discover()` still finds the repository on the disk.** That changes when files are reached through the worker.
+
 ### Encoding and versions
 
 Messages are Protobuf, defined in `crates/jolt-protocol/proto`. `prost` makes Rust types from them, and `protox` compiles
@@ -406,7 +419,8 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** the rest of Git (done: worktrees, reading branches, what file menus show, the log), files and
+2. **Features, one at a time:** the rest of Git (done: worktrees, all that dialogs, comparisons and
+   annotations read, what file menus show, the log; left: what changes something), files and
    saving, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
    disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.

@@ -14,9 +14,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{AnyWindowHandle, App, AppContext as _, Global, Task, WeakEntity, Window};
-use jolt_git::{RebaseEntry, Repository, Rewritten, UpdateFailure};
+use jolt_git::{RebaseEntry, Rewritten, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
+use crate::git::Repository;
 use crate::main_menu::git_message;
 use crate::workbench::{Workbench, hide_notifications, notify};
 
@@ -73,13 +74,13 @@ pub(crate) fn run(
     let task = {
         let (repository, step) = (repository.clone(), step.clone());
         cx.background_spawn(async move {
-            let old_head = repository.head();
+            let old_head = repository.here().head();
             let (outcome, saved) = execute(&repository, &step, already_saved);
             let base = if let RebaseStep::Edit { base, .. } = &step { base.as_deref() } else { None };
             let rewritten = matches!(outcome, Outcome::Done).then(|| {
-                let first_new = repository.commits_after(base).ok().and_then(|commits| commits.into_iter().next());
+                let first_new = repository.here().commits_after(base).ok().and_then(|commits| commits.into_iter().next());
                 let (commits, branches) = Default::default();
-                Some(Rewritten { old_head: old_head?, new_head: repository.head()?, first_new, commits, branches })
+                Some(Rewritten { old_head: old_head?, new_head: repository.here().head()?, first_new, commits, branches })
             });
             (outcome, saved, rewritten.flatten())
         })
@@ -111,26 +112,26 @@ fn execute(repository: &Repository, step: &RebaseStep, already_saved: bool) -> (
     let mut saved = already_saved;
     let result = match step {
         RebaseStep::Start { .. } | RebaseStep::Edit { .. } => {
-            if repository.has_tracked_changes() {
-                match repository.stash_save("Uncommitted changes before rebase") {
+            if repository.here().has_tracked_changes() {
+                match repository.here().stash_save("Uncommitted changes before rebase") {
                     Ok(stashed) => saved = stashed,
                     Err(error) => return (Outcome::Failed(error.to_string()), false),
                 }
             }
             match step {
-                RebaseStep::Edit { base, entries } => repository.rebase_by(base.as_deref(), entries),
-                RebaseStep::Start { args, .. } => repository.rebase_with(args),
+                RebaseStep::Edit { base, entries } => repository.here().rebase_by(base.as_deref(), entries),
+                RebaseStep::Start { args, .. } => repository.here().rebase_with(args),
                 RebaseStep::Continue | RebaseStep::Skip => Ok(()),
             }
         }
-        RebaseStep::Continue => repository.rebase_continue(),
-        RebaseStep::Skip => repository.rebase_skip(),
+        RebaseStep::Continue => repository.here().rebase_continue(),
+        RebaseStep::Skip => repository.here().rebase_skip(),
     };
     match result {
         // `GitRebaseProblemDetector.hasStoppedForEditing`: git is done without the rebase being so.
-        Ok(()) if repository.state() == jolt_git::RepositoryState::Rebasing => (Outcome::StoppedToEdit, saved),
+        Ok(()) if repository.here().state() == jolt_git::RepositoryState::Rebasing => (Outcome::StoppedToEdit, saved),
         Ok(()) => {
-            if saved && repository.stash_pop().is_err() {
+            if saved && repository.here().stash_pop().is_err() {
                 return (Outcome::Failed("Local changes couldn't be restored after the rebase: they remain in the stash.".into()), false);
             }
             (Outcome::Done, false)
@@ -191,7 +192,7 @@ fn report(
         Outcome::Done if matches!(step, RebaseStep::Edit { .. }) => {}
         // `notifySuccess`: `GitSuccessfulRebase.formatMessage`, a minor notification.
         Outcome::Done => {
-            let current = repository.current_branch();
+            let current = repository.here().current_branch();
             let (base, with_checkout) = match step {
                 RebaseStep::Start { base, branch, .. } => (base.clone(), branch.is_some()),
                 _ => (None, false),
@@ -232,7 +233,7 @@ fn report(
             let mut notification = Notification::new(crate::update_process::IMPORTANT, title, content, NotificationType::Error);
             notification.display_id = Some("git.rebase.failed".into());
             notification.sticky = true;
-            if repository.state() == jolt_git::RepositoryState::Rebasing {
+            if repository.here().state() == jolt_git::RepositoryState::Rebasing {
                 notification.actions = vec![abort_action];
             }
             notify(&workbench, notification, cx);

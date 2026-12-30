@@ -34,7 +34,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, canvas, div, px,
 };
 use jolt_editor::Editor;
-use jolt_git::{Commit, FileStatus, Repository, Status, StatusRecord};
+use jolt_git::{Commit, FileStatus, Status, StatusRecord};
 use jolt_protocol::{GitChanges, GitChangesByKind, ReadGitChanges, WorkerPath};
 use jolt_settings::{AppFlags, VcsAppOption};
 use jolt_ui::action_toolbar::ActionToolbar;
@@ -57,6 +57,7 @@ use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::{EditorArea, SaveReason};
 use crate::file_statuses::{FileStatuses, PathStatus};
+use crate::git::Repository;
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
@@ -152,6 +153,8 @@ pub struct CommitView {
     /// The requests for the changes.
     refreshes: Order,
     status: Status,
+    /// The commit that is checked out, by its hash, as of the same time.
+    head: Option<String>,
     stage: Stage,
     error: Option<SharedString>,
     /// The files included in the commit, by path from the root.
@@ -393,11 +396,12 @@ impl CommitView {
             is_here
         });
         let mut view = Self {
-            repository: Repository::discover(&root),
+            repository: Repository::discover(&root, cx),
             root,
             staging,
             refreshes: Order::default(),
             status: Status::default(),
+            head: None,
             stage: Stage::default(),
             error: None,
             included,
@@ -431,7 +435,7 @@ impl CommitView {
     /// changes, or the staging area's records.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // There is one once the project is trusted, or `git init` made it.
-        self.repository = self.repository.take().or_else(|| Repository::discover(&self.root));
+        self.repository = self.repository.take().or_else(|| Repository::discover(&self.root, cx));
         if self.repository.is_none() {
             return;
         }
@@ -449,11 +453,12 @@ impl CommitView {
         let answer = crate::workers::ask(&self.root, request, cx);
         let number = self.refreshes.next();
         cx.spawn(async move |this, cx| {
-            let Some(GitChanges { changes: mut result, prepared_message, commit_template }) = answer.await.flatten() else { return };
+            let Some(GitChanges { changes: mut result, prepared_message, commit_template, head }) = answer.await.flatten() else { return };
             this.update(cx, |this, cx| {
                 if !this.refreshes.is_current(number) {
                     return;
                 }
+                this.head = head;
                 let current = message_text(&this.message, cx);
                 if let Some(text) = this.message_policy.read(prepared_message, commit_template, &current) {
                     set_message(&this.message, &text, cx);
@@ -659,9 +664,9 @@ impl CommitView {
     fn run_on_index(&mut self, repository: Repository, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
             match operation {
-                Operation::Add => repository.add(&paths),
-                Operation::Reset => repository.reset(&paths),
-                Operation::Revert => repository.revert_unstaged(&paths),
+                Operation::Add => repository.here().add(&paths),
+                Operation::Reset => repository.here().reset(&paths),
+                Operation::Revert => repository.here().revert_unstaged(&paths),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -688,7 +693,7 @@ impl CommitView {
     /// `GitStashSilentlyAction`: stashes the changes without asking.
     fn stash(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
-        let task = cx.background_spawn(async move { repository.stash() });
+        let task = cx.background_spawn(async move { repository.here().stash() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -779,7 +784,7 @@ impl CommitView {
     pub(crate) fn change_request(&self, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
         let repository = self.repository.as_ref()?;
         if let Some(change) = self.status.changes.iter().find(|change| change.path == path) {
-            let mut request = crate::change_diff::ChangeRequest::local(repository.root(), change, repository.head().as_deref());
+            let mut request = crate::change_diff::ChangeRequest::local(repository.root(), change, self.head.as_deref());
             request.included = Some(self.included.borrow().contains(path));
             return Some(request);
         }
@@ -793,7 +798,7 @@ impl CommitView {
         let root = repository.root();
         let record = || self.stage.records.iter().find(|record| record.path == path);
         match kind {
-            Kind::Staged => Some(crate::change_diff::ChangeRequest::stage(root, record()?, true, repository.head().as_deref())),
+            Kind::Staged => Some(crate::change_diff::ChangeRequest::stage(root, record()?, true, self.head.as_deref())),
             Kind::Unstaged => Some(crate::change_diff::ChangeRequest::stage(root, record()?, false, None)),
             Kind::Untracked => Some(crate::change_diff::ChangeRequest::unversioned(root, path)),
             // `MergedProducer` shows a three-way merge, which isn't ported.

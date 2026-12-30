@@ -28,6 +28,7 @@ use crate::git_operations::VCS_NOTIFICATIONS;
 use crate::main_menu::{control_text, message};
 use crate::message_history;
 use crate::workbench::{notify, notify_commit_result, notify_error};
+use crate::workers;
 
 const GIT: &str = "messages.GitBundle";
 
@@ -186,12 +187,12 @@ impl CommitView {
             let text = text.clone();
             async move {
                 let result = match what {
-                    What::Staged { add } => repository.add(&add).and_then(|()| repository.commit_staged(&text, amend)),
+                    What::Staged { add } => repository.here().add(&add).and_then(|()| repository.here().commit_staged(&text, amend)),
                     What::Files { content, unversioned } => {
-                        repository.add(&unversioned).and_then(|()| repository.commit(&text, &content, amend))
+                        repository.here().add(&unversioned).and_then(|()| repository.here().commit(&text, &content, amend))
                     }
                 };
-                result.map(|()| repository.head())
+                result.map(|()| repository.here().head())
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -259,8 +260,15 @@ impl CommitView {
 
     pub(super) fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = amend;
-        self.amend_data.toggled(amend, &self.root, self.repository.as_ref(), &self.message, window, cx);
         cx.notify();
+        let repository = self.repository.clone().filter(|_| amend);
+        let last = Box::pin(async move { repository?.last_commit_message().await.ok() });
+        workers::detach(workers::then_in(last, self, window, cx, move |this, last, window, cx| {
+            if this.amend == amend {
+                this.amend_data.toggled(amend, &this.root, last, &this.message, window, cx);
+                cx.notify();
+            }
+        }));
     }
 }
 

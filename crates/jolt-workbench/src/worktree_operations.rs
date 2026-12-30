@@ -342,7 +342,7 @@ fn tell_deleted(main: &Path, folder: &Path, branch: Option<String>, cx: &mut App
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let text = format!("Deleted worktree `{}`", jolt_ui::notification_balloon::escape_html(&name));
     notify_success(&workbench.downgrade(), "git.working.tree.deleted", "", &text, cx);
-    if let (Some(branch), Some(window), Some(repository)) = (branch, ProjectsWindow::find(cx), jolt_git::Repository::discover(main)) {
+    if let (Some(branch), Some(window), Some(repository)) = (branch, ProjectsWindow::find(cx), crate::git::Repository::discover(main, cx)) {
         branch_actions::run(repository, BranchAction::Delete(branch), window.into(), workbench.downgrade(), cx);
     }
 }

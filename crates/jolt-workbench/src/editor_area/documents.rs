@@ -210,6 +210,7 @@ impl EditorArea {
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<[SideContent; 2], String>> {
         let path = request.local_path().map(Path::to_path_buf);
+        let repository = crate::git::Repository::discover(&request.root, cx);
         let cached = path.as_ref().and_then(|path| self.cached_editor(path));
         let text = cached.as_ref().map(|editor| editor.read(cx).text());
         let task = cx.background_spawn({
@@ -221,16 +222,17 @@ impl EditorArea {
                     _ => None,
                 });
                 let text = text.or_else(|| read.as_ref().map(|document| document.contents().to_string()));
-                let repository = jolt_git::Repository::discover(&request.root).ok_or_else(|| "Not a Git repository".to_owned())?;
+                let repository = repository.ok_or_else(|| "Not a Git repository".to_owned())?;
                 let staged = match request.staged_path() {
-                    Some(path) => Staged::read(&repository, path)?,
+                    Some(path) => Staged::read(&repository, path).await?,
                     None => None,
                 };
                 let texts = request.load(&repository, |revision| match revision {
                     Revision::Local => text.clone(),
                     Revision::Staged => staged.as_ref().map(|staged| crate::encodings::text_of_revision(&staged.bytes, &staged.path)),
                     Revision::Commit(_) => None,
-                })?;
+                });
+                let texts = texts.await?;
                 Ok::<_, String>((texts, read, staged))
             }
         });

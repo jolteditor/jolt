@@ -33,7 +33,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
     SharedString, Styled, Window, div, px,
 };
-use jolt_git::{CommitHash, Progress, RefKind, Repository};
+use jolt_git::{CommitHash, Progress, RefKind};
 use jolt_protocol::{
     ChangeGitLogView, ChangedGitLogView, FindGitLogCommit, FollowGitLogRows, GitLogKept, GitLogView as ViewOfLog, GitLogViewChange,
     ReadGitCommits, ShowGitLog,
@@ -64,6 +64,7 @@ use crate::commit_files::{COPY_REVISION, CommitFiles, FilesRequest, HISTORY, LOG
 use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows, Highlights, REWORD};
 use crate::commit_view::PreviewChange;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
+use crate::git::Repository;
 use crate::go_to_ref::{GO_TO_REF, GoToRefOwner};
 use crate::log_changes::{self, CommitChanges, LogChange};
 use crate::log_data::{LogData, LogDataEvent};
@@ -357,7 +358,7 @@ impl gpui::EventEmitter<PreviewChange> for GitLogView {}
 impl GitLogView {
     /// The project's log, filtered as when it was last open.
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let (data, properties) = (cx.new(|_| LogData::new(root.clone())), LogProperties::of_log(&root));
+        let (data, properties) = (cx.new(|cx| LogData::new(root.clone(), cx)), LogProperties::of_log(&root));
         let filters = LogFilters::kept(&properties);
         let mut view = Self::with(root, data, properties, filters, Some(SHOW_BRANCHES), cx);
         view.is_in_front = true;
@@ -1136,12 +1137,13 @@ impl GitLogView {
                 // Their parents, which the changes are to.
                 let commits = worker.ask(ReadGitCommits { folder: worker.folder(), hashes: missing.to_vec() }).await.unwrap_or_default();
                 let (repository, progress) = (repository.clone(), progress.clone());
-                let read = move |commit: &jolt_git::Commit| {
-                    let changes = CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default();
-                    Some((CommitHash::parse(&commit.hash)?, changes))
-                };
                 let read = cx.background_spawn(async move {
-                    commits.iter().take_while(|_| !progress.is_cancelled()).filter_map(read).collect::<Vec<_>>()
+                    let mut read = Vec::new();
+                    for commit in commits.iter().take_while(|_| !progress.is_cancelled()) {
+                        let changes = CommitChanges::read(&repository, &commit.hash, &commit.parents).await.unwrap_or_default();
+                        read.extend(CommitHash::parse(&commit.hash).map(|hash| (hash, changes)));
+                    }
+                    read
                 });
                 loaded.extend(read.await.into_iter().map(|(hash, changes)| (hash, Rc::new(changes))));
             }

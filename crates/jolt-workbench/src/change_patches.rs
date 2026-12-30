@@ -13,11 +13,11 @@ use std::sync::Arc;
 
 use jolt_diff::patch::{self, CONTEXT_LINES};
 use jolt_diff::patch_applier::ApplyStatus;
-use jolt_git::Repository;
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::create_patch::text_of;
 use crate::editor_area::{ContentChange, Contents, FilePatch};
+use crate::git::Repository;
 
 /// git's modes of files that aren't regular ones.
 const LINK: &str = "120000";
@@ -67,7 +67,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new<'b>(repository: &'a Repository, files: impl Iterator<Item = &'b (Revision, PathBuf)>) -> Result<Self, String> {
+    async fn new(repository: &'a Repository, files: Vec<&(Revision, PathBuf)>) -> Result<Self, String> {
         let mut by_commit: HashMap<&str, Vec<PathBuf>> = HashMap::new();
         for (revision, path) in files {
             if let Revision::Commit(hash) = revision {
@@ -76,14 +76,14 @@ impl<'a> Reader<'a> {
         }
         let mut modes = HashMap::new();
         for (hash, paths) in by_commit {
-            let found = repository.file_modes(hash, &paths).map_err(|error| error.0)?;
+            let found = repository.file_modes(hash, &paths).await.map_err(|error| error.0)?;
             modes.extend(found.into_iter().map(|(path, mode)| ((hash.to_owned(), path), mode)));
         }
         Ok(Self { repository, modes })
     }
 
     /// None for a submodule, which is a folder.
-    fn read(&self, (revision, path): &(Revision, PathBuf)) -> Result<Option<Version>, String> {
+    async fn read(&self, (revision, path): &(Revision, PathBuf)) -> Result<Option<Version>, String> {
         let hash = match revision {
             Revision::Commit(hash) => hash,
             Revision::Staged | Revision::Local => return Err(format!("{} is not of a commit", path.display())),
@@ -92,26 +92,28 @@ impl<'a> Reader<'a> {
         if mode == SUBMODULE {
             return Ok(None);
         }
-        let bytes = self.repository.file_content(hash, path).map_err(|error| error.0)?;
+        let bytes = self.repository.file_content(hash, path).await.map_err(|error| error.0)?;
         Ok(Some(Version { path: path.clone(), mode, bytes: bytes.into() }))
     }
 }
 
 /// `RevertCommittedStuffAbstractAction`'s patches: the changes, or their `reverse`.
-pub(crate) fn of_changes(
+pub(crate) async fn of_changes(
     repository: &Repository,
     changes: Vec<ChangeRequest>,
     reverse: bool,
     project: &Path,
 ) -> Result<Vec<FilePatch>, String> {
     let changes = without_moved_deletions(changes);
-    let reader = Reader::new(repository, changes.iter().flat_map(|change| [&change.before, &change.after]).flatten())?;
+    let reader = Reader::new(repository, changes.iter().flat_map(|change| [&change.before, &change.after]).flatten().collect()).await?;
     let mut patches = Vec::new();
     for change in &changes {
         let sides = if reverse { [&change.after, &change.before] } else { [&change.before, &change.after] };
         let mut versions = [None, None];
         for (version, side) in versions.iter_mut().zip(sides) {
-            *version = side.as_ref().map(|side| reader.read(side)).transpose()?;
+            if let Some(side) = side {
+                *version = Some(reader.read(side).await?);
+            }
         }
         if !versions.iter().any(|version| matches!(version, Some(None))) {
             let [before, after] = versions.map(Option::flatten);
@@ -172,15 +174,18 @@ impl WantedVersion {
 }
 
 /// What makes the files as they are wanted.
-pub(crate) fn of_versions(repository: &Repository, files: &[WantedVersion], project: &Path) -> Result<Vec<FilePatch>, String> {
-    let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()))?;
+pub(crate) async fn of_versions(repository: &Repository, files: &[WantedVersion], project: &Path) -> Result<Vec<FilePatch>, String> {
+    let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()).collect()).await?;
     let mut patches = Vec::new();
     for WantedVersion { path, version, moves_back } in files {
         let place = in_project(path, project);
         let target = version.as_ref().filter(|_| *moves_back).map_or_else(|| place.clone(), |(_, path)| in_project(path, project));
         // A file isn't made over another: the patch then says so.
         let is_there = is_there(&place) || target != place && is_there(&target);
-        let version = version.as_ref().map(|version| reader.read(version)).transpose()?;
+        let version = match version {
+            Some(version) => Some(reader.read(version).await?),
+            None => None,
+        };
         match version {
             Some(None) => {}
             Some(Some(version)) => patches.push(FilePatch {

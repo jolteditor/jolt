@@ -9,8 +9,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Global, SharedString, Task};
-use jolt_git::{Commit, Repository};
+use crate::git::Repository;
+use gpui::{App, Global, SharedString, Task};
+use jolt_git::Commit;
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::popup_menu::ActionTexts;
 
@@ -31,9 +32,9 @@ pub(crate) fn read(hash: &str, path: PathBuf, cx: &mut App) -> Task<Option<Share
     }
     let hash = hash.to_owned();
     let of_hash = hash.clone();
-    let commit = cx.background_spawn(async move { Repository::discover(&path)?.commit_with(&of_hash).ok()? });
+    let repository = Repository::discover(&path, cx);
     cx.spawn(async move |cx| {
-        let commit = commit.await?;
+        let commit = repository?.commit_with(&of_hash).await.ok()??;
         cx.update(|cx| {
             let text = tooltip(&commit, cx)?;
             cx.default_global::<RevisionTooltips>().0.insert(hash, text.clone());

@@ -78,8 +78,8 @@ struct Side<'a> {
 }
 
 /// `TextPatchBuilder.buildPatch`: the patches of the changed files, with paths from `base`.
-pub(crate) fn build(
-    repository: &jolt_git::Repository,
+pub(crate) async fn build(
+    repository: &crate::git::Repository,
     changes: &[ChangeRequest],
     texts: &LocalTexts,
     base: &Path,
@@ -94,15 +94,19 @@ pub(crate) fn build(
             continue;
         }
         let sides = if reverse { [&change.after, &change.before] } else { [&change.before, &change.after] };
-        let [before, after] = sides.map(|side| Some(read_side(repository, side.as_ref()?, change.staging, texts)));
-        let (before, after) = (before.transpose()?, after.transpose()?);
-        patches.extend(file_patch(repository, before, after, base)?);
+        let [mut before, mut after] = [None, None];
+        for (read, side) in [&mut before, &mut after].into_iter().zip(sides) {
+            if let Some(side) = side {
+                *read = Some(read_side(repository, side, change.staging, texts).await?);
+            }
+        }
+        patches.extend(file_patch(repository, before, after, base).await?);
     }
     Ok(patches)
 }
 
-fn read_side<'a>(
-    repository: &jolt_git::Repository,
+async fn read_side<'a>(
+    repository: &crate::git::Repository,
     (revision, path): &'a (Revision, PathBuf),
     is_staging: bool,
     texts: &LocalTexts,
@@ -112,10 +116,10 @@ fn read_side<'a>(
         Revision::Commit(hash) => {
             // `GitUtil.HEAD`: `HeadContentRevision` doesn't tell which commit it is.
             let name = if is_staging { "HEAD" } else { hash };
-            (Some(name), repository.file_content(hash, path).map_err(git)?)
+            (Some(name), repository.file_content(hash, path).await.map_err(git)?)
         }
         // GitBundle `stage.content.staged`.
-        Revision::Staged => (Some("Staged"), repository.file_content("", path).map_err(git)?),
+        Revision::Staged => (Some("Staged"), repository.file_content("", path).await.map_err(git)?),
         Revision::Local => {
             // `getRevisionTimestamp`.
             let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
@@ -138,10 +142,10 @@ pub(crate) fn text_of(bytes: &[u8], path: &Path) -> Option<String> {
 }
 
 /// `TextPatchBuilder.createPatch`: nothing for a file with neither text nor name changed.
-fn file_patch(
-    repository: &jolt_git::Repository,
-    before: Option<Side>,
-    after: Option<Side>,
+async fn file_patch(
+    repository: &crate::git::Repository,
+    before: Option<Side<'_>>,
+    after: Option<Side<'_>>,
     base: &Path,
 ) -> Result<Option<FilePatch>, String> {
     let is_binary = [&before, &after].into_iter().flatten().any(|side| side.text.is_none());
@@ -156,12 +160,13 @@ fn file_patch(
         _ => PatchStatus::Modified,
     };
     let content = if is_binary {
-        let hash = |side: &Option<Side>| match side {
-            Some(side) => repository.blob_hash(&side.bytes).map_err(|error| error.0),
-            // `BlobIndexUtil.NOT_COMMITTED_HASH`.
-            None => Ok("0".repeat(40)),
-        };
-        let hashes = [hash(&before)?, hash(&after)?];
+        // `BlobIndexUtil.NOT_COMMITTED_HASH`.
+        let mut hashes = ["0".repeat(40), "0".repeat(40)];
+        for (hash, side) in hashes.iter_mut().zip([&before, &after]) {
+            if let Some(side) = side {
+                *hash = repository.blob_hash(&side.bytes).await.map_err(|error| error.0)?;
+            }
+        }
         PatchContent::Binary { after: after.map(|side| side.bytes), hashes }
     } else {
         let text = |side: &Option<Side>| side.as_ref().and_then(|side| side.text.clone());
@@ -468,11 +473,12 @@ mod tests {
 
     struct TestRepository {
         folder: tempfile::TempDir,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
+        executor: gpui::ForegroundExecutor,
     }
 
     impl TestRepository {
-        fn new() -> Self {
+        fn new(cx: &mut gpui::TestAppContext) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let git = |args: &[&str]| assert!(Command::new("git").current_dir(folder.path()).args(args).status().unwrap().success());
             git(&["init", "-q", "-b", "main"]);
@@ -485,8 +491,8 @@ mod tests {
             ] {
                 git(&["config", key, value]);
             }
-            let repository = jolt_git::Repository::discover(folder.path()).unwrap();
-            Self { folder, repository }
+            let repository = cx.update(|cx| crate::git::Repository::discover(folder.path(), cx)).unwrap();
+            Self { folder, repository, executor: cx.foreground_executor().clone() }
         }
 
         fn git(&self, args: &[&str]) -> String {
@@ -515,7 +521,7 @@ mod tests {
         fn changes(&self, commits: &[&str]) -> Vec<ChangeRequest> {
             let changes = commits.iter().map(|hash| {
                 let parents: Vec<String> = self.git(&["log", "-1", "--format=%P", hash]).split_whitespace().map(str::to_owned).collect();
-                CommitChanges::read(&self.repository, hash, &parents).unwrap().own
+                self.executor.block_on(CommitChanges::read(&self.repository, hash, &parents)).unwrap().own
             });
             let changes = log_changes::collect_changes(&changes.collect::<Vec<_>>());
             changes.iter().map(|change| ChangeRequest::revisions(self.repository.root(), change)).collect()
@@ -523,7 +529,10 @@ mod tests {
 
         fn patch(&self, changes: &[ChangeRequest], reverse: bool) -> String {
             let root = self.repository.root();
-            patch::write(&build(&self.repository, changes, &LocalTexts::default(), root, reverse).unwrap(), Some("A message"))
+            patch::write(
+                &self.executor.block_on(build(&self.repository, changes, &LocalTexts::default(), root, reverse)).unwrap(),
+                Some("A message"),
+            )
         }
 
         /// The tree that git makes of a commit's files with a patch.
@@ -540,9 +549,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn git_applies_the_patches() {
-        let test = TestRepository::new();
+    #[gpui::test]
+    fn git_applies_the_patches(cx: &mut gpui::TestAppContext) {
+        let test = TestRepository::new(cx);
         let rows: String = (1..=30).map(|row| format!("row {row}\n")).collect();
         test.put("changed.txt", &rows);
         test.put("old name.txt", &rows);
@@ -575,9 +584,9 @@ mod tests {
         assert_eq!(test.applied(&second, &test.patch(&changes, true)), test.tree(&first));
     }
 
-    #[test]
-    fn several_commits_make_one_patch() {
-        let test = TestRepository::new();
+    #[gpui::test]
+    fn several_commits_make_one_patch(cx: &mut gpui::TestAppContext) {
+        let test = TestRepository::new(cx);
         test.put("a.txt", "1\n2\n3\n");
         test.put("b.txt", "b\n");
         let base = test.commit("Base");
@@ -601,15 +610,15 @@ mod tests {
         assert_eq!(test.applied(&base, &test.patch(&changes, false)), test.tree(&merge));
     }
 
-    #[test]
-    fn local_changes_take_the_texts_of_documents() {
-        let test = TestRepository::new();
+    #[gpui::test]
+    fn local_changes_take_the_texts_of_documents(cx: &mut gpui::TestAppContext) {
+        let test = TestRepository::new(cx);
         let root = test.repository.root().to_path_buf();
         test.put("a.txt", "1\n2\n");
         test.put("b.txt", "b\n");
         test.commit("First");
         test.put("a.txt", "1\n2\n3\n");
-        let head = test.repository.resolve("HEAD").unwrap();
+        let head = test.repository.here().resolve("HEAD").unwrap();
         let change = |name: &str| ChangeRequest {
             before: Some((Revision::Commit(head.clone()), root.join(name))),
             after: Some((Revision::Local, root.join(name))),
@@ -618,7 +627,7 @@ mod tests {
         let changes = [change("a.txt"), change("b.txt")];
         let mut texts = LocalTexts::default();
         texts.open.insert(root.join("a.txt"), "1\n2\n3\nnot saved\n".to_owned());
-        let build = |texts: &LocalTexts| build(&test.repository, &changes, texts, &root, false).unwrap();
+        let build = |texts: &LocalTexts| test.executor.block_on(build(&test.repository, &changes, texts, &root, false)).unwrap();
         // A file without changes has no patch.
         assert_eq!(build(&texts).len(), 1);
         let text = patch::write(&build(&texts), None);

@@ -47,7 +47,7 @@ impl EditorArea {
             return None;
         }
         // Both texts may have changed since they were compared.
-        let base = super::line_status::load_base(path)?;
+        let base = super::line_status::base_of(path)??;
         let (document, encode) = self.encoder(path, cx)?;
         self.partial_changes.update(cx, |changes, cx| changes.compared(path, &base, document.rope().clone(), cx));
         let changes = self.partial_changes.read(cx);

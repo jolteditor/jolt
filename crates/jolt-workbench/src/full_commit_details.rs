@@ -6,13 +6,14 @@
 use std::path::PathBuf;
 
 use gpui::{AppContext as _, Context, Entity, EntityId, IntoElement, Render, Window};
-use jolt_git::{Commit, Repository};
+use jolt_git::Commit;
 use jolt_settings::kept_splitter;
 use jolt_ui::action_toolbar::ActionToolbar;
 
 use crate::changes_tree::browser_toolbar;
 use crate::commit_changes_browser::CommitChangesBrowser;
 use crate::commit_details_list::CommitDetailsList;
+use crate::git::Repository;
 
 /// `DETAILS_SPLITTER` and its default proportion.
 const SPLITTER: &str = "Full.Commit.Details.List.Splitter";

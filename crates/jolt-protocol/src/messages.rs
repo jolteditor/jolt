@@ -1,9 +1,14 @@
 //! The requests and their answers. A request says what is wanted, such as the changes of a project, and leaves how to the
 //! worker. There is none to run any program or to read any file.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::PathBuf;
 
-use jolt_git::{CheckedOut, Commit, CommitHash, Error, Pending, Progress};
+use jolt_git::{
+    BlameLine, Change, CheckedOut, Commit, CommitDetails, CommitHash, Error, FileRevision, FolderEntry, Pending, Progress, Ref, Signature,
+    StagedFile, StashInfo, Status,
+};
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
 use crate::WorkerPath;
@@ -11,13 +16,17 @@ use crate::convert::{Field, Unknown};
 use crate::server::{Answering, Updates};
 use crate::wire;
 
+mod git_branches;
 mod git_commits;
 mod git_file_history;
+mod git_files;
 mod git_log;
 mod git_repositories;
 
+pub use git_branches::*;
 pub use git_commits::*;
 pub use git_file_history::*;
+pub use git_files::*;
 pub use git_log::*;
 pub use git_repositories::*;
 
@@ -264,6 +273,45 @@ requests! {
         ReadGitContainingBranches = "read_git_containing_branches" -> Vec<Vec<String>>;
         CheckGitLinearHistory = "check_git_linear_history" -> Option<NotLinear>;
         ReadGitFileHistory = "read_git_file_history" -> Result<GitFileHistory, HistoryError>;
+        ReadGitFileContent = "read_git_file_content" -> Result<Vec<u8>, Error>;
+        ReadGitStagedFile = "read_git_staged_file" -> Result<Option<StagedFile>, Error>;
+        FindGitCommittedPath = "find_git_committed_path" -> PathBuf;
+        FindGitLastRevision = "find_git_last_revision" -> Option<String>;
+        CheckGitTracked = "check_git_tracked" -> bool;
+        CheckGitIgnored = "check_git_ignored" -> bool;
+        ReadGitFileModes = "read_git_file_modes" -> Result<HashMap<PathBuf, String>, Error>;
+        HashGitContent = "hash_git_content" -> Result<String, Error>;
+        ListGitTrackedFiles = "list_git_tracked_files" -> Result<Vec<PathBuf>, Error>;
+        ListGitUntrackedFiles = "list_git_untracked_files" -> Result<HashSet<PathBuf>, Error>;
+        ListGitIgnoredPaths = "list_git_ignored_paths" -> Result<Vec<PathBuf>, Error>;
+        ListGitFolder = "list_git_folder" -> Result<Vec<FolderEntry>, Error>;
+        AnnotateGitFile = "annotate_git_file" -> Result<Vec<Option<BlameLine>>, Error>;
+        ReadGitFileRevisions = "read_git_file_revisions" -> Result<Vec<FileRevision>, Error>;
+        ReadGitCommitChanges = "read_git_commit_changes" -> Result<Vec<Change>, Error>;
+        ReadGitChangesToParents = "read_git_changes_to_parents" -> Result<Vec<Vec<Change>>, Error>;
+        CompareGitRevisions = "compare_git_revisions" -> Result<Vec<Change>, Error>;
+        ReadGitCommit = "read_git_commit" -> Result<Option<Commit>, Error>;
+        ReadGitCommitDetails = "read_git_commit_details" -> Result<CommitDetails, Error>;
+        ReadGitCommitsBetween = "read_git_commits_between" -> Result<Vec<Commit>, Error>;
+        ReadGitOutgoingCommits = "read_git_outgoing_commits" -> Result<Vec<Commit>, Error>;
+        FindGitCommits = "find_git_commits" -> Result<HashMap<String, String>, Error>;
+        ReadGitCommitMessages = "read_git_commit_messages" -> Result<HashMap<String, String>, Error>;
+        ReadGitCommitSubjects = "read_git_commit_subjects" -> Result<Vec<String>, Error>;
+        ReadGitLastMessage = "read_git_last_message" -> Result<String, Error>;
+        ReadGitSignatures = "read_git_signatures" -> Result<HashMap<String, Signature>, Error>;
+        ResolveGitRevision = "resolve_git_revision" -> Option<String>;
+        FindGitMergeBase = "find_git_merge_base" -> Option<String>;
+        CountGitCommits = "count_git_commits" -> Option<usize>;
+        CountGitDivergence = "count_git_divergence" -> Option<(usize, usize)>;
+        FindGitRemoteBranches = "find_git_remote_branches" -> Vec<String>;
+        ReadGitHead = "read_git_head" -> GitHead;
+        ReadGitInfo = "read_git_info" -> GitInfo;
+        ListGitRefs = "list_git_refs" -> Result<Vec<Ref>, Error>;
+        ListGitRemotes = "list_git_remotes" -> Result<Vec<(String, Vec<String>)>, Error>;
+        ListGitUnmergedBranches = "list_git_unmerged_branches" -> Result<HashSet<String>, Error>;
+        ListGitStashes = "list_git_stashes" -> Result<Vec<StashInfo>, Error>;
+        ReadGitStatus = "read_git_status" -> Result<Status, Error>;
+        CheckGitRemote = "check_git_remote" -> Result<(), Error>;
     }
 }
 

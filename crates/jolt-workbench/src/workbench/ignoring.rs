@@ -44,7 +44,7 @@ impl Workbench {
     pub(super) fn perform_ignoring(
         &mut self,
         id: &str,
-        repository: &jolt_git::Repository,
+        repository: &crate::git::Repository,
         files: &[PathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -54,7 +54,7 @@ impl Workbench {
         match id {
             "Git.RemoveFromVcs" => self.remove_from_repository(repository.clone(), &files, window, cx),
             "AddToGitExcludeAction" => {
-                if let Some(exclude) = repository.exclude_file().filter(|file| file.exists()) {
+                if let Some(exclude) = repository.here().exclude_file().filter(|file| file.exists()) {
                     self.add_ignore_entries(exclude, &root, &files, window, cx);
                 }
             }
@@ -116,14 +116,20 @@ impl Workbench {
     }
 
     /// `GitRemoveFromVcsAction`: out of the index, kept on disk.
-    fn remove_from_repository(&mut self, repository: jolt_git::Repository, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_from_repository(
+        &mut self,
+        repository: crate::git::Repository,
+        files: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let recursive = files.iter().any(|file| file.is_dir());
         let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(repository.root()).ok()?.to_path_buf())).collect();
         if paths.is_empty() {
             return;
         }
         let title = message(GIT, "action.Git.RemoveFromVcs.progress", &[], cx);
-        let task = self.run_in_background(title, String::new(), move || repository.remove_from_index(&paths, recursive), cx);
+        let task = self.run_in_background(title, String::new(), async move { repository.here().remove_from_index(&paths, recursive) }, cx);
         cx.spawn_in(window, async move |this, cx| {
             let removed = task.await;
             this.update(cx, |this, cx| {

@@ -37,6 +37,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px,
 };
+use jolt_protocol::GitInfo;
 use jolt_ui::advanced_settings::{DRAG_BY_HEADER, NO_DOUBLE_MODIFIERS};
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::content_tab::ContentTab;
@@ -87,6 +88,7 @@ mod docking;
 mod file_actions;
 mod file_histories;
 mod frame_options;
+mod git_info;
 mod hierarchy;
 mod ide_zoom;
 mod ignoring;
@@ -520,7 +522,7 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.update_preview(event, DiffSource::Commit, window, cx));
         });
         let commit_rollback = cx.subscribe_in(&commit_view, window, |this, _, event: &crate::commit_view::Rollback, window, cx| {
-            let repository = jolt_git::Repository::discover(&this.root);
+            let repository = crate::git::Repository::discover(&this.root, cx);
             if let Some(repository) = repository {
                 this.show_rollback(repository, event.0.clone(), window, cx);
             }
@@ -865,7 +867,7 @@ impl Workbench {
         if self.fetching {
             return;
         }
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
         let tags = jolt_git::FetchTagsMode::from_index(options.fetch_tags);
         self.set_fetching(true, cx);
@@ -876,8 +878,11 @@ impl Workbench {
             processes.start("Fetching\u{2026}".to_owned(), Some(std::rc::Rc::new(move |_| cancel.cancel())), Default::default(), cx)
         });
         let task = cx.background_spawn(async move {
-            let remotes = only.map_or_else(|| repository.remotes().unwrap_or_default(), |remote| vec![remote]);
-            let results = remotes.iter().map(|remote| repository.fetch_with(remote, tags, &progress));
+            let remotes = match only {
+                Some(remote) => vec![remote],
+                None => repository.remotes().await.unwrap_or_default(),
+            };
+            let results = remotes.iter().map(|remote| repository.here().fetch_with(remote, tags, &progress));
             let results: Option<Vec<jolt_git::FetchResult>> = results.collect();
             results.map(|results| (remotes, results))
         });
@@ -926,7 +931,10 @@ impl Workbench {
             _ => return,
         };
         // `GitOperationActionBase`: the repository in that state.
-        let Some(repository) = jolt_git::Repository::discover(&self.root).filter(|repository| repository.state() == state) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx).filter(|repository| repository.here().state() == state)
+        else {
+            return;
+        };
         let rebase = state == RepositoryState::Rebasing;
         // `StringUtil.capitalizeWords`, words split at whitespace only: "Cherry-pick".
         let capitalised = capitalize(name);
@@ -957,7 +965,7 @@ impl Workbench {
                 }
                 let task = {
                     let command = command.clone();
-                    cx.background_spawn(async move { repository.abort(&command) })
+                    cx.background_spawn(async move { repository.here().abort(&command) })
                 };
                 cx.spawn(async move |cx| {
                     let result = task.await;
@@ -998,12 +1006,12 @@ impl Workbench {
     /// `GitMergeCommitAction`: commits the merge in progress in the background, reporting a
     /// failure (`executeMergeCommit`), then reloads the views.
     fn merge_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root)
-            .filter(|repository| repository.state() == jolt_git::RepositoryState::Merging && !repository.has_conflicts())
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx)
+            .filter(|repository| repository.here().state() == jolt_git::RepositoryState::Merging && !repository.here().has_conflicts())
         else {
             return;
         };
-        let task = cx.background_spawn(async move { repository.merge_commit() });
+        let task = cx.background_spawn(async move { repository.here().merge_commit() });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1021,14 +1029,15 @@ impl Workbench {
     /// `GitCreateNewBranchAction`: the Create New Branch dialog from `HEAD`, the current branch's
     /// name in it (`createOrCheckoutNewBranch`), then the branch created or checked out.
     fn create_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let initial = repository.current_branch().unwrap_or_default();
-        self.new_branch_from(repository, "HEAD".into(), "Create New Branch".into(), initial, window, cx);
+        self.with_repository(window, cx, |this, repository, info, window, cx| {
+            let initial = info.head.branch.clone().unwrap_or_default();
+            this.new_branch_dialog(repository, info.refs, "HEAD".into(), "Create New Branch".into(), initial, window, cx);
+        });
     }
 
     /// `GitBranchesAction`: the Branches popup, centered in the window.
     fn show_branches_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), None, window, cx);
     }
 
@@ -1519,7 +1528,7 @@ impl Workbench {
     }
 
     fn show_branches_popup_under(&mut self, widget: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let position = gpui::point(widget.left() + main_toolbar::popup_x_offset(cx.theme()), widget.bottom());
         crate::branches_popup::BranchesPopup::show(repository, self.root.clone(), cx.weak_entity(), Some(position), window, cx);
         self.toolbar.popup = Some(main_toolbar::ToolbarWidget::Vcs);
@@ -1532,13 +1541,16 @@ impl Workbench {
 
     /// `GitConfigureRemotesAction`: the Git Remotes dialog, whose only button is OK.
     fn configure_remotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        self.with_repository(window, cx, Self::configure_remotes_dialog);
+    }
+
+    fn configure_remotes_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
         let workbench = cx.weak_entity();
         let on_changed: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
             workbench.update(cx, |this, cx| this.refresh_vcs(cx)).ok();
         });
         let project_window = window.window_handle();
-        let content = cx.new(|cx| crate::remotes_dialog::RemotesDialog::new(&repository, project_window, on_changed, window, cx));
+        let content = cx.new(|cx| crate::remotes_dialog::RemotesDialog::new(&repository, &info, project_window, on_changed, window, cx));
         let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let options = jolt_ui::dialog::DialogOptions {
@@ -1557,8 +1569,11 @@ impl Workbench {
     /// `GitResetHead`: the Reset Head dialog, then `git reset`, a failure reported; the views read
     /// the repository again.
     fn reset_head(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let content = cx.new(|cx| crate::reset_dialog::ResetDialog::new(&repository, cx));
+        self.with_repository(window, cx, Self::reset_head_dialog);
+    }
+
+    fn reset_head_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let content = cx.new(|cx| crate::reset_dialog::ResetDialog::new(&repository, &info, cx));
         let form = content.read(cx).form(window, cx);
         let content_size = form.preferred_size();
         let focus = content.read(cx).focus(cx);
@@ -1584,7 +1599,7 @@ impl Workbench {
                 let task = {
                     let repository = repository.clone();
                     let mode = jolt_git::ResetMode::of_name(mode).unwrap_or_default();
-                    cx.background_spawn(async move { repository.reset_head(mode, &commit) })
+                    cx.background_spawn(async move { repository.here().reset_head(mode, &commit) })
                 };
                 cx.spawn(async move |cx| {
                     let result = task.await;
@@ -1603,8 +1618,11 @@ impl Workbench {
 
     /// `GitTag`: the Tag dialog, then `git tag` (`GitTagDialog.runAction`), reported as it reports.
     fn tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let content = cx.new(|cx| crate::tag_dialog::TagDialog::new(&repository, window, cx));
+        self.with_repository(window, cx, Self::tag_dialog);
+    }
+
+    fn tag_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let content = cx.new(|cx| crate::tag_dialog::TagDialog::new(&repository, &info, window, cx));
         let form = content.read(cx).form(window, cx);
         let content_size = form.preferred_size();
         let focus = content.read(cx).focus(cx);
@@ -1635,7 +1653,7 @@ impl Workbench {
                 let task = {
                     let repository = repository.clone();
                     let (name, force, object, message) = (request.name.clone(), request.force, request.object, request.message);
-                    cx.background_spawn(async move { repository.create_tag(&name, force, &message, &object) })
+                    cx.background_spawn(async move { repository.here().create_tag(&name, force, &message, &object) })
                 };
                 let name = request.name;
                 cx.spawn(async move |cx| {
@@ -1656,7 +1674,7 @@ impl Workbench {
     /// `GitCheckoutFromInputAction`: the reference asked for (`GitRefDialog`), then checked out
     /// with HEAD detached.
     fn checkout_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let message = "Enter reference (branch, tag) name or commit hash:";
         let content = cx.new(|cx| crate::ref_dialog::RefDialog::new(message, window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
@@ -1687,13 +1705,26 @@ impl Workbench {
     /// `GitRenameBranchAction`: the branch dialog in its rename mode, then the rename.
     pub(crate) fn rename_branch(
         &mut self,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
         branch: String,
         has_upstream: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let refs = repository.refs().unwrap_or_default();
+        self.with_info(repository, window, cx, move |this, repository, info, window, cx| {
+            this.rename_branch_dialog(repository, info.refs, branch, has_upstream, window, cx);
+        });
+    }
+
+    fn rename_branch_dialog(
+        &mut self,
+        repository: crate::git::Repository,
+        refs: Vec<jolt_git::Ref>,
+        branch: String,
+        has_upstream: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mode = crate::new_branch_dialog::Mode::Rename { has_upstream };
         let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&branch, &refs, mode, window, cx));
         let (content_size, least) = content.update(cx, |dialog, cx| (dialog.preferred_size(window, cx), dialog.minimum_size(window, cx)));
@@ -1738,14 +1769,29 @@ impl Workbench {
     /// `start` and checked out as the dialog chose.
     pub(crate) fn new_branch_from(
         &mut self,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
         start: String,
         title: SharedString,
         initial: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let refs = repository.refs().unwrap_or_default();
+        self.with_info(repository, window, cx, move |this, repository, info, window, cx| {
+            this.new_branch_dialog(repository, info.refs, start, title, initial, window, cx);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_branch_dialog(
+        &mut self,
+        repository: crate::git::Repository,
+        refs: Vec<jolt_git::Ref>,
+        start: String,
+        title: SharedString,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mode = crate::new_branch_dialog::Mode::Create;
         let content = cx.new(|cx| crate::new_branch_dialog::NewBranchDialog::new(&initial, &refs, mode, window, cx));
         let (content_size, least) = content.update(cx, |dialog, cx| (dialog.preferred_size(window, cx), dialog.minimum_size(window, cx)));
@@ -1791,7 +1837,7 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn branch_from(
         &mut self,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
         refs: Vec<jolt_git::Ref>,
         name: String,
         start: String,
@@ -1803,7 +1849,7 @@ impl Workbench {
         use crate::branch_actions::BranchAction;
         let start_point = start.as_str();
         let local = refs.iter().find(|r| r.kind == jolt_git::RefKind::LocalBranch && crate::new_branch_dialog::same_branch(&r.name, &name));
-        let has_more = local.is_some_and(|local| repository.has_commits_beyond(start_point, &local.name));
+        let has_more = local.is_some_and(|local| repository.here().has_commits_beyond(start_point, &local.name));
         let run = crate::branch_actions::run;
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
         let check_out = |reset| BranchAction::CheckoutNew { name: name.clone(), start: start.clone(), reset };
@@ -1863,8 +1909,11 @@ impl Workbench {
     /// `GitStash`: the Stash dialog, then `git stash push` in the background
     /// (`GitStashOperations.runStashInBackground`), reported and the views reloaded.
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let branch = repository.current_branch();
+        self.with_repository(window, cx, Self::stash_dialog);
+    }
+
+    fn stash_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = info.head.branch;
         let (project, root) = (self.root.clone(), repository.root().to_path_buf());
         let content = cx.new(|cx| crate::stash_dialog::StashDialog::new(&project, &root, branch, window, cx));
         let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
@@ -1892,7 +1941,7 @@ impl Workbench {
                     return;
                 }
                 let root_name = repository.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let task = cx.background_spawn(async move { repository.stash_push(keep_index, include_untracked, &message) });
+                let task = cx.background_spawn(async move { repository.here().stash_push(keep_index, include_untracked, &message) });
                 cx.spawn(async move |cx| {
                     let result = task.await;
                     cx.update(|cx| {
@@ -1933,7 +1982,7 @@ impl Workbench {
     /// `CommonUpdateProjectAction`: the Update Project dialog, unless it was told not to show, then
     /// the update with the method it picked.
     fn update_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let workbench = cx.weak_entity();
         let handle = window.window_handle();
         let method = crate::update_process::UpdateMethod::saved(cx);
@@ -1983,8 +2032,11 @@ impl Workbench {
 
     /// `GitPull`: the Pull dialog (`GitPullDialog`), then the pull.
     fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let current = repository.current_branch();
+        self.with_repository(window, cx, Self::pull_dialog);
+    }
+
+    fn pull_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let current = info.head.branch.clone();
         let (owner, workbench) = (window.window_handle(), cx.weak_entity());
         let fetch: crate::pull_dialog::Fetch = std::rc::Rc::new(move |remote, then, cx| {
             let fetches = |window: &mut Window, cx: &mut App| {
@@ -1992,7 +2044,7 @@ impl Workbench {
             };
             owner.update(cx, |_, window, cx| fetches(window, cx)).ok();
         });
-        let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, self.root.clone(), fetch, window, cx));
+        let content = cx.new(|cx| crate::pull_dialog::PullDialog::new(&repository, &info, self.root.clone(), fetch, window, cx));
         let content_size = content.read(cx).preferred_size(window, cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
@@ -2039,9 +2091,12 @@ impl Workbench {
 
     /// `GitMerge`: the Merge dialog (`GitMergeDialog`), then the merge.
     fn merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let current = repository.current_branch();
-        let content = cx.new(|cx| crate::merge_dialog::MergeDialog::new(&repository, self.root.clone(), window, cx));
+        self.with_repository(window, cx, Self::merge_dialog);
+    }
+
+    fn merge_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let current = info.head.branch.clone();
+        let content = cx.new(|cx| crate::merge_dialog::MergeDialog::new(&repository, &info, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, valid) = (content.clone(), content.clone(), content.clone(), content.clone());
@@ -2088,8 +2143,11 @@ impl Workbench {
 
     /// `GitRebase`: the Rebase dialog, then the rebase (`GitRebaseUtils.rebase`).
     fn rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, self.root.clone(), window, cx));
+        self.with_repository(window, cx, Self::rebase_dialog);
+    }
+
+    fn rebase_dialog(&mut self, repository: crate::git::Repository, info: GitInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let content = cx.new(|cx| crate::rebase_dialog::RebaseDialog::new(&repository, &info, self.root.clone(), window, cx));
         let content_size = content.read(cx).preferred_size(cx);
         let focus = content.read(cx).focus(cx);
         let (link, packed, accept, enabled) = (content.clone(), content.clone(), content.clone(), content.downgrade());
@@ -2747,7 +2805,7 @@ impl Workbench {
             "Git.Branches" => self.show_branches_popup(window, cx),
             "Git.Rebase" => self.rebase(window, cx),
             "Git.Rebase.Continue" | "Git.Rebase.Skip" => {
-                let Some(repository) = jolt_git::Repository::discover(&self.root) else { return true };
+                let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return true };
                 let step = if id == "Git.Rebase.Skip" {
                     crate::rebase_process::RebaseStep::Skip
                 } else {
@@ -2904,7 +2962,7 @@ impl Workbench {
             return;
         }
         if ignoring::is_action(id)
-            && let Some(repository) = context.vcs.as_ref().and_then(|vcs| vcs.repository())
+            && let Some(repository) = context.vcs.as_ref().and_then(|vcs| vcs.repository(cx))
             && self.perform_ignoring(id, &repository, selection, window, cx)
         {
             return;
@@ -2928,7 +2986,7 @@ impl Workbench {
             // `RollbackAction`: the Rollback Changes dialog with the file's changes included.
             "ChangesView.Revert" => {
                 if let Some(vcs) = &context.vcs
-                    && let Some(repository) = vcs.repository()
+                    && let Some(repository) = vcs.repository(cx)
                 {
                     let paths = if context.is_directory { Vec::new() } else { vec![vcs.relative.clone()] };
                     self.show_rollback(repository, paths, window, cx);
@@ -3017,13 +3075,16 @@ impl Workbench {
             // `CompareWithTheSameVersionAction`: the file against its last committed revision.
             "Compare.SameVersion" => {
                 if let Some(vcs) = &context.vcs
-                    && let Some(repository) = vcs.repository()
+                    && let Some(repository) = vcs.repository(cx)
                 {
                     let changed = !vcs.statuses.is_empty() || vcs.conflicted;
-                    let request = crate::change_diff::ChangeRequest::same_version(&repository, &vcs.relative, changed);
-                    if let Some(request) = request {
-                        self.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
-                    }
+                    let path = vcs.relative.clone();
+                    let request =
+                        Box::pin(async move { crate::change_diff::ChangeRequest::same_version(&repository, &path, changed).await });
+                    crate::workers::detach(crate::workers::then_in(request, self, window, cx, |this, request, window, cx| {
+                        let Some(request) = request else { return };
+                        this.editors.update(cx, |editors, cx| editors.show_change_diff(vec![request], 0, DiffSource::Chain, window, cx));
+                    }));
                 }
             }
             "Annotate" => self.annotate(context.path.clone(), window, cx),
@@ -3286,7 +3347,7 @@ impl Workbench {
     /// root) checked; Rollback rolls the checked ones back.
     pub(crate) fn show_rollback(
         &mut self,
-        repository: jolt_git::Repository,
+        repository: crate::git::Repository,
         include: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3294,7 +3355,16 @@ impl Workbench {
         let root = self.root.clone();
         // `RollbackAction`: `FileDocumentManager.saveAllDocuments`.
         self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
-        let content = cx.new(|cx| crate::rollback_dialog::RollbackDialog::new(repository, &root, &include, cx));
+        let asked = repository.clone();
+        let read =
+            Box::pin(async move { (asked.status(false).await.map(|status| status.changes).unwrap_or_default(), asked.head().await) });
+        crate::workers::detach(crate::workers::then_in(read, self, window, cx, move |this, (changes, head), window, cx| {
+            let content = cx.new(|cx| crate::rollback_dialog::RollbackDialog::new(repository, changes, head, &root, &include, cx));
+            this.rollback_dialog(content, window, cx);
+        }));
+    }
+
+    fn rollback_dialog(&mut self, content: Entity<crate::rollback_dialog::RollbackDialog>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = content.read(cx).tree_focus(cx);
         let enabled = content.downgrade();
         let result_content = content.clone();
@@ -3327,9 +3397,25 @@ impl Workbench {
     /// `GitUnstash`: the Unstash Changes dialog (`GitUnstashDialog`); Apply Stash, Pop Stash or
     /// Branch runs `GitStashOperations.unstash`.
     fn unstash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_repository(window, cx, |this, repository, info, window, cx| {
+            let of = repository.clone();
+            let stashes = Box::pin(async move { of.stash_list().await.unwrap_or_default() });
+            crate::workers::detach(crate::workers::then_in(stashes, this, window, cx, |this, stashes, window, cx| {
+                this.unstash_dialog(repository, info, stashes, window, cx);
+            }));
+        });
+    }
+
+    fn unstash_dialog(
+        &mut self,
+        repository: crate::git::Repository,
+        info: GitInfo,
+        stashes: Vec<jolt_git::StashInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use crate::unstash_dialog::{UnstashDialog, UnstashRequest};
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let content = cx.new(|cx| UnstashDialog::new(&repository, cx));
+        let content = cx.new(|cx| UnstashDialog::new(&repository, &info, stashes, cx));
         cx.subscribe_in(&content, window, |this, dialog, request: &UnstashRequest, window, cx| {
             let repository = dialog.read(cx).repository().clone();
             let over = dialog.entity_id();
@@ -3351,14 +3437,15 @@ impl Workbench {
                 // `GitStashOperations.viewStash`: the stash's changes against its first parent.
                 UnstashRequest::View(stash) => {
                     let root = repository.root().to_path_buf();
-                    let parent = repository.resolve(&format!("{}^1", stash.hash));
-                    let chain = repository
-                        .commit_changes(&stash.hash)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|change| crate::change_diff::ChangeRequest::committed(&root, change, &stash.hash, parent.as_deref()))
-                        .collect();
-                    crate::diff_window::open(chain, 0, &this.root, over, cx);
+                    let (repository, hash) = (repository.clone(), stash.hash.clone());
+                    let changes = Box::pin(async move {
+                        let parent = repository.resolve(&format!("{hash}^1")).await;
+                        (parent, repository.commit_changes(&hash).await.unwrap_or_default(), hash)
+                    });
+                    crate::workers::detach(crate::workers::then(changes, this, cx, move |this, (parent, changes, hash), cx| {
+                        let request = |change| crate::change_diff::ChangeRequest::committed(&root, change, &hash, parent.as_deref());
+                        crate::diff_window::open(changes.iter().map(request).collect(), 0, &this.root, over, cx);
+                    }));
                 }
                 // `dropStashWithConfirmation`: GitBundle `unstash.drop.confirmation.*`.
                 UnstashRequest::Drop(stash) => {
@@ -3373,7 +3460,7 @@ impl Workbench {
                         window,
                         move |choice, cx| {
                             if choice == Some(0) {
-                                if let Err(error) = repository.stash_drop(&name) {
+                                if let Err(error) = repository.here().stash_drop(&name) {
                                     log::error!("cannot drop {name}: {error}");
                                 }
                                 refresh(cx);
@@ -3394,7 +3481,7 @@ impl Workbench {
                         window,
                         move |choice, cx| {
                             if choice == Some(0) {
-                                if let Err(error) = repository.stash_clear() {
+                                if let Err(error) = repository.here().stash_clear() {
                                     log::error!("cannot clear stashes: {error}");
                                 }
                                 refresh(cx);
@@ -3447,9 +3534,9 @@ impl Workbench {
                 let (pop, reinstate) = (dialog.pop(), dialog.reinstate_index());
                 // `GitStashOperations.unstash`: `git stash branch`, or apply or pop.
                 let result = if branch.is_empty() {
-                    repository.unstash(Some(&stash.stash), pop, reinstate)
+                    repository.here().unstash(Some(&stash.stash), pop, reinstate)
                 } else {
-                    repository.stash_branch(&branch, &stash.stash).map_err(|error| jolt_git::StashPopFailure::Error(error.0))
+                    repository.here().stash_branch(&branch, &stash.stash).map_err(|error| jolt_git::StashPopFailure::Error(error.0))
                 };
                 handle
                     .update(cx, |_, window, cx| match result {
@@ -3505,7 +3592,7 @@ impl Workbench {
         if cherry_pick {
             commits.reverse();
         }
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let suffix = cx.try_global::<jolt_settings::GitOptions>().is_some_and(|options| options.cherry_pick_suffix);
         // GitBundle `cherry.pick.name` and `revert.operation.name`, capitalized in the titles
         // (`apply.changes.operation.*`).
@@ -3516,9 +3603,9 @@ impl Workbench {
         let mut done: Vec<String> = Vec::new();
         for commit in &commits {
             let result = if cherry_pick {
-                repository.cherry_pick(&commit.hash, suffix && repository.is_published(&commit.hash))
+                repository.here().cherry_pick(&commit.hash, suffix && repository.here().is_published(&commit.hash))
             } else {
-                repository.revert_commit(&commit.hash)
+                repository.here().revert_commit(&commit.hash)
             };
             let description = details(commit);
             // GitBundle `apply.changes.operation.successful.for.commits`, under the rule
@@ -4814,7 +4901,7 @@ impl NotificationTarget for Window {
 /// `GitUpdateExecutionProcess.launchUpdate`: the update in the background, its notifications, and
 /// the summary of what it brought (`VcsUpdateTask.handleResult`).
 pub(crate) fn run_update(
-    repository: jolt_git::Repository,
+    repository: crate::git::Repository,
     method: crate::update_process::UpdateMethod,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
@@ -4824,7 +4911,7 @@ pub(crate) fn run_update(
 
 /// The update from `upstream` rather than the branch's own, as a pull with `--rebase` asks.
 fn run_update_from(
-    repository: jolt_git::Repository,
+    repository: crate::git::Repository,
     method: crate::update_process::UpdateMethod,
     upstream: Option<(String, String)>,
     workbench: gpui::WeakEntity<Workbench>,
@@ -4856,7 +4943,7 @@ fn run_update_from(
 /// (`GitMergeAction.perform`), reported as the update reports what it brought, or what stopped it
 /// (`handleResult`).
 pub(crate) fn run_pull(
-    repository: jolt_git::Repository,
+    repository: crate::git::Repository,
     request: crate::pull_dialog::PullRequest,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
@@ -4874,11 +4961,11 @@ pub(crate) fn run_pull(
     let task = cx.background_spawn(async move {
         let upstream_ref = format!("refs/remotes/{upstream}");
         // `GitUpdatedRanges`: the current branch's merge base with the pulled one, before and after.
-        let start = repository.merge_base("HEAD", &upstream_ref);
+        let start = repository.merge_base("HEAD", &upstream_ref).await;
         use crate::git_options::GitOption as _;
         let flags: Vec<&str> = request.options.iter().map(|option| option.flag()).collect();
-        let result = repository.pull(&request.remote, &request.branch, &flags);
-        let end = repository.merge_base("HEAD", &upstream_ref);
+        let result = repository.here().pull(&request.remote, &request.branch, &flags);
+        let end = repository.merge_base("HEAD", &upstream_ref).await;
         let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
         (result, received, !request.options.contains(&PullOption::NoCommit))
     });
@@ -4962,7 +5049,7 @@ fn report_merge(
 /// `GitMerge`: `git merge` with the dialog's options, the commit message after `-m`, and the
 /// branch, reported as a pull is.
 fn run_merge(
-    repository: jolt_git::Repository,
+    repository: crate::git::Repository,
     request: crate::merge_dialog::MergeRequest,
     workbench: gpui::WeakEntity<Workbench>,
     cx: &mut App,
@@ -4970,22 +5057,17 @@ fn run_merge(
     use crate::git_options::GitOption as _;
     use crate::merge_dialog::MergeOption;
     let save = if crate::update_process::git_options(cx).save_with_stash { "stash" } else { "shelve" };
-    let remote_ref =
-        repository
-            .refs()
-            .unwrap_or_default()
-            .iter()
-            .find(|r| r.name == request.branch)
-            .map(|r| {
-                if r.kind == jolt_git::RefKind::RemoteBranch {
-                    format!("refs/remotes/{}", r.name)
-                } else {
-                    format!("refs/heads/{}", r.name)
-                }
-            })
-            .unwrap_or_else(|| request.branch.clone());
     let paths = received_commits::wanted_paths(&workbench, cx);
     let task = cx.background_spawn(async move {
+        let refs = repository.refs().await.unwrap_or_default();
+        let merged = refs.iter().find(|r| r.name == request.branch);
+        let remote_ref = merged.map_or_else(
+            || request.branch.clone(),
+            |r| match r.kind {
+                jolt_git::RefKind::RemoteBranch => format!("refs/remotes/{}", r.name),
+                _ => format!("refs/heads/{}", r.name),
+            },
+        );
         let mut args: Vec<String> = Vec::new();
         for option in &request.options {
             if *option == MergeOption::CommitMessage {
@@ -4998,9 +5080,9 @@ fn run_merge(
             }
         }
         // `GitUpdatedRanges`: the merge base with the merged branch, before and after.
-        let start = repository.merge_base("HEAD", &remote_ref);
-        let result = repository.merge_branch(&request.branch, &args);
-        let end = repository.merge_base("HEAD", &remote_ref);
+        let start = repository.merge_base("HEAD", &remote_ref).await;
+        let result = repository.here().merge_branch(&request.branch, &args);
+        let end = repository.merge_base("HEAD", &remote_ref).await;
         let received = start.zip(end).and_then(|(start, end)| Received::between(&repository, &start, &end, paths.as_deref()));
         (result, received, !request.options.contains(&MergeOption::NoCommit))
     });
@@ -5013,8 +5095,27 @@ fn run_merge(
 
 /// `GitUpdateOptionsDialog.ResetToRemoteBranchAction`: with the current branch's upstream, asks
 /// before resetting the branch to it, then updates by resetting.
-fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHandle, workbench: gpui::WeakEntity<Workbench>, cx: &mut App) {
-    let Some(branch) = repository.current_branch() else {
+fn reset_to_remote(
+    repository: crate::git::Repository,
+    handle: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let info = repository.info().await;
+        cx.update(|cx| ask_reset_to_remote(repository, info, handle, workbench, cx));
+    })
+    .detach();
+}
+
+fn ask_reset_to_remote(
+    repository: crate::git::Repository,
+    info: GitInfo,
+    handle: gpui::AnyWindowHandle,
+    workbench: gpui::WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    let Some(branch) = info.head.branch else {
         notify_error(
             &workbench,
             "git.update.detached.head.error",
@@ -5024,13 +5125,8 @@ fn reset_to_remote(repository: jolt_git::Repository, handle: gpui::AnyWindowHand
         );
         return;
     };
-    let upstream = repository
-        .refs()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|r| r.kind == jolt_git::RefKind::LocalBranch && r.name == branch)
-        .and_then(|r| r.upstream)
-        .map(|(_, upstream)| upstream);
+    let is_current = |r: &&jolt_git::Ref| r.kind == jolt_git::RefKind::LocalBranch && r.name == branch;
+    let upstream = info.refs.iter().find(is_current).and_then(|r| r.upstream.clone()).map(|(_, upstream)| upstream);
     let Some(upstream) = upstream else {
         notify_error(&workbench, "git.update.no.tracked.branch.error", "Cannot update", &format!("{branch} has no tracked branch"), cx);
         return;

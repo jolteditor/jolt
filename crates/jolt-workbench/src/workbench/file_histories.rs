@@ -57,14 +57,18 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         // The folder of a file that a commit deleted may be gone.
-        let Some(repository) = path.ancestors().skip(1).find_map(jolt_git::Repository::discover) else { return };
+        let Some(repository) = path.ancestors().skip(1).find_map(|folder| crate::git::Repository::discover(folder, cx)) else { return };
         let Ok(relative) = path.strip_prefix(repository.root()) else { return };
-        let of = HistoryOf {
-            repository_root: repository.root().to_owned(),
-            // `VcsUtil.getLastCommitPath`: a file renamed since is known by its former name.
-            path: if revision.is_none() { repository.last_commit_path(relative) } else { relative.to_owned() },
-            revision,
-        };
+        let (relative, repository_root, target) = (relative.to_owned(), repository.root().to_owned(), target.map(str::to_owned));
+        let is_current = revision.is_none();
+        // `VcsUtil.getLastCommitPath`: a file renamed since is known by its former name.
+        let path = Box::pin(async move { if is_current { repository.last_commit_path(&relative).await } else { relative } });
+        workers::detach(workers::then_in(path, self, window, cx, move |this, path, window, cx| {
+            this.show_history_of(HistoryOf { repository_root, path, revision }, target.as_deref(), window, cx);
+        }));
+    }
+
+    fn show_history_of(&mut self, of: HistoryOf, target: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let log = self.log_view.read(cx).data().clone();
         let view = self.file_histories.update(cx, |histories, cx| histories.show(of, &log, window, cx));
         if let Some(target) = target {

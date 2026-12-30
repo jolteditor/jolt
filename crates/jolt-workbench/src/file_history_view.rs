@@ -17,7 +17,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, Styled as _, Window, div, px,
 };
-use jolt_git::{CommitHash, Repository};
+use jolt_git::CommitHash;
 use jolt_protocol::{FindGitLogCommit, GitFileHistory, ReadGitFileHistory};
 use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTORY_PREVIEW_AT_THE_BOTTOM};
 use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
@@ -39,6 +39,7 @@ use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, Highlighted
 use crate::contents::Content;
 use crate::file_history;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
+use crate::git::Repository;
 use crate::go_to_ref::{GoToRefOwner, Shown};
 use crate::log_data::{LogData, LogDataEvent};
 use crate::log_layout;
@@ -723,7 +724,7 @@ impl FileHistories {
         let known = || self.logs.iter().find(|(root, _)| *root == of.repository_root).map(|(_, data)| data.clone());
         let data = if is_of_project { Some(log.clone()) } else { known() };
         let data = data.unwrap_or_else(|| {
-            let data = cx.new(|_| LogData::new(of.repository_root.clone()));
+            let data = cx.new(|cx| LogData::new(of.repository_root.clone(), cx));
             self.logs.push((of.repository_root.clone(), data.clone()));
             data
         });

@@ -6,7 +6,7 @@
 //! The dialog of the log's "Reset Current Branch to Here…": which commit the branch goes to, and what becomes of the changes.
 
 use gpui::{App, Context, IntoElement, Render, Size, Window, size};
-use jolt_git::{Commit, Repository, ResetMode};
+use jolt_git::{Commit, ResetMode};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form_layout::{Cell, Row, layout_dialog};
 use jolt_ui::notification_balloon::escape_html;
@@ -15,6 +15,7 @@ use jolt_vcs_log::users::user_name;
 
 use crate::change_diff::short_hash;
 use crate::main_menu::message;
+use jolt_protocol::GitHead;
 
 const GIT: &str = "messages.GitBundle";
 /// How long the commit's subject and its author may be.
@@ -30,7 +31,7 @@ pub(crate) struct ResetToCommitDialog {
 }
 
 impl ResetToCommitDialog {
-    pub(crate) fn new(repository: &Repository, commit: &Commit, mode: ResetMode, cx: &App) -> Self {
+    pub(crate) fn new(repository: GitHead, commit: &Commit, mode: ResetMode, cx: &App) -> Self {
         let route = route(&source(repository), commit, cx);
         Self { route, explanation: message(GIT, "git.reset.dialog.description", &[], cx), mode }
     }
@@ -79,11 +80,9 @@ impl Render for ResetToCommitDialog {
 }
 
 /// `getSourceText`: the current branch, or HEAD with its commit.
-fn source(repository: &Repository) -> String {
-    repository
-        .current_branch()
-        .or_else(|| repository.rebased_branch())
-        .unwrap_or_else(|| repository.head().map_or_else(|| "HEAD".to_owned(), |head| format!("HEAD ({})", short_hash(&head))))
+fn source(repository: GitHead) -> String {
+    let commit = || repository.commit.map_or_else(|| "HEAD".to_owned(), |head| format!("HEAD ({})", short_hash(&head)));
+    repository.branch.or(repository.rebased_branch).unwrap_or_else(commit)
 }
 
 fn route(source: &str, commit: &Commit, cx: &App) -> String {

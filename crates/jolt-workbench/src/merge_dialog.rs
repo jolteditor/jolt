@@ -18,13 +18,15 @@ use gpui::{
 };
 use jolt_editor::box_editor::editor_of;
 use jolt_editor::{Document, Editor};
-use jolt_git::{RefKind, Repository};
+use jolt_git::RefKind;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::validation_popup::ValidationTooltip;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
+use crate::git::Repository;
 use crate::git_options::{GAP, GitOption, LAST_FIELD, Options, render_command, row_height};
 use crate::pull_dialog::{branch_cell, branch_field, matching_item, observe_field, validate_branch};
+use jolt_protocol::GitInfo;
 
 /// `CmdLabel`'s width for "git merge" (`JBDimension(100, …)`).
 const CMD_WIDTH: f32 = 100.;
@@ -111,9 +113,8 @@ pub(crate) struct MergeDialog {
 }
 
 impl MergeDialog {
-    pub fn new(repository: &Repository, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let refs = repository.refs().unwrap_or_default();
-        let current = repository.current_branch();
+    pub fn new(repository: &Repository, info: &GitInfo, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (refs, current) = (&info.refs, &info.head.branch);
         // `splitAndSortBranches`: meant to list the local branches first, but it knows the remote ones by a "remotes/" their
         // names don't have, so that all are sorted together.
         let mut branches: Vec<String> =
@@ -152,7 +153,7 @@ impl MergeDialog {
         let unmerged: Rc<std::cell::RefCell<Option<HashSet<String>>>> = Rc::default();
         let task = {
             let repository = repository.clone();
-            cx.background_spawn(async move { repository.unmerged_branches() })
+            cx.background_spawn(async move { repository.unmerged_branches().await })
         };
         let loaded = unmerged.clone();
         cx.spawn(async move |this, cx| {

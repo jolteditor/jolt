@@ -84,7 +84,7 @@ messages! {
     FindGitRepositories = FindGitRepositories {}
     GitRepositoryAtHome = GitRepositoryAtHome { folder, branch, last_used }
     ReadGitChanges = ReadGitChanges { folder, by_stage, unsaved, unsaved_staged }
-    GitChanges = GitChanges { changes, prepared_message, commit_template }
+    GitChanges = GitChanges { changes, prepared_message, commit_template, head }
     Status = GitStatus { changes, unversioned, ignored }
     Change = GitChange { path, status, old_path }
     StatusRecord = GitStatusRecord { index, work_tree, path, orig_path }

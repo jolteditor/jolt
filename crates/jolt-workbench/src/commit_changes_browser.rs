@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div,
 };
-use jolt_git::{Commit, Repository};
+use jolt_git::Commit;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
 use jolt_ui::popup_menu::ContextMenu;
@@ -20,6 +20,7 @@ use jolt_ui::{ActionButton, ActiveTheme as _};
 
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_browser_menu, under_toolbar};
+use crate::git::Repository;
 use crate::log_changes::{CommitChanges, LogChange, zip_changes};
 use crate::stage_tree::{self, Place};
 
@@ -96,8 +97,12 @@ impl CommitChangesBrowser {
         let missing: Vec<Commit> = commits.iter().filter(|commit| !self.read.contains_key(&commit.hash)).cloned().collect();
         let repository = self.repository.clone();
         let task = cx.background_spawn(async move {
-            let read = |commit: &Commit| CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default().own;
-            missing.into_iter().map(|commit| (read(&commit), commit.hash)).collect::<Vec<_>>()
+            let mut read = Vec::new();
+            for commit in missing {
+                let changes = CommitChanges::read(&repository, &commit.hash, &commit.parents).await.unwrap_or_default();
+                read.push((changes.own, commit.hash));
+            }
+            read
         });
         cx.spawn(async move |this, cx| {
             let loaded = task.await;

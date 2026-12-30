@@ -8,9 +8,10 @@
 //! The commits at a push's target that the pushed source lacks, for which a remote rejects the push.
 
 use gpui::App;
-use jolt_git::{Progress, Repository};
+use jolt_git::Progress;
 use jolt_ui::notification_balloon::escape_html;
 
+use crate::git::Repository;
 use crate::push_dialog::{PushSource, PushTarget};
 
 /// `PushDivergence`. A force push with lease expects the target at `remote_tip`.
@@ -45,7 +46,7 @@ impl PushDivergence {
 
 /// `GitPushDivergenceDetector.detectBlocking`: none where the target has nothing that the source lacks, or the source has
 /// nothing to push. With `asking` the remote tells where the target is by now, which uses the network.
-pub(crate) fn detect(
+pub(crate) async fn detect(
     repository: &Repository,
     source: &PushSource,
     target: &PushTarget,
@@ -54,8 +55,8 @@ pub(crate) fn detect(
     if target.new_branch {
         return None;
     }
-    let tracked = repository.resolve(&format!("refs/remotes/{}", target.remote_branch()))?;
-    let remote_tip = match asking.and_then(|progress| repository.remote_branch_commit(&target.remote, &target.branch, progress)) {
+    let tracked = repository.resolve(&format!("refs/remotes/{}", target.remote_branch())).await?;
+    let remote_tip = match asking.and_then(|progress| repository.here().remote_branch_commit(&target.remote, &target.branch, progress)) {
         Some(Ok(Some(hash))) => hash,
         // The branch is gone.
         Some(Ok(None)) => return None,
@@ -65,10 +66,10 @@ pub(crate) fn detect(
         }
         None => tracked.clone(),
     };
-    if remote_tip != tracked && !repository.resolves(&remote_tip) {
+    if remote_tip != tracked && !repository.resolves(&remote_tip).await {
         return Some(PushDivergence::FetchRequired { remote_tip: tracked });
     }
-    let (outgoing, remote_commits) = repository.left_right_count(&source.revision(), &remote_tip)?;
+    let (outgoing, remote_commits) = repository.left_right_count(&source.revision(), &remote_tip).await?;
     if outgoing == 0 || remote_commits == 0 {
         return None;
     }

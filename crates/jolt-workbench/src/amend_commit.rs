@@ -10,7 +10,7 @@ use std::path::Path;
 
 use gpui::{App, Entity, Focusable as _, Window};
 use jolt_editor::Editor;
-use jolt_git::Repository;
+
 use jolt_settings::vcs_configuration::save_commit_message;
 
 use crate::commit_message::{message_text, set_message};
@@ -37,18 +37,9 @@ impl AmendData {
 
     /// `amendCommitModeToggled`, with `setCommitMessageAndFocus`: all of the message is selected. Both messages go into the
     /// history of the project at `root`.
-    pub fn toggled(
-        &mut self,
-        amend: bool,
-        root: &Path,
-        repository: Option<&Repository>,
-        message: &Entity<Editor>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let last = || repository.and_then(|repository| repository.last_commit_message().ok());
+    pub fn toggled(&mut self, amend: bool, root: &Path, last: Option<String>, message: &Entity<Editor>, window: &mut Window, cx: &mut App) {
         let current = message_text(message, cx);
-        let Some(text) = self.replacement(amend, current.clone(), last) else { return };
+        let Some(text) = self.replacement(amend, current.clone(), || last) else { return };
         if amend {
             save_commit_message(root, &current);
         }

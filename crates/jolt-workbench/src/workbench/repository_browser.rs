@@ -5,16 +5,16 @@
 
 //! The Repositories tool window in the frame: showing a commit's files there, and what the window asks of the frame.
 
-use jolt_git::Repository;
 use jolt_ui::popup_menu::ContextMenu;
 
 use super::*;
+use crate::git::Repository;
 use crate::repository_browser::{RepositoryBrowserEvent, RepositoryBrowsers, RepositoryBrowsersEvent};
 
 impl Workbench {
     /// Show Repository at Revision.
     pub(super) fn browse_repository(&mut self, hash: String, cx: &mut Context<Self>) {
-        let Some(repository) = Repository::discover(&self.root) else { return };
+        let Some(repository) = Repository::discover(&self.root, cx) else { return };
         self.repository_browsers.update(cx, |browsers, cx| browsers.browse(repository, hash, cx));
     }
 

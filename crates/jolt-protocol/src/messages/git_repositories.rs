@@ -307,6 +307,8 @@ pub struct GitChanges {
     /// The message that git prepared for a merge.
     pub prepared_message: Option<String>,
     pub commit_template: Option<String>,
+    /// The hash of the commit that is checked out.
+    pub head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -13,8 +13,9 @@ use super::files::{SaveOutcome, Stored};
 use super::storage::FileState;
 use super::*;
 use crate::change_diff::ChangeRequest;
+use crate::git::Repository;
 use jolt_editor::document::{Document, Opened, decode};
-use jolt_git::{Repository, StagedFile};
+use jolt_git::StagedFile;
 use std::sync::Arc;
 
 /// A file's text in the index, as read from there.
@@ -28,9 +29,17 @@ pub(super) struct Staged {
 
 impl Staged {
     /// None for a file that the index doesn't have.
-    pub fn read(repository: &Repository, path: &Path) -> Result<Option<Self>, String> {
-        let Some(file) = repository.staged_file(path).map_err(|error| error.0)? else { return Ok(None) };
-        let bytes = repository.file_content("", path).map_err(|error| error.0)?;
+    pub async fn read(repository: &Repository, path: &Path) -> Result<Option<Self>, String> {
+        let Some(file) = repository.staged_file(path).await.map_err(|error| error.0)? else { return Ok(None) };
+        let bytes = repository.file_content("", path).await.map_err(|error| error.0)?;
+        Ok(Some(Self { repository: repository.clone(), path: path.to_path_buf(), file, bytes }))
+    }
+
+    /// The same at once, for saving and for what the user is asked then, which don't go through the worker yet.
+    pub fn read_here(repository: &Repository, path: &Path) -> Result<Option<Self>, String> {
+        let here = repository.here();
+        let Some(file) = here.staged_file(path).map_err(|error| error.0)? else { return Ok(None) };
+        let bytes = here.file_content("", path).map_err(|error| error.0)?;
         Ok(Some(Self { repository: repository.clone(), path: path.to_path_buf(), file, bytes }))
     }
 
@@ -159,13 +168,13 @@ impl EditorArea {
     pub(super) fn conflicting_staged(&mut self, path: &Path) -> Option<(Staged, Entity<Editor>)> {
         let document = self.staged_document(path).filter(|document| document.state.dirty)?;
         let editor = document.editor.clone();
-        Some((Staged::read(&document.repository, path).ok().flatten()?, editor))
+        Some((Staged::read_here(&document.repository, path).ok().flatten()?, editor))
     }
 
     /// Reads what the index holds of a staged document's file again, over its unsaved changes.
     pub(super) fn revert_staged(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(document) = self.staged_document(path) else { return };
-        match Staged::read(&document.repository, path) {
+        match Staged::read_here(&document.repository, path) {
             Ok(Some(staged)) => self.load_staged(staged, cx),
             Ok(None) => self.staged_documents.retain(|document| document.path != path),
             Err(error) => log::error!("cannot read the staged file: {error}"),
@@ -183,14 +192,16 @@ impl EditorArea {
             .map(|document| (document.repository.clone(), document.path.clone(), document.file.clone()))
             .collect();
         let task = cx.background_spawn(async move {
-            let read = known.into_iter().filter_map(|(repository, path, file)| {
-                let now = repository.staged_file(&path).ok()?;
-                if now.as_ref() == Some(&file) {
-                    return None;
+            let mut read = Vec::new();
+            for (repository, path, file) in known {
+                let Ok(now) = repository.staged_file(&path).await else { continue };
+                if now.as_ref() != Some(&file)
+                    && let Ok(staged) = Staged::read(&repository, &path).await
+                {
+                    read.push((path, file, staged));
                 }
-                Some((path.clone(), file, Staged::read(&repository, &path).ok()?))
-            });
-            read.collect::<Vec<_>>()
+            }
+            read
         });
         cx.spawn(async move |this, cx| {
             let read = task.await;
@@ -242,7 +253,7 @@ impl EditorArea {
         document.state.changed(&text);
         if document.state.dirty {
             let failed = |error: jolt_git::Error| SaveOutcome::Failed(stored.clone(), std::io::Error::other(error.0));
-            match document.repository.staged_file(path) {
+            match document.repository.here().staged_file(path) {
                 Ok(Some(now)) if now == document.file => {}
                 Ok(Some(_)) => {
                     self.queue_conflict(stored, window, cx);
@@ -259,7 +270,7 @@ impl EditorArea {
             }
             document.state.format = document.state.format.for_writing(&text);
             let bytes = document.state.bytes_for(&text);
-            match document.repository.write_staged(path, &document.file, &bytes) {
+            match document.repository.here().write_staged(path, &document.file, &bytes) {
                 Ok(file) => document.file = file,
                 Err(error) => {
                     document.state.failed = true;

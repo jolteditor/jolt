@@ -33,7 +33,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Task, WeakEntity, Window, WindowHandle,
     div, point, px, size,
 };
-use jolt_git::{RefKind, Repository};
+use jolt_git::RefKind;
 use jolt_protocol::{GitRefs, ReadGitRefs};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -49,6 +49,7 @@ use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
 use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
 use crate::context_menus::{FileContext, FileInfo};
+use crate::git::Repository;
 use crate::project_sidebar::worktrees::{self, Folder};
 use crate::workbench::Workbench;
 use crate::workers;

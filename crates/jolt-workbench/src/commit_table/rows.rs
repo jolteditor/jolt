@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use gpui::{App, Context, Hsla, SharedString};
-use jolt_git::{Commit, CommitHash, Repository};
+use jolt_git::{Commit, CommitHash};
 use jolt_protocol::{GitLogKept, GitLogRows, GitLogRowsWanted, ReadGitCommits, ReadGitLogHashes, ReadGitLogRows};
 use jolt_ui::date_format;
 use jolt_ui::list_selection::ListSelection;
@@ -26,6 +26,7 @@ use jolt_vcs_log::{KeptRows, LogRefs, LogRow, ranges};
 
 use super::{CommitTable, CommitTableEvent, MAX_ROWS_TO_CALC_WIDTH, MAX_SELECTED_COMMITS};
 use crate::commit_links::PrefixLinks;
+use crate::git::Repository;
 use crate::main_menu::log_message;
 use crate::workers;
 

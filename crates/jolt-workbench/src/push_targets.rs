@@ -12,10 +12,11 @@ use std::path::Path;
 
 use gpui::App;
 use jolt_editor::FieldValue;
-use jolt_git::{Ref, RefKind, Repository};
+use jolt_git::{Ref, RefKind};
 use jolt_settings::ProjectProperties;
 use serde::{Deserialize, Serialize};
 
+use crate::git::Repository;
 use crate::push_dialog::{PushRequest, PushTarget};
 
 /// Where they are kept.
@@ -85,9 +86,9 @@ fn add(entries: &mut Vec<RecentTarget>, new: RecentTarget) {
 }
 
 /// `recordRecentPushTargets`: keeps where a push went, unless the dialog would propose that anyway.
-pub(crate) fn remember(project: &Path, repository: &Repository, request: &PushRequest) {
+pub(crate) async fn remember(project: &Path, repository: &Repository, request: &PushRequest) {
     let Some(source) = request.source.branch() else { return };
-    let (refs, remotes) = (repository.refs().unwrap_or_default(), repository.remotes().unwrap_or_default());
+    let (refs, remotes) = (repository.refs().await.unwrap_or_default(), repository.remotes().await.unwrap_or_default());
     let proposed = PushTarget::default_for(&request.source, None, &refs, &remotes);
     if proposed.is_some_and(|proposed| proposed.remote == request.target.remote && proposed.branch == request.target.branch) {
         return;

@@ -9,11 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{Context, SharedString};
-use jolt_git::Repository;
+use gpui::{App, Context, SharedString};
+
 use jolt_protocol::{GitLogState, RefreshGitLog, WatchGitLog};
 use jolt_vcs_log::LogRefs;
 
+use crate::git::Repository;
 use crate::workers;
 
 pub(crate) enum LogDataEvent {
@@ -38,9 +39,9 @@ pub(crate) struct LogData {
 impl gpui::EventEmitter<LogDataEvent> for LogData {}
 
 impl LogData {
-    pub(crate) fn new(project_root: PathBuf) -> Self {
+    pub(crate) fn new(project_root: PathBuf, cx: &mut App) -> Self {
         Self {
-            repository: Repository::discover(&project_root),
+            repository: Repository::discover(&project_root, cx),
             project_root,
             state: GitLogState::default(),
             refs: Arc::default(),
@@ -91,7 +92,7 @@ impl LogData {
     /// Has the log read again, or for the first time.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         // There is one once the project is trusted, or `git init` made it.
-        self.repository = self.repository.take().or_else(|| Repository::discover(&self.project_root));
+        self.repository = self.repository.take().or_else(|| Repository::discover(&self.project_root, cx));
         if self.repository.is_none() {
             return;
         }

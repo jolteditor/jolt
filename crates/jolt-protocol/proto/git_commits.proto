@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "git_repositories.proto";
 import "shared.proto";
 
 // Commits with their whole messages.
@@ -70,4 +71,249 @@ message GitRootOrMerge {
   bytes hash = 1;
   // How many parents it has.
   uint64 parents = 2;
+}
+
+// What a commit changed as against its first parent.
+message ReadGitCommitChanges {
+  Path folder = 1;
+  string hash = 2;
+}
+
+message ReadGitCommitChangesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitChange changes = 2;
+}
+
+// What a commit changed as against each of its parents.
+message ReadGitChangesToParents {
+  Path folder = 1;
+  string hash = 2;
+  repeated string parents = 3;
+}
+
+message ReadGitChangesToParentsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitChangeList parents = 2;
+}
+
+// The files that differ between two revisions, or between one and the files on the disk; only those at or under the paths, if there are any.
+message CompareGitRevisions {
+  Path folder = 1;
+  string from = 2;
+  optional string to = 3;
+  repeated string paths = 4;
+}
+
+message CompareGitRevisionsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitChange changes = 2;
+}
+
+// The commit that a revision stands for.
+message ReadGitCommit {
+  Path folder = 1;
+  string revision = 2;
+}
+
+message ReadGitCommitAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitCommit commit = 2;
+}
+
+// Who committed something and when, and the whole message.
+message ReadGitCommitDetails {
+  Path folder = 1;
+  string hash = 2;
+}
+
+message ReadGitCommitDetailsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitCommitDetails details = 2;
+}
+
+// The commits of one revision that another one lacks.
+message ReadGitCommitsBetween {
+  Path folder = 1;
+  string from = 2;
+  string to = 3;
+}
+
+message ReadGitCommitsBetweenAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitCommit commits = 2;
+}
+
+// The commits that a push from a branch would send to a remote's branch, or as a new one.
+message ReadGitOutgoingCommits {
+  Path folder = 1;
+  string source = 2;
+  string target = 3;
+  string remote = 4;
+  bool new_branch = 5;
+}
+
+message ReadGitOutgoingCommitsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitCommit commits = 2;
+}
+
+// The full hashes of the commits that are there, by what stands for them.
+message FindGitCommits {
+  Path folder = 1;
+  repeated string hashes = 2;
+}
+
+message FindGitCommitsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  map<string, string> commits = 2;
+}
+
+// The messages of commits by their hashes.
+message ReadGitCommitMessages {
+  Path folder = 1;
+  repeated string commits = 2;
+}
+
+message ReadGitCommitMessagesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  map<string, string> messages = 2;
+}
+
+// The first lines of commits' messages, in the same order.
+message ReadGitCommitSubjects {
+  Path folder = 1;
+  repeated string commits = 2;
+}
+
+message ReadGitCommitSubjectsAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated string subjects = 2;
+}
+
+// The message of the commit that is checked out.
+message ReadGitLastMessage {
+  Path folder = 1;
+}
+
+message ReadGitLastMessageAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  string message = 2;
+}
+
+// Whether commits are signed, by their hashes. Those without a signature are left out.
+message ReadGitSignatures {
+  Path folder = 1;
+  repeated string hashes = 2;
+}
+
+message ReadGitSignaturesAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  repeated GitSignature signatures = 2;
+}
+
+// The commit that a revision names.
+message ResolveGitRevision {
+  Path folder = 1;
+  string revision = 2;
+}
+
+message ResolveGitRevisionAnswer {
+  optional string hash = 1;
+}
+
+// The last commit that two revisions have in common.
+message FindGitMergeBase {
+  Path folder = 1;
+  string a = 2;
+  string b = 3;
+}
+
+message FindGitMergeBaseAnswer {
+  optional string hash = 1;
+}
+
+// How many commits a range has.
+message CountGitCommits {
+  Path folder = 1;
+  string range = 2;
+}
+
+message CountGitCommitsAnswer {
+  optional uint64 count = 1;
+}
+
+// How many commits each of two revisions has that the other lacks.
+message CountGitDivergence {
+  Path folder = 1;
+  string left = 2;
+  string right = 3;
+}
+
+message CountGitDivergenceAnswer {
+  GitDivergence counts = 1;
+}
+
+// The remote branches that contain a commit.
+message FindGitRemoteBranches {
+  Path folder = 1;
+  string hash = 2;
+}
+
+message FindGitRemoteBranchesAnswer {
+  repeated string branches = 1;
+}
+
+message GitChangeList {
+  repeated GitChange changes = 1;
+}
+
+message GitCommitDetails {
+  string committer = 1;
+  string committer_email = 2;
+  // In seconds since 1970.
+  int64 commit_time = 3;
+  string message = 4;
+}
+
+message GitSignature {
+  string hash = 1;
+  oneof kind {
+    GitSigner verified = 2;
+    GitNotVerified not_verified = 3;
+    GitBadSignature bad = 4;
+  }
+}
+
+message GitSigner {
+  string signer = 1;
+  string fingerprint = 2;
+}
+
+message GitBadSignature {}
+
+// Why a signature that fits isn't trusted.
+enum GitNotVerified {
+  GIT_NOT_VERIFIED_UNSPECIFIED = 0;
+  GIT_NOT_VERIFIED_UNKNOWN = 1;
+  GIT_NOT_VERIFIED_EXPIRED = 2;
+  GIT_NOT_VERIFIED_EXPIRED_KEY = 3;
+  GIT_NOT_VERIFIED_REVOKED_KEY = 4;
+  GIT_NOT_VERIFIED_CANNOT_VERIFY = 5;
+}
+
+message GitDivergence {
+  uint64 left = 1;
+  uint64 right = 2;
 }

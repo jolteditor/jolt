@@ -60,7 +60,7 @@ fn show(filter: PathsFilter, bounds: Bounds<Pixels>, window: &mut Window, cx: &m
     let PathsFilter { project_root, paths, on_change } = filter;
     let recent = LogProperties::of_log(&project_root);
     let filter = FilterState::new(Filters { paths, ..Default::default() }, recent);
-    let data = cx.new(|_| LogData::new(project_root));
+    let data = cx.new(|cx| LogData::new(project_root, cx));
     let edited = cx.new(|_| EditedPaths { data, refs: Arc::default(), filter, on_change });
     edited.update(cx, |edited, cx| edited.show_filter_popup(FilterKind::Paths, bounds, window, cx));
     cx.set_global(Shown(edited));

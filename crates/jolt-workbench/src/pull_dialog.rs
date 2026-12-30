@@ -16,13 +16,16 @@ use gpui::{
     size,
 };
 use jolt_editor::box_editor::{box_with_editor_field, editor_of, suggest_items};
-use jolt_git::{RefKind, Repository};
+use jolt_git::RefKind;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent, Flat};
 use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts};
 use jolt_ui::validation_popup::ValidationTooltip;
 
+use crate::git::Repository;
 use crate::git_options::{AFTER_REMOTE, GitOption, LAST_FIELD, MIDDLE_FIELD, Options, render_command, row_height};
+use crate::workers;
+use jolt_protocol::GitInfo;
 
 /// `CmdLabel`'s width for "git pull" (`JBDimension(85, …)`).
 const CMD_WIDTH: f32 = 85.;
@@ -146,14 +149,19 @@ fn remote_branches(refs: &[jolt_git::Ref], remotes: &[String]) -> Vec<(String, V
 }
 
 impl PullDialog {
-    pub fn new(repository: &Repository, root: std::path::PathBuf, fetch: Fetch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let refs = repository.refs().unwrap_or_default();
-        let remotes = repository.remotes().unwrap_or_default();
-        let current = repository.current_branch();
+    pub fn new(
+        repository: &Repository,
+        info: &GitInfo,
+        root: std::path::PathBuf,
+        fetch: Fetch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (refs, remotes, current) = (&info.refs, info.remote_names(), &info.head.branch);
         let tracked = current.as_ref().and_then(|current| {
             refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *current).and_then(|r| r.upstream.clone())
         });
-        let branches = remote_branches(&refs, &remotes);
+        let branches = remote_branches(refs, &remotes);
         // `getDefaultOrFirstRemote` after the tracked remote.
         let selected_remote = tracked
             .as_ref()
@@ -205,7 +213,7 @@ impl PullDialog {
             root,
             repository: repository.clone(),
             tracked,
-            current,
+            current: current.clone(),
             fetch,
             _keys: keys,
             branches,
@@ -241,11 +249,16 @@ impl PullDialog {
         let fetched = remote.clone();
         let then = move |cx: &mut App| {
             this.update(cx, |this, cx| {
-                let remotes: Vec<String> = this.branches.iter().map(|(remote, _)| remote.clone()).collect();
-                this.branches = remote_branches(&this.repository.refs().unwrap_or_default(), &remotes);
-                if this.remote_name(cx) == fetched {
-                    this.update_branches(cx);
-                }
+                let repository = this.repository.clone();
+                let refs = Box::pin(async move { repository.refs().await.unwrap_or_default() });
+                let read = workers::then(refs, this, cx, move |this, refs, cx| {
+                    let remotes: Vec<String> = this.branches.iter().map(|(remote, _)| remote.clone()).collect();
+                    this.branches = remote_branches(&refs, &remotes);
+                    if this.remote_name(cx) == fetched {
+                        this.update_branches(cx);
+                    }
+                });
+                workers::detach(read);
             })
             .ok();
         };

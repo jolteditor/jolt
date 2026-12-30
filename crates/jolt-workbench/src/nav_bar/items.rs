@@ -108,7 +108,7 @@ impl BrowsedItem {
     }
 
     fn children(&self) -> Vec<Item> {
-        let entries = if self.is_folder() { self.commit.folder(&self.entry.path) } else { return Vec::new() };
+        let entries = if self.is_folder() { self.commit.folder_here(&self.entry.path) } else { return Vec::new() };
         let entries = entries.inspect_err(|error| log::error!("cannot list {}: {error}", self.entry.path.display()));
         let item = |entry: &FolderEntry| Item::Browsed(Self::new(self.commit.clone(), entry.clone()));
         entries.iter().flat_map(|entries| entries.iter()).map(item).collect()

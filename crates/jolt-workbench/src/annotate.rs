@@ -27,7 +27,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Local};
 use gpui::{App, AppContext as _, Context, Entity, Hsla, SharedString, Window};
 use jolt_editor::{AnnotationColumn, AnnotationProvider, Editor, GutterAnnotation, annotation_palette};
-use jolt_git::{BlameCommit, BlameLine, BlameOptions, FileRevision, Repository};
+use jolt_git::{BlameCommit, BlameLine, BlameOptions, FileRevision};
 use jolt_settings::{AnnotationColors, AnnotationSettings, LogOption, LogOptions, ShortNameType};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::{date_time, pretty_day};
@@ -35,6 +35,7 @@ use jolt_ui::editor_hint::GutterTooltip;
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::change_diff::short_hash;
+use crate::git::Repository;
 
 const VCS_BUNDLE: &str = "messages.VcsBundle";
 /// `FillerColumn.getWidth` in the New UI.
@@ -99,13 +100,13 @@ struct History {
 }
 
 impl History {
-    fn read(annotation: &Lines) -> Result<Self, jolt_git::Error> {
+    async fn read(annotation: &Lines) -> Result<Self, jolt_git::Error> {
         let revision = annotation.revision.as_deref().filter(|_| annotation.asked.is_some()).unwrap_or("HEAD");
-        let revisions = annotation.repository.file_history(&annotation.path, revision)?;
+        let revisions = annotation.repository.file_history(&annotation.path, revision).await?;
         let places: HashMap<_, _> = revisions.iter().zip(0..).map(|(revision, place)| (revision.commit.hash.clone(), place)).collect();
         let others: BTreeSet<_> = annotation.lines.iter().flatten().map(|line| &line.commit.hash).collect();
         let others: Vec<String> = others.into_iter().filter(|hash| !places.contains_key(*hash)).cloned().collect();
-        let messages = if others.is_empty() { HashMap::new() } else { annotation.repository.messages(&others)? };
+        let messages = if others.is_empty() { HashMap::new() } else { annotation.repository.messages(&others).await? };
         Ok(Self { places, revisions, messages })
     }
 }
@@ -120,21 +121,23 @@ pub(crate) struct Lines {
     lines: Arc<Vec<Option<BlameLine>>>,
 }
 
-/// Reads who changed the lines of a file in a commit, or, without one, in the file's last commit; none for a file in no repository.
-pub(crate) fn read(file: &Path, asked: Option<String>, options: BlameOptions) -> Option<Result<Lines, jolt_git::Error>> {
-    let repository = Repository::discover(file)?;
-    let lines = match &asked {
-        Some(revision) => repository.blame_at(file, revision, options),
-        None => repository.blame(file, options),
+/// Reads who changed the lines of a file in a commit, or, without one, in the file's last commit. None if the lines
+/// aren't known.
+pub(crate) async fn read(
+    repository: Repository,
+    file: &Path,
+    asked: Option<String>,
+    options: BlameOptions,
+) -> Option<Result<Lines, jolt_git::Error>> {
+    let lines = match repository.blame(file, asked.as_deref(), options).await {
+        Ok(lines) => Arc::new(lines),
+        Err(error) => return Some(Err(error)),
     };
-    Some(lines.map(|lines| {
-        let path = match &asked {
-            Some(_) => file.strip_prefix(repository.root()).unwrap_or(file).to_path_buf(),
-            None => repository.last_commit_path(file),
-        };
-        let revision = asked.clone().or_else(|| repository.last_revision(file));
-        Lines { repository, path, asked, revision, lines: Arc::new(lines) }
-    }))
+    let (path, revision) = match &asked {
+        Some(_) => (file.strip_prefix(repository.root()).unwrap_or(file).to_path_buf(), asked.clone()),
+        None => (repository.last_commit_path(file).await, repository.last_revision(file).await),
+    };
+    Some(Ok(Lines { repository, path, asked, revision, lines }))
 }
 
 impl Lines {
@@ -175,7 +178,7 @@ pub(crate) fn close_outdated(cx: &mut App) {
     for editor in jolt_editor::annotated_editors(cx) {
         let Some(shown) = editor.read(cx).annotated_by::<FileAnnotation>().filter(|shown| shown.asked.is_none()) else { continue };
         let (repository, file, annotated) = (shown.repository.clone(), shown.file.clone(), shown.revision.clone());
-        let last = cx.background_spawn(async move { repository.last_revision(&file) });
+        let last = cx.background_spawn(async move { repository.last_revision(&file).await });
         let editor = editor.downgrade();
         cx.spawn(async move |cx| {
             let last = last.await;
@@ -199,9 +202,10 @@ pub(crate) fn close_outdated(cx: &mut App) {
 /// Reads and shows an annotation, in the place of `shown` if that is given and the editor still has it.
 fn load(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
     let options = AnnotationSettings::get(cx).blame;
+    let Some(repository) = Repository::discover(&file, cx) else { return };
     let task = {
         let file = file.clone();
-        cx.background_spawn(async move { read(&file, revision, options) })
+        cx.background_spawn(async move { read(repository, &file, revision, options).await })
     };
     let editor = editor.downgrade();
     cx.spawn(async move |cx| {
@@ -243,7 +247,7 @@ fn put(editor: &Entity<Editor>, file: PathBuf, lines: Lines, shown: Option<Rc<Fi
             return;
         }
         // `loadFileHistoryInBackground`.
-        let (history, lines) = cx.background_spawn(async move { (History::read(&lines), lines) }).await;
+        let (history, lines) = cx.background_spawn(async move { (History::read(&lines).await, lines) }).await;
         match history {
             Ok(history) => _ = put(lines.annotation(file, Some(history)), Some(annotation), cx),
             Err(error) => log::warn!("cannot read the file's history: {error}"),

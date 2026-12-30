@@ -42,6 +42,7 @@ use crate::commit_input_border;
 use crate::commit_message::{self, CommitMessage};
 use crate::diff_viewer::DiffType;
 use crate::message_history::{self, FieldBounds};
+use crate::workers;
 pub(crate) use staging::Staging;
 
 /// `LineStatusMarkerPopupPanel`'s toolbar border: `JBUI.Borders.empty(3, 0)` around the toolbar,
@@ -473,9 +474,19 @@ impl LineStatusPopup {
     /// The amend toggle (`amendCommitToggle`).
     fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(field) = self.commit.as_mut() else { return };
-        field.file.amend = !field.file.amend;
-        let repository = jolt_git::Repository::discover(&self.path);
-        field.file.amend_data.toggled(field.file.amend, &self.project, repository.as_ref(), &field.message, window, cx);
+        let amend = !field.file.amend;
+        field.file.amend = amend;
+        cx.notify();
+        let repository = crate::git::Repository::discover(&self.path, cx).filter(|_| amend);
+        let last = Box::pin(async move { repository?.last_commit_message().await.ok() });
+        workers::detach(workers::then_in(last, self, window, cx, move |this, last, window, cx| {
+            this.amend_toggled(amend, last, window, cx)
+        }));
+    }
+
+    fn amend_toggled(&mut self, amend: bool, last: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.commit.as_mut().filter(|field| field.file.amend == amend) else { return };
+        field.file.amend_data.toggled(amend, &self.project, last, &field.message, window, cx);
         let (path, file) = (self.path.clone(), field.file.clone());
         self.owner.update(cx, |area, _| area.chunk_commit.files.insert(path, file)).ok();
         cx.notify();
@@ -498,7 +509,7 @@ impl LineStatusPopup {
             return;
         }
         let Some(content) = self.committed_content(cx) else { return };
-        let Some(repository) = jolt_git::Repository::discover(&self.path) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.path, cx) else { return };
         let (amend, path, owner, project) = (field.file.amend, self.path.clone(), self.owner.clone(), self.project.clone());
         // `saveCommitMessageBeforeCommit`.
         vcs_configuration::save_commit_message(&self.project, message.trim_end());
@@ -509,8 +520,8 @@ impl LineStatusPopup {
             let part = jolt_git::PartialFile { path: path.clone(), old_path: None, content };
             let content = jolt_git::CommitContent { parts: vec![part], ..Default::default() };
             async move {
-                let result = repository.commit(&message, &content, amend);
-                result.map(|()| repository.head()).map_err(|error| error.to_string())
+                let result = repository.here().commit(&message, &content, amend);
+                result.map(|()| repository.here().head()).map_err(|error| error.to_string())
             }
         });
         cx.spawn(async move |_, cx| {

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
-use jolt_git::Repository;
+
 use jolt_ui::Insets;
 use jolt_ui::button::Button;
 use jolt_ui::combo_box::ComboBox;
@@ -22,7 +22,10 @@ use jolt_ui::gui_form::{
 };
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 
+use crate::git::Repository;
 use crate::main_menu::git_message;
+use crate::workers;
+use jolt_protocol::GitInfo;
 
 const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -45,7 +48,7 @@ pub(crate) struct ResetDialog {
 }
 
 impl ResetDialog {
-    pub fn new(repository: &Repository, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: &Repository, info: &GitInfo, cx: &mut Context<Self>) -> Self {
         let root_path: SharedString = repository.root().display().to_string().into();
         let root = cx.new(|cx| {
             // `GitUIUtil.setupRootChooser`: `SimpleListCellRenderer.create`.
@@ -53,7 +56,7 @@ impl ResetDialog {
             combo.set_simple_renderer();
             combo
         });
-        let current_branch = repository.current_branch().unwrap_or_else(|| "(no branch)".to_owned()).into();
+        let current_branch = info.head.branch.clone().unwrap_or_else(|| "(no branch)".to_owned()).into();
         let mode = cx.new(|cx| {
             // A `ComboBox` with no renderer set.
             let mut combo = ComboBox::new(MODES.iter().map(|(text, _)| SharedString::from(*text)).collect(), 0, cx);
@@ -129,9 +132,13 @@ impl ResetDialog {
 
     fn validate_commit(&mut self, cx: &mut Context<Self>) {
         let commit = self.commit_text(cx);
-        let valid = self.repository.resolves(&commit);
-        *self.validated.borrow_mut() = Some((commit, valid));
-        cx.notify();
+        let (repository, of) = (self.repository.clone(), commit.clone());
+        let valid = Box::pin(async move { repository.resolves(&of).await });
+        let validated = workers::then(valid, self, cx, |this, valid, cx| {
+            *this.validated.borrow_mut() = Some((commit, valid));
+            cx.notify();
+        });
+        workers::detach(validated);
     }
 }
 

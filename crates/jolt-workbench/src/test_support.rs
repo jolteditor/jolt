@@ -65,6 +65,16 @@ pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Reposito
     (folder, repository)
 }
 
+/// The repository as the app has it: a worker does what it is asked for.
+pub(crate) fn on_worker(repository: &Repository, cx: &mut gpui::TestAppContext) -> crate::git::Repository {
+    cx.update(|cx| crate::git::Repository::discover(repository.root(), cx)).expect("the repository")
+}
+
+/// What a future gives, in a test that doesn't wait itself.
+pub(crate) fn wait<T>(future: impl Future<Output = T>, cx: &gpui::TestAppContext) -> T {
+    cx.foreground_executor().block_on(future)
+}
+
 /// Commits the files with all else that has changed.
 pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
     for (name, text) in files {

@@ -197,7 +197,7 @@ mod tests {
             crate::test_support::load_texts(cx);
             crate::test_support::load_groups(cx);
         });
-        let data = cx.new(|_| LogData::new(root.clone()));
+        let data = cx.new(|cx| LogData::new(root.clone(), cx));
         let area = cx.add_window(|_, cx| {
             let mut area = EditorArea::new(root.clone(), cx);
             area.set_log(data);
@@ -280,7 +280,7 @@ mod tests {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
         });
-        let data = cx.new(|_| LogData::new(root.clone()));
+        let data = cx.new(|cx| LogData::new(root.clone(), cx));
         let mut new_area = || {
             let (root, data) = (root.clone(), data.clone());
             cx.add_window(move |_, cx| {

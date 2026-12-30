@@ -18,13 +18,15 @@ use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, WeakEntity};
-use jolt_git::{Checkout, DeleteFailure, RefKind, Repository, UpdateFailure};
+use jolt_git::{Checkout, DeleteFailure, Ref, RefKind, UpdateFailure};
 use jolt_ui::alert_dialog::AlertDialog;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 
+use crate::git::Repository;
 use crate::main_menu::message;
 use crate::smart_operation::{Operation, Refused};
 use crate::workbench::{Workbench, notify, notify_error, notify_error_with_details, notify_success, notify_success_with_links};
+use jolt_protocol::GitInfo;
 
 /// A branch operation and the branch it acts on.
 #[derive(Clone, Debug)]
@@ -95,7 +97,7 @@ fn code(text: &str) -> String {
 }
 
 /// What `action` checks out, if that is all it does at first.
-fn checkout_of(repository: &Repository, action: &BranchAction) -> Option<Checkout> {
+fn checkout_of(refs: &[Ref], action: &BranchAction) -> Option<Checkout> {
     Some(match action {
         BranchAction::Checkout(name) | BranchAction::CheckoutAndUpdate(name) => Checkout::Reference(name.clone()),
         BranchAction::CheckoutDetached(reference) => Checkout::Detached(reference.clone()),
@@ -103,7 +105,6 @@ fn checkout_of(repository: &Repository, action: &BranchAction) -> Option<Checkou
         // `GitRemoteBranchCheckoutUtil`: the local branch has the remote one's name without its remote, and may be there already.
         BranchAction::CheckoutRemote(remote_branch) => {
             let name = remote_branch.split_once('/').map_or(remote_branch.as_str(), |(_, name)| name).to_owned();
-            let refs = repository.refs().unwrap_or_default();
             if refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == name) {
                 Checkout::Reference(name)
             } else {
@@ -139,11 +140,11 @@ async fn check_out(
     let name = cx.update(|cx| message(GIT, "checkout.operation.name", &[], cx));
     let operation = Operation { repository, name, force: Some("checkout.operation.force.checkout"), progress, window, workbench };
     let shared = target.clone();
-    let mut done_well = operation.run(move |repository, force| repository.checkout(&target, force), cx).await;
+    let mut done_well = operation.run(move |repository, force| repository.here().checkout(&target, force), cx).await;
     if let Err(Refused { failure: UpdateFailure::InUse { branch, folder, .. }, .. }) = &done_well {
         // `checkoutIgnoringOtherWorktreeOrNotify`.
         match ask_about_worktree(&operation, branch, folder, cx).await {
-            Some(0) => done_well = operation.run(move |repository, force| repository.checkout_shared(&shared, force), cx).await,
+            Some(0) => done_well = operation.run(move |repository, force| repository.here().checkout_shared(&shared, force), cx).await,
             Some(1) => {
                 let folder = folder.clone();
                 cx.update(|cx| crate::open_or_activate(folder, cx));
@@ -187,16 +188,19 @@ async fn merge(
     let up_to_date = {
         let (repository, branch) = (repository.clone(), branch.clone());
         // Git finds nothing to merge when the branch has no commit that HEAD lacks.
-        cx.background_spawn(async move { repository.count_commits(&format!("HEAD..{branch}")) == Some(0) }).await
+        cx.background_spawn(async move { repository.count_commits(&format!("HEAD..{branch}")).await == Some(0) }).await
     };
     let (name, progress) =
         cx.update(|cx| (message(GIT, "merge.operation.name", &[], cx), message(GIT, "branch.merging.process", &[&branch], cx)));
     let operation = Operation { repository, name, force: None, progress, window, workbench: workbench.clone() };
     let merged = branch.clone();
-    match operation.run(move |repository, _| repository.merge_branch(&merged, &[]), cx).await {
-        Ok(()) => operation.in_window(cx, |_, window, cx| {
-            report_merged(&operation.repository, &branch, &current, up_to_date, workbench, window, cx);
-        }),
+    match operation.run(move |repository, _| repository.here().merge_branch(&merged, &[]), cx).await {
+        Ok(()) => {
+            let refs = operation.repository.refs().await.unwrap_or_default();
+            operation.in_window(cx, |_, window, cx| {
+                report_merged(&operation.repository, &refs, &branch, &current, up_to_date, workbench, window, cx);
+            });
+        }
         // `MyMergeConflictResolver.notifyUnresolvedRemain`, without the conflicts dialog before it.
         Err(Refused { failure: UpdateFailure::Conflicts, .. }) => operation.in_window(cx, |_, _, cx| {
             let title = message(GIT, "merge.operation.branch.merged.with.conflicts", &[&branch], cx);
@@ -216,8 +220,10 @@ async fn merge(
 
 /// `GitMergeOperation.notifySuccess`: for a local branch that isn't protected, with a way to delete it
 /// (`GitMergeRefAction.deleteOnMerge`: `PROPOSE`).
+#[allow(clippy::too_many_arguments)]
 fn report_merged(
     repository: &Repository,
+    refs: &[Ref],
     branch: &str,
     current: &str,
     up_to_date: bool,
@@ -230,7 +236,7 @@ fn report_merged(
     } else {
         format!("Merged {} to {}", code(branch), code(current))
     };
-    let local = repository.refs().ok().is_some_and(|refs| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == branch));
+    let local = refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == branch);
     let protected = crate::push_dialog::is_branch_protected(branch, &crate::update_process::git_options(cx).protected_branches);
     if !local || protected {
         return notify_success(&workbench, SUCCESS, "", &text, cx);
@@ -244,6 +250,21 @@ fn report_merged(
 
 /// Runs `action` in the background, then reports it in the window and refreshes the views.
 pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindowHandle, workbench: WeakEntity<Workbench>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let refs = repository.refs().await.unwrap_or_default();
+        cx.update(|cx| start(repository, &refs, action, window, workbench, cx));
+    })
+    .detach();
+}
+
+fn start(
+    repository: Repository,
+    refs: &[Ref],
+    action: BranchAction,
+    window: AnyWindowHandle,
+    workbench: WeakEntity<Workbench>,
+    cx: &mut App,
+) {
     let refresh = {
         let workbench = workbench.clone();
         move |cx: &mut AsyncApp| _ = workbench.update(cx, |this, cx| this.refresh_branch(cx))
@@ -256,7 +277,7 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
         .detach();
         return;
     }
-    if let Some(target) = checkout_of(&repository, &action) {
+    if let Some(target) = checkout_of(refs, &action) {
         cx.spawn(async move |cx| {
             let is_done = check_out(repository.clone(), target, window, workbench.clone(), cx).await;
             refresh(cx);
@@ -276,7 +297,6 @@ pub(crate) fn run(repository: Repository, action: BranchAction, window: AnyWindo
     // (`notifySuccess`).
     let (tip, tracked) = match &action {
         BranchAction::Delete(name) => {
-            let refs = repository.refs().unwrap_or_default();
             let local = refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == *name);
             let tracked = local.and_then(|r| r.upstream.clone()).filter(|(remote, upstream)| {
                 let others = refs.iter().any(|r| {
@@ -329,13 +349,13 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
         | BranchAction::CheckoutRemote(_)
         | BranchAction::CheckoutNew { .. }
         | BranchAction::Merge { .. } => done,
-        BranchAction::Create { name, start, force } => repository.create_branch(name, start, *force).map_or_else(failed, |()| done),
+        BranchAction::Create { name, start, force } => repository.here().create_branch(name, start, *force).map_or_else(failed, |()| done),
         BranchAction::UpdateBranch { branch, remote, remote_branch } => {
             // Git doesn't fetch into a branch that another worktree has checked out.
             let mut updated = 0;
-            for folder in repository.other_worktrees_with(branch) {
+            for folder in repository.here().other_worktrees_with(branch) {
                 let is_trusted = jolt_settings::trusted_projects::is_trusted(&folder);
-                if let Err(error) = repository.update_worktree(&folder, remote, remote_branch, is_trusted) {
+                if let Err(error) = repository.here().update_worktree(&folder, remote, remote_branch, is_trusted) {
                     log::warn!("cannot update {branch} in {}: {error}", folder.display());
                     return Outcome::NotUpdatedAt(folder);
                 }
@@ -344,15 +364,15 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
             if updated > 0 {
                 return Outcome::UpdatedElsewhere(updated);
             }
-            repository.fetch_refspec(remote, &format!("{remote_branch}:{branch}")).map_or_else(failed, |()| done)
+            repository.here().fetch_refspec(remote, &format!("{remote_branch}:{branch}")).map_or_else(failed, |()| done)
         }
-        BranchAction::CheckoutAndRebase { branch, current } => repository.rebase(current, branch).map_or_else(failed, |()| done),
-        BranchAction::RebaseOnto { current, onto } => repository.rebase(onto, current).map_or_else(failed, |()| done),
+        BranchAction::CheckoutAndRebase { branch, current } => repository.here().rebase(current, branch).map_or_else(failed, |()| done),
+        BranchAction::RebaseOnto { current, onto } => repository.here().rebase(onto, current).map_or_else(failed, |()| done),
         // `GitDeleteBranchOperation.execute`: deleted even when not fully merged, which the
         // notification says.
-        BranchAction::Delete(name) => match repository.delete_branch(name, false) {
+        BranchAction::Delete(name) => match repository.here().delete_branch(name, false) {
             Ok(()) => done,
-            Err(DeleteFailure::NotFullyMerged) => match repository.delete_branch(name, true) {
+            Err(DeleteFailure::NotFullyMerged) => match repository.here().delete_branch(name, true) {
                 Ok(()) => Outcome::Done { unmerged: true },
                 Err(DeleteFailure::Error(error)) => Outcome::Failed(error),
                 Err(DeleteFailure::NotFullyMerged) => Outcome::Failed(format!("The branch {name} is not fully merged")),
@@ -365,14 +385,14 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
             let Some((remote, name)) = branch.split_once('/') else {
                 return Outcome::Failed(format!("Could not find remote by name: {branch}"));
             };
-            if let Err(error) = repository.delete_remote_branch(remote, name) {
+            if let Err(error) = repository.here().delete_remote_branch(remote, name) {
                 return Outcome::Failed(error.to_string());
             }
             let deleted = tracking
                 .iter()
-                .filter(|local| match repository.delete_branch(local, false) {
+                .filter(|local| match repository.here().delete_branch(local, false) {
                     Ok(()) => true,
-                    Err(DeleteFailure::NotFullyMerged) => repository.delete_branch(local, true).is_ok(),
+                    Err(DeleteFailure::NotFullyMerged) => repository.here().delete_branch(local, true).is_ok(),
                     Err(DeleteFailure::Error(_)) => false,
                 })
                 .cloned()
@@ -380,9 +400,9 @@ fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
             Outcome::DeletedRemote(deleted)
         }
         // `GitRenameBranchOperation.execute`: renamed, then the upstream unset if asked.
-        BranchAction::Rename { old, new, unset_upstream } => match repository.rename_branch(old, new) {
+        BranchAction::Rename { old, new, unset_upstream } => match repository.here().rename_branch(old, new) {
             Err(error) => failed(error),
-            Ok(()) if *unset_upstream => match repository.unset_upstream(new) {
+            Ok(()) if *unset_upstream => match repository.here().unset_upstream(new) {
                 Ok(()) => done,
                 Err(error) => Outcome::Failed(format!("Could not unset upstream of branch {new}: {error}")),
             },
@@ -500,7 +520,7 @@ fn rebase_notification(workbench: &WeakEntity<Workbench>, message: String, cx: &
 fn restore(repository: Repository, name: String, tip: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let (repository, name) = (repository.clone(), name.clone());
-        cx.background_spawn(async move { repository.create_branch(&name, &tip, false) })
+        cx.background_spawn(async move { repository.here().create_branch(&name, &tip, false) })
     };
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -520,9 +540,9 @@ pub(crate) fn delete_tag(repository: Repository, name: String, workbench: WeakEn
     let task = {
         let (repository, name) = (repository.clone(), name.clone());
         cx.background_spawn(async move {
-            let target = repository.tag_target(&name);
-            let deleted = target.is_some().then(|| repository.delete_tag(&name));
-            (target.zip(deleted), repository.remotes().unwrap_or_default().len())
+            let target = repository.here().tag_target(&name);
+            let deleted = target.is_some().then(|| repository.here().delete_tag(&name));
+            (target.zip(deleted), repository.remotes().await.unwrap_or_default().len())
         })
     };
     cx.spawn(async move |cx| {
@@ -568,7 +588,7 @@ pub(crate) fn delete_tag(repository: Repository, name: String, workbench: WeakEn
 fn restore_tag(repository: Repository, name: String, target: String, workbench: WeakEntity<Workbench>, cx: &mut App) {
     let task = {
         let name = name.clone();
-        cx.background_spawn(async move { repository.restore_tag(&name, &target) })
+        cx.background_spawn(async move { repository.here().restore_tag(&name, &target) })
     };
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -589,8 +609,8 @@ fn delete_remote_tag(repository: Repository, name: String, target: String, workb
     let task = {
         let name = name.clone();
         cx.background_spawn(async move {
-            let deletion = repository.delete_remote_tag(&name, &target);
-            (deletion, repository.remotes().unwrap_or_default().len())
+            let deletion = repository.here().delete_remote_tag(&name, &target);
+            (deletion, repository.remotes().await.unwrap_or_default().len())
         })
     };
     cx.spawn(async move |cx| {
@@ -631,8 +651,23 @@ pub(crate) fn delete_remote(
     workbench: WeakEntity<Workbench>,
     cx: &mut App,
 ) {
-    let refs = repository.refs().unwrap_or_default();
-    let current = repository.current_branch();
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let info = repository.info().await;
+        cx.update_window(handle, |_, window, cx| ask_to_delete_remote(repository, info, branch, window, workbench, cx)).ok();
+    })
+    .detach();
+}
+
+fn ask_to_delete_remote(
+    repository: Repository,
+    info: GitInfo,
+    branch: String,
+    window: &mut gpui::Window,
+    workbench: WeakEntity<Workbench>,
+    cx: &mut App,
+) {
+    let (refs, current) = (info.refs, info.head.branch);
     // `getCommonTrackingBranches`, less the current branch.
     let tracking: Vec<String> = refs
         .iter()

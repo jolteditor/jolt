@@ -19,9 +19,10 @@
 //! store; Jolt has none, so it stashes them (`STASH`, the other policy). Conflicts end the update
 //! as IntelliJ's Conflicts dialog does when closed with conflicts left, as Jolt has no such dialog.
 
-use jolt_git::{FetchTagsMode, RefKind, Repository, RepositoryState, StashPopFailure, UpdateFailure};
+use jolt_git::{FetchTagsMode, RefKind, RepositoryState, StashPopFailure, UpdateFailure};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 
+use crate::git::Repository;
 use crate::workbench::{NotificationTarget, notify, offer_details};
 
 use crate::git_operations::VCS_NOTIFICATIONS;
@@ -171,17 +172,17 @@ pub(crate) fn update_from(
     upstream: Option<(String, String)>,
 ) -> UpdateOutcome {
     // `isUpdateNotReady`: a rebase in progress, or files with conflicts.
-    if repository.state() == RepositoryState::Rebasing {
+    if repository.here().state() == RepositoryState::Rebasing {
         return UpdateOutcome::new(UpdateResult::NotReady).with(unresolved(
             "Cannot update",
             "Then you may <b>continue rebase</b>. <br/> You also may <b>abort rebase</b> to restore the original branch and stop rebasing.",
         ));
     }
-    if repository.has_conflicts() {
+    if repository.here().has_conflicts() {
         return UpdateOutcome::new(UpdateResult::NotReady).with(unresolved("Cannot update", ""));
     }
     // `checkTrackedBranchesConfiguration`: the current branch and its upstream, which must exist.
-    let Some(branch) = repository.current_branch() else {
+    let Some(branch) = repository.here().current_branch() else {
         return UpdateOutcome::new(UpdateResult::NotReady).with(notification(
             IMPORTANT,
             "git.update.detached.head.error",
@@ -191,7 +192,7 @@ pub(crate) fn update_from(
             NotificationType::Error,
         ));
     };
-    let refs = repository.refs().unwrap_or_default();
+    let refs = repository.here().refs().unwrap_or_default();
     let upstream = upstream
         .or_else(|| refs.iter().find(|r| r.kind == RefKind::LocalBranch && r.name == branch).and_then(|r| r.upstream.clone()))
         .filter(|(_, name)| refs.iter().any(|r| r.kind == RefKind::RemoteBranch && r.name == *name));
@@ -210,7 +211,7 @@ pub(crate) fn update_from(
         };
     };
     // `fetchAndNotify`: the upstream's remote only.
-    let fetched = repository.fetch(&remote, tags);
+    let fetched = repository.here().fetch(&remote, tags);
     if let Some(error) = fetched.error {
         return UpdateOutcome::new(UpdateResult::NotReady).with(notification(
             VCS_NOTIFICATIONS,
@@ -227,20 +228,21 @@ pub(crate) fn update_from(
     let needed = match method {
         // The upstream as the fetch left it (`updateImpl` reads it again).
         UpdateMethod::Reset => {
-            let fetched = repository.refs().unwrap_or_default();
-            repository.head() != fetched.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == upstream).map(|r| r.target.clone())
+            let fetched = repository.here().refs().unwrap_or_default();
+            repository.here().head()
+                != fetched.iter().find(|r| r.kind == RefKind::RemoteBranch && r.name == upstream).map(|r| r.target.clone())
         }
-        _ => repository.has_commits_beyond("HEAD", &upstream_ref),
+        _ => repository.here().has_commits_beyond("HEAD", &upstream_ref),
     };
     if !needed {
         return UpdateOutcome::new(UpdateResult::NothingToUpdate);
     }
-    let start = repository.merge_base(&branch_ref, &upstream_ref);
+    let start = repository.here().merge_base(&branch_ref, &upstream_ref);
     // The updaters name the upstream as git shows it (`GitRemoteBranch.getName`), which the merge
     // commit's message takes.
     let mut outcome = if method == UpdateMethod::Reset {
         // `GitResetUpdater`: the branch checked out again at the upstream, nothing saved.
-        match repository.reset_branch_to(&branch, &upstream) {
+        match repository.here().reset_branch_to(&branch, &upstream) {
             Ok(()) => UpdateOutcome::new(UpdateResult::Success),
             Err(error) => UpdateOutcome::new(UpdateResult::Error).with(notification(
                 IMPORTANT,
@@ -254,7 +256,7 @@ pub(crate) fn update_from(
         update_branch(repository, method, &upstream)
     };
     // `GitUpdatedRanges`: the merge base again, once updated.
-    let end = repository.merge_base(&branch_ref, &upstream_ref);
+    let end = repository.here().merge_base(&branch_ref, &upstream_ref);
     outcome.range = start.zip(end);
     outcome
 }
@@ -262,15 +264,15 @@ pub(crate) fn update_from(
 /// `updateImpl`'s updater inside `GitPreservingProcess`: the local changes stashed when the
 /// update needs it, the merge or rebase, and the changes restored after a success.
 fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) -> UpdateOutcome {
-    let changes = repository.has_tracked_changes();
+    let changes = repository.here().has_tracked_changes();
     // `tryFastForwardMergeForRebaseUpdaters`: a rebase over local changes fast-forwards if it can,
     // which leaves them as they are.
-    if method == UpdateMethod::Rebase && changes && repository.merge_fast_forward(upstream) {
+    if method == UpdateMethod::Rebase && changes && repository.here().merge_fast_forward(upstream) {
         return UpdateOutcome::new(UpdateResult::Success);
     }
     // `isSaveNeeded`: a rebase saves any local change, a merge those it would touch.
     let save = match method {
-        UpdateMethod::Merge => repository.merge_needs_save(&format!("HEAD..{upstream}")),
+        UpdateMethod::Merge => repository.here().merge_needs_save(&format!("HEAD..{upstream}")),
         UpdateMethod::Rebase => changes,
         UpdateMethod::Reset => false,
     };
@@ -283,8 +285,8 @@ fn update_branch(repository: &Repository, method: UpdateMethod, upstream: &str) 
         false
     };
     let mut outcome = match method {
-        UpdateMethod::Rebase => rebased(repository.rebase_update(upstream)),
-        _ => merged(repository.merge_update(upstream)),
+        UpdateMethod::Rebase => rebased(repository.here().rebase_update(upstream)),
+        _ => merged(repository.here().merge_update(upstream)),
     };
     if !saved {
         return outcome;
@@ -365,7 +367,7 @@ pub(crate) fn save_changes(repository: &Repository, title: &str) -> Result<bool,
     let capitalized: String = words.next().into_iter().flat_map(char::to_uppercase).chain(words).collect();
     let now = chrono::Utc::now().timestamp();
     let message = format!("Uncommitted changes before {capitalized} at {}", jolt_ui::date_format::date_time(now));
-    repository.stash_save(&message).map_err(|error| {
+    repository.here().stash_save(&message).map_err(|error| {
         notification(
             IMPORTANT,
             "git.could.not.save.uncommitted.changes",
@@ -393,7 +395,7 @@ pub(crate) fn not_restored(title: &str) -> Notice {
 
 /// `GitStashChangesSaver.load`: `git stash pop`, `with_index` if the staging area is in use, and what to report when it stops.
 pub(crate) fn restore(repository: &Repository, with_index: bool) -> Option<Notice> {
-    let failure = repository.unstash(None, true, with_index).err()?;
+    let failure = repository.here().unstash(None, true, with_index).err()?;
     Some(match failure {
         StashPopFailure::IndexConflict(error) => {
             notification(IMPORTANT, "git.unstash.failed", "Unstash failed due to an index conflict", escape_html(&error), NotificationType::Error)

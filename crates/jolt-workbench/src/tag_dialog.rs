@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use jolt_editor::{Document, Editor};
-use jolt_git::{RefKind, Repository};
+use jolt_git::RefKind;
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
@@ -29,7 +29,10 @@ use jolt_ui::help_tooltip::tipped;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme, FontMetrics, Insets};
 
+use crate::git::Repository;
 use crate::main_menu::git_message;
+use crate::workers;
+use jolt_protocol::GitInfo;
 
 const ROOT_LABEL: &str = "Git \u{1B}Root:";
 const BRANCH_LABEL: &str = "Current Branch:";
@@ -67,7 +70,7 @@ pub(crate) struct TagDialog {
 }
 
 impl TagDialog {
-    pub fn new(repository: &Repository, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: &Repository, info: &GitInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `setupRootChooser`: the repository's root, and its current branch beside it.
         let root_path: SharedString = repository.root().display().to_string().into();
         let root = cx.new(|cx| {
@@ -76,7 +79,7 @@ impl TagDialog {
             combo.set_simple_renderer();
             combo
         });
-        let current_branch = repository.current_branch().unwrap_or_else(|| "(no branch)".to_owned()).into();
+        let current_branch = info.head.branch.clone().unwrap_or_else(|| "(no branch)".to_owned()).into();
         let field = |cx: &mut Context<Self>| {
             let field = cx.new(TextField::new);
             cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.notify()).detach();
@@ -93,7 +96,7 @@ impl TagDialog {
             editor.set_line_cursor_width(1., cx);
             editor
         });
-        let existing = repository.refs().unwrap_or_default().into_iter().filter(|r| r.kind == RefKind::Tag).map(|r| r.name).collect();
+        let existing = info.refs.iter().filter(|r| r.kind == RefKind::Tag).map(|r| r.name.clone()).collect();
         Self {
             repository: repository.clone(),
             root,
@@ -209,9 +212,13 @@ impl TagDialog {
     /// `GitReferenceValidator`'s button: resolves the commit's text, remembered with the result.
     fn validate_commit(&mut self, cx: &mut Context<Self>) {
         let commit = self.commit_text(cx);
-        let valid = self.repository.resolves(&commit);
-        *self.validated.borrow_mut() = Some((commit, valid));
-        cx.notify();
+        let (repository, of) = (self.repository.clone(), commit.clone());
+        let valid = Box::pin(async move { repository.resolves(&of).await });
+        let validated = workers::then(valid, self, cx, |this, valid, cx| {
+            *this.validated.borrow_mut() = Some((commit, valid));
+            cx.notify();
+        });
+        workers::detach(validated);
     }
 }
 

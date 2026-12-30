@@ -10,11 +10,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::git::Repository;
+use crate::workers;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Font, FontWeight, IntoElement, ParentElement,
     Render, Size, Styled, Window, div, px, size,
 };
-use jolt_git::{Repository, ref_name};
+use jolt_git::ref_name;
+use jolt_protocol::GitInfo;
 use jolt_ui::ActiveTheme;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -50,13 +53,9 @@ struct Remote {
 }
 
 /// The remotes, `origin` first and then by name (`sortedRemotes`).
-fn load_remotes(repository: &Repository) -> Vec<Remote> {
-    let mut remotes: Vec<Remote> = repository
-        .remotes_with_urls()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, urls)| Remote { name, url: urls.into_iter().next().unwrap_or_default() })
-        .collect();
+fn sorted_remotes(remotes: Vec<(String, Vec<String>)>) -> Vec<Remote> {
+    let mut remotes: Vec<Remote> =
+        remotes.into_iter().map(|(name, urls)| Remote { name, url: urls.into_iter().next().unwrap_or_default() }).collect();
     remotes.sort_by(|a, b| match (a.name == ORIGIN, b.name == ORIGIN) {
         (true, true) => std::cmp::Ordering::Equal,
         (true, false) => std::cmp::Ordering::Less,
@@ -79,12 +78,13 @@ pub(crate) struct RemotesDialog {
 impl RemotesDialog {
     pub fn new(
         repository: &Repository,
+        info: &GitInfo,
         project_window: AnyWindowHandle,
         on_changed: Rc<dyn Fn(&mut App)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let remotes = Rc::new(RefCell::new(load_remotes(repository)));
+        let remotes = Rc::new(RefCell::new(sorted_remotes(info.remotes.clone())));
         let table = {
             let remotes = remotes.clone();
             cx.new(move |cx| {
@@ -167,7 +167,17 @@ impl RemotesDialog {
 
     /// `rebuildTable`: the remotes read again; the columns keep their widths.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        *self.remotes.borrow_mut() = load_remotes(&self.repository);
+        let repository = self.repository.clone();
+        let remotes = Box::pin(async move { repository.remotes_with_urls().await.unwrap_or_default() });
+        workers::detach(workers::then(remotes, self, cx, |this, remotes, cx| this.show_remotes(sorted_remotes(remotes), cx)));
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.remotes.borrow().iter().map(|remote| remote.name.clone()).collect()
+    }
+
+    fn show_remotes(&mut self, remotes: Vec<Remote>, cx: &mut Context<Self>) {
+        *self.remotes.borrow_mut() = remotes;
         let rows = self.remotes.borrow().len();
         self.table.update(cx, |table, cx| table.set_row_count(rows, cx));
         (self.on_changed)(cx);
@@ -186,12 +196,12 @@ impl RemotesDialog {
     fn add_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let proposed = if self.remotes.borrow().iter().any(|remote| remote.name == ORIGIN) { "" } else { ORIGIN };
         let this = cx.weak_entity();
-        define_remote(&self.repository, proposed, "", window, cx, move |name, url, fetch, window, cx| {
+        define_remote(&self.repository, self.names(), [proposed, ""], window, cx, move |name, url, fetch, window, cx| {
             this.update(cx, |dialog, cx| {
                 let error = format!("Cannot add remote {name} '{url}'");
                 let repository = dialog.repository.clone();
                 let fetch_remote = fetch.then(|| (name.clone(), url.clone()));
-                dialog.run_task("Add Remote", error, fetch_remote, window, cx, move || repository.add_remote(&name, &url));
+                dialog.run_task("Add Remote", error, fetch_remote, window, cx, move || repository.here().add_remote(&name, &url));
             })
             .ok();
         });
@@ -225,7 +235,7 @@ impl RemotesDialog {
                         let repository = dialog.repository.clone();
                         let name = remote.name.clone();
                         let error = format!("Cannot remove remote {description}");
-                        dialog.run_task("Remove Remote", error, None, window, cx, move || repository.remove_remote(&name));
+                        dialog.run_task("Remove Remote", error, None, window, cx, move || repository.here().remove_remote(&name));
                     })
                     .ok();
                 })
@@ -241,7 +251,7 @@ impl RemotesDialog {
         let Some(remote) = self.selected_remote(cx) else { return };
         let this = cx.weak_entity();
         let (old_name, old_url) = (remote.name.clone(), remote.url.clone());
-        define_remote(&self.repository, &old_name, &old_url, window, cx, move |name, url, fetch, window, cx| {
+        define_remote(&self.repository, self.names(), [&old_name, &old_url], window, cx, move |name, url, fetch, window, cx| {
             if name == remote.name && url == remote.url {
                 return;
             }
@@ -253,10 +263,10 @@ impl RemotesDialog {
                 dialog.run_task("Change Remote", error, fetch_remote, window, cx, move || {
                     // `changeRemote`: the URL is set on the new name.
                     if name != old_name {
-                        repository.rename_remote(&old_name, &name)?;
+                        repository.here().rename_remote(&old_name, &name)?;
                     }
                     if url != old_url {
-                        repository.set_remote_url(&name, &url)?;
+                        repository.here().set_remote_url(&name, &url)?;
                     }
                     Ok(())
                 });
@@ -281,13 +291,14 @@ impl RemotesDialog {
         let task = cx.background_spawn(async move {
             let result = operation();
             // `doFetch`: the remote with that name and URL, once the repository is read again.
-            let fetched = fetch.and_then(|(name, url)| {
-                let remotes = repository.remotes_with_urls().unwrap_or_default();
-                remotes
-                    .iter()
-                    .any(|(remote, urls)| *remote == name && urls.contains(&url))
-                    .then(|| (name.clone(), repository.fetch(&name, tags)))
-            });
+            let mut fetched = None;
+            if let Some((name, url)) = fetch {
+                let remotes = repository.remotes_with_urls().await.unwrap_or_default();
+                if remotes.iter().any(|(remote, urls)| *remote == name && urls.contains(&url)) {
+                    let result = repository.here().fetch(&name, tags);
+                    fetched = Some((name, result));
+                }
+            }
             (result, fetched)
         });
         let handle = window.window_handle();
@@ -354,13 +365,13 @@ impl Render for RemotesDialog {
 /// reaches the URL.
 pub(crate) fn define_remote(
     repository: &Repository,
-    name: &str,
-    url: &str,
+    remotes: Vec<String>,
+    [name, url]: [&str; 2],
     window: &mut Window,
     cx: &mut App,
     on_ok: impl FnOnce(String, String, bool, &mut Window, &mut App) + 'static,
 ) {
-    let content = cx.new(|cx| DefineRemoteDialog::new(repository, name, url, cx));
+    let content = cx.new(|cx| DefineRemoteDialog::new(repository, remotes, name, url, cx));
     let content_size = content.update(cx, |dialog, cx| dialog.preferred_size(window, cx));
     let focus = content.read(cx).focus(cx);
     let (apply, loading, result) = (content.clone(), content.downgrade(), content.clone());
@@ -426,7 +437,7 @@ struct DefineRemoteDialog {
 }
 
 impl DefineRemoteDialog {
-    fn new(repository: &Repository, name: &str, url: &str, cx: &mut Context<Self>) -> Self {
+    fn new(repository: &Repository, remotes: Vec<String>, name: &str, url: &str, cx: &mut Context<Self>) -> Self {
         let field = |text: &str, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut field = TextField::new(cx);
@@ -455,7 +466,7 @@ impl DefineRemoteDialog {
         Self {
             repository: repository.clone(),
             initial_name: name.to_owned(),
-            remote_names: repository.remotes().unwrap_or_default(),
+            remote_names: remotes,
             name: name_field,
             url: url_field,
             fetch: true,
@@ -540,7 +551,7 @@ impl DefineRemoteDialog {
         self.ok_enabled = false;
         let repository = self.repository.clone();
         let url = self.remote_url(cx);
-        let task = cx.background_spawn(async move { repository.ls_remote(&url) });
+        let task = cx.background_spawn(async move { repository.ls_remote(&url).await });
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -308,21 +308,22 @@ impl FileAnnotation {
         let revision = self.asked.clone().unwrap_or_else(|| "HEAD".to_owned());
         let path = self.path.clone();
         let task = cx.background_spawn(async move {
-            let mut changes = repository.commit_changes(&commit.hash)?;
+            let mut changes = repository.commit_changes(&commit.hash).await?;
             changes.sort_by(|a, b| crate::changes_comparator::compare_paths(&a.path, false, &b.path, false, true));
             let remains = |change: &jolt_git::Change| change.status != jolt_git::FileStatus::Deleted;
             let same_file = changes.iter().position(|change| remains(change) && change.path == commit.path);
             let has_name = |change: &jolt_git::Change| remains(change) && change.path.file_name() == commit.path.file_name();
             let index = same_file.or_else(|| changes.iter().position(has_name));
+            let content = repository.file_content(&revision, &repository.root().join(&path)).await;
             let start = index.and_then(|_| {
-                let text = repository.file_content(&revision, &repository.root().join(&path)).ok();
+                let text = content.ok();
                 let text = text.or_else(|| std::fs::read(&file).ok())?;
                 let text = crate::encodings::text_of_revision(&text, &file);
                 let is_of_commit =
                     |line: usize| lines.get(line).and_then(Option::as_ref).is_some_and(|line| line.commit.hash == commit.hash);
                 LineContext::of(&text.lines().collect::<Vec<_>>(), line, is_of_commit)
             });
-            let parent = repository.resolve(&format!("{}^", commit.hash));
+            let parent = repository.resolve(&format!("{}^", commit.hash)).await;
             let request = |change| ChangeRequest::committed(repository.root(), change, &commit.hash, parent.as_deref());
             Ok::<_, jolt_git::Error>((changes.iter().map(request).collect::<Vec<_>>(), index.unwrap_or(0), start))
         });

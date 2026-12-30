@@ -478,8 +478,8 @@ impl EditorArea {
         match file {
             Stored::Disk(path) => self.document_editor(path, None, window, cx),
             Stored::Index(path) => self.cached_staged(path).or_else(|| {
-                let repository = jolt_git::Repository::discover(path.parent()?)?;
-                self.staged_editor(Staged::read(&repository, path).ok()??, window, cx)
+                let repository = crate::git::Repository::discover(path.parent()?, cx)?;
+                self.staged_editor(Staged::read_here(&repository, path).ok()??, window, cx)
             }),
         }
     }

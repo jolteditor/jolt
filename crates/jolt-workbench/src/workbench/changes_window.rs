@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use jolt_git::{Commit, Repository};
+use jolt_git::Commit;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_vcs_log::LogRefs;
@@ -23,12 +23,13 @@ use crate::commit_files::{COPY_REVISION, existing_files};
 use crate::compared_changes::{Compared, ComparedChanges, Comparison, GET, REFRESH};
 use crate::context_menus::CREATE_PATCH;
 use crate::editor_area::SaveReason;
+use crate::git::Repository;
 
 impl Workbench {
     /// Compares the older of two commits with the other, or a single one with the files on the disk
     /// (`GitLogDiffHandler.showDiffForPaths`).
     pub(super) fn compare_commits(&mut self, commits: &[Commit], cx: &mut Context<Self>) {
-        let Some(repository) = Repository::discover(&self.root) else { return };
+        let Some(repository) = Repository::discover(&self.root, cx) else { return };
         let (from, to) = match commits {
             [commit] => (commit, None),
             [newer, older] => (older, Some(newer.hash.clone())),

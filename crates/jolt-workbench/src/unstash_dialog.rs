@@ -12,7 +12,7 @@
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div,
 };
-use jolt_git::{RefKind, Repository, StashInfo};
+use jolt_git::{RefKind, StashInfo};
 use jolt_ui::button::Button;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
@@ -25,7 +25,10 @@ use jolt_ui::jb_list::{CELL_BORDER, JbList, ListSelectionChanged};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme as _, Insets};
 
+use crate::git::Repository;
 use crate::main_menu::git_message;
+use crate::workers;
+use jolt_protocol::GitInfo;
 
 // GitBundle `common.git.root`, `common.current.branch`, `unstash.stashes`, `unstash.branch.label`,
 // `unstash.view`, `unstash.drop`, `unstash.clear`, `unstash.pop.stash`, `unstash.reinstate.index`,
@@ -67,7 +70,7 @@ pub(crate) struct UnstashDialog {
 }
 
 impl UnstashDialog {
-    pub fn new(repository: &Repository, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: &Repository, info: &GitInfo, stashes: Vec<StashInfo>, cx: &mut Context<Self>) -> Self {
         let root_path: SharedString = repository.root().display().to_string().into();
         let root = cx.new(|cx| {
             // `GitUIUtil.setupRootChooser`: `SimpleListCellRenderer.create`.
@@ -75,7 +78,7 @@ impl UnstashDialog {
             combo.set_simple_renderer();
             combo
         });
-        let current_branch = repository.current_branch().unwrap_or_else(|| "(no branch)".to_owned()).into();
+        let current_branch = info.head.branch.clone().unwrap_or_else(|| "(no branch)".to_owned()).into();
         let this = cx.weak_entity();
         let list = cx.new(|cx| {
             let row_height = Self::row_height(cx);
@@ -98,7 +101,7 @@ impl UnstashDialog {
         cx.subscribe(&list, |_, _, _: &ListSelectionChanged, cx| cx.notify()).detach();
         let branch = cx.new(TextField::new);
         cx.subscribe(&branch, |this, _, _: &TextFieldEvent, cx| this.update_state(cx)).detach();
-        let refs = repository.refs().unwrap_or_default();
+        let refs = &info.refs;
         let names = |kind: RefKind| refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();
         let mut dialog = Self {
             repository: repository.clone(),
@@ -113,7 +116,7 @@ impl UnstashDialog {
             local_branches: names(RefKind::LocalBranch),
             remote_branches: names(RefKind::RemoteBranch),
         };
-        dialog.refresh_stash_list(cx);
+        dialog.show_stashes(stashes, cx);
         dialog
     }
 
@@ -124,7 +127,13 @@ impl UnstashDialog {
 
     /// `refreshStashList`: the stashes, the first selected.
     pub fn refresh_stash_list(&mut self, cx: &mut Context<Self>) {
-        self.stashes = self.repository.stash_list().unwrap_or_default();
+        let repository = self.repository.clone();
+        let stashes = Box::pin(async move { repository.stash_list().await.unwrap_or_default() });
+        workers::detach(workers::then(stashes, self, cx, Self::show_stashes));
+    }
+
+    fn show_stashes(&mut self, stashes: Vec<StashInfo>, cx: &mut Context<Self>) {
+        self.stashes = stashes;
         let count = self.stashes.len();
         let text = |stash: &StashInfo| {
             let branch = stash.branch.as_ref().map(|branch| format!("{branch}: ")).unwrap_or_default();

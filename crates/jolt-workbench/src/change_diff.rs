@@ -186,10 +186,10 @@ impl ChangeRequest {
     /// A file against the last commit that changed it (`DiffActionExecutor.CompareToCurrentExecutor`,
     /// `GitDiffProvider.getCurrentRevision`): the full hash on the left and on the right VcsBundle
     /// `diff.title.local`, with the hash if the file isn't `changed` (`diff.title.local.with.number`).
-    pub(crate) fn same_version(repository: &jolt_git::Repository, path: &Path, changed: bool) -> Option<Self> {
+    pub(crate) async fn same_version(repository: &crate::git::Repository, path: &Path, changed: bool) -> Option<Self> {
         let root = repository.root();
-        let committed = repository.last_commit_path(path);
-        let revision = repository.last_revision(&committed)?;
+        let committed = repository.last_commit_path(path).await;
+        let revision = repository.last_revision(&committed).await?;
         let local = if changed { "Local".to_owned() } else { format!("Local ({revision})") };
         Some(Self {
             root: root.to_path_buf(),
@@ -307,25 +307,26 @@ impl ChangeRequest {
 
     /// Reads each side's text with what it was written in, none for a missing side (`createContent`'s `createEmpty`), but for the
     /// revisions of which `known` has the text already.
-    pub(crate) fn load(
+    pub(crate) async fn load(
         &self,
-        repository: &jolt_git::Repository,
+        repository: &crate::git::Repository,
         known: impl Fn(&Revision) -> Option<String>,
     ) -> Result<[Option<(String, Option<FileFormat>)>; 2], String> {
-        let read = |side: &Option<(Revision, PathBuf)>| -> Result<_, String> {
+        let read = async |side: &Option<(Revision, PathBuf)>| -> Result<_, String> {
             let Some((revision, path)) = side else { return Ok(None) };
             if let Some(text) = known(revision) {
                 return Ok(Some((text, None)));
             }
             let bytes = match revision {
-                Revision::Commit(hash) => repository.file_content(hash, path).map_err(|e| e.0)?,
-                Revision::Staged => repository.file_content("", path).map_err(|e| e.0)?,
+                Revision::Commit(hash) => repository.file_content(hash, path).await.map_err(|e| e.0)?,
+                Revision::Staged => repository.file_content("", path).await.map_err(|e| e.0)?,
                 Revision::Local => std::fs::read(path).map_err(|e| e.to_string())?,
             };
             let document = crate::encodings::document_of_revision(&bytes, path);
             Ok(Some((document.rope().to_string(), Some(document.format))))
         };
-        Ok([read(&self.before)?, read(&self.after)?])
+        let (before, after) = futures::future::join(read(&self.before), read(&self.after)).await;
+        Ok([before?, after?])
     }
 }
 

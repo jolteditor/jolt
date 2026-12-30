@@ -40,7 +40,7 @@ impl LanguageServers {
     pub(crate) fn act_on_save(&self, saved: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let actions = ActionsOnSave::of(self.root());
         // `FormatOnSaveAction`: only in a project with version control (`VcsFacade.hasActiveVcss`).
-        let only_changed_lines = actions.only_changed_lines && jolt_git::Repository::discover(self.root()).is_some();
+        let only_changed_lines = actions.only_changed_lines && crate::git::Repository::discover(self.root(), cx).is_some();
         let part = |step: Step| if step == Step::Reformat && only_changed_lines { Part::Changed } else { Part::Whole };
         let editors = self.editors().read(cx);
         let work = saved.iter().filter(|path| path.starts_with(self.root()) && !editors.is_excluded(path)).filter_map(|path| {

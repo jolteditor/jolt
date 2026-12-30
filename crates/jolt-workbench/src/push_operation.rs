@@ -14,12 +14,13 @@
 use std::sync::Arc;
 
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, WeakEntity, Window};
-use jolt_git::{Progress, Repository};
+use jolt_git::Progress;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 use jolt_ui::popup_menu::ActionTexts;
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
+use crate::git::Repository;
 use crate::git_operations::{PUSH_RESULT, PushRepoResult, PushResultType, push_notification, push_repo_result};
 use crate::main_menu::message;
 use crate::push_dialog::{PushRequest, PushTarget};
@@ -172,7 +173,7 @@ impl Push {
             let result = push_once(&repository, &request, force, expected, &progress)?;
             use PushResultType::{Forced, NewBranch, Success, UpToDate};
             if matches!(result.kind, Success | NewBranch | Forced | UpToDate) {
-                crate::push_targets::remember(&request.project, &repository, &request);
+                crate::push_targets::remember(&request.project, &repository, &request).await;
             }
             Some(result)
         })
@@ -185,7 +186,8 @@ impl Push {
             return None;
         }
         let (repository, request) = (self.repository.clone(), self.request.clone());
-        let found = cx.background_spawn(async move { push_divergence::detect(&repository, &request.source, &request.target, None) }).await;
+        let found =
+            cx.background_spawn(async move { push_divergence::detect(&repository, &request.source, &request.target, None).await }).await;
         found.filter(|divergence| matches!(divergence, PushDivergence::Diverged { .. }))
     }
 
@@ -206,7 +208,7 @@ impl Push {
         let has_problem = cx
             .background_spawn(async move {
                 let target = format!("refs/remotes/{}", request.target.remote_branch());
-                repository.has_merges_with_conflicts(&target, &request.source.revision())
+                repository.here().has_merges_with_conflicts(&target, &request.source.revision())
             })
             .await;
         let (answer, answered) = futures::channel::oneshot::channel();
@@ -327,7 +329,7 @@ impl Push {
         // `GitFetchSupportImpl.withIndicator`: GitBundle `git.fetch.progress`.
         let running = RunningProcess::start(text.clone(), text, progress.clone(), processes, cx);
         let (repository, PushTarget { remote, branch, .. }) = (self.repository.clone(), self.request.target.clone());
-        let task = cx.background_spawn(async move { repository.fetch_branch(&remote, &branch, &progress) });
+        let task = cx.background_spawn(async move { repository.here().fetch_branch(&remote, &branch, &progress) });
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
             let fetched = task.await;
@@ -418,8 +420,8 @@ fn push_once(
         tag_mode: request.tag_mode.clone(),
         skip_hooks: false,
     };
-    let output = repository.push(&options, progress)?;
-    Some(push_repo_result(repository, &output, &source, &target))
+    let output = repository.here().push(&options, progress)?;
+    Some(push_repo_result(repository.here(), &output, &source, &target))
 }
 
 /// `GitRejectedPushUpdateDialog` for the project's one repository: Merge, Rebase (or Rebase
@@ -546,11 +548,12 @@ mod tests {
     async fn a_rejection_offers_what_helps(cx: &mut TestAppContext) {
         init(cx);
         let (_folder, _others, repository) = diverged_project();
+        let at = crate::test_support::on_worker(&repository, cx);
         let root = repository.root().to_owned();
         let known = git(&root, &["rev-parse", "origin/work"]);
 
         // The last commit there isn't known here.
-        let plain = push(&repository, ForceMode::None, &known, cx);
+        let plain = push(&at, ForceMode::None, &known, cx);
         let (text, actions, _) = told(&plain, cx).await;
         assert_eq!(
             text,
@@ -559,7 +562,7 @@ mod tests {
         );
         assert_eq!(actions, ["Fetch and review\u{2026}"]);
         // A force push says where it expects the branch, and the remote doesn't take it.
-        let forced = push(&repository, ForceMode::WithLease, &known, cx);
+        let forced = push(&at, ForceMode::WithLease, &known, cx);
         let (text, actions, has_help) = told(&forced, cx).await;
         assert_eq!(text, "<b>Push rejected</b><br/>Force-with-lease push main to origin/work was rejected");
         assert_eq!((actions, has_help), (vec!["Force push anyway".to_owned(), "Fetch and review\u{2026}".to_owned()], true));
@@ -578,7 +581,7 @@ mod tests {
         assert_eq!((text.as_str(), actions.len()), ("<b>Push rejected</b><br/>Push to origin/work was rejected", 0));
 
         let now = git(&root, &["rev-parse", "origin/work"]);
-        let forced = push(&repository, ForceMode::WithLease, &now, cx);
+        let forced = push(&at, ForceMode::WithLease, &now, cx);
         let (text, ..) = told(&forced, cx).await;
         assert_eq!(text, "<b>Force pushed main to origin/work</b><br/>");
         assert_eq!(git(&root, &["ls-remote", "origin", "work"]).split('\t').next(), Some(&*git(&root, &["rev-parse", "main"])));
@@ -588,8 +591,9 @@ mod tests {
     async fn after_an_update_it_offers_what_came(cx: &mut TestAppContext) {
         init(cx);
         let (_folder, _others, repository) = diverged_project();
+        let at = crate::test_support::on_worker(&repository, cx);
         cx.update(|cx| cx.set_global(jolt_settings::GitOptions { auto_update_on_push: true, ..Default::default() }));
-        let push = push(&repository, ForceMode::None, "", cx);
+        let push = push(&at, ForceMode::None, "", cx);
         let request = PushRequest { current_source: true, ..(*push.request).clone() };
         let (text, actions, _) = told(&Push { request: Arc::new(request), ..push }, cx).await;
         assert_eq!(text, "<b>Pushed 2 commits to origin/work</b><br/>2 commits received during the push operation");
@@ -600,7 +604,8 @@ mod tests {
     async fn one_that_is_cancelled_says_nothing(cx: &mut TestAppContext) {
         init(cx);
         let (_folder, _others, repository) = diverged_project();
-        let push = push(&repository, ForceMode::Force, "", cx);
+        let at = crate::test_support::on_worker(&repository, cx);
+        let push = push(&at, ForceMode::Force, "", cx);
         let before = git(repository.root(), &["ls-remote", "origin", "work"]);
         let progress = Progress::default();
         progress.cancel();

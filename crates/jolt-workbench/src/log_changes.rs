@@ -15,7 +15,8 @@
 
 use std::path::{Path, PathBuf};
 
-use jolt_git::{Change, FileStatus, Repository};
+use crate::git::Repository;
+use jolt_git::{Change, FileStatus};
 
 /// A side of a change: the commit and the file's path in it (`ContentRevision`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,8 +54,8 @@ pub(crate) struct ChangesToParent {
 }
 
 impl CommitChanges {
-    pub(crate) fn read(repository: &Repository, hash: &str, parents: &[String]) -> jolt_git::Result<Self> {
-        let to_parents = repository.changes_to_parents(hash, parents)?;
+    pub(crate) async fn read(repository: &Repository, hash: &str, parents: &[String]) -> jolt_git::Result<Self> {
+        let to_parents = repository.changes_to_parents(hash, parents).await?;
         let committed = |change: &Change, parent: usize| LogChange::committed(change, hash, parents.get(parent).map(String::as_str));
         if parents.len() < 2 {
             let own = to_parents.first().into_iter().flatten().map(|change| committed(change, 0)).collect();
@@ -65,7 +66,7 @@ impl CommitChanges {
             let first = to_parents.first()?.clone();
             Some(LogChange { to_parents, ..first })
         });
-        let subjects = repository.subjects(parents)?;
+        let subjects = repository.subjects(parents).await?;
         let of_parent = |(parent, (changes, subject)): (usize, (&Vec<Change>, String))| ChangesToParent {
             hash: parents[parent].clone(),
             subject,
@@ -217,6 +218,7 @@ pub(crate) fn zip_changes(changes: Vec<LogChange>) -> Vec<LogChange> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::{on_worker, wait};
 
     fn side(hash: &str, path: &str) -> Option<Side> {
         Some(Side { hash: hash.into(), path: path.into() })
@@ -248,7 +250,7 @@ pub(crate) mod tests {
     }
 
     /// A repository with a merge that changes files itself, and its hash and parents.
-    pub(crate) fn merge(dir: &Path) -> (Repository, String, Vec<String>) {
+    pub(crate) fn merge(dir: &Path) -> (jolt_git::Repository, String, Vec<String>) {
         std::fs::create_dir_all(dir).unwrap();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
@@ -283,14 +285,15 @@ pub(crate) mod tests {
         commit("merge");
         let hash = git(&["rev-parse", "HEAD"]);
         let parents = git(&["log", "-1", "--format=%P"]).split(' ').map(str::to_owned).collect();
-        (Repository::discover(dir).unwrap(), hash, parents)
+        (jolt_git::Repository::discover(dir).unwrap(), hash, parents)
     }
 
-    #[test]
-    fn merges_have_changes_of_their_own() {
+    #[gpui::test]
+    fn merges_have_changes_of_their_own(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("jolt-merge-{}", std::process::id()));
         let (repository, hash, parents) = merge(&dir);
-        let changes = CommitChanges::read(&repository, &hash, &parents).unwrap();
+        let repository = on_worker(&repository, cx);
+        let changes = wait(CommitChanges::read(&repository, &hash, &parents), cx).unwrap();
         let listed = |changes: &[LogChange]| {
             changes.iter().map(LogChange::as_change).map(|change| (change.path.display().to_string(), change.status)).collect::<Vec<_>>()
         };
@@ -329,8 +332,8 @@ pub(crate) mod tests {
         assert_eq!(listed(&affected.to_parents[0].changes).len(), 2);
         assert_eq!(listed(&affected.to_parents[1].changes).len(), 1);
 
-        let base = repository.resolve(&format!("{left}^")).unwrap();
-        let first = CommitChanges::read(&repository, &base, &[]).unwrap();
+        let base = repository.here().resolve(&format!("{left}^")).unwrap();
+        let first = wait(CommitChanges::read(&repository, &base, &[]), cx).unwrap();
         assert_eq!((first.own.len(), first.to_parents.len()), (5, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -10,7 +10,7 @@
 
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, WeakEntity};
-use jolt_git::Repository;
+
 use jolt_lsp::{FileChangeType, FileEvent};
 use jolt_settings::vcs_configuration::{self, Confirmation, FileQuestion, VcsOption};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
@@ -22,6 +22,7 @@ use crate::editor_area::FileEvents;
 use crate::main_menu::{git_message, message};
 use crate::select_files_dialog::SelectFilesDialog;
 use crate::stage_tree::Kind;
+use jolt_git::Repository;
 
 /// IdeCoreBundle `dialog.options.do.not.ask`.
 const DO_NOT_ASK: &str = "Don't ask again";
@@ -243,7 +244,7 @@ async fn run(
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     if has_work {
-        this.update(cx, |this, cx| this.run_in_background(git_message(title, cx), String::new(), work, cx)).ok()?.await;
+        this.update(cx, |this, cx| this.run_in_background(git_message(title, cx), String::new(), async move { work() }, cx)).ok()?.await;
     }
     Some(())
 }

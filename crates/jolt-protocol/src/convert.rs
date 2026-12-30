@@ -1,6 +1,8 @@
 //! The types of the messages from and to those that Jolt uses.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -58,7 +60,7 @@ macro_rules! as_it_is {
     )*};
 }
 
-as_it_is!(String, bool, u32, u64, i32, i64);
+as_it_is!(String, bool, u8, u32, u64, i32, i64, HashMap<String, String>);
 
 impl<Wire, T: Field<Wire>> Field<Option<Wire>> for Option<T> {
     fn into_wire(self) -> Option<Wire> {
@@ -71,6 +73,16 @@ impl<Wire, T: Field<Wire>> Field<Option<Wire>> for Option<T> {
 }
 
 impl<Wire, T: Field<Wire>> Field<Vec<Wire>> for Vec<T> {
+    fn into_wire(self) -> Vec<Wire> {
+        self.into_iter().map(T::into_wire).collect()
+    }
+
+    fn from_wire(wire: Vec<Wire>) -> Result<Self, Unknown> {
+        wire.into_iter().map(T::from_wire).collect()
+    }
+}
+
+impl<Wire, T: Field<Wire> + Eq + Hash> Field<Vec<Wire>> for HashSet<T> {
     fn into_wire(self) -> Vec<Wire> {
         self.into_iter().map(T::into_wire).collect()
     }
@@ -172,6 +184,27 @@ macro_rules! wrapped {
     )*};
 }
 
+/// Answers that have a value, or what git says if it fails.
+macro_rules! results {
+    ($($own:ty = $wire:ident { $field:ident })*) => {$(
+        impl Field<wire::$wire> for Result<$own, Error> {
+            fn into_wire(self) -> wire::$wire {
+                match self {
+                    Ok(value) => wire::$wire { error: None, $field: Field::into_wire(value) },
+                    Err(error) => wire::$wire { error: Some(error.0), ..Default::default() },
+                }
+            }
+
+            fn from_wire(wire: wire::$wire) -> Result<Self, Unknown> {
+                Ok(match wire.error {
+                    Some(error) => Err(Error(error)),
+                    None => Ok(read(wire.$field, stringify!($field))?),
+                })
+            }
+        }
+    )*};
+}
+
 /// Enums that have the same values as one of Jolt's.
 macro_rules! values {
     ($($own:ident = $wire:ident { $($own_value:ident = $wire_value:ident,)* })*) => {$(
@@ -193,8 +226,10 @@ macro_rules! values {
     )*};
 }
 
+mod git_branches;
 mod git_commits;
 mod git_file_history;
+mod git_files;
 mod git_log;
 mod git_repositories;
 
@@ -228,7 +263,8 @@ mod tests {
         };
         let records = vec![StatusRecord { index: 'R', work_tree: ' ', path: "b".into(), orig_path: Some("a".into()) }];
         let kinds = [Ok(GitChangesByKind::Status(status)), Ok(GitChangesByKind::Records(records)), Err("fatal".to_owned())];
-        let changes = kinds.map(|changes| Some(GitChanges { changes, prepared_message: Some("Merge".into()), commit_template: None }));
+        let changes =
+            kinds.map(|changes| Some(GitChanges { changes, prepared_message: Some("Merge".into()), commit_template: None, head: None }));
         for changes in changes.into_iter().chain([None]) {
             let Some(Response::ReadGitChanges(arrived)) = received(Response::ReadGitChanges(changes.clone())) else {
                 panic!("another answer")

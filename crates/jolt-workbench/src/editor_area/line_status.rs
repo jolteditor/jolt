@@ -20,6 +20,8 @@ use jolt_editor::Editor;
 use jolt_editor::line_status::{LineStatusRange, MarkedRange, StagedChanges};
 
 use super::{EditorArea, TabContent};
+use crate::git::Repository;
+use crate::workers;
 
 /// The base content each tracked file is compared with (none for a file the VCS doesn't track),
 /// and the latest computation per file, so a slower earlier one can't win.
@@ -70,6 +72,7 @@ struct ToSave {
 
 /// What a file's text is compared with, as far as it is known already.
 struct Bases {
+    repository: Option<Repository>,
     file: PathBuf,
     base: Option<Option<Arc<String>>>,
     /// With the staging area, what the index has of the file.
@@ -87,15 +90,26 @@ struct Compared {
 }
 
 impl Bases {
+    /// Reads what isn't known yet.
+    async fn read(mut self) -> Self {
+        if self.base.is_none() {
+            self.base = Some(load_base(self.repository.as_ref(), &self.file).await);
+        }
+        if let Some(staged @ None) = &mut self.staged {
+            *staged = Some(load_staged(self.repository.as_ref(), &self.file).await);
+        }
+        self
+    }
+
     fn compare(self, text: &str) -> Compared {
-        let base = self.base.unwrap_or_else(|| load_base(&self.file));
+        let base = self.base.flatten();
         let Some(staged) = self.staged else {
             let ranges = base.as_ref().map(|base| jolt_editor::line_status::compute_marked(base, text));
             return Compared { base, staged: None, ranges, unchanged: None };
         };
         // `GitStageLineStatusTrackerProvider`: a file that isn't in the index has no markers, and one that isn't in the last commit is
         // compared with nothing.
-        let Some(staged) = staged.unwrap_or_else(|| load_staged(&self.file)) else {
+        let Some(staged) = staged.flatten() else {
             return Compared { base: None, staged: None, ranges: None, unchanged: None };
         };
         let base = base.unwrap_or_default();
@@ -145,7 +159,7 @@ impl EditorArea {
         let Some((bases, text, generation)) = self.to_compare(path, cx) else { return };
         let task = cx.background_spawn({
             let text = text.clone();
-            async move { bases.compare(&text.to_string()) }
+            async move { bases.read().await.compare(&text.to_string()) }
         });
         let path = path.to_path_buf();
         cx.spawn(async move |this, cx| {
@@ -163,8 +177,11 @@ impl EditorArea {
     /// The same at once, when something has to know the markers.
     pub(super) fn refresh_line_status_now(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some((bases, text, _)) = self.to_compare(path, cx) else { return };
-        let compared = bases.compare(&text.to_string());
-        self.compared(path.to_path_buf(), text, compared, cx);
+        match workers::in_time(Box::pin(bases.read()), cx) {
+            Ok(bases) => self.compared(path.to_path_buf(), text.clone(), bases.compare(&text.to_string()), cx),
+            // They are known later.
+            Err(_) => self.refresh_line_status(path, cx),
+        }
     }
 
     /// What a file's text is to be compared with, that text, and the comparison's number.
@@ -178,6 +195,7 @@ impl EditorArea {
         let generation = *generation;
         let has_staging_area = crate::VcsSettings::get(cx).staging_area;
         let bases = Bases {
+            repository: Repository::discover(path, cx),
             file: path.to_path_buf(),
             base: self.line_status.bases.get(path).cloned(),
             staged: has_staging_area.then(|| self.line_status.staged.get(path).cloned()),
@@ -450,17 +468,23 @@ impl EditorArea {
 /// A file's markers against its VCS base, none when it isn't tracked
 /// (`LineStatusTrackerManager` for an editor of a file not open in a tab).
 pub(crate) fn line_status_ranges(path: &Path, text: &str) -> Option<Vec<jolt_editor::line_status::MarkedRange>> {
-    load_base(path).map(|base| jolt_editor::line_status::compute_marked(&base, text))
+    base_of(path)?.map(|base| jolt_editor::line_status::compute_marked(&base, text))
 }
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
 /// (`GitTrackerContentProvider.isTrackedFile`).
-pub(super) fn load_base(path: &Path) -> Option<Arc<String>> {
-    base_of(path)?
+pub(super) async fn load_base(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {
+    let repository = repository?;
+    if !repository.is_tracked(path).await {
+        return None;
+    }
+    let bytes = repository.file_content("HEAD", &repository.last_commit_path(path).await).await.ok()?;
+    Some(Arc::new(crate::encodings::text_of_revision(&bytes, path)))
 }
 
-/// The same, but for a tracked file there is an answer: none if it is new.
-fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
+/// The same for the search and for formatting, which don't go through the worker yet. For a tracked file there is an answer: none if
+/// it is new.
+pub(super) fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
     let repository = jolt_git::Repository::discover(path)?;
     repository.is_tracked(path).then(|| {
         let bytes = repository.file_content("HEAD", &repository.last_commit_path(path)).ok()?;
@@ -469,8 +493,8 @@ fn base_of(path: &Path) -> Option<Option<Arc<String>>> {
 }
 
 /// The file's content in the index, or none for a file that isn't there.
-fn load_staged(path: &Path) -> Option<Arc<String>> {
-    let staged = super::staged_documents::Staged::read(&jolt_git::Repository::discover(path)?, path).ok()??;
+async fn load_staged(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {
+    let staged = super::staged_documents::Staged::read(repository?, path).await.ok()??;
     Some(Arc::new(crate::encodings::text_of_revision(&staged.bytes, path)))
 }
 
@@ -514,7 +538,13 @@ mod tests {
         let state = |staged, unstaged| Unchanged { staged, unstaged };
         let compared = |base: Option<&str>, staged: Option<&str>, text: &str| {
             let known = |text: Option<&str>| text.map(|text| Arc::new(text.to_owned()));
-            let bases = Bases { file: PathBuf::new(), base: Some(known(base)), staged: Some(Some(known(staged))), staged_document: None };
+            let bases = Bases {
+                repository: None,
+                file: PathBuf::new(),
+                base: Some(known(base)),
+                staged: Some(Some(known(staged))),
+                staged_document: None,
+            };
             bases.compare(text)
         };
         assert_eq!(compared(Some("a\nb\n"), Some("a\r\nb\r\n"), "a\nc\n").unchanged, Some(state(true, false)));

@@ -14,10 +14,11 @@ use gpui::{AppContext as _, Context};
 use jolt_diff::{ComparisonPolicy, DiffFragment, DiffIterable, InnerFragmentsPolicy, LineOffsets};
 use jolt_editor::Editor;
 use jolt_editor::markup::RangeHighlighter;
-use jolt_git::{BlameLine, Repository};
+use jolt_git::BlameLine;
 use jolt_ui::{ActiveTheme as _, Theme};
 
 use crate::diff_viewer::{DiffType, TOP_PRIORITY};
+use crate::git::Repository;
 
 /// How long the mouse stays on a line before its changes show.
 const DELAY: Duration = Duration::from_millis(100);
@@ -45,7 +46,7 @@ pub(super) fn show(repository: &Repository, line: BlameLine, shown: usize, cx: &
         if !editor.read_with(cx, |editor, _| is_hovered(editor)).unwrap_or(false) {
             return;
         }
-        let Some(changes) = cx.background_spawn(async move { LineChanges::read(&repository, &line) }).await else { return };
+        let Some(changes) = cx.background_spawn(async move { LineChanges::read(&repository, &line).await }).await else { return };
         editor
             .update(cx, |editor, cx| {
                 if is_hovered(editor) && shown < editor.document().line_count() {
@@ -59,14 +60,17 @@ pub(super) fn show(repository: &Repository, line: BlameLine, shown: usize, cx: &
 }
 
 impl LineChanges {
-    fn read(repository: &Repository, line: &BlameLine) -> Option<Self> {
-        let read = |hash: &str, path: &std::path::Path| {
+    async fn read(repository: &Repository, line: &BlameLine) -> Option<Self> {
+        let read = async |hash: &str, path: &std::path::Path| {
             let path = repository.root().join(path);
-            let bytes = repository.file_content(hash, &path).ok()?;
+            let bytes = repository.file_content(hash, &path).await.ok()?;
             Some(crate::encodings::text_of_revision(&bytes, &path).encode_utf16().collect::<Vec<_>>())
         };
-        let after = read(&line.commit.hash, &line.commit.path)?;
-        let before = line.commit.previous.as_ref().and_then(|(hash, path)| read(hash, path));
+        let after = read(&line.commit.hash, &line.commit.path).await?;
+        let before = match &line.commit.previous {
+            Some((hash, path)) => read(hash, path).await,
+            None => None,
+        };
         Self::of(before.as_deref(), &after, line.original_line)
     }
 

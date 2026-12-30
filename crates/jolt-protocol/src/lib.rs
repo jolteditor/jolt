@@ -14,14 +14,20 @@ mod server;
 
 pub use client::{Asked, Client, NoAnswer, Watching};
 pub use messages::{
-    AddGitWorktree, AddedGitWorktree, Answers, Ask, ChangeGitLogView, ChangedGitLogView, CheckGitLinearHistory, DeleteGitWorktree,
-    DeleteUnchangedGitWorktree, FileInGitRepository, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots,
-    FollowGitLogRows, GitBranchInUse, GitChanges, GitChangesByKind, GitFileHistory, GitFileState, GitLogKept, GitLogRows, GitLogRowsWanted,
-    GitLogState, GitLogView, GitLogViewChange, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree,
-    GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, LocalGitBranch, MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut,
-    ReadGitCommits, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileHistory, ReadGitFileState, ReadGitLogHashes,
-    ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss,
-    ReadGitWorktreePending, RefreshGitLog, Request, ShowGitLog, Watch, WatchGitLog,
+    AddGitWorktree, AddedGitWorktree, AnnotateGitFile, Answers, Ask, ChangeGitLogView, ChangedGitLogView, CheckGitIgnored,
+    CheckGitLinearHistory, CheckGitRemote, CheckGitTracked, CompareGitRevisions, CountGitCommits, CountGitDivergence, DeleteGitWorktree,
+    DeleteUnchangedGitWorktree, FileInGitRepository, FindGitCommits, FindGitCommittedPath, FindGitLastRevision, FindGitLogCommit,
+    FindGitLogFragment, FindGitMergeBase, FindGitRemoteBranches, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitBranchInUse,
+    GitChanges, GitChangesByKind, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogKept, GitLogRows, GitLogRowsWanted, GitLogState,
+    GitLogView, GitLogViewChange, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree,
+    GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, HashGitContent, ListGitFolder, ListGitIgnoredPaths, ListGitRefs,
+    ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, LocalGitBranch,
+    MeasureGitWorktree, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges,
+    ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitContainingBranches,
+    ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
+    ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
+    ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss,
+    ReadGitWorktreePending, RefreshGitLog, Request, ResolveGitRevision, ShowGitLog, Watch, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};

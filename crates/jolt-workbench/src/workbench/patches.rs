@@ -33,12 +33,15 @@ struct Request {
 impl Workbench {
     /// The changes of the log's commits, the newest one first, with their subjects as the message (`PRESET_COMMIT_MESSAGE`).
     pub(super) fn create_patch_of_commits(&mut self, commits: Vec<jolt_git::Commit>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
+        let Some(repository) = crate::git::Repository::discover(&self.root, cx) else { return };
         let message = commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>().join("\n");
         let changes = cx.background_spawn(async move {
             // `VcsLogUtil.collectChanges`.
-            let changes = commits.iter().map(|commit| Ok(CommitChanges::read(&repository, &commit.hash, &commit.parents)?.own));
-            let changes = log_changes::collect_changes(&changes.collect::<jolt_git::Result<Vec<Vec<LogChange>>>>()?);
+            let mut changes: Vec<Vec<LogChange>> = Vec::new();
+            for commit in &commits {
+                changes.push(CommitChanges::read(&repository, &commit.hash, &commit.parents).await?.own);
+            }
+            let changes = log_changes::collect_changes(&changes);
             Ok(changes.iter().map(|change| ChangeRequest::revisions(repository.root(), change)).collect::<Vec<_>>())
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -215,9 +218,10 @@ impl Workbench {
         let to_file = target.file.is_some();
         let work = async move |progress: super::modal_progress::ModalProgress, cx: &mut gpui::AsyncWindowContext| {
             let PatchTarget { file, base, reverse, charset } = target;
+            let repository = cx.update(|_, cx| crate::git::Repository::discover(&root, cx)).ok().flatten();
             let built = cx.background_spawn(async move {
-                let repository = jolt_git::Repository::discover(&root).ok_or_else(|| "Not a Git repository".to_owned())?;
-                let patches = create_patch::build(&repository, &changes, &texts, &base, reverse)?;
+                let repository = repository.ok_or_else(|| "Not a Git repository".to_owned())?;
+                let patches = create_patch::build(&repository, &changes, &texts, &base, reverse).await?;
                 Ok::<_, String>(jolt_diff::patch::write(&patches, message.as_deref()))
             });
             let text = match progress.unless_cancelled(built).await? {

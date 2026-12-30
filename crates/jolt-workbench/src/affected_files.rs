@@ -14,7 +14,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString, Task, Window, div,
     prelude::*,
 };
-use jolt_git::{CommitHash, Repository};
+use jolt_git::CommitHash;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::{ActionButton, ActiveTheme as _, scrollbar};
@@ -27,6 +27,7 @@ use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_files::{BROWSER_MENU, COPY_REVISION, CommitFiles, HISTORY, REVERT};
 use crate::commit_view::PreviewChange;
 use crate::context_menus::action_icon;
+use crate::git::Repository;
 use crate::loading_changes::LoadingChanges;
 use crate::log_changes::{CommitChanges, LogChange};
 use crate::log_layout;
@@ -104,8 +105,8 @@ impl AffectedFiles {
         let AffectedFilesOf { repository, commit, .. } = self.of.clone();
         let changes = cx.background_spawn(async move {
             let hash = commit.to_string();
-            let parents = repository.commit_with(&hash)?.map(|commit| commit.parents).unwrap_or_default();
-            CommitChanges::read(&repository, &hash, &parents)
+            let parents = repository.commit_with(&hash).await?.map(|commit| commit.parents).unwrap_or_default();
+            CommitChanges::read(&repository, &hash, &parents).await
         });
         self.loading.start(|this: &mut Self| &mut this.loading, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -239,6 +240,7 @@ mod tests {
         });
         let (folder, repository) = repository(&[("a", "one\n"), ("gone", "g\n"), ("old", "1\n2\n3\n4\n5\n6\n")]);
         let root = repository.root().to_path_buf();
+        let at = crate::test_support::on_worker(&repository, cx);
         jolt_settings::ProjectProperties::keep_in_memory(&root);
         std::fs::remove_file(root.join("gone")).unwrap();
         std::fs::create_dir(root.join("in")).unwrap();
@@ -246,7 +248,7 @@ mod tests {
         commit(folder.path(), &[("a", "two\n")], "second");
         let hash = repository.head().unwrap();
         let last = CommitHash::parse(&hash).unwrap();
-        let of = |file: Option<&str>| AffectedFilesOf { repository: repository.clone(), commit: last, file: file.map(Into::into) };
+        let of = |file: Option<&str>| AffectedFilesOf { repository: at.clone(), commit: last, file: file.map(Into::into) };
         let request = |view: &Entity<AffectedFiles>, id: &str, cx: &TestAppContext| cx.read(|cx| view.read(cx).files(cx).request(id, cx));
 
         // Nothing is selected: what needs selected files can't be done, and all go into a patch.
@@ -309,7 +311,11 @@ mod tests {
         let (repository, hash, _) = crate::log_changes::tests::merge(folder.path());
         jolt_settings::ProjectProperties::keep_in_memory(repository.root());
         // A file that the merge took over from one side isn't among them.
-        let of = AffectedFilesOf { repository, commit: CommitHash::parse(&hash).unwrap(), file: Some("left".into()) };
+        let of = AffectedFilesOf {
+            repository: crate::test_support::on_worker(&repository, cx),
+            commit: CommitHash::parse(&hash).unwrap(),
+            file: Some("left".into()),
+        };
         let view = shown(of, cx);
         cx.read(|cx| {
             let view = view.read(cx);
@@ -327,7 +333,7 @@ mod tests {
         let (_folder, repository) = repository(&[("a", "one\n")]);
         jolt_settings::ProjectProperties::keep_in_memory(repository.root());
         let gone = CommitHash::parse(&"0123456789".repeat(4)).unwrap();
-        let view = shown(AffectedFilesOf { repository, commit: gone, file: None }, cx);
+        let view = shown(AffectedFilesOf { repository: crate::test_support::on_worker(&repository, cx), commit: gone, file: None }, cx);
         cx.read(|cx| assert!(view.read(cx).loading.error().is_some() && view.read(cx).changes.own.is_empty()));
     }
 }
