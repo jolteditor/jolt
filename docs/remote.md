@@ -13,6 +13,7 @@ built yet: this is the plan.
 - [SSH](#ssh)
 - [Terminals and runs](#terminals-and-runs)
 - [Language servers](#language-servers)
+- [Several Jolts on one project](#several-jolts-on-one-project)
 - [Plugins](#plugins)
 - [Security](#security)
 - [What to watch out for](#what-to-watch-out-for)
@@ -28,7 +29,7 @@ built yet: this is the plan.
 - A connection that is lost for a moment is taken up again, without a restart or a reload.
 
 Left for later: Hangar, WSL and Docker, which can use the same worker over another connection, servers with Windows, and
-several people in one project.
+several people who edit one file together.
 
 ## Decisions
 
@@ -38,6 +39,8 @@ several people in one project.
 - **Messages say what is wanted, such as "commit these files".** There is no message to run any program or to read any
   file for a feature that has none for its purpose.
 - **Every path of a project names its machine.** The standard library's functions for files don't take such a path.
+- **The project belongs to the worker, and any number of Jolts can be connected to it.** At first that is one person with two
+  computers, later also several people, as with Hangar.
 - **Files are not synced.** The server has the only copy. Jolt has the text of open files, unsaved text and the list of
   files.
 - **A plugin has a file that describes it and a part that runs in the worker.** A part for the UI comes when a plugin
@@ -178,7 +181,7 @@ session, each sends what the other is missing. VS Code does this too, and its ti
 |---|---|---|---|
 | Short drop | Go on | Go on | Can be edited; saving waits |
 | Longer drop | Go on | Go on until the session ends | Read-only; unsaved text is kept locally |
-| Jolt quits | Go on | End | Open again at the next start |
+| Jolt quits | Go on | End, later after 30 minutes | Open again at the next start |
 | Jolt updates | Go on | Start again | Open again |
 | The server restarts | End, and Jolt says so | Start again | Are read again |
 
@@ -222,12 +225,56 @@ Jolt has no Terminal tool window yet. It is built for this from the start.
 
 ## Language servers
 
-The worker starts the server that a plugin found, and passes the messages of the Language Server Protocol on. `jolt-lsp`
-stays on the UI's side at first.
+The worker starts the server that a plugin found. The Language Server Protocol lets a server be initialized once, by one
+client, and that client is the worker. Each Jolt speaks the protocol with the worker, which
 
-A language server can be initialized only once, so a Jolt that was started again can't use one that is still running. For
-that the worker has to keep the answer to `initialize`, the open files and the diagnostics, as
-[lspmux](https://codeberg.org/p2502/lspmux) does. This comes later. Until then, language servers end when Jolt quits.
+- answers `initialize` with what the server answered to its own,
+- gives requests from several Jolts different numbers, and each answer to the one that asked,
+- keeps what the server registered, the open files with their text, and the diagnostics, for a Jolt that comes later,
+- closes the files that only a Jolt that left had open,
+- answers questions of the server itself where it can, such as for settings, and passes those that change files to the Jolt
+  whose request led to them.
+
+[lspmux](https://codeberg.org/p2502/lspmux) shares servers between editors in this way, but drops the questions of the
+server. `jolt-lsp` stays on the UI's side and needs few changes.
+
+This is designed in from the start: messages go through the worker's part for language servers when that feature is moved.
+At first it serves one Jolt and ends the servers when that quits. Keeping them for 30 minutes and sharing them follows
+later, without a change to the UI. Local projects don't profit from it as long as their worker is inside Jolt.
+
+## Several Jolts on one project
+
+The same user of the server may be connected from two computers, and an environment of Hangar may be used by several people.
+So no part of the worker assumes that there is one Jolt: state goes to all that have the project open, and each request is
+known to be from one of them.
+
+| Shared, in the worker or on the disk | Each Jolt's |
+|---|---|
+| Files, branch, changes, a rebase in progress | Open tabs, layout, settings |
+| Terminals and runs | Unsaved text and undo |
+| Language servers | Which folders are trusted |
+
+- **The same file in two Jolts:** each has its text. Once one saves, the other reads the file again, or asks if it has
+  unsaved text, as for any change on the disk. Jolt saves when it loses the focus, so this is rare for one person.
+- **Git:** the worker does one operation on a repository after the other. If one Jolt changes the branch, all see it.
+- **Terminals and runs** are listed in all. Any can type or stop them, and a terminal has the size of the Jolt that last
+  typed in it. So work can be continued on another computer.
+- **Closing a project** ends nothing while another Jolt has it open.
+- **Language servers know one text for each file.** Before the worker passes on a request about a file, it gives the server the
+  text of the Jolt that asks, if that differs. Diagnostics go to those whose text they are for. If two people type in the
+  same file at once, this is slow. Errors in other files may come from what the other has not saved.
+- **Two versions of Jolt** have two workers. They share files, Git and terminals, but no language servers.
+
+**One user of the server is one user.** Two people who sign in as the same one can read each other's files and terminals, and
+use an SSH agent that the other passes on. Jolt can't separate them. Separate users of the server have separate workers.
+
+Later, for several people:
+
+- **Names:** who is connected, who has a file open, who types in a terminal. Connections have a name from the start, so that
+  this needs no change to the protocol.
+- **Rights**, such as to look but not to type. They need a server that knows who somebody is, as Hangar's does.
+- **Editing one file together.** Then the worker has the text of the file and Jolts send their changes. For files with a
+  language server, it already gets each change.
 
 ## Plugins
 
@@ -276,7 +323,6 @@ The nine compiled plugins are about 2 MB. What running them adds to the worker i
 - **Features that belong to the user's computer:** Open In, Reveal in Finder, dropping files from Finder, and the clipboard.
   Each needs an answer for remote projects: copy the files, or leave the item out.
 - **Clocks differ** between machines, so times of files are compared only on the server.
-- **Two Jolts of different versions on one server** have two workers, and so two sets of language servers.
 - **Sleep** looks like a long drop.
 - **Other work goes on in `master`.** The path type touches most of `jolt-workbench`, so it is merged in small parts.
 
@@ -295,7 +341,7 @@ Each step, and each feature in the second, is merged once it works.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.
 6. **Runs and forwarded ports.**
 
-Afterwards: macOS as a server, language servers that outlive Jolt, Hangar, WSL and Docker, Windows as a server.
+Afterwards: macOS as a server, language servers that outlive Jolt and are shared, Hangar, WSL and Docker, Windows as a server.
 
 ## To confirm
 
