@@ -1,20 +1,18 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/FileDocumentManagerImpl.java
-// - platform/util/src/com/intellij/util/io/SafeFileOutputStream.java
-// - platform/ide-core/src/com/intellij/util/io/ReadOnlyAttributeUtil.java
 // - platform/platform-impl/src/com/intellij/openapi/fileEditor/impl/MemoryDiskConflictResolver.java
 
 use jolt_editor::{
     Document,
-    charset::{Charset, Detected, detected},
-    document::{CONTENT_LOAD_LIMIT, FileFormat, decode, decode_in},
+    charset::{Charset, Detected},
+    document::{FileFormat, decode, decode_in},
 };
+use jolt_protocol::ContentHash;
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    cell::RefCell,
-    collections::BTreeSet,
+    cell::{OnceCell, RefCell},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -24,120 +22,6 @@ use std::{
     },
 };
 use tempfile::NamedTempFile;
-
-#[derive(Debug)]
-pub(super) enum Failure {
-    /// The file doesn't hold the content the write was to replace.
-    Conflict,
-    Write(io::Error),
-}
-
-impl From<io::Error> for Failure {
-    fn from(e: io::Error) -> Self {
-        Self::Write(e)
-    }
-}
-
-/// `ReadOnlyAttributeUtil.setReadOnlyAttribute` for local files and folders.
-pub(crate) fn toggle_read_only(path: &Path) -> io::Result<()> {
-    let meta = fs::metadata(path)?;
-    let mut permissions = meta.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // set_readonly(false) on Unix grants write access to everyone.
-        let mode = permissions.mode();
-        permissions.set_mode(if permissions.readonly() { mode | 0o200 } else { mode & !0o222 });
-    }
-    #[cfg(not(unix))]
-    permissions.set_readonly(!permissions.readonly());
-    fs::set_permissions(path, permissions)
-}
-
-/// Check the actual file even when a process preserved timestamps or byte length.
-pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::metadata(path) {
-        Ok(m) if !m.is_file() => Err(io::Error::other("Not a regular file")),
-        Ok(m) if m.len() > CONTENT_LOAD_LIMIT => Err(io::Error::other("File exceeds the editor size limit")),
-        Ok(_) => fs::read(path).map(Some),
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Replaces a file's content, which lasts when this returns.
-pub(super) fn write(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
-    replace(path, expected, data)?;
-    settle(&[path]);
-    Ok(())
-}
-
-/// Stage beside the target, flush, then replace. Resolve symlinks rather than
-/// replacing the link. Never silently split hard links or elevate permissions.
-/// [`settle`] makes it last.
-pub(super) fn replace(path: &Path, expected: Option<&[u8]>, data: &[u8]) -> Result<(), Failure> {
-    if data.len() as u64 > CONTENT_LOAD_LIMIT {
-        return Err(io::Error::other("File exceeds the editor size limit").into());
-    }
-    let current = read(path)?;
-    if current.as_deref() == Some(data) {
-        return Ok(());
-    }
-    if current.as_deref() != expected {
-        return Err(Failure::Conflict);
-    }
-    let target = if expected.is_some() { path.canonicalize()? } else { path.to_owned() };
-    let parent = target.parent().ok_or_else(|| io::Error::other("Missing parent directory"))?;
-    let mut staged = NamedTempFile::new_in(parent)?;
-    staged.write_all(data)?;
-    if expected.is_some() {
-        let meta = target.metadata()?;
-        if meta.permissions().readonly() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "File is read-only").into());
-        }
-        #[cfg(unix)]
-        if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-            return Err(io::Error::other("Cannot safely replace a file with multiple hard links").into());
-        }
-        fs::OpenOptions::new().write(true).open(&target)?;
-        staged.as_file().set_permissions(meta.permissions())?;
-    }
-    hand_over(staged.as_file())?;
-    if expected.is_some() {
-        let current = read(&target)?;
-        if current.as_deref() != expected || path.canonicalize()? != target {
-            return Err(Failure::Conflict);
-        }
-        staged.persist(&target).map_err(|e| e.error)?;
-    } else {
-        staged.persist_noclobber(&target).map_err(|e| e.error)?;
-    }
-    Ok(())
-}
-
-/// Gives what was written to the drive. On macOS it may stay in the drive's own memory, as emptying that takes some
-/// milliseconds.
-fn hand_over(file: &fs::File) -> io::Result<()> {
-    #[cfg(unix)]
-    return Ok(rustix::fs::fsync(file)?);
-    #[cfg(not(unix))]
-    file.sync_all()
-}
-
-/// Makes what [`replace`] did to files last through a loss of power.
-pub(super) fn settle(paths: &[impl AsRef<Path>]) {
-    // Windows can't open folders so.
-    if cfg!(unix) {
-        let targets = paths.iter().filter_map(|path| path.as_ref().canonicalize().ok());
-        let folders: BTreeSet<_> = targets.filter_map(|target| target.parent().map(Path::to_owned)).collect();
-        let folders: Vec<_> = folders.iter().filter_map(|folder| fs::File::open(folder).ok()).collect();
-        if let Some((last, others)) = folders.split_last() {
-            others.iter().for_each(|folder| _ = hand_over(folder));
-            // Empties the drive's memory, whatever it is of.
-            _ = last.sync_all();
-        }
-    }
-}
 
 pub(super) struct FileState {
     pub saved: Arc<Document>,
@@ -158,7 +42,11 @@ pub(super) struct FileState {
     pub recovery: Arc<Recovery>,
     /// The file's content when Keep Memory Changes kept the document over it, which the next save
     /// replaces; none when the file holds what was last saved.
-    pub kept_over: Option<Option<Vec<u8>>>,
+    pub kept_over: Option<Option<ContentHash>>,
+    /// The content saved last, while the worker hasn't said how that went.
+    pub sent: Option<ContentHash>,
+    /// The hash of the text that was read or last saved, once it was asked for.
+    hash: OnceCell<ContentHash>,
     /// Whether the last save could not write it.
     pub failed: bool,
 }
@@ -179,9 +67,21 @@ impl FileState {
             recovered: false,
             recovery: Arc::default(),
             kept_over: None,
+            sent: None,
+            hash: OnceCell::new(),
             failed: false,
         }
     }
+    /// The same for a file with this content.
+    pub fn of(saved: Arc<Document>, hash: Option<ContentHash>) -> Self {
+        Self { hash: hash.map(OnceCell::from).unwrap_or_default(), ..Self::new(saved) }
+    }
+
+    /// The content that the file has as far as is known, `None` if it is missing.
+    pub fn known(&self) -> Option<ContentHash> {
+        self.kept_over.unwrap_or_else(|| Some(*self.hash.get_or_init(|| ContentHash::of(&self.bytes()))))
+    }
+
     pub fn changed(&mut self, doc: &Document) {
         // What a new file is to be isn't a change.
         let is_usual = [self.original, crate::encodings::wanted_format(&self.saved, self.original)].contains(&self.format);
@@ -223,12 +123,13 @@ impl FileState {
         }
     }
 
-    /// `doc` was written as `bytes`.
-    pub fn written(&mut self, doc: Arc<Document>, bytes: &[u8]) {
-        (self.detected, self.misread) = (detected(bytes), None);
-        self.saved = doc;
+    /// A text was written in `format`, as a content with this hash; `detected` tells the encoding of that.
+    pub fn written(&mut self, text: Arc<Document>, format: FileFormat, detected: Option<Detected>, hash: ContentHash) {
+        (self.detected, self.misread) = (detected, None);
+        self.saved = text;
+        self.hash = OnceCell::from(hash);
         self.failed = false;
-        self.original = self.format;
+        self.original = format;
         self.recovered = false;
         self.kept_over = None;
         self.dirty = false;
@@ -391,55 +292,11 @@ mod tests {
         let edit = Arc::new(Document::from_text("a caf\u{fffd}\n"));
         let written = file.bytes_for(&edit);
         assert_eq!(written, "\u{feff}a caf\u{fffd}\n".as_bytes());
-        file.written(edit, &written);
+        file.written(edit, file.format, jolt_editor::charset::detected(&written), ContentHash::of(&written));
         assert!(file.misread.is_none() && file.detected == Some(Detected::Bom));
         assert_eq!(&*file.bytes(), written);
     }
 
-    #[test]
-    fn detects_same_size_and_deleted_conflicts() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("text");
-        fs::write(&path, b"two").unwrap();
-        assert!(matches!(write(&path, Some(b"one"), b"new"), Err(Failure::Conflict)));
-        assert_eq!(fs::read(&path).unwrap(), b"two");
-        write(&path, Some(b"two"), b"new").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        fs::remove_file(&path).unwrap();
-        assert!(matches!(write(&path, Some(b"new"), b"more"), Err(Failure::Conflict)));
-        assert!(!path.exists());
-        write(&path, None, b"restore").unwrap();
-    }
-    #[cfg(unix)]
-    #[test]
-    fn unlocking_grants_only_owner_write_and_preserves_execute_bits() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("script");
-        fs::write(&file, "test").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o775)).unwrap();
-        toggle_read_only(&file).unwrap();
-        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o555);
-        toggle_read_only(&file).unwrap();
-        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o755);
-    }
-    #[cfg(unix)]
-    #[test]
-    fn preserves_symlinks_and_modes_and_rejects_readonly() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("script");
-        let link = dir.path().join("link");
-        fs::write(&path, b"a").unwrap();
-        symlink(&path, &link).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
-        write(&link, Some(b"a"), b"b").unwrap();
-        assert!(link.is_symlink());
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o750);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        assert!(write(&link, Some(b"b"), b"c").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"b");
-    }
     #[test]
     fn recovery_skips_live_editors_and_retains_latest_snapshot() {
         let d = tempfile::tempdir().unwrap();

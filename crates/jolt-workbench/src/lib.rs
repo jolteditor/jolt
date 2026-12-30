@@ -25,6 +25,7 @@ mod changes_window;
 mod clipboard_diff;
 mod clone_dialog;
 mod cloning;
+mod closing;
 mod code_lens;
 mod command_actions;
 mod commit_changes_browser;

@@ -267,6 +267,7 @@ macro_rules! choices {
     }};
 }
 
+mod files;
 mod git_branches;
 mod git_commits;
 mod git_console;

@@ -17,9 +17,11 @@ use std::sync::Arc;
 
 use jolt_editor::Document;
 use jolt_lsp::{FileChange, FileEdit};
+use jolt_protocol::{ContentHash, FileSaved};
 use jolt_ui::popup_menu::ActionTexts;
 
-use super::files::{SaveOutcome, Stored};
+use super::disk;
+use super::files::Stored;
 use super::staged_documents::Staged;
 use super::*;
 
@@ -122,18 +124,6 @@ fn make_link(target: &Path, path: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(target, path)
 }
 
-/// Replaces what a file has. `known` is that, if it is known.
-fn write_over(path: &Path, known: Option<&[u8]>, bytes: &[u8]) -> Result<(), String> {
-    let is_small = |bytes: &[u8]| bytes.len() as u64 <= jolt_editor::document::CONTENT_LOAD_LIMIT;
-    match known.filter(|known| is_small(known) && is_small(bytes)) {
-        Some(known) => super::storage::write(path, Some(known), bytes).map_err(|failure| match failure {
-            super::storage::Failure::Conflict => format!("{} has changed", path.display()),
-            super::storage::Failure::Write(error) => at(path)(error),
-        }),
-        None => fs::write(path, bytes).map_err(at(path)),
-    }
-}
-
 /// `File.setExecutable`; elsewhere files have no such mode.
 fn set_executable(path: &Path, executable: bool) -> io::Result<()> {
     #[cfg(unix)]
@@ -195,7 +185,7 @@ struct Obstacles {
     not_undoable: Vec<PathBuf>,
 }
 
-fn at(path: &Path) -> impl FnOnce(io::Error) -> String {
+fn at<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> String {
     move |error| format!("{}: {error}", path.display())
 }
 
@@ -391,7 +381,7 @@ impl EditorArea {
     ) -> Vec<PathBuf> {
         let (mut edits, mut missed) = (Vec::new(), Vec::new());
         for (path, text, replaced) in files {
-            match self.document_editor(&path, Some(text.clone()), window, cx) {
+            match self.document_editor(&path, super::disk::Read::text(text.clone()), window, cx) {
                 Some(editor) if editor.read(cx).document().same_text(&text) => edits.push((path, editor, replaced)),
                 _ => missed.push(path),
             }
@@ -454,7 +444,7 @@ impl EditorArea {
         match &tab.content {
             TabContent::Editor(_) => Some(Stored::Disk(tab.path.clone())),
             TabContent::Diff(diff) => self.stored_of(&diff.view.read(cx).viewer().read(cx).current_source()?),
-            TabContent::Notice(_) | TabContent::Log(_) => None,
+            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -476,10 +466,11 @@ impl EditorArea {
     /// The same, read when it has none.
     pub(super) fn document_of(&mut self, file: &Stored, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         match file {
-            Stored::Disk(path) => self.document_editor(path, None, window, cx),
+            Stored::Disk(path) => self.document_here(path, window, cx),
             Stored::Index(path) => self.cached_staged(path).or_else(|| {
                 let repository = crate::git::Repository::discover(path.parent()?, cx)?;
-                self.staged_editor(Staged::read_here(&repository, path).ok()??, window, cx)
+                let staged = cx.foreground_executor().block_on(Staged::read_now(&repository, path));
+                self.staged_editor(staged.ok()??, window, cx)
             }),
         }
     }
@@ -666,7 +657,7 @@ impl EditorArea {
         }
         let mut found = Vec::new();
         for (path, edits) in by_file {
-            let editor = self.document_editor(&path, None, window, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
+            let editor = self.document_here(&path, window, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
             let edits = jolt_lsp::placed_edits(editor.read(cx).document().rope(), &edits);
             let edits = edits.ok_or_else(|| format!("the changes don't fit {}", path.display()))?;
             if !edits.is_empty() {
@@ -772,7 +763,7 @@ impl EditorArea {
     /// Deletes a file or folder, its unsaved texts saved first, to come back with an undo.
     fn delete(&mut self, path: &Path, done: &mut Vec<FileStep>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         for open in self.document_paths().into_iter().filter(|open| open.starts_with(path)) {
-            if !matches!(self.save_document(&open, window, cx), SaveOutcome::Saved) {
+            if !self.save_here(&open, window, cx) {
                 return Err(format!("cannot save {}", open.display()));
             }
         }
@@ -799,7 +790,7 @@ impl EditorArea {
             FileStep::Copy { .. } => step.make_copy(),
             // `execute_writable` changes it once everything else is done.
             FileStep::Encoding(_) => Ok(()),
-            FileStep::Write { path, before, after } => write_over(path, before.as_deref(), after),
+            FileStep::Write { path, before, after } => self.write_over(path, before.as_deref(), after, cx),
             FileStep::Make(path, contents) => contents.make(path).map_err(at(path)),
             FileStep::Executable(path, executable) => set_executable(path, *executable).map_err(at(path)),
             FileStep::Rename { old, new } => self.rename_file(old, new, cx).map_err(at(old)),
@@ -811,6 +802,23 @@ impl EditorArea {
                 self.close_missing(cx);
                 Ok(())
             }
+        }
+    }
+
+    /// Replaces what a file has. `known` is that, if it is known.
+    fn write_over(&self, path: &Path, known: Option<&[u8]>, bytes: &[u8], cx: &mut Context<Self>) -> Result<(), String> {
+        let is_small = |bytes: &[u8]| bytes.len() as u64 <= jolt_editor::document::CONTENT_LOAD_LIMIT;
+        let Some(known) = known.filter(|known| is_small(known) && is_small(bytes)) else {
+            return fs::write(path, bytes).map_err(at(path));
+        };
+        let expected = Some(ContentHash::of(known));
+        let file = disk::ToSave { path: path.to_owned(), expected, content: bytes.to_vec() };
+        let saved = disk::save(&self.root, vec![file], cx);
+        match cx.foreground_executor().block_on(saved).pop() {
+            Some(FileSaved::Saved(_)) => Ok(()),
+            Some(FileSaved::Changed(_)) => Err(format!("{} has changed", path.display())),
+            Some(FileSaved::Failed(error)) => Err(at(path)(error)),
+            None => Err(at(path)("No answer from the project's worker")),
         }
     }
 
@@ -828,7 +836,7 @@ impl EditorArea {
             }
             FileStep::Rename { old, new } => self.rename_file(new, old, cx).map_err(at(new)),
             FileStep::Delete(_, kept) => put_back(kept.as_deref().unwrap_or_default()),
-            FileStep::Write { path, before: Some(before), after } => write_over(path, Some(after), before),
+            FileStep::Write { path, before: Some(before), after } => self.write_over(path, Some(after), before, cx),
             FileStep::Executable(path, executable) => set_executable(path, !executable).map_err(at(path)),
             FileStep::Encoding(_) | FileStep::Write { before: None, .. } => Ok(()),
         }
@@ -849,7 +857,7 @@ impl EditorArea {
         let editor = match content {
             Some(TabContent::Editor(editor)) => Some(editor),
             Some(TabContent::Diff(diff)) => Some(diff.view.read(cx).viewer().read(cx).undo_side()),
-            Some(TabContent::Notice(_) | TabContent::Log(_)) | None => None,
+            Some(TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_)) | None => None,
         };
         let command = if let Some(editor) = editor {
             let editor = editor.read(cx);

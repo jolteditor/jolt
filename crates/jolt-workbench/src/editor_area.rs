@@ -34,6 +34,7 @@ pub(crate) use commands::{Contents, FileStep};
 pub(crate) use patching::{ContentChange, FilePatch, Patched};
 pub(crate) mod breadcrumbs;
 mod context_actions;
+pub(crate) mod disk;
 mod documents;
 mod dropped_files;
 mod editor_config_banner;
@@ -46,18 +47,20 @@ mod forced_wraps_banner;
 mod groups;
 pub(crate) mod indents;
 mod line_status;
+mod loading;
 mod logs;
 mod opening;
 mod partial_commits;
 mod patching;
 mod places;
 pub(crate) mod revision_files;
+mod saving;
 mod scratches;
 mod stage_changes;
 mod staged_documents;
 mod sticky_lines;
 pub(crate) use line_status::{FileChanges, changed_lines, changes_of, line_status_ranges};
-pub(crate) mod storage;
+mod storage;
 pub(crate) mod tab_drag;
 mod tab_order;
 mod tab_strip;
@@ -76,6 +79,7 @@ use gpui::{
     canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use jolt_editor::{ContextAction, Editor, EditorEvent, Opened};
+use jolt_protocol::FileStamp;
 use jolt_settings::{NextTab, TabOptions};
 use jolt_ui::advanced_settings::{HIDE_SELECTION_TOOLBAR, Value};
 use jolt_ui::current_theme::{editor, editor_tabs};
@@ -99,6 +103,8 @@ const DIFF_ICON: &str = "expui/vcs/diff.svg";
 
 enum TabContent {
     Editor(Entity<Editor>),
+    /// A file that is being read.
+    Loading(loading::Loading),
     /// A file the editor cannot show, and why.
     Notice(SharedString),
     /// A comparison (`DiffVirtualFile`'s `DiffEditorViewerFileEditor`).
@@ -277,7 +283,7 @@ impl EditorTab {
             name: name.into(),
             order: tab_drag::added_order(),
             content,
-            stamp: stamp(&path),
+            stamp: None,
             compared: false,
             revision: None,
             preview,
@@ -302,7 +308,6 @@ impl EditorTab {
                 index
             }
             None => {
-                let stamp = stamp(&path);
                 let content = load(&path);
                 // EditorWindow inserts a preview at the old preview's position,
                 // then trimToSize retires the previous preview on any new open.
@@ -316,8 +321,7 @@ impl EditorTab {
                         index -= 1;
                     }
                 }
-                // The stamp from before the read, so that a change since shows.
-                tabs.insert(index, EditorTab { stamp, ..EditorTab::new(path, side, preview, content) });
+                tabs.insert(index, EditorTab::new(path, side, preview, content));
                 index
             }
         }
@@ -345,6 +349,7 @@ pub struct EditorArea {
     /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
     /// one of them, or of the one whose dialog shows, is vetoed.
     conflicts: Vec<files::Stored>,
+    loading: loading::AfterLoading,
     /// The files to be read again in another encoding.
     reloading: std::collections::HashMap<PathBuf, encodings::Reloading>,
     recovery_dir: Option<PathBuf>,
@@ -500,6 +505,7 @@ impl EditorArea {
             selected_editor: None,
             prompting: false,
             conflicts: Vec::new(),
+            loading: Default::default(),
             reloading: Default::default(),
             recovery_dir: files::recovery_dir(&root),
             chunk_commit: ChunkCommitState::new(root.clone()),
@@ -928,10 +934,6 @@ impl EditorArea {
         self.open_at_path(path, if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx)
     }
 
-    /// A file's content for a tab: an editor, or why the file cannot have one.
-    fn load(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
-        Self::build_content(jolt_editor::document::open(path), window, cx)
-    }
     /// What completes paths of files knows of the project.
     fn set_project_files(editor: &Entity<Editor>, cx: &mut Context<Self>) {
         // The area may be the one that makes the editor right now.
@@ -1288,12 +1290,17 @@ impl EditorArea {
         if self.close_view(index, window, cx) {
             return self.left_tab(place);
         }
-        if !self.save_one(index, window, cx) {
-            return;
-        }
-        self.close(index, cx);
-        self.left_tab(place);
-        self.focus_active(window, cx);
+        let path = self.tabs[index].path.clone();
+        self.once_saved(path.clone(), window, cx, move |this, is_saved, window, cx| {
+            if !is_saved {
+                return;
+            }
+            if let Some(index) = this.tabs.iter().position(|tab| tab.path == path) {
+                this.close(index, cx);
+            }
+            this.left_tab(place);
+            this.focus_active(window, cx);
+        });
     }
 
     /// Closes the tabs `close` picks by index of those that aren't pinned.
@@ -1311,6 +1318,18 @@ impl EditorArea {
             .filter(|(index, tab)| tab.in_side(side) && close(*index, tab))
             .map(|(_, tab)| tab.path.clone())
             .collect();
+        // Those that another group shows, too, stay open.
+        let is_closed = |path: &&PathBuf| self.tabs.iter().any(|tab| tab.path == **path && tab.mirrors.is_empty());
+        let to_save = doomed.iter().filter(is_closed).cloned().map(files::Stored::Disk).collect();
+        self.save_or_tell(to_save, window, cx, move |this, _, window, cx| {
+            this.close_saved(side, doomed, cx);
+            this.left_tab(place);
+            this.focus_active(window, cx);
+        });
+    }
+
+    /// Closes the tabs of files in a group, up to one that isn't saved.
+    fn close_saved(&mut self, side: usize, doomed: Vec<PathBuf>, cx: &mut Context<Self>) {
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 self.select_neighbor(index, side, cx);
@@ -1320,7 +1339,7 @@ impl EditorArea {
                     self.normalize_groups();
                     continue;
                 }
-                if !self.save_one(index, window, cx) {
+                if self.tabs[index].dirty() {
                     break;
                 }
                 self.close(index, cx);
@@ -1330,8 +1349,6 @@ impl EditorArea {
             self.choose_side(i, side);
             self.select_group(i)
         }
-        self.left_tab(place);
-        self.focus_active(window, cx);
     }
 
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1395,7 +1412,7 @@ impl EditorArea {
                 Some(jolt_editor::EditMenuState { breadcrumbs: breadcrumbs::has_breadcrumbs(editor, cx), ..state })
             }
             TabContent::Diff(diff) => diff.view.read(cx).viewer().read(cx).edit_menu_state(window, cx),
-            TabContent::Notice(_) | TabContent::Log(_) => None,
+            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -2546,21 +2563,6 @@ impl TabGeometry {
     }
 }
 
-/// Cache permissions with the other file attributes so rendering the
-/// status bar doesn't perform I/O on every caret movement.
-#[derive(Clone, Copy, PartialEq)]
-struct FileStamp {
-    modified: std::time::SystemTime,
-    len: u64,
-    readonly: bool,
-}
-/// Whether the file's content may have changed between two stamps: its timestamp or length
-/// (`needsRefresh`, and what a refresh reports as a content change); its writability is a
-/// property of its own.
-fn content_changed(old: Option<FileStamp>, new: Option<FileStamp>) -> bool {
-    old.map(|s| (s.modified, s.len)) != new.map(|s| (s.modified, s.len))
-}
-
 /// `EditorTabPresentationUtil.getFileForegroundColor`: the color of the status of a tab's file, if it is changed.
 fn status_color(tab: &EditorTab, cx: &App) -> Option<Hsla> {
     FileStatuses::color(&tab.path, cx)
@@ -2580,11 +2582,6 @@ fn closing_rank(visited: Option<usize>, goes_early: bool) -> (u8, std::cmp::Reve
         Some(_) => 2,
     };
     (part, std::cmp::Reverse(visited.unwrap_or_default()))
-}
-
-fn stamp(path: &Path) -> Option<FileStamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(FileStamp { modified: metadata.modified().ok()?, len: metadata.len(), readonly: metadata.permissions().readonly() })
 }
 
 #[cfg(test)]

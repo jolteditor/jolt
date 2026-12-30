@@ -146,9 +146,12 @@ fn restart_to_update(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     // Saving goes through the windows, this one too, which has to be done with its own update first.
     cx.defer(move |cx| {
-        let Err(error) = updates.update(cx, |updates, cx| updates.restart(cx)) else { return };
-        log::error!("cannot install the update: {error:#}");
-        handle.update(cx, |_, window, cx| notify_failure(&error, window, cx)).ok();
+        let restarted = move |restarted: anyhow::Result<()>, cx: &mut App| {
+            let Err(error) = restarted else { return };
+            log::error!("cannot install the update: {error:#}");
+            handle.update(cx, |_, window, cx| notify_failure(&error, window, cx)).ok();
+        };
+        updates.update(cx, |updates, cx| updates.restart(cx, restarted));
     });
 }
 

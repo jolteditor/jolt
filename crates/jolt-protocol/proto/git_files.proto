@@ -32,6 +32,29 @@ message ReadGitStagedFileAnswer {
   GitStagedFile file = 2;
 }
 
+// Replaces the text that the index has of a file, unless it has another one by now than `expected`.
+message SaveGitStagedFile {
+  Path folder = 1;
+  Path path = 2;
+  GitStagedFile expected = 3;
+  bytes content = 4;
+}
+
+message SaveGitStagedFileAnswer {
+  // What git says if it fails.
+  optional string error = 1;
+  GitStagedSaved saved = 2;
+}
+
+message GitStagedSaved {
+  oneof kind {
+    GitStagedFile saved = 1;
+    // It has another text by now, and stays.
+    Nothing changed = 2;
+    Nothing missing = 3;
+  }
+}
+
 // The path that a file has in the last commit, from the repository's root: its old one if it was renamed since.
 message FindGitCommittedPath {
   Path folder = 1;

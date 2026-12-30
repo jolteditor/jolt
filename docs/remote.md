@@ -124,7 +124,7 @@ what changed, and the UI reads the copy that it has.
 
 - **A request is completed by the worker.** The steps of a rebase or a commit don't come back to Jolt in between, so a
   lost connection can't leave one half done.
-- **What changes something says what it expects.** Saving has the content last seen. If the file has other content by now,
+- **What changes something says what it expects.** Saving has the hash of the content last seen. If the file has other content by now,
   nothing is written and Jolt asks, as it does for local files. Saving the same text twice does no harm.
 - **Long work can be cancelled**, and has progress. A request that only reads is cancelled once nobody waits for the
   answer. One that changes something is only cancelled by the user, and says what has become of it.
@@ -167,9 +167,22 @@ they are awaited.
   with that as its answer. Jolt asks, and sends another request with the decision.
 - **The worker keeps what outlives a request**, such as that local changes are in the stash until a rebase is continued or aborted.
 - **Git's messages for the Console** are a request that watches (`WatchGitConsole`), only for the project's repositories.
-- **`here()` gives direct access** to what goes with files: saving staged files, the repository browser, the navigation bar and
-  search. It is removed at the end of the second step.
+- **`here()` gives direct access** to what goes with the list of files: the repository browser, the navigation bar and search. It
+  is removed at the end of the second step.
 - **`discover()` still finds the repository on the disk.** That changes when files are reached through the worker.
+
+### Files
+
+- **Saves go first.** The worker does what it is asked for after a save once the file is saved. So Jolt can save and ask for a
+  commit or a search right after that, without waiting for an answer in between.
+- **A document is unsaved until the worker has answered.** The text can be changed in the meantime. The answer then says which text
+  the file has, and the document stays unsaved.
+- **A tab opens at once**, and shows that it is loading if the text takes longer. What goes to a place in the file waits for the text.
+- **Closing a tab, a project or Jolt waits for the save.**
+- **A file that changed on the disk is compared with the hash of what Jolt has read or sent**, so Jolt's own saves are not taken
+  for changes by others.
+- **Commands on files still wait for the worker**: New, Rename, Move, Delete, applying a patch and their undo. Their steps move to
+  the worker next, as one request for each command.
 
 ### Encoding and versions
 
@@ -426,8 +439,8 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** Git (done, except for staged files and what search and the navigation bar read), files and
-   saving, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
+2. **Features, one at a time:** Git (done, except for what search and the navigation bar read), reading and
+   saving files (done), commands on files and patches, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
    disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
 4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the

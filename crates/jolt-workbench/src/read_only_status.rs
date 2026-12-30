@@ -25,7 +25,7 @@ use jolt_ui::jb_list::JbList;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{Insets, Size};
 
-use crate::editor_area::{EditorArea, storage};
+use crate::editor_area::{EditorArea, disk};
 use crate::main_menu::control_text;
 use crate::target_popup::{TargetCell, TargetPresentation};
 
@@ -94,13 +94,24 @@ impl ReadonlyStatusHandler {
 
     /// `HandleType.USE_FILE_SYSTEM.processFiles`: leaves the files that stay as they are.
     fn make_writable(&self, paths: &mut Vec<PathBuf>, cx: &mut App) {
-        for path in &*paths {
-            if let Err(error) = storage::toggle_read_only(path) {
-                log::info!("cannot make {} writable: {error}", path.display());
+        // The dialog closes with the answer, so this waits for it.
+        let toggled = disk::toggle_read_only(&self.root, paths, cx);
+        let toggled = cx.foreground_executor().block_on(toggled);
+        let mut changed = Vec::new();
+        for (path, toggled) in std::mem::take(paths).into_iter().zip(toggled) {
+            match toggled {
+                Ok(stamp) => {
+                    if stamp.is_read_only {
+                        paths.push(path.clone());
+                    }
+                    changed.push((path, stamp));
+                }
+                Err(error) => {
+                    log::info!("cannot make {} writable: {error}", path.display());
+                    paths.push(path);
+                }
             }
         }
-        let changed = std::mem::take(paths);
-        *paths = self::protected(&changed);
         let area = self.area.clone();
         cx.defer(move |cx| _ = area.update(cx, |area, cx| area.writability_changed(&changed, cx)));
     }
@@ -406,11 +417,16 @@ mod tests {
         for path in [&locked, &open] {
             std::fs::write(path, "").unwrap();
         }
-        storage::toggle_read_only(&locked).unwrap();
+        let lock = |is_read_only| {
+            let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+            permissions.set_readonly(is_read_only);
+            std::fs::set_permissions(&locked, permissions).unwrap();
+        };
+        lock(true);
         let paths = [locked.clone(), open, locked.clone(), folder.join("missing"), folder.clone()];
         assert_eq!(protected(&paths), [locked.clone()]);
         assert_eq!(answer(&paths), Err(format!("Failed to make {} writable.", locked.display())));
-        storage::toggle_read_only(&locked).unwrap();
+        lock(false);
         assert_eq!(answer(&paths), Ok(()));
         std::fs::remove_dir_all(folder).unwrap();
     }

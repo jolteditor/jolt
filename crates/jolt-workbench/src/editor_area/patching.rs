@@ -16,7 +16,7 @@ use jolt_diff::patch_applier::{self, ApplyStatus};
 use jolt_editor::document::{self, Opened};
 
 use super::commands::{Contents, FileStep, TextChange};
-use super::files::{SaveOutcome, Stored};
+use super::files::Stored;
 use super::*;
 use crate::create_patch::is_executable;
 use crate::main_menu::message;
@@ -125,7 +125,7 @@ impl EditorArea {
             }
         }
         for path in changed {
-            if !matches!(self.save_now(&path, window, cx), SaveOutcome::Saved) {
+            if !self.save_now(&path, window, cx) {
                 failed.push(path);
                 status = Some(ApplyStatus::Failure);
             }
@@ -164,7 +164,7 @@ impl EditorArea {
         let mut status = ApplyStatus::Success;
         let mut text = None;
         let mut contents = None;
-        if !matches!(self.save_now(&path, window, cx), SaveOutcome::Saved) {
+        if !self.save_now(&path, window, cx) {
             return Err(Some(format!("cannot save {}", path.display())));
         }
         match change {
@@ -175,7 +175,7 @@ impl EditorArea {
             ContentChange::Lines { hunks, .. } if hunks.is_empty() => {}
             ContentChange::Whole(whole) => contents = Some(whole),
             ContentChange::Lines { hunks, .. } => {
-                let Some(editor) = self.document_editor(&path, None, window, cx) else {
+                let Some(editor) = self.document_here(&path, window, cx) else {
                     let is_binary = matches!(document::open(&path), Opened::Binary);
                     return Err(is_binary.then(|| message(VCS, "patch.apply.file.type.binary.error", &[&name], cx)));
                 };
@@ -204,7 +204,7 @@ impl EditorArea {
 
     /// Takes a file away, its unsaved text saved first, to come back with an undo.
     fn remove(&mut self, path: &Path, done: &mut Done, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        if !matches!(self.save_document(path, window, cx), SaveOutcome::Saved) {
+        if !self.save_here(path, window, cx) {
             return Err(format!("cannot save {}", path.display()));
         }
         done.steps.push(FileStep::make_room(path)?);
@@ -233,7 +233,7 @@ impl EditorArea {
                 return self.make_step(FileStep::Make(path.to_owned(), contents), &mut done.steps, cx);
             }
         };
-        if !matches!(self.save_document(path, window, cx), SaveOutcome::Saved) {
+        if !self.save_here(path, window, cx) {
             return Err(format!("cannot save {}", path.display()));
         }
         let before = fs::read(path).map_err(message_of(path))?;
@@ -249,11 +249,11 @@ impl EditorArea {
     }
 
     /// Saves a document whose change it hasn't told of yet.
-    pub(super) fn save_now(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
+    pub(super) fn save_now(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(tab) = self.entry_mut(path) {
             tab.record(None, cx);
         }
-        self.save_document(path, window, cx)
+        self.save_here(path, window, cx)
     }
 
     /// Takes back all that applying patches did (`rollbackUnderProgressIfNeeded`).
@@ -365,7 +365,7 @@ mod tests {
             self.area
                 .update(cx, |area, window, cx| {
                     for path in area.document_paths() {
-                        assert!(matches!(area.save_now(&path, window, cx), SaveOutcome::Saved), "{}", path.display());
+                        assert!(area.save_now(&path, window, cx), "{}", path.display());
                     }
                 })
                 .unwrap();
@@ -374,7 +374,7 @@ mod tests {
         fn text(&self, path: &str, cx: &mut gpui::TestAppContext) -> String {
             let path = self.root.join(path);
             let text = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {
-                area.document_editor(&path, None, window, cx).expect("a text").read(cx).text()
+                area.document_here(&path, window, cx).expect("a text").read(cx).text()
             };
             self.area.update(cx, text).unwrap().to_string()
         }

@@ -113,7 +113,11 @@ impl ProjectsWindow {
     pub(crate) fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         jolt_ui::window_header::on_close(window, cx, move |window, cx| {
-            this.update(cx, |this, cx| this.prepare_to_close(window, cx)).unwrap_or(true)
+            crate::closing::closes_after(window, |close, window| {
+                let saved = move |is_saved, window: &mut Window, _: &mut App| close(is_saved, window);
+                // Without a view there is nothing to save.
+                _ = this.update(cx, |this, cx| this.prepare_to_close(window, cx, saved));
+            })
         });
         cx.on_app_quit(|this, cx| {
             for clone in &this.clones {
@@ -482,14 +486,41 @@ impl ProjectsWindow {
     }
 
     /// Closes the project at `root` once its files are saved. Another one comes to the front then ([`Self::nearest`]). After the
-    /// last one the window shows ways to open another. False when something stays unsaved.
-    pub(crate) fn close(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.projects.iter().position(|project| project.root == root) else { return true };
+    /// last one the window shows ways to open another. `then` hears whether all was saved.
+    pub(crate) fn close(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(bool, &mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let project = self.projects.iter().find(|project| project.root == root);
+        let Some(workbench) = project.and_then(|project| project.workbench.clone()) else {
+            self.close_saved(root, window, cx);
+            return then(true, self, window, cx);
+        };
+        let (this, handle, root) = (cx.weak_entity(), window.window_handle(), root.to_owned());
+        let saved = move |is_saved, _: &mut Window, cx: &mut App| {
+            // This view may be the one that is updated.
+            cx.defer(move |cx| {
+                let end = |window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        if is_saved {
+                            this.close_saved(&root, window, cx);
+                        }
+                        then(is_saved, this, window, cx);
+                    })
+                };
+                handle.update(cx, |_, window, cx| end(window, cx).ok()).ok();
+            });
+        };
+        workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx, saved));
+    }
+
+    fn close_saved(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.projects.iter().position(|project| project.root == root) else { return };
         match self.projects[index].workbench.clone() {
             Some(workbench) => {
-                if !workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)) {
-                    return false;
-                }
                 if self.front == Some(workbench.entity_id()) {
                     match self.nearest(index) {
                         Some(next) => _ = self.open(next, Showing::InFront, window, cx),
@@ -509,14 +540,27 @@ impl ProjectsWindow {
             false => self.remember(),
         }
         cx.notify();
-        true
     }
 
-    /// Saves the files of all projects before the window closes; false when something stays unsaved.
-    fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut loaded = self.projects.iter().filter_map(|project| project.workbench.as_ref());
-        loaded.all(|workbench| workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx)))
+    /// Saves the files of all projects before the window closes, up to one that stays unsaved. `then` hears whether there is one.
+    fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(bool, &mut Window, &mut App) + 'static) {
+        let loaded: Vec<_> = self.projects.iter().filter_map(|project| project.workbench.clone()).collect();
+        prepare_each(loaded.into_iter(), window, cx, Box::new(then));
     }
+}
+
+fn prepare_each(
+    mut projects: std::vec::IntoIter<Entity<Workbench>>,
+    window: &mut Window,
+    cx: &mut App,
+    then: Box<dyn FnOnce(bool, &mut Window, &mut App)>,
+) {
+    let Some(project) = projects.next() else { return then(true, window, cx) };
+    let next = |is_saved, window: &mut Window, cx: &mut App| match is_saved {
+        true => prepare_each(projects, window, cx, then),
+        false => then(false, window, cx),
+    };
+    project.update(cx, |project, cx| project.prepare_to_close(window, cx, next));
 }
 
 impl Render for ProjectsWindow {
@@ -710,16 +754,25 @@ pub(crate) fn move_project(root: PathBuf, other: PathBuf, below: bool, cx: &mut 
 }
 
 /// `CloseProjectsActionBase`: closes the projects at `roots`, each once its files are saved.
-pub(crate) fn close_projects(mut roots: Vec<PathBuf>, cx: &mut App) {
+pub(crate) fn close_projects(roots: Vec<PathBuf>, cx: &mut App) {
+    close_projects_then(roots, cx, |_| {});
+}
+
+/// The same, and goes on once each is closed or stays open.
+pub(crate) fn close_projects_then(mut roots: Vec<PathBuf>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     cx.defer(move |cx| {
         // The one in front last, so that none comes to the front only to be closed.
         roots.sort_by_key(|root| OpenProjects::at(root, cx).map(|project| project.in_front));
-        for root in roots {
-            let Some(window) = ProjectsWindow::find(cx) else { return };
-            let closed = window.update(cx, |this, window, cx| this.close(&root, window, cx));
-            if let Err(error) = closed {
-                log::error!("cannot close the project at {}: {error}", root.display());
-            }
-        }
+        close_next(roots.into_iter(), cx, Box::new(then));
     });
+}
+
+fn close_next(mut roots: std::vec::IntoIter<PathBuf>, cx: &mut App, then: Box<dyn FnOnce(&mut App)>) {
+    let (Some(root), Some(window)) = (roots.next(), ProjectsWindow::find(cx)) else { return then(cx) };
+    let closed = window.update(cx, |this, window, cx| {
+        this.close(&root, window, cx, |_, _, _, cx| cx.defer(move |cx| close_next(roots, cx, then)));
+    });
+    if let Err(error) = closed {
+        log::error!("cannot close the project at {}: {error}", root.display());
+    }
 }

@@ -196,7 +196,7 @@ impl Workbench {
         }
         let (paths, in_editor) = self.current_files(window, cx);
         if let Some(separator) = separator_of(id) {
-            self.change_formats(paths, |format| FileFormat { endings: separator, ..format }, window, cx);
+            self.change_formats(paths, move |format| FileFormat { endings: separator, ..format }, window, cx);
             return true;
         }
         if Step::of(id).is_some() {
@@ -204,11 +204,13 @@ impl Workbench {
         }
         match id {
             "ToggleReadOnlyAttribute" => {
-                let failed = self.editors.update(cx, |editors, cx| editors.toggle_read_only_files(&paths, window, cx));
-                crate::main_menu::forget_files(cx);
-                if let Some(error) = failed {
-                    notify(window, Notification::new("System Messages", "Error", error, NotificationType::Error), cx);
-                }
+                let toggled = |error: Option<String>, window: &mut Window, cx: &mut Context<EditorArea>| {
+                    crate::main_menu::forget_files(cx);
+                    if let Some(error) = error {
+                        notify(window, Notification::new("System Messages", "Error", error, NotificationType::Error), cx);
+                    }
+                };
+                self.editors.update(cx, |editors, cx| editors.toggle_read_only_files(paths, window, cx, toggled));
             }
             "AddBom" => self.change_formats(paths, |format| FileFormat { bom: format.bom || format.can_have_bom(), ..format }, window, cx),
             "RemoveBom" => {
@@ -308,13 +310,12 @@ impl Workbench {
     fn change_formats(
         &mut self,
         paths: Vec<PathBuf>,
-        change: impl Fn(FileFormat) -> FileFormat,
+        change: impl Fn(FileFormat) -> FileFormat + Send + Sync + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for path in self.files_under(paths) {
-            self.editors.update(cx, |editors, cx| editors.change_format(&path, &change, window, cx));
-        }
+        let files = self.files_under(paths);
+        self.editors.update(cx, |editors, cx| editors.change_formats(files, change, window, cx, |_, _, _, _| {}));
     }
 
     /// The files of `paths` and those in its folders, without what is ignored.

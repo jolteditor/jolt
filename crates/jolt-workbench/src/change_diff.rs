@@ -320,7 +320,7 @@ impl ChangeRequest {
             let bytes = match revision {
                 Revision::Commit(hash) => repository.file_content(hash, path).await.map_err(|e| e.0)?,
                 Revision::Staged => repository.file_content("", path).await.map_err(|e| e.0)?,
-                Revision::Local => std::fs::read(path).map_err(|e| e.to_string())?,
+                Revision::Local => repository.local_content(path).await?,
             };
             let document = crate::encodings::document_of_revision(&bytes, path);
             Ok(Some((document.rope().to_string(), Some(document.format))))

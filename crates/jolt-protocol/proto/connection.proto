@@ -11,6 +11,7 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "file.proto";
 import "git.proto";
 
 message Envelope {
@@ -38,6 +39,7 @@ message Request {
   uint64 number = 1;
   oneof kind {
     GitRequest git = 2;
+    FileRequest file = 3;
   }
 }
 
@@ -48,6 +50,7 @@ message Response {
     // The request lacks something, or has what the worker doesn't know.
     Invalid invalid = 3;
     GitResponse git = 4;
+    FileResponse file = 5;
   }
 }
 

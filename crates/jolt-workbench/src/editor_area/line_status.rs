@@ -19,6 +19,7 @@ use gpui::{AppContext as _, Context, Entity};
 use jolt_editor::Editor;
 use jolt_editor::line_status::{LineStatusRange, MarkedRange, StagedChanges};
 
+use super::files::Stored;
 use super::{EditorArea, TabContent};
 use crate::git::Repository;
 use crate::workers;
@@ -245,18 +246,9 @@ impl EditorArea {
         cx.defer(move |cx| {
             let save = |window: &mut gpui::Window, cx: &mut gpui::App| {
                 this.update(cx, |this, cx| {
-                    let mut outcomes = Vec::new();
-                    if is_unsaved {
-                        outcomes.push(this.save_document(&path, window, cx));
-                    }
-                    if is_staged_unsaved {
-                        outcomes.push(this.save_staged(&path, window, cx));
-                    }
-                    let failures = outcomes.into_iter().filter_map(|outcome| match outcome {
-                        super::files::SaveOutcome::Failed(stored, error) => Some((stored, error)),
-                        _ => None,
-                    });
-                    this.show_save_failures(failures.collect(), window, cx);
+                    let file = is_unsaved.then(|| Stored::Disk(path.clone()));
+                    let staged = is_staged_unsaved.then(|| Stored::Index(path.clone()));
+                    this.save_or_tell(file.into_iter().chain(staged).collect(), window, cx, |_, _, _, _| {});
                 });
             };
             cx.with_window(this.entity_id(), save);

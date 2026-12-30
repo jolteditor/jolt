@@ -59,15 +59,17 @@ impl EditorArea {
             self.create_opened(path, String::new(), window, cx);
             return;
         }
-        if let Some(editor) = self.document_editor(&path, None, window, cx) {
-            let length = editor.read(cx).document().len_chars();
-            let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
-            if length > 0 {
-                self.run_command(&command, true, Vec::new(), vec![(path.clone(), editor, vec![(0..length, String::new())])], None, cx);
-                self.save_document(&path, window, cx);
+        self.with_document(&path.clone(), window, cx, move |this, editor, window, cx| {
+            if let Some(editor) = editor {
+                let length = editor.read(cx).document().len_chars();
+                let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
+                if length > 0 {
+                    this.run_command(&command, true, Vec::new(), vec![(path.clone(), editor, vec![(0..length, String::new())])], None, cx);
+                    this.save_again(&path, window, cx);
+                }
             }
-        }
-        self.open(path, window, cx);
+            this.open(path, window, cx);
+        });
     }
 
     /// `ScratchLanguageUtil.changeLanguage`: gives files the extension of another language.

@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui::{App, AppContext as _, Entity, Global, Window};
+use gpui::{App, AppContext as _, Context, Entity, Global, Window};
 use jolt_git::{Error, NewWorktree, Progress, RefKind};
 use jolt_protocol::{
     AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, GitBranchInUse, GitRefs, GitRepository, GitWorktreeLoss, ReadGitRefs,
@@ -195,7 +195,7 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
     let is_open = OpenProjects::has(&folder, cx);
     if is_open {
         // What isn't saved is lost too, and is counted then.
-        crate::workbench::save_all(cx);
+        crate::workbench::save_all(cx, |_, _| {});
     }
     let worktree = workers::folder(&folder);
     let read = workers::ask(&main, |folder| ReadGitWorktreeLoss { folder, worktree }, cx);
@@ -284,8 +284,22 @@ fn close_and_delete(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: 
         crate::open_or_activate(main.clone(), cx);
     }
     projects_window::with_window(cx, move |this, window, cx| {
-        if open.iter().all(|root| this.close(root, window, cx)) {
-            cx.defer(move |cx| delete(main, folder, branch, false, cx));
+        close_each(open.into_iter(), this, window, cx, Box::new(move |cx| delete(main, folder, branch, false, cx)));
+    });
+}
+
+/// Closes projects, up to one that can't be saved, which `then` doesn't follow.
+fn close_each(
+    mut roots: std::vec::IntoIter<PathBuf>,
+    projects: &mut ProjectsWindow,
+    window: &mut Window,
+    cx: &mut Context<ProjectsWindow>,
+    then: Box<dyn FnOnce(&mut App)>,
+) {
+    let Some(root) = roots.next() else { return cx.defer(then) };
+    projects.close(&root, window, cx, |is_closed, projects, window, cx| {
+        if is_closed {
+            close_each(roots, projects, window, cx, then);
         }
     });
 }

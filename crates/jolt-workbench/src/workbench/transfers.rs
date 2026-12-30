@@ -419,9 +419,37 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)) {
-            return;
-        }
+        self.once_all_saved(window, cx, move |this, window, cx| this.copy_saved_into(paths, name, target, open, window, cx));
+    }
+
+    /// Goes on once all files are saved, not if one can't be.
+    fn once_all_saved(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let saved = move |_: &mut EditorArea, is_saved: bool, _: &mut Window, cx: &mut Context<EditorArea>| {
+            if is_saved {
+                // The answer may have come while this is updated.
+                cx.defer(move |cx| {
+                    handle.update(cx, |_, window, cx| this.update(cx, |this, cx| then(this, window, cx)).ok()).ok();
+                });
+            }
+        };
+        self.editors.update(cx, |editors, cx| editors.save_all_then(crate::editor_area::SaveReason::Asked, window, cx, saved));
+    }
+
+    fn copy_saved_into(
+        &mut self,
+        paths: Vec<PathBuf>,
+        name: Option<String>,
+        target: PathBuf,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = without_nested(&paths);
         let plan = cx.background_spawn(async move {
             CopyPlan::new(&paths, name.as_deref().filter(|_| paths.len() == 1), &target).map(|plan| (plan.existing(), plan))
@@ -593,19 +621,18 @@ impl Workbench {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                if !this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx)) {
-                    return;
-                }
-                this.relocate_all(moves, references, MOVE.into(), window, cx, move |this, moved, window, cx| {
-                    if cut {
-                        this.clear_cut(cx);
-                        jolt_ui::clipboard::write(String::new(), cx);
-                    }
-                    if opened {
-                        for path in moved.iter().filter(|path| path.is_file()) {
-                            this.open_file(path.clone(), window, cx);
+                this.once_all_saved(window, cx, move |this, window, cx| {
+                    this.relocate_all(moves, references, MOVE.into(), window, cx, move |this, moved, window, cx| {
+                        if cut {
+                            this.clear_cut(cx);
+                            jolt_ui::clipboard::write(String::new(), cx);
                         }
-                    }
+                        if opened {
+                            for path in moved.iter().filter(|path| path.is_file()) {
+                                this.open_file(path.clone(), window, cx);
+                            }
+                        }
+                    });
                 });
             })
             .ok();

@@ -1030,9 +1030,8 @@ impl ProjectSidebar {
         {
             self.go_to(next.clone(), cx);
         }
-        self.close(&lead, cx);
         // The project that comes to the front instead of it takes the focus.
-        projects_window::focus_project_list(cx);
+        self.close_then(&lead, cx, projects_window::focus_project_list);
     }
 
     /// Whether [`Self::close`] does something: a closed project stays if it is pinned, in a group or a worktree of it is open, and a closed
@@ -1048,15 +1047,20 @@ impl ProjectSidebar {
 
     /// Closes an open project, and takes what isn't open off the list.
     pub(crate) fn close(&self, item: &Item, cx: &mut App) {
+        self.close_then(item, cx, |_| {});
+    }
+
+    fn close_then(&self, item: &Item, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
         match item {
             _ if !self.can_close(item) => {}
             Item::Project(root) | Item::Worktree(root) if self.row(root).is_some() => {
-                projects_window::close_projects(vec![root.clone()], cx);
+                return projects_window::close_projects_then(vec![root.clone()], cx, then);
             }
             Item::Project(root) => self.forget(root, cx),
             Item::Clone(id) => projects_window::remove_clone(*id, cx),
             Item::Worktree(_) | Item::Place | Item::Scratch | Item::Group(_) | Item::More | Item::MoreWorktrees(_) => {}
         }
+        then(cx);
     }
 
     /// Takes a closed project out of the recent ones, and its worktrees, for which it would stay in the list.

@@ -179,7 +179,7 @@ impl EditorTab {
 
     /// Whether nothing can be written into its file (`VirtualFile.isWritable`).
     pub(super) fn is_read_only(&self) -> bool {
-        self.revision.is_some() || matches!(self.content, TabContent::Log(_)) || self.stamp.is_some_and(|stamp| stamp.readonly)
+        self.revision.is_some() || matches!(self.content, TabContent::Log(_)) || self.stamp.is_some_and(|stamp| stamp.is_read_only)
     }
 
     /// Has the editors of a revision refuse changes; false for another tab.

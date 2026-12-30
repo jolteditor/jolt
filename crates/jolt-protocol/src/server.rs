@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::Sender;
-use futures::future::BoxFuture;
+use futures::FutureExt as _;
+use futures::channel::oneshot;
+use futures::future::{BoxFuture, Shared};
 use jolt_git::Progress;
 
 use crate::convert::Field as _;
@@ -112,6 +114,8 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
     let ours = Greeting::of_worker();
     let requests = Arc::new(Mutex::new(Requests::default()));
     let _end = EndWatching(requests.clone());
+    // The end of what went first so far.
+    let mut saved: Option<Shared<BoxFuture<'static, ()>>> = None;
     // Sending fails if nobody is there any more to get it.
     drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into_wire()))));
     while let Ok(message) = incoming.recv().await {
@@ -146,8 +150,19 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                 });
                 lock(&requests).running.insert(number, progress.clone());
                 let worker = worker.clone();
+                let before = saved.clone().filter(|saved| saved.peek().is_none());
+                let ends = request.goes_first().then(|| {
+                    let (ends, end) = oneshot::channel::<()>();
+                    saved = Some(end.map(|_| ()).boxed().shared());
+                    ends
+                });
                 let answering = Answering { number, progress, outgoing: outgoing.clone(), requests: requests.clone() };
                 spawn(Box::pin(async move {
+                    // Dropped once it is answered.
+                    let _ends = ends;
+                    if let Some(before) = before {
+                        before.await;
+                    }
                     let is_awaited = request.changes();
                     let is_wanted = || is_awaited || !answering.progress.is_cancelled();
                     // It may be cancelled before it starts.

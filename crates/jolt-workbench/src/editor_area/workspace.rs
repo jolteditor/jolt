@@ -46,10 +46,19 @@ impl History {
     }
 }
 fn view(content: &TabContent, cx: &App) -> Option<ViewState> {
-    if let TabContent::Editor(ed) = content { Some(ed.read(cx).saved_view(cx)) } else { None }
+    match content {
+        TabContent::Editor(editor) => Some(editor.read(cx).saved_view(cx)),
+        // As it was left before.
+        TabContent::Loading(loading) => serde_json::from_value(loading.view.borrow().clone()).ok(),
+        _ => None,
+    }
 }
 fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
-    let TabContent::Editor(ed) = content else { return };
+    let ed = match content {
+        TabContent::Editor(editor) => editor,
+        TabContent::Loading(loading) => return *loading.view.borrow_mut() = state.clone(),
+        _ => return,
+    };
     ed.update(cx, |ed, cx| {
         if let Ok(view) = serde_json::from_value(state.clone()) {
             ed.restore_view(&view, cx);
@@ -59,6 +68,16 @@ fn restore_view(content: &TabContent, state: &Value, cx: &mut App) {
         }
     });
 }
+
+/// A file that was loading is looked at as it was before.
+pub(super) fn take_view(before: &TabContent, content: &TabContent, cx: &mut App) {
+    if let TabContent::Loading(loading) = before
+        && !loading.view.borrow().is_null()
+    {
+        restore_view(content, &loading.view.borrow(), cx);
+    }
+}
+
 /// The bookmarked lines that earlier versions kept with the open files.
 pub(super) fn older_bookmarks(root: &Path) -> Vec<Location> {
     let data = ProjectProperties::get_own(root, KEY).unwrap_or_default();
@@ -217,15 +236,9 @@ impl EditorArea {
             return;
         }
         self.remember(cx);
-        self.open_at_path(path, OpenMode::Focus, window, cx);
-        if let Some(line) = line
-            && let Some(TabContent::Editor(ed)) = self.active.map(|i| &self.tabs[i].content)
-        {
-            ed.update(cx, |ed, cx| {
-                let doc = ed.document();
-                let offset = doc.char_index(line.min(doc.line_count() - 1), 0);
-                ed.move_caret_and_center(offset, cx);
-            });
+        self.open_at_path(path.clone(), OpenMode::Focus, window, cx);
+        if let Some(line) = line {
+            self.go_to_line(&path, line, 0, window, cx);
         }
     }
     /// Whether Recent Files lists what the tab of `path` shows, or showed: a file that still exists, or a comparison or log that

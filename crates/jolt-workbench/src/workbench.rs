@@ -1194,14 +1194,31 @@ impl Workbench {
         }
     }
 
-    /// Saves the files and the workspace before the project closes; false when something stays unsaved.
-    pub(crate) fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let saved = self.editors.update(cx, |editors, cx| editors.save_all(crate::editor_area::SaveReason::Asked, window, cx));
-        if saved {
+    /// Saves the files and the workspace before the project closes. `then` hears whether all is saved.
+    pub(crate) fn prepare_to_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+    ) {
+        if !self.editors.update(cx, |editors, cx| editors.has_unsaved(cx)) {
             self.editors.update(cx, |editors, cx| editors.close_find(window, cx));
             self.save_workspace(cx);
+            return then(true, window, cx);
         }
-        saved
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        let saved = move |_: &mut EditorArea, is_saved: bool, _: &mut Window, cx: &mut Context<EditorArea>| {
+            // The answer may have come while this is updated.
+            cx.defer(move |cx| {
+                let end = |window: &mut Window, cx: &mut App| match is_saved {
+                    // It may have been changed again since.
+                    true => _ = this.update(cx, |this, cx| this.prepare_to_close(window, cx, then)),
+                    false => then(false, window, cx),
+                };
+                handle.update(cx, |_, window, cx| end(window, cx)).ok();
+            });
+        };
+        self.editors.update(cx, |editors, cx| editors.save_all_then(crate::editor_area::SaveReason::Asked, window, cx, saved));
     }
 
     /// The project was closed.
@@ -1434,23 +1451,26 @@ impl Workbench {
         use crate::search_everywhere::{Choice, Place};
         match choice {
             Choice::Open { path, place, split } => self.editors.update(cx, |editors, cx| {
-                let offset = match place {
+                let place = match place {
                     Place::AsItWas => None,
                     Place::Offset(offset) => Some(offset),
-                    Place::Line(line, column) => editors.document_editor(&path, None, window, cx).map(|editor| {
-                        let document = editor.read(cx).document().clone();
-                        let line = line.min(document.line_count().saturating_sub(1));
-                        document.char_index(line, column.min(document.line_len(line)))
-                    }),
-                    Place::Position(position) => editors
-                        .document_editor(&path, None, window, cx)
-                        .and_then(|editor| jolt_lsp::to_offset(editor.read(cx).document().rope(), position)),
+                    // Where these are is told by the text.
+                    place @ (Place::Line(..) | Place::Position(_)) => {
+                        return editors.with_document(&path.clone(), window, cx, move |editors, editor, window, cx| {
+                            let document = editor.map(|editor| editor.read(cx).document().clone());
+                            let offset = document.and_then(|document| match place {
+                                Place::Line(line, column) => {
+                                    let line = line.min(document.line_count().saturating_sub(1));
+                                    Some(document.char_index(line, column.min(document.line_len(line))))
+                                }
+                                Place::Position(position) => jolt_lsp::to_offset(document.rope(), position),
+                                Place::AsItWas | Place::Offset(_) => None,
+                            });
+                            editors.open_found(path, offset, split, window, cx);
+                        });
+                    }
                 };
-                match offset {
-                    _ if split => editors.open_in_right_split(path, offset, window, cx),
-                    Some(offset) => editors.navigate_to(path, offset, true, window, cx),
-                    None => editors.open(path, window, cx),
-                }
+                editors.open_found(path, place, split, window, cx);
             }),
             Choice::Select(folder) => self.select_in_project(&folder, window, cx),
             Choice::AssignShortcut(id) => jolt_settings::keymap::assign_shortcut(&id, window, cx),
@@ -2957,28 +2977,44 @@ impl Workbench {
     fn mark_excluded(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.project_view.read(cx).selection(cx);
         let paths = if selection.iter().any(|selected| selected == path) { selection } else { vec![path.to_owned()] };
+        let exclusions = crate::project_view::exclusions(&self.root);
+        let mut files: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for path in paths {
-            let exclusions = crate::project_view::exclusions(&self.root);
             let Some((file, line)) = exclusions.line_for(&path, path.is_dir()) else {
                 log::warn!("{} can't be named in {}", path.display(), crate::analysis_ignore::FILE_NAME);
                 continue;
             };
-            let edited =
-                self.editors.update(cx, |editors, cx| editors.rewrite(&file, |text| exclusions.appended(&file, text, &line), window, cx));
-            match edited {
-                Ok(true) => {
-                    let text = format!("Copied the default exclusions to {}.", crate::analysis_ignore::FILE_NAME);
-                    notify(
-                        window,
-                        Notification::new("Analysis ignore", "", text, jolt_ui::notification_balloon::NotificationType::Information),
-                        cx,
-                    );
-                }
-                Ok(false) => {}
-                Err(error) => log::error!("cannot write {}: {error}", file.display()),
+            match files.iter_mut().find(|(other, _)| *other == file) {
+                Some((_, lines)) => lines.push(line),
+                None => files.push((file, vec![line])),
             }
         }
-        self.exclusions_changed(cx);
+        for (file, lines) in files {
+            let (exclusions, own, name) = (exclusions.clone(), file.clone(), file.clone());
+            let append = move |text: Option<&str>| {
+                let (mut text, mut has_defaults) = (text.map(str::to_owned), false);
+                for line in lines {
+                    let (longer, with_defaults) = exclusions.appended(&own, text.as_deref(), &line);
+                    text = Some(longer);
+                    has_defaults |= with_defaults;
+                }
+                (text.unwrap_or_default(), has_defaults)
+            };
+            let this = cx.weak_entity();
+            let written = move |_: &mut EditorArea, written: Result<bool, String>, window: &mut Window, cx: &mut Context<EditorArea>| {
+                match written {
+                    Ok(true) => {
+                        let text = format!("Copied the default exclusions to {}.", crate::analysis_ignore::FILE_NAME);
+                        let kind = jolt_ui::notification_balloon::NotificationType::Information;
+                        notify(window, Notification::new("Analysis ignore", "", text, kind), cx);
+                    }
+                    Ok(false) => {}
+                    Err(error) => log::error!("cannot write {}: {error}", name.display()),
+                }
+                cx.defer(move |cx| _ = this.update(cx, |this, cx| this.exclusions_changed(cx)));
+            };
+            self.editors.update(cx, |editors, cx| editors.rewrite(&file, append, window, cx, written));
+        }
     }
 
     /// `UnmarkRootAction`: the module's folder is no longer excluded, or the line that excludes the
@@ -3730,7 +3766,7 @@ impl Workbench {
     pub fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path.clone(), window, cx);
         if let Some(line) = line {
-            self.editors.update(cx, |editors, cx| editors.go_to_line(&path, line, column, cx));
+            self.editors.update(cx, |editors, cx| editors.go_to_line(&path, line, column, window, cx));
         }
     }
 
@@ -5420,11 +5456,34 @@ pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub fn save_all(cx: &mut App) -> bool {
-    let saved = crate::open_projects::update_projects(cx, |this, window, cx| {
-        this.editors.update(cx, |ed, cx| ed.save_all(crate::editor_area::SaveReason::Asked, window, cx))
+/// Saves the files of all projects. `then` hears whether all is saved.
+pub fn save_all(cx: &mut App, then: impl FnOnce(bool, &mut App) + 'static) {
+    // The last one to answer goes on.
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (is_saved, then) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(Some(then))));
+    let waiting = Rc::new(Cell::new(1));
+    let answered: Rc<dyn Fn(bool, &mut App)> = {
+        let waiting = waiting.clone();
+        Rc::new(move |saved, cx| {
+            is_saved.set(is_saved.get() && saved);
+            waiting.set(waiting.get() - 1);
+            if waiting.get() == 0
+                && let Some(then) = then.take()
+            {
+                let is_saved = is_saved.get();
+                cx.defer(move |cx| then(is_saved, cx));
+            }
+        })
+    };
+    let asked = crate::open_projects::update_projects(cx, |this, window, cx| {
+        waiting.set(waiting.get() + 1);
+        let answered = answered.clone();
+        let saved = move |_: &mut EditorArea, saved: bool, _: &mut Window, cx: &mut Context<EditorArea>| answered(saved, cx);
+        this.editors.update(cx, |editors, cx| editors.save_all_then(crate::editor_area::SaveReason::Asked, window, cx, saved));
     });
-    saved.into_iter().all(|saved| saved == Some(true))
+    // A project whose window can't be reached isn't saved.
+    answered(asked.iter().all(Option::is_some), cx);
 }
 
 impl Workbench {

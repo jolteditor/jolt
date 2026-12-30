@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use futures::future::BoxFuture;
 use gpui::App;
 use jolt_git::{
     BlameLine, BlameOptions, Change, Commit, CommitDetails, Error, FetchResult, FetchTagsMode, FileRevision, FolderEntry, Progress,
@@ -13,17 +14,17 @@ use jolt_protocol::{
     AbortGitOperation, AddToGit, AnnotateGitFile, Ask, BranchFromGitStash, CheckGitCommitsBeyond, CheckGitMergeConflicts, CheckGitRemote,
     CheckGitTracked, CherryPickGitCommits, ClearGitStashes, CommitGitMerge, CommitToGit, CompareGitRevisions, CountGitCommits,
     CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag,
-    DeleteGitTag, DropGitStash, FetchFromGit, FetchGitBranch, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile,
+    DeleteGitTag, DropGitStash, FetchFromGit, FetchGitBranch, FileOnDisk, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile,
     FindGitLastRevision, FindGitRemoteBranches, FindGitRemoteCommit, GitAppliedCommits, GitBranchUpdate, GitCommitsToRebase, GitCommitted,
     GitHead, GitInfo, GitLocalChanges, GitMerge, GitMergeOption, GitMerged, GitOperation, GitOperationDone, GitPushed, GitRebase,
-    GitRebaseStep, GitReceivedCommits, GitRemoteBranch, GitStashedChanges, GitUpdate, GitUpdateMethod, HashGitContent, ListGitCommitsAfter,
-    ListGitFolder, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, MergeInGit, PushToGit, ReadGitChangesToParents,
-    ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommitsBetween,
-    ReadGitCommitsToRebase, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions, ReadGitHead, ReadGitInfo, ReadGitLastMessage,
-    ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus, RebaseGit, RebaseGitBranch,
-    RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
-    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, StashGitChanges, TagGitCommit, UndoGitRewriting,
-    UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
+    GitRebaseStep, GitReceivedCommits, GitRemoteBranch, GitStagedSaved, GitStashedChanges, GitUpdate, GitUpdateMethod, HashGitContent,
+    ListGitCommitsAfter, ListGitFolder, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitUnmergedBranches, MergeInGit, PushToGit,
+    ReadFile, ReadGitChangesToParents, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages,
+    ReadGitCommitSubjects, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions,
+    ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitOutgoingCommits, ReadGitReceivedCommits, ReadGitSignatures, ReadGitStagedFile,
+    ReadGitStatus, RebaseGit, RebaseGitBranch, RemoveFromGit, RemoveGitRemote, RenameGitBranch, ResetGitPaths, ResolveGitRevision,
+    RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation,
+    SaveGitStagedFile, StashGitChanges, TagGitCommit, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
 };
 
 use crate::workers::{self, ProjectWorker};
@@ -61,6 +62,18 @@ impl Repository {
     /// For what isn't a request yet: git started by the user interface.
     pub fn here(&self) -> &jolt_git::Repository {
         &self.here
+    }
+
+    /// What a file has on disk.
+    pub(crate) async fn local_content(&self, path: &Path) -> std::result::Result<Vec<u8>, String> {
+        let read = ReadFile { path: workers::folder(path), most: u64::MAX };
+        match self.worker.ask(read).await {
+            Some(FileOnDisk::Content { content, .. }) => Ok(content),
+            Some(FileOnDisk::Missing) => Err("The file does not exist".into()),
+            Some(FileOnDisk::TooLarge(_)) => Err("The file is too large".into()),
+            Some(FileOnDisk::Failed(error)) => Err(error),
+            None => Err("No answer from the project's worker".into()),
+        }
     }
 
     /// A path in full for the worker. It may be given from the repository's root.
@@ -113,6 +126,20 @@ impl Repository {
     pub async fn staged_file(&self, path: &Path) -> Result<Option<StagedFile>> {
         let folder = self.worker.folder();
         self.read(ReadGitStagedFile { folder, path: self.at(path) }).await
+    }
+
+    /// Replaces the text that the index has of a file, unless it has another one by now than `expected`. It is asked for at once.
+    pub fn save_staged(
+        &self,
+        path: &Path,
+        expected: StagedFile,
+        content: Vec<u8>,
+        cx: &mut App,
+    ) -> BoxFuture<'static, Result<GitStagedSaved>> {
+        let path = self.at(path);
+        let request = |folder| SaveGitStagedFile { folder, path, expected, content };
+        let saved = workers::change(self.root(), request, &Progress::default(), cx);
+        Box::pin(async move { saved.await? })
     }
 
     /// The path that a file has in the last commit, from the repository's root: its old one if it was renamed since.

@@ -9,15 +9,16 @@ use jolt_git::{BlameCommit, BlameLine, BlameOptions, DetectMovements, Error, Fil
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    AnnotateGitFile, CheckGitIgnored, CheckGitTracked, FindGitCommittedPath, FindGitLastRevision, HashGitContent, ListGitFolder,
-    ListGitIgnoredPaths, ListGitTrackedFiles, ListGitUntrackedFiles, ReadGitFileContent, ReadGitFileModes, ReadGitFileRevisions,
-    ReadGitStagedFile,
+    AnnotateGitFile, CheckGitIgnored, CheckGitTracked, FindGitCommittedPath, FindGitLastRevision, GitStagedSaved, HashGitContent,
+    ListGitFolder, ListGitIgnoredPaths, ListGitTrackedFiles, ListGitUntrackedFiles, ReadGitFileContent, ReadGitFileModes,
+    ReadGitFileRevisions, ReadGitStagedFile, SaveGitStagedFile,
 };
 use crate::wire;
 
 messages! {
     ReadGitFileContent = ReadGitFileContent { folder, revision, path }
     ReadGitStagedFile = ReadGitStagedFile { folder, path }
+    SaveGitStagedFile = SaveGitStagedFile { folder, path, expected, content }
     FindGitCommittedPath = FindGitCommittedPath { folder, path }
     FindGitLastRevision = FindGitLastRevision { folder, path }
     CheckGitTracked = CheckGitTracked { folder, path }
@@ -35,6 +36,7 @@ messages! {
 results! {
     Vec<u8> = ReadGitFileContentAnswer { content }
     Option<StagedFile> = ReadGitStagedFileAnswer { file }
+    GitStagedSaved = SaveGitStagedFileAnswer { saved }
     HashMap<PathBuf, String> = ReadGitFileModesAnswer { files }
     String = HashGitContentAnswer { hash }
     Vec<PathBuf> = ListGitTrackedFilesAnswer { files }
@@ -50,6 +52,14 @@ wrapped! {
     Option<String> = FindGitLastRevisionAnswer { hash }
     bool = CheckGitTrackedAnswer { is_tracked }
     bool = CheckGitIgnoredAnswer { is_ignored }
+}
+
+choices! {
+    GitStagedSaved = GitStagedSaved in git_staged_saved {
+        Saved(file),
+        Changed,
+        Missing,
+    }
 }
 
 values! {

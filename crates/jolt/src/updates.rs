@@ -189,15 +189,17 @@ pub fn update_now(cx: &mut App) -> Result<(), String> {
             Err(error) => return log::error!("cannot update: {error:#}"),
         };
         cx.update(|cx| {
-            if !jolt_workbench::save_all(cx) {
-                return log::error!("cannot update: not everything could be saved");
-            }
-            log::info!("restarting to install Jolt {}", ready.version);
-            let projects = jolt_workbench::projects_to_reopen(cx).into_iter().map(Into::into);
-            match updater.install(ready, std::iter::once(REOPEN.into()).chain(projects).collect()) {
-                Ok(()) => cx.quit(),
-                Err(error) => log::error!("cannot update: {error:#}"),
-            }
+            jolt_workbench::save_all(cx, move |is_saved, cx| {
+                if !is_saved {
+                    return log::error!("cannot update: not everything could be saved");
+                }
+                log::info!("restarting to install Jolt {}", ready.version);
+                let projects = jolt_workbench::projects_to_reopen(cx).into_iter().map(Into::into);
+                match updater.install(ready, std::iter::once(REOPEN.into()).chain(projects).collect()) {
+                    Ok(()) => cx.quit(),
+                    Err(error) => log::error!("cannot update: {error:#}"),
+                }
+            });
         });
     })
     .detach();

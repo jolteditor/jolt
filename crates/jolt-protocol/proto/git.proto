@@ -138,6 +138,7 @@ message GitRequest {
     WatchGitConsole watch_git_console = 116;
     CheckGitMergeConflicts check_git_merge_conflicts = 117;
     ReadGitReceivedCommits read_git_received_commits = 118;
+    SaveGitStagedFile save_git_staged_file = 119;
   }
 }
 
@@ -261,5 +262,6 @@ message GitResponse {
     WatchGitConsoleAnswer watch_git_console = 116;
     CheckGitMergeConflictsAnswer check_git_merge_conflicts = 117;
     ReadGitReceivedCommitsAnswer read_git_received_commits = 118;
+    SaveGitStagedFileAnswer save_git_staged_file = 119;
   }
 }

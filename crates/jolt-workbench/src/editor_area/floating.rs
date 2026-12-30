@@ -41,7 +41,8 @@ impl Satellite {
                     area.save_all(SaveReason::Asked, window, cx);
                 }
                 "SaveDocument" => {
-                    area.save_one(i, window, cx);
+                    let path = area.tabs[i].path.clone();
+                    area.save_again(&path, window, cx);
                 }
                 "ChangeFileEncodingAction" => area.show_encodings_of_window(None, window, cx),
                 "PinActiveEditorTab" | "ConfigureEditorTabs" => {
@@ -171,18 +172,26 @@ impl EditorArea {
     }
     // DockWindow.installListeners closes the container's editors on native
     // close. A failed save keeps the frame and document alive.
+    /// Whether the window can close now. It is closed later once a text that isn't saved is.
     pub(super) fn close_floating(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.selected(side) else { return true };
         if self.tabs[i].mirrors.is_empty() {
-            if !self.save_one(i, window, cx) {
-                return false;
-            }
-            self.close(i, cx);
-        } else {
-            self.remove_view(i, side);
-            self.normalize_groups();
-            cx.notify();
+            let path = self.tabs[i].path.clone();
+            return crate::closing::closes_after(window, |close, window| {
+                self.once_saved(path.clone(), window, cx, move |this, is_saved, window, cx| {
+                    if is_saved {
+                        if let Some(i) = this.tabs.iter().position(|tab| tab.path == path) {
+                            this.close(i, cx);
+                        }
+                        this.groups.floating.remove(&side);
+                    }
+                    close(is_saved, window);
+                });
+            });
         }
+        self.remove_view(i, side);
+        self.normalize_groups();
+        cx.notify();
         self.groups.floating.remove(&side);
         true
     }

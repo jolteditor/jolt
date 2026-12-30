@@ -148,7 +148,7 @@ fn one_window(cx: &mut TestAppContext) {
     perform("PreviousProjectWindow", window, cx);
     type_text("3", cx);
     // Of all projects, in front or not.
-    assert!(cx.update(jolt_workbench::save_all));
+    assert!(save_all(cx));
     assert_eq!([&roots[0], &roots[1], &roots[2]].map(|root| text(root)), ["03text\n", "12text\n", "text\n"]);
 
     // A project that is open comes to the front.
@@ -439,7 +439,7 @@ fn restart(cx: &mut TestAppContext) {
     assert_eq!(jolt_workbench::last_open(), Some(last));
     assert_eq!(sidebar(cx)[1..], ["  a", "* b", "  c", "  d"]);
     assert_eq!(cx.read(jolt_workbench::projects_to_reopen), [1, 0, 2, 3].map(|index| roots[index].clone()));
-    assert!(cx.update(jolt_workbench::save_all));
+    assert!(save_all(cx));
     // Dragging changes the order, which is kept. The projects go on waiting.
     let drag = |from: f32, to: f32, cx: &mut TestAppContext| {
         let place = |row: f32| gpui::point(gpui::px(100.), gpui::px(line_at(row)));
@@ -1643,4 +1643,13 @@ fn opened_alone(cx: &mut TestAppContext) {
     cx.update(|cx| jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder"), Showing::InFront, |_, _, _| {}, cx));
     cx.run_until_parked_with_frame();
     assert_eq!(tree(cx), rows(&["* Scratch", "own.txt", "Opened Files", "second.json", "first.txt"]));
+}
+
+/// Saves the files of all projects, and whether that went well.
+fn save_all(cx: &mut TestAppContext) -> bool {
+    let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+    let saved = answer.clone();
+    cx.update(|cx| jolt_workbench::save_all(cx, move |is_saved, _| saved.set(Some(is_saved))));
+    cx.run_until_parked_with_frame();
+    answer.get().expect("an answer")
 }

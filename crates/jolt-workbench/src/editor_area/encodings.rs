@@ -34,7 +34,7 @@ use jolt_ui::title_panel::TitlePanel;
 
 use super::commands::FileStep;
 use super::file_dialogs::{CANCEL_ORDER, south_order};
-use super::files::{SaveOutcome, Stored};
+use super::files::Stored;
 use super::{EditorArea, EditorTab, storage};
 use crate::file_path_popup::PopupPlace;
 
@@ -84,28 +84,41 @@ pub(crate) enum EncodingsPlace {
 }
 
 impl EditorArea {
-    /// The file as the actions on its encoding see it; none if it has no text.
-    fn encoding_subject(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Subject> {
-        let text = self.document_editor(path, None, window, cx)?.read(cx).document().clone();
-        let bytes = storage::read(path).ok().flatten()?;
-        let state = self.entry(path)?.file.as_ref()?;
-        Some(Subject {
-            path: path.to_owned(),
-            bytes,
-            format: state.format,
-            detected: state.detected,
-            declared: state.declared(&text),
-            text,
-        })
+    /// Goes on with the file as the actions on its encoding see it; none if it has no text.
+    fn with_encoding_subject(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<Subject>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let own = path.to_owned();
+        self.with_document(path, window, cx, move |this, editor, window, cx| {
+            let text = editor.map(|editor| editor.read(cx).document().clone());
+            let state = this.entry(&own).and_then(|entry| entry.file.as_ref());
+            let subject = text.zip(state).map(|(text, state)| Subject {
+                path: own,
+                bytes: state.bytes().into_owned(),
+                format: state.format,
+                detected: state.detected,
+                declared: state.declared(&text),
+                text,
+            });
+            then(this, subject, window, cx);
+        });
     }
 
     /// The popup with the encodings for a file (`ChangeFileEncodingAction.createPopup`), which the status bar's widget has with the
     /// actions on the byte order mark (`EncodingPanelActions`).
     pub(crate) fn show_encodings(&mut self, path: &Path, place: EncodingsPlace, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(subject) = self.encoding_subject(path, window, cx) else { return };
-        if subject.refusal().is_some() {
-            return;
-        }
+        self.with_encoding_subject(path, window, cx, |this, subject, window, cx| {
+            if let Some(subject) = subject.filter(|subject| subject.refusal().is_none()) {
+                this.show_encodings_for(subject, place, window, cx);
+            }
+        });
+    }
+
+    fn show_encodings_for(&mut self, subject: Subject, place: EncodingsPlace, window: &mut Window, cx: &mut Context<Self>) {
         let (subject, root) = (Rc::new(subject), self.root.clone());
         let mut marks = Vec::new();
         if matches!(place, EncodingsPlace::Widget(_)) {
@@ -140,7 +153,10 @@ impl EditorArea {
             cx.defer(move |cx| {
                 let choose = |window: &mut Window, cx: &mut App| {
                     area.update(cx, |area, cx| match id.as_ref() {
-                        "AddBom" => _ = area.change_format(&subject.path, |format| FileFormat { bom: true, ..format }, window, cx),
+                        "AddBom" => {
+                            let add = |format| FileFormat { bom: true, ..format };
+                            area.change_formats(vec![subject.path.clone()], add, window, cx, |_, _, _, _| {});
+                        }
                         "RemoveBom" => area.remove_boms(vec![subject.path.clone()], window, cx),
                         id => {
                             if let Some(Some(charset)) = chosen(id) {
@@ -239,21 +255,21 @@ impl EditorArea {
                 }
             }
             Changing::Convert => {
-                match self.save_document(&path, window, cx) {
-                    SaveOutcome::Saved => {}
-                    SaveOutcome::Vetoed => return,
-                    SaveOutcome::Failed(path, error) => return self.show_save_failures(vec![(path, error)], window, cx),
-                }
-                let target = path.clone();
-                let convert = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
-                    if answer.is_ok() {
-                        this.convert(&path, charset, made, window, cx);
-                    } else if let Some(editor) = this.cached_editor(&path) {
-                        let text = message("dialog.message.cannot.save.the.file.0", &[&path.to_string_lossy()], cx);
-                        editor.update(cx, |editor, cx| editor.error_hint(text, cx));
+                self.once_saved(path.clone(), window, cx, move |this, is_saved, window, cx| {
+                    if !is_saved {
+                        return;
                     }
-                };
-                self.read_only_handler(cx.weak_entity()).ensure_writable(vec![target], self, convert, window, cx);
+                    let target = path.clone();
+                    let convert = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
+                        if answer.is_ok() {
+                            this.convert(&path, charset, made, window, cx);
+                        } else if let Some(editor) = this.cached_editor(&path) {
+                            let text = message("dialog.message.cannot.save.the.file.0", &[&path.to_string_lossy()], cx);
+                            editor.update(cx, |editor, cx| editor.error_hint(text, cx));
+                        }
+                    };
+                    this.read_only_handler(cx.weak_entity()).ensure_writable(vec![target], this, convert, window, cx);
+                });
             }
         }
     }
@@ -267,22 +283,21 @@ impl EditorArea {
         state.format = state.format.with_charset(charset);
         tab.preview = false;
         tab.record(dir.as_deref(), cx);
-        match self.save_document(path, window, cx) {
-            SaveOutcome::Failed(_, error) => {
+        let path = path.to_owned();
+        self.save_then(vec![Stored::Disk(path.clone())], window, cx, move |this, saved, window, cx| {
+            if let Some((_, error)) = saved.failures.first() {
                 let title = message("dialog.title.error.writing.file", &[], cx);
-                crate::dialogs::show_error(&title, error.to_string(), &["OK"], window, |_, _| {}, cx);
+                return crate::dialogs::show_error(&title, error.clone(), &["OK"], window, |_, _| {}, cx);
             }
-            outcome => {
-                // The file wasn't written by its document, which is read again therefore (`FileDocumentManagerImpl.contentsChanged`)
-                // and shows what became of the characters that the encoding lacks.
-                let text = self.cached_editor(path).map(|editor| editor.read(cx).document().contents());
-                let has_lost = text.is_some_and(|text| !charset.unmappable(&text).is_empty());
-                if has_lost && matches!(outcome, SaveOutcome::Saved) {
-                    self.replace(path, window, cx);
-                }
-                self.encoding_changed(made, cx);
+            // The file wasn't written by its document, which is read again therefore (`FileDocumentManagerImpl.contentsChanged`)
+            // and shows what became of the characters that the encoding lacks.
+            let text = this.cached_editor(&path).map(|editor| editor.read(cx).document().contents());
+            let has_lost = text.is_some_and(|text| !charset.unmappable(&text).is_empty());
+            if has_lost && saved.is_complete() {
+                this.replace(&path, window, cx);
             }
-        }
+            this.encoding_changed(made, cx);
+        });
     }
 
     /// `EncodingProjectManager.setEncoding`.
@@ -316,19 +331,19 @@ impl EditorArea {
 
     /// `RemoveBomAction`, for files; those in UTF-16 need theirs (`CharsetToolkit.getMandatoryBom`).
     pub(crate) fn remove_boms(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut mandatory = Vec::new();
-        for path in paths {
-            let plain = |format: FileFormat| FileFormat { bom: format.charset.mandatory_bom().is_some() && format.bom, ..format };
-            if self.change_format(&path, plain, window, cx).is_some_and(|format| format.bom) {
-                mandatory.push(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        let plain = |format: FileFormat| FileFormat { bom: format.charset.mandatory_bom().is_some() && format.bom, ..format };
+        self.change_formats(paths, plain, window, cx, |_, formats, window, cx| {
+            let mandatory = formats.iter().filter(|(_, format)| format.bom);
+            let mandatory: Vec<_> =
+                mandatory.map(|(path, _)| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+            if mandatory.is_empty() {
+                return;
             }
-        }
-        if !mandatory.is_empty() {
             let count = mandatory.len().to_string();
             let title = message("notification.title.was.unable.to.remove.bom.in", &[&count], cx);
             let content = message("notification.content.mandatory.bom.br", &[&count, &mandatory.join("<br/>    ")], cx);
             crate::workbench::notify(window, Notification::new("Failed to remove BOM", title, content, NotificationType::Error), cx);
-        }
+        });
     }
 
     /// Whether a file is in a wrong encoding, which it can still be read again in another
@@ -432,7 +447,7 @@ impl EditorArea {
         let text = editor.read(cx).document();
         let (asked, _) = text.wanted_encoding().filter(|(asked, _)| *asked != state.format.charset)?;
         let is_fixed = refuses_to_convert(&tab.path, state.declared(text)).is_some();
-        let is_writable = tab.stamp.is_some_and(|stamp| !stamp.readonly);
+        let is_writable = tab.stamp.is_some_and(|stamp| !stamp.is_read_only);
         (!is_fixed && is_writable && text.len_chars() > 0 && !encodings::ignores_asked(&tab.path)).then_some(asked)
     }
 
@@ -447,9 +462,11 @@ impl EditorArea {
             if wrong != system && tab.file.as_ref().is_some_and(|state| state.fits_system) {
                 let text = |key: &str| inspection_message(key, &[system.name()], cx);
                 fixes.push((text("reload.file.encoding.family.name"), |area, path, window, cx| {
-                    if let Some(subject) = area.encoding_subject(path, window, cx) {
-                        area.change_encoding(&subject, encodings::system(), Changing::Reload, window, cx);
-                    }
+                    area.with_encoding_subject(path, window, cx, |area, subject, window, cx| {
+                        if let Some(subject) = subject {
+                            area.change_encoding(&subject, encodings::system(), Changing::Reload, window, cx);
+                        }
+                    });
                 }));
                 fixes.push((text("set.project.encoding.family.name"), |area, _, window, cx| {
                     area.set_project_encoding(Some(encodings::system()), window, cx);
@@ -502,14 +519,21 @@ impl EditorArea {
 
     /// `ApplyEditorConfigEncodingQuickFix`. IntelliJ writes the text even if it loses characters; this asks before.
     fn apply_asked_encoding(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(subject) = self.encoding_subject(path, window, cx) else { return };
+        self.with_encoding_subject(path, window, cx, |this, subject, window, cx| {
+            if let Some(subject) = subject {
+                this.apply_asked_encoding_to(subject, window, cx);
+            }
+        });
+    }
+
+    fn apply_asked_encoding_to(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         let Some((asked, _)) = subject.text.wanted_encoding() else { return };
-        let (area, handle, path) = (cx.weak_entity(), window.window_handle(), path.to_owned());
+        let (area, handle, path) = (cx.weak_entity(), window.window_handle(), subject.path.clone());
         let apply = move |cx: &mut App| {
             let apply = |window: &mut Window, cx: &mut App| {
                 area.update(cx, |area, cx| {
                     encodings::set_asked(&area.root, &path, Some(asked));
-                    area.change_format(&path, |format| format.with_charset(asked), window, cx);
+                    area.change_formats(vec![path], move |format| format.with_charset(asked), window, cx, |_, _, _, _| {});
                 })
                 .ok();
             };
@@ -541,8 +565,11 @@ impl EditorArea {
 
     /// What was chosen on the settings page: asks how to change each file that has another encoding now, one after the other
     /// (`setMapping`), and takes the rest. A file that isn't to be changed loses the encoding it had, as in IntelliJ.
-    pub(crate) fn apply_encodings(&mut self, mut chosen: Encodings, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all(super::SaveReason::Asked, window, cx);
+    pub(crate) fn apply_encodings(&mut self, chosen: Encodings, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_all_then(super::SaveReason::Asked, window, cx, |this, _, window, cx| this.apply_encodings_to_saved(chosen, window, cx));
+    }
+
+    fn apply_encodings_to_saved(&mut self, mut chosen: Encodings, window: &mut Window, cx: &mut Context<Self>) {
         let before = encodings::of_project(&self.root).files;
         let is_content = |path: &Path| path.starts_with(&self.root) && !self.is_excluded(path);
         let files: BTreeMap<_, _> =
@@ -560,19 +587,21 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        while let Some((path, charset)) = asked.pop_front() {
-            let Some(subject) = self.encoding_subject(&path, window, cx) else {
-                chosen.files.remove(&path);
-                continue;
-            };
-            let over = jolt_settings::dialog_window(cx).unwrap_or_else(|| window.window_handle());
-            let done = move |this: &mut Self, is_agreed: bool, window: &mut Window, cx: &mut Context<Self>| {
-                if !is_agreed {
+        if let Some((path, charset)) = asked.pop_front() {
+            return self.with_encoding_subject(&path.clone(), window, cx, move |this, subject, window, cx| {
+                let Some(subject) = subject else {
                     chosen.files.remove(&path);
-                }
-                this.ask_for_encodings(asked, chosen, window, cx);
-            };
-            return self.choose_encoding(&Rc::new(subject), charset, over, done, window, cx);
+                    return this.ask_for_encodings(asked, chosen, window, cx);
+                };
+                let over = jolt_settings::dialog_window(cx).unwrap_or_else(|| window.window_handle());
+                let done = move |this: &mut Self, is_agreed: bool, window: &mut Window, cx: &mut Context<Self>| {
+                    if !is_agreed {
+                        chosen.files.remove(&path);
+                    }
+                    this.ask_for_encodings(asked, chosen, window, cx);
+                };
+                this.choose_encoding(&Rc::new(subject), charset, over, done, window, cx);
+            });
         }
         encodings::change(&self.root, |encodings| encodings.choose(chosen));
         self.read_again_in_their_encodings(window, cx);
@@ -581,7 +610,10 @@ impl EditorArea {
 
     /// `reloadAllFilesUnder`: reads the open files again whose encoding isn't what is chosen for them any more, everything saved.
     pub(crate) fn read_again_in_their_encodings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all(super::SaveReason::Asked, window, cx);
+        self.save_all_then(super::SaveReason::Asked, window, cx, |this, _, window, cx| this.read_in_their_encodings(window, cx));
+    }
+
+    fn read_in_their_encodings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for path in self.document_paths() {
             let is_same = |state: &storage::FileState| {
                 let read = jolt_editor::document::decode(&state.bytes(), &path);

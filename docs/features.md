@@ -5278,6 +5278,17 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
   explicit save, a file that can't be written; the page's pixels, dark and light.
 - **Not checked:** input methods, Windows and Linux.
 
+#### Opening and saving files
+
+`editor_area/{disk,loading,saving}.rs` in `jolt-workbench`, `files.rs` in `jolt-worker`. The project's worker reads and writes the files
+(`docs/remote.md`).
+
+- **Works:** a tab opens at once. If the text takes longer than 20 ms, it shows after 300 ms that it is loading. Typing goes on during a
+  save, and closing a tab, a project or Jolt waits for it. A file that changed on the disk since it was read isn't overwritten.
+- **Missing:** a hint in a dialog or a window that waits for a save on a slow connection; Cancel while a large file is loading.
+- **Checked:** typing, saving, the dialogs for conflicts and read-only files, line separators, encodings, closing a changed file and its
+  project, a deleted file, a file of 12 MB: the same pixels and contents as before, also with a slow worker.
+
 #### Advanced Settings page
 
 `pages/advanced.rs` in `jolt-settings` (`AdvancedSettingsConfigurable`); the settings are in `advanced_settings.rs` in `jolt-ui`, and what

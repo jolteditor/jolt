@@ -1,0 +1,132 @@
+// All requests about files, and their answers.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+message FileRequest {
+  oneof kind {
+    ReadFile read_file = 1;
+    ReadChangedFiles read_changed_files = 2;
+    SaveFiles save_files = 3;
+    ToggleFilesReadOnly toggle_files_read_only = 4;
+  }
+}
+
+message FileResponse {
+  oneof kind {
+    ReadFileAnswer read_file = 1;
+    ReadChangedFilesAnswer read_changed_files = 2;
+    SaveFilesAnswer save_files = 3;
+    ToggleFilesReadOnlyAnswer toggle_files_read_only = 4;
+  }
+}
+
+// Reads a file, unless it has more than `most` bytes.
+message ReadFile {
+  Path path = 1;
+  uint64 most = 2;
+}
+
+message ReadFileAnswer {
+  FileOnDisk file = 1;
+}
+
+// Reads those files that have other content than Jolt knows. The answers are in the order of the files.
+message ReadChangedFiles {
+  repeated KnownFile files = 1;
+  uint64 most = 2;
+  // Whether to read files whose stamp is the same, too.
+  bool is_thorough = 3;
+}
+
+message ReadChangedFilesAnswer {
+  repeated FileChange files = 1;
+}
+
+// Replaces the content of files, unless they have other content by now than Jolt has seen. The answers are in the order of the files.
+message SaveFiles {
+  repeated FileToSave files = 1;
+  // How many bytes of a file with other content are of use.
+  uint64 most = 2;
+}
+
+message SaveFilesAnswer {
+  repeated FileSaved files = 1;
+}
+
+// Makes files read-only, or those that are writable again. The answers are in the order of the files.
+message ToggleFilesReadOnly {
+  repeated Path paths = 1;
+}
+
+message ToggleFilesReadOnlyAnswer {
+  repeated FileToggled files = 1;
+}
+
+// By what a changed file is noticed without reading it.
+message FileStamp {
+  // In nanoseconds since 1970.
+  uint64 modified = 1;
+  uint64 size = 2;
+  bool is_read_only = 3;
+}
+
+message FileOnDisk {
+  oneof kind {
+    FileContent content = 1;
+    FileStamp too_large = 2;
+    Nothing missing = 3;
+    // What the system says.
+    string failed = 4;
+  }
+}
+
+message FileContent {
+  FileStamp stamp = 1;
+  bytes content = 2;
+}
+
+message KnownFile {
+  Path path = 1;
+  // None for a file that was missing, or whose text came from elsewhere.
+  FileStamp stamp = 2;
+  // The SHA-256 hash of the content. None if Jolt has no text of it.
+  optional bytes hash = 3;
+}
+
+message FileChange {
+  oneof kind {
+    Nothing none = 1;
+    // Only the stamp is another one.
+    FileStamp stamp = 2;
+    FileOnDisk file = 3;
+  }
+}
+
+message FileToSave {
+  Path path = 1;
+  // The SHA-256 hash of the content that this replaces. None if there must not be a file.
+  optional bytes expected = 2;
+  bytes content = 3;
+}
+
+message FileSaved {
+  oneof kind {
+    FileStamp saved = 1;
+    // It has other content by now, and stays.
+    FileOnDisk changed = 2;
+    // What the system says.
+    string failed = 3;
+  }
+}
+
+message FileToggled {
+  oneof kind {
+    FileStamp toggled = 1;
+    // What the system says.
+    string failed = 2;
+  }
+}

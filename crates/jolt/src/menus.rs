@@ -488,9 +488,11 @@ fn perform(id: &str, cx: &mut App) {
         "Exit" | "SaveAll" => {
             let quit = id == "Exit";
             cx.defer(move |cx| {
-                if jolt_workbench::save_all(cx) && quit {
-                    cx.quit()
-                }
+                jolt_workbench::save_all(cx, move |is_saved, cx| {
+                    if is_saved && quit {
+                        cx.quit()
+                    }
+                })
             })
         }
         // `OpenFileAction`: a folder chosen natively opens as a project.

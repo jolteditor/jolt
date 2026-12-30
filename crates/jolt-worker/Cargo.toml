@@ -13,6 +13,7 @@ jolt-git.workspace = true
 jolt-protocol.workspace = true
 jolt-vcs-log.workspace = true
 log.workspace = true
-
-[dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

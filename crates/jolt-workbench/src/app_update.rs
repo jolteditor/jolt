@@ -276,17 +276,33 @@ impl AppUpdate {
     }
 
     /// Quits, for the helper to install the update and open the same projects again (`restartLaterAndRunCommand`).
-    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    /// `then` hears whether it does.
+    pub(crate) fn restart(&mut self, cx: &mut Context<Self>, then: impl FnOnce(Result<()>, &mut App) + 'static) {
+        if let Err(error) = self.can_restart() {
+            return then(Err(error), cx);
+        }
+        let this = cx.entity();
+        crate::save_all(cx, move |is_saved, cx| {
+            let restarted = match is_saved {
+                true => this.update(cx, |this, cx| this.restart_saved(cx)),
+                false => Err(anyhow!("Not everything could be saved")),
+            };
+            then(restarted, cx);
+        });
+    }
+
+    /// Asked before anything is given away, so that the update can be tried again.
+    fn can_restart(&self) -> Result<()> {
         if self.ready.is_none() {
             return Err(anyhow!("There is no update to install"));
         }
-        // Asked before anything is given away, so that the update can be tried again.
         if self.updater.others_run()? {
             return Err(anyhow!("Another window of {} is running as a program of its own. Close it first.", self.product));
         }
-        if !crate::save_all(cx) {
-            return Err(anyhow!("Not everything could be saved"));
-        }
+        Ok(())
+    }
+
+    fn restart_saved(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let projects = crate::projects_to_reopen(cx).into_iter().map(OsString::from);
         let arguments = std::iter::once(self.reopen.clone()).chain(projects).collect();
         if let Some(ready) = self.ready.take()

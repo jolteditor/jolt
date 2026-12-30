@@ -78,15 +78,19 @@ impl Workbench {
         if files.is_empty() {
             return;
         }
-        let written = self.editors.update(cx, |editors, cx| {
+        let (folder, files) = (folder.to_owned(), files.to_vec());
+        let (commit_view, file) = (self.commit_view.clone(), ignore_file.clone());
+        let written = move |_: &mut EditorArea, written: Result<bool, String>, _: &mut Window, cx: &mut Context<EditorArea>| {
+            if let Err(error) = written {
+                log::error!("cannot write {}: {error}", file.display());
+            }
+            cx.defer(move |cx| commit_view.update(cx, |view, cx| view.refresh(cx)));
+        };
+        self.editors.update(cx, |editors, cx| {
             editors.open(ignore_file.clone(), window, cx);
-            editors.rewrite(&ignore_file, |text| (with_entries(text.unwrap_or_default(), folder, files), true), window, cx)
+            let add = move |text: Option<&str>| (with_entries(text.unwrap_or_default(), &folder, &files), true);
+            editors.rewrite(&ignore_file, add, window, cx, written);
         });
-        if let Err(error) = written {
-            log::error!("cannot write {}: {error}", ignore_file.display());
-        }
-        // Once it is saved.
-        cx.defer_in(window, |this, _, cx| this.commit_view.update(cx, |view, cx| view.refresh(cx)));
     }
 
     /// `CreateNewIgnoreFileAction`: asks over `window`, then makes the file in `root`.

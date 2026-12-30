@@ -9,7 +9,7 @@
 //! staging area shows and changes. A save, or leaving the comparison, writes it into the index and leaves the file on disk
 //! alone.
 
-use super::files::{SaveOutcome, Stored};
+use super::files::Stored;
 use super::storage::FileState;
 use super::*;
 use crate::change_diff::ChangeRequest;
@@ -35,12 +35,10 @@ impl Staged {
         Ok(Some(Self { repository: repository.clone(), path: path.to_path_buf(), file, bytes }))
     }
 
-    /// The same at once, for saving and for what the user is asked then, which don't go through the worker yet.
-    pub fn read_here(repository: &Repository, path: &Path) -> Result<Option<Self>, String> {
-        let here = repository.here();
-        let Some(file) = here.staged_file(path).map_err(|error| error.0)? else { return Ok(None) };
-        let bytes = here.file_content("", path).map_err(|error| error.0)?;
-        Ok(Some(Self { repository: repository.clone(), path: path.to_path_buf(), file, bytes }))
+    /// The same, asked for at once.
+    pub fn read_now(repository: &Repository, path: &Path) -> BoxFuture<'static, Result<Option<Self>, String>> {
+        let (repository, path) = (repository.clone(), path.to_owned());
+        Box::pin(async move { Self::read(&repository, &path).await })
     }
 
     /// None for a file that isn't text.
@@ -50,17 +48,17 @@ impl Staged {
 }
 
 pub(super) struct StagedDocument {
-    repository: Repository,
-    path: PathBuf,
+    pub repository: Repository,
+    pub path: PathBuf,
     /// What the index held when the text was read or written (`GitIndexVirtualFile.CachedData`).
-    file: StagedFile,
+    pub file: StagedFile,
     editor: Entity<Editor>,
-    state: FileState,
+    pub state: FileState,
     _changes: gpui::Subscription,
 }
 
 impl EditorArea {
-    fn staged_document(&mut self, path: &Path) -> Option<&mut StagedDocument> {
+    pub(super) fn staged_document(&mut self, path: &Path) -> Option<&mut StagedDocument> {
         self.staged_documents.iter_mut().find(|document| document.path == path)
     }
 
@@ -164,21 +162,26 @@ impl EditorArea {
         }
     }
 
-    /// What the index holds of a file whose document has unsaved changes, and that document's editor.
-    pub(super) fn conflicting_staged(&mut self, path: &Path) -> Option<(Staged, Entity<Editor>)> {
-        let document = self.staged_document(path).filter(|document| document.state.dirty)?;
-        let editor = document.editor.clone();
-        Some((Staged::read_here(&document.repository, path).ok().flatten()?, editor))
+    /// What the index holds of a staged document's file.
+    pub(super) fn read_staged(&mut self, path: &Path) -> BoxFuture<'static, Result<Option<Staged>, String>> {
+        match self.staged_document(path) {
+            Some(document) => Staged::read_now(&document.repository, path),
+            None => Box::pin(async { Ok(None) }),
+        }
+    }
+
+    pub(super) fn is_staged_unsaved(&mut self, path: &Path) -> bool {
+        self.staged_document(path).is_some_and(|document| document.state.dirty)
     }
 
     /// Reads what the index holds of a staged document's file again, over its unsaved changes.
-    pub(super) fn revert_staged(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(document) = self.staged_document(path) else { return };
-        match Staged::read_here(&document.repository, path) {
-            Ok(Some(staged)) => self.load_staged(staged, cx),
-            Ok(None) => self.staged_documents.retain(|document| document.path != path),
+    pub(super) fn revert_staged(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let (read, path) = (self.read_staged(path), path.to_owned());
+        self.go_on(read, window, cx, move |this, read, _, cx| match read {
+            Ok(Some(staged)) => this.load_staged(staged, cx),
+            Ok(None) => this.staged_documents.retain(|document| document.path != path),
             Err(error) => log::error!("cannot read the staged file: {error}"),
-        }
+        });
     }
 
     /// The repository may have changed: reads the staged files again that differ (`GitIndexFileSystemRefresher.refresh`).
@@ -233,64 +236,6 @@ impl EditorArea {
         }
     }
 
-    /// Writes the unsaved text of a staged file into the index (`GitIndexFileSystemRefresher.write`). If the index has another
-    /// text by now, it isn't written: the user is asked which one to keep.
-    pub(super) fn save_staged(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> SaveOutcome {
-        let stored = Stored::Index(path.to_path_buf());
-        if self.conflicts.contains(&stored) {
-            return SaveOutcome::Vetoed;
-        }
-        let Some(own) = self.staged_document(path).map(|document| document.editor.clone()) else { return SaveOutcome::Saved };
-        let active = self.focused_editor_of(&own, window, cx);
-        let is_active = active.is_some();
-        let editor = active.unwrap_or(own);
-        let Some(document) = self.staged_document(path) else { return SaveOutcome::Saved };
-        if !document.state.dirty && !editor.read(cx).has_spaces_to_strip() {
-            return SaveOutcome::Saved;
-        }
-        editor.update(cx, |editor, cx| editor.prepare_to_save(is_active, cx));
-        let text = editor.read(cx).document().clone();
-        document.state.changed(&text);
-        if document.state.dirty {
-            let failed = |error: jolt_git::Error| SaveOutcome::Failed(stored.clone(), std::io::Error::other(error.0));
-            match document.repository.here().staged_file(path) {
-                Ok(Some(now)) if now == document.file => {}
-                Ok(Some(_)) => {
-                    self.queue_conflict(stored, window, cx);
-                    return SaveOutcome::Vetoed;
-                }
-                Ok(None) => {
-                    self.staged_documents.retain(|document| document.path != path);
-                    return SaveOutcome::Saved;
-                }
-                Err(error) => {
-                    document.state.failed = true;
-                    return failed(error);
-                }
-            }
-            document.state.format = document.state.format.for_writing(&text);
-            let bytes = document.state.bytes_for(&text);
-            match document.repository.here().write_staged(path, &document.file, &bytes) {
-                Ok(file) => document.file = file,
-                Err(error) => {
-                    document.state.failed = true;
-                    return failed(error);
-                }
-            }
-            document.state.written(text, &bytes);
-            cx.emit(EditorAreaEvent::VcsChanged);
-        }
-        editor.update(cx, |editor, cx| editor.saved(is_active, cx));
-        cx.notify();
-        SaveOutcome::Saved
-    }
-
-    /// Whether saving when idle leaves a staged document out, as it does files.
-    pub(super) fn is_staged_not_to_save_when_idle(&self, path: &Path, cx: &App) -> bool {
-        let document = self.staged_documents.iter().find(|document| document.path == path);
-        document.is_none_or(|document| document.state.failed || document.editor.read(cx).is_composing())
-    }
-
     pub(super) fn staged_document_paths(&self) -> Vec<PathBuf> {
         self.staged_documents.iter().map(|document| document.path.clone()).collect()
     }
@@ -305,17 +250,11 @@ impl EditorArea {
             });
             in_tab || shown.and_then(ChangeRequest::staged_path) == Some(path)
         };
-        let mut failures = Vec::new();
-        for path in self.staged_document_paths() {
-            if is_shown(self, &path) {
-                continue;
-            }
-            if let SaveOutcome::Failed(stored, error) = self.save_staged(&path, window, cx) {
-                failures.push((stored, error));
-            }
+        let paths: Vec<PathBuf> = self.staged_document_paths().into_iter().filter(|path| !is_shown(self, path)).collect();
+        let stored = paths.iter().cloned().map(Stored::Index).collect();
+        self.save_or_tell(stored, window, cx, move |this, _, _, cx| {
             let is_kept = |document: &StagedDocument| document.state.dirty || document.editor.read(cx).has_history();
-            self.staged_documents.retain(|document| document.path != path || is_kept(document));
-        }
-        self.show_save_failures(failures, window, cx);
+            this.staged_documents.retain(|document| !paths.contains(&document.path) || is_kept(document));
+        });
     }
 }

@@ -153,11 +153,13 @@ impl Workbench {
             }
             BROWSER => {
                 // `BaseOpenInBrowserAction.Handler.openInBrowser`: the documents are saved first.
-                self.editors.update(cx, |editors, cx| editors.save_all(SaveReason::Asked, window, cx));
-                match jolt_lsp::path_to_uri(path) {
-                    Ok(uri) => cx.open_url(uri.as_str()),
-                    Err(error) => log::warn!("{error:#}"),
-                }
+                let path = path.to_owned();
+                let open =
+                    move |_: &mut EditorArea, _: bool, _: &mut Window, cx: &mut Context<EditorArea>| match jolt_lsp::path_to_uri(&path) {
+                        Ok(uri) => cx.open_url(uri.as_str()),
+                        Err(error) => log::warn!("{error:#}"),
+                    };
+                self.editors.update(cx, |editors, cx| editors.save_all_then(SaveReason::Asked, window, cx, open));
             }
             FILE_MANAGER => context_menus::reveal(path, cx),
             _ => {

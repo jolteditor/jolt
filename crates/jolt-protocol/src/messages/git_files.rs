@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use jolt_git::BlameOptions;
+use jolt_git::{BlameOptions, StagedFile};
 
 use crate::WorkerPath;
 
@@ -19,6 +19,23 @@ pub struct ReadGitFileContent {
 pub struct ReadGitStagedFile {
     pub folder: WorkerPath,
     pub path: WorkerPath,
+}
+
+/// Replaces the text that the index has of a file, unless it has another one by now than `expected`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveGitStagedFile {
+    pub folder: WorkerPath,
+    pub path: WorkerPath,
+    pub expected: StagedFile,
+    pub content: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitStagedSaved {
+    Saved(StagedFile),
+    /// It has another text by now, and stays.
+    Changed,
+    Missing,
 }
 
 /// The path that a file has in the last commit, from the repository's root: its old one if it was renamed since.

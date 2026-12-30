@@ -9,7 +9,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, Keystroke, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, canvas, div, point, px, size,
 };
-use jolt_editor::{Document, Editor, Excerpt, Opened, SnippetLook};
+use jolt_editor::{Document, Editor, Excerpt, SnippetLook};
 use jolt_lsp::FileSymbol;
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::colored_text::{CellFont, ColoredCell, Fragment};
@@ -33,7 +33,7 @@ use jolt_ui::text_metrics::FontMetrics;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, Theme};
 
-use crate::editor_area::EditorArea;
+use crate::editor_area::{EditorArea, disk};
 use crate::language_servers::LanguageServers;
 use crate::place_history::Place;
 
@@ -155,6 +155,8 @@ pub(crate) struct RecentLocations {
     window: Option<AnyWindowHandle>,
     mouse: Entity<WindowMouse>,
     closed: bool,
+    /// Reads the files of the places.
+    loading: Option<gpui::Task<()>>,
     /// The colors and breadcrumbs being found out.
     finding: Vec<gpui::Task<()>>,
     _keys: gpui::Subscription,
@@ -256,6 +258,7 @@ impl RecentLocations {
             window: None,
             mouse: cx.new(|_| WindowMouse::default()),
             closed: false,
+            loading: None,
             finding: Vec::new(),
             _keys: keys,
         }
@@ -264,18 +267,6 @@ impl RecentLocations {
     /// `updateModel`: takes the places anew, with nothing typed and the first one selected.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(area) = self.area.upgrade() else { return };
-        let mut read: HashMap<PathBuf, Option<Arc<Document>>> = HashMap::new();
-        let mut document = |path: &Path, cx: &App| {
-            if let Some(editor) = area.read(cx).cached_editor(path) {
-                return Some(editor.read(cx).document().clone());
-            }
-            let read = read.entry(path.to_path_buf()).or_insert_with(|| match jolt_editor::document::open(path) {
-                Opened::Text(document) => Some(document),
-                _ => None,
-            });
-            read.clone()
-        };
-        let mut items = Vec::new();
         let places = match self.source {
             Source::History => area.read(cx).recent_places(self.only_edited),
             Source::Scratches => {
@@ -285,8 +276,32 @@ impl RecentLocations {
                 files.into_iter().map(|path| Place { path, line: 0, column: 0, time: None, view: None }).collect()
             }
         };
+        let mut documents = HashMap::new();
+        let mut unread = Vec::new();
+        for Place { path, .. } in &places {
+            match area.read(cx).cached_editor(path) {
+                Some(editor) => _ = documents.insert(path.clone(), editor.read(cx).document().clone()),
+                None if unread.contains(path) => {}
+                None => unread.push(path.clone()),
+            }
+        }
+        let read = disk::texts(&self.root, unread, cx);
+        self.loading = crate::workers::then_in(read, self, window, cx, move |this, read, window, cx| {
+            documents.extend(read);
+            this.show_places(places, &documents, window, cx);
+        });
+    }
+
+    fn show_places(
+        &mut self,
+        places: Vec<Place>,
+        documents: &HashMap<PathBuf, Arc<Document>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = Vec::new();
         for place in places {
-            let Some(document) = document(&place.path, cx) else { continue };
+            let Some(document) = documents.get(&place.path).cloned() else { continue };
             let lines = lines_around(&document, place.line);
             let lines = *lines.start()..lines.end() + 1;
             let cut = |line| document.line_slice(line, 0, LINE_LIMIT);

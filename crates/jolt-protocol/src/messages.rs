@@ -16,6 +16,7 @@ use crate::convert::{Field, Unknown};
 use crate::server::{Answering, Updates};
 use crate::wire;
 
+mod files;
 mod git_branches;
 mod git_commits;
 mod git_console;
@@ -31,6 +32,7 @@ mod git_rewriting;
 mod git_stashes;
 mod git_tags;
 
+pub use files::*;
 pub use git_branches::*;
 pub use git_commits::*;
 pub use git_console::*;
@@ -179,6 +181,11 @@ macro_rules! requests {
                 }
             }
 
+            /// Whether what is asked for later has to wait for it: it is to find the files as they are saved.
+            pub(crate) fn goes_first(&self) -> bool {
+                matches!(self, Self::SaveFiles(_) | Self::ToggleFilesReadOnly(_) | Self::SaveGitStagedFile(_))
+            }
+
             pub(crate) fn encoded(self) -> wire::request::Kind {
                 match self {
                     $($(Self::$name(request) => {
@@ -259,6 +266,12 @@ macro_rules! requests {
 }
 
 requests! {
+    File = (FileRequest in file_request, FileResponse in file_response) {
+        ReadFile = "read_file" -> FileOnDisk;
+        ReadChangedFiles = "read_changed_files" -> Vec<FileChange>;
+        SaveFiles = "save_files" -> Vec<FileSaved>, changes;
+        ToggleFilesReadOnly = "toggle_files_read_only" -> Vec<FileToggled>, changes;
+    }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;
         ReadGitChanges = "read_git_changes" -> Option<GitChanges>;
@@ -292,6 +305,7 @@ requests! {
         ReadGitFileHistory = "read_git_file_history" -> Result<GitFileHistory, HistoryError>;
         ReadGitFileContent = "read_git_file_content" -> Result<Vec<u8>, Error>;
         ReadGitStagedFile = "read_git_staged_file" -> Result<Option<StagedFile>, Error>;
+        SaveGitStagedFile = "save_git_staged_file" -> Result<GitStagedSaved, Error>, changes;
         FindGitCommittedPath = "find_git_committed_path" -> PathBuf;
         FindGitLastRevision = "find_git_last_revision" -> Option<String>;
         CheckGitTracked = "check_git_tracked" -> bool;

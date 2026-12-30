@@ -1232,6 +1232,11 @@ impl Repository {
         Ok(StagedFile { mode: staged.mode.clone(), blob })
     }
 
+    /// The hash that a text has in the index as the file at `path`.
+    pub fn staged_hash(&self, path: &Path, content: &[u8]) -> Result<String> {
+        self.hash(&["--path", &self.relative(path)], content)
+    }
+
     /// Stores a text as the file at `relative` would be, through its filters, and returns its hash (`GitIndexUtil.hashObject`).
     fn hash_object(&self, relative: &str, content: &[u8]) -> Result<String> {
         self.hash(&["-w", "--path", relative], content)

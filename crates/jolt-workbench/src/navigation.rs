@@ -23,7 +23,7 @@ use jolt_lsp::types::SymbolKind;
 use jolt_lsp::{Client, Destination, FileSymbol, Links, Reference, Target};
 use ropey::Rope;
 
-use crate::editor_area::{EditorArea, EditorAreaEvent};
+use crate::editor_area::{EditorArea, EditorAreaEvent, disk};
 use crate::find_files::ALL_PLACES;
 use crate::language_servers::LanguageServers;
 use crate::target_popup::{self, TargetPresentation, TargetRows};
@@ -90,7 +90,7 @@ impl Navigator {
     }
 }
 
-/// Where the targets are shown to be: the text of each one's file, from its document or the disk.
+/// Where the targets are shown to be: the text of each one's file, from its document or the project's worker.
 pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<PathBuf, Rope> {
     let mut texts = HashMap::new();
     let mut unread = Vec::new();
@@ -107,14 +107,9 @@ pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, 
             None => unread.push(target.path.clone()),
         }
     }
-    let read = cx.background_spawn(async move {
-        let read = |path: PathBuf| {
-            let document = jolt_editor::document::decode(&std::fs::read(&path).ok()?, &path)?;
-            Some((path, document.rope().clone()))
-        };
-        unread.into_iter().filter_map(read).collect::<Vec<_>>()
-    });
-    texts.extend(read.await);
+    if let Ok(read) = editors.update(cx, |editors, cx| disk::texts(editors.root(), unread, cx)) {
+        texts.extend(read.await.into_iter().map(|(path, document)| (path, document.rope().clone())));
+    }
     texts
 }
 

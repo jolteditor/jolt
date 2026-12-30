@@ -424,11 +424,11 @@ impl EditorTab {
         if self.in_side(side) {
             return;
         }
-        let TabContent::Editor(ed) = &self.content else {
-            if let TabContent::Notice(text) = &self.content {
-                self.mirrors.insert(side, TabContent::Notice(text.clone()));
-            }
-            return;
+        let ed = match &self.content {
+            TabContent::Editor(editor) => editor,
+            TabContent::Notice(text) => return drop(self.mirrors.insert(side, TabContent::Notice(text.clone()))),
+            TabContent::Loading(loading) => return drop(self.mirrors.insert(side, TabContent::Loading(loading.clone()))),
+            TabContent::Diff(_) | TabContent::Log(_) => return,
         };
         let other = EditorArea::build_content(Opened::Text(ed.read(cx).document().clone()), window, cx);
         if let TabContent::Editor(copy) = &other {
@@ -919,6 +919,10 @@ impl EditorArea {
                 crate::clipboard_diff::message_panel(crate::clipboard_diff::CANT_LOAD, cx).into_any_element()
             }
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
+            Some(TabContent::Loading(loading)) => {
+                let background = editor::background(cx.theme());
+                div().relative().size_full().bg(background).child(loading.shown.clone()).into_any_element()
+            }
             Some(TabContent::Diff(diff)) => diff.view.clone().into_any_element(),
             Some(TabContent::Log(log)) => log.view.clone().into_any_element(),
             None => self.render_empty(cx).into_any_element(),
