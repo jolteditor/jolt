@@ -7,10 +7,8 @@
 //! What the main toolbar's branch widget shows of the repository: the branch, or what it is in the middle of. In a project that isn't
 //! trusted it says so.
 
-use std::path::Path;
-
 use gpui::{App, SharedString};
-use jolt_git::{Repository, RepositoryState};
+use jolt_git::{CheckedOut, RepositoryState};
 use jolt_ui::icons::general;
 
 use crate::branches_popup::truncate_branch_name;
@@ -28,28 +26,19 @@ pub struct BranchWidget {
 }
 
 impl BranchWidget {
-    /// For the project at `root`. One that isn't trusted is in safe mode, whether it has a repository or not.
-    pub(crate) fn shown(root: &Path, trusted: bool, cx: &App) -> Option<Self> {
-        if !trusted {
-            let tooltip = "Git and language servers are disabled until you trust this project";
-            return Some(Self { icon: WARNING, text: "Safe Mode".into(), tooltip: Some(tooltip.into()) });
-        }
-        Repository::discover(root).map(|repository| Self::of(&repository, cx))
+    /// For a project that isn't trusted, whether it has a repository or not.
+    pub(crate) fn safe_mode() -> Self {
+        let tooltip = "Git and language servers are disabled until you trust this project";
+        Self { icon: WARNING, text: "Safe Mode".into(), tooltip: Some(tooltip.into()) }
     }
 
-    pub(crate) fn of(repository: &Repository, cx: &App) -> Self {
-        let state = repository.state();
-        let detached = state == RepositoryState::Detached;
-        let tag = detached.then(|| repository.tag_at_head()).flatten();
+    pub(crate) fn of(checked_out: CheckedOut, cx: &App) -> Self {
+        let CheckedOut { state, branch, detached_hash, tag } = checked_out;
         // `GitRepository.calcIcon`.
         let icon = match state {
             RepositoryState::Normal => general::VCS,
             RepositoryState::Detached if tag.is_some() => "new/branchLabel.svg",
             _ => WARNING,
-        };
-        let branch = match state {
-            RepositoryState::Rebasing => repository.rebased_branch(),
-            _ => repository.current_branch(),
         };
         let name = branch.as_deref().map(truncate_branch_name).unwrap_or_default();
         let in_the_middle = |key: &str| bundle(GIT, key, &[&name], cx);
@@ -58,7 +47,7 @@ impl BranchWidget {
             RepositoryState::Normal => name.clone(),
             RepositoryState::Detached => match tag {
                 Some(tag) => truncate_branch_name(&tag),
-                None => repository.detached_hash().unwrap_or_else(|| bundle(GIT, "git.status.bar.widget.text.unknown", &[], cx)),
+                None => detached_hash.unwrap_or_else(|| bundle(GIT, "git.status.bar.widget.text.unknown", &[], cx)),
             },
             RepositoryState::Merging => in_the_middle("git.status.bar.widget.text.merge"),
             RepositoryState::Rebasing => in_the_middle("git.status.bar.widget.text.rebase"),
@@ -77,6 +66,8 @@ impl BranchWidget {
 
 #[cfg(test)]
 mod tests {
+    use jolt_git::Repository;
+
     use super::*;
 
     #[gpui::test]
@@ -106,7 +97,7 @@ mod tests {
         commit("second");
         let repository = Repository::locate(folder.path()).expect("the repository");
         let shown = |cx: &mut gpui::TestAppContext| {
-            let widget = cx.update(|cx| BranchWidget::of(&repository, cx));
+            let widget = cx.update(|cx| BranchWidget::of(repository.checked_out(), cx));
             (widget.icon, widget.text.to_string(), widget.tooltip.map(|tooltip| tooltip.to_string()).unwrap_or_default())
         };
         let on_main = "Git Branch: main".to_owned();

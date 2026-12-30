@@ -183,6 +183,7 @@ mod update_project;
 mod usage_preview;
 mod usage_view;
 mod workbench;
+mod workers;
 mod worktree_operations;
 
 use std::path::PathBuf;

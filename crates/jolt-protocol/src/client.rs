@@ -1,0 +1,277 @@
+//! Jolt's side of a connection.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_channel::Sender;
+use futures::channel::oneshot;
+
+use crate::messages::{Ask, Greeting, Response};
+use crate::pipe::{Message, Pipe};
+use crate::wire;
+
+/// Why a request has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// The connection ended.
+    Ended,
+    /// The worker is of a version that doesn't know the request.
+    NotSupported,
+    /// The worker is of a version that this Jolt can't work with.
+    OtherVersion(Greeting),
+    /// One of the two can't read what the other sent.
+    Unreadable(String),
+}
+
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ended => f.write_str("the connection has ended"),
+            Self::NotSupported => f.write_str("not supported by the worker's version"),
+            Self::OtherVersion(worker) => write!(f, "the worker's version is {}", worker.version),
+            Self::Unreadable(error) => write!(f, "a message can't be read: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
+/// Asks a worker. Its clones share the connection, which ends with the last of them.
+#[derive(Clone)]
+pub struct Client {
+    outgoing: Sender<Message>,
+    connection: Arc<Mutex<Connection>>,
+}
+
+/// Reads an answer and passes it to who asked, or why there is none.
+type PassOn = Box<dyn FnOnce(Result<wire::response::Kind, NoAnswer>) + Send>;
+
+#[derive(Default)]
+struct Connection {
+    last_number: u64,
+    /// Who waits for the answer to which request.
+    waiting: HashMap<u64, PassOn>,
+    worker: Option<Greeting>,
+    /// Why there are no more answers.
+    end: Option<NoAnswer>,
+}
+
+impl Client {
+    /// Also the task that reads the answers, which has to run for as long as there is a client.
+    pub fn new(pipe: Pipe) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let Pipe { outgoing, incoming } = pipe;
+        let ours = Greeting::of_client();
+        // Sending fails if nobody is there to get it. The connection ends then, which is the answer.
+        drop(outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(ours.clone().into()))));
+        let client = Self { outgoing, connection: Arc::default() };
+        let connection = client.connection.clone();
+        let read_answers = async move {
+            let mut end = NoAnswer::Ended;
+            while let Ok(message) = incoming.recv().await {
+                match wire::decoded(&message) {
+                    Ok(Some(wire::envelope::Kind::Response(wire::Response { number, kind }))) => {
+                        let pass_on = lock(&connection).waiting.remove(&number);
+                        let kind = kind.ok_or_else(|| NoAnswer::Unreadable("a response of an unknown kind".to_owned()));
+                        if let Some(pass_on) = pass_on {
+                            pass_on(kind);
+                        }
+                    }
+                    Ok(Some(wire::envelope::Kind::Greeting(worker))) => {
+                        let worker = Greeting::from(worker);
+                        if !ours.fits(&worker) {
+                            end = NoAnswer::OtherVersion(worker);
+                            break;
+                        }
+                        lock(&connection).worker = Some(worker);
+                    }
+                    // What a newer worker says without being asked.
+                    Ok(_) => {}
+                    Err(error) => {
+                        end = NoAnswer::Unreadable(error.to_string());
+                        break;
+                    }
+                }
+            }
+            let waiting = {
+                let mut connection = lock(&connection);
+                connection.end = Some(end.clone());
+                std::mem::take(&mut connection.waiting)
+            };
+            waiting.into_values().for_each(|pass_on| pass_on(Err(end.clone())));
+        };
+        (client, read_answers)
+    }
+
+    /// Whether the worker knows a request. Until it has said what it knows, it is assumed to.
+    pub fn supports<R: Ask>(&self) -> bool {
+        lock(&self.connection).worker.as_ref().is_none_or(|worker| worker.requests.iter().any(|name| name == R::NAME))
+    }
+
+    /// Sends a request at once, so that requests arrive in the order that they were made in. Answers may come in another order.
+    pub fn ask<R: Ask>(&self, request: R) -> impl Future<Output = Result<R::Answer, NoAnswer>> + Send + use<R> {
+        let (answer, answered) = oneshot::channel();
+        let pass_on = Box::new(move |response: Result<wire::response::Kind, NoAnswer>| {
+            // Whoever asked may have lost interest.
+            drop(answer.send(response.and_then(read::<R>)));
+        });
+        if let Some(number) = self.wait(pass_on) {
+            let request = wire::Request { number, kind: Some(request.into().encoded()) };
+            drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
+        }
+        async move { answered.await.unwrap_or(Err(NoAnswer::Ended)) }
+    }
+
+    /// The number for a request, whose answer `pass_on` gets. `None` if there will be none.
+    fn wait(&self, pass_on: PassOn) -> Option<u64> {
+        let mut connection = lock(&self.connection);
+        if let Some(end) = connection.end.clone() {
+            drop(connection);
+            pass_on(Err(end));
+            return None;
+        }
+        connection.last_number += 1;
+        let number = connection.last_number;
+        connection.waiting.insert(number, pass_on);
+        Some(number)
+    }
+}
+
+fn read<R: Ask>(response: wire::response::Kind) -> Result<R::Answer, NoAnswer> {
+    match response {
+        wire::response::Kind::NotSupported(_) => Err(NoAnswer::NotSupported),
+        wire::response::Kind::Invalid(wire::Invalid { what }) => Err(NoAnswer::Unreadable(what)),
+        answer => {
+            let response = Response::decoded(answer).map_err(|unknown| NoAnswer::Unreadable(unknown.to_string()))?;
+            response.and_then(R::answer).ok_or_else(|| NoAnswer::Unreadable("the answer to another request".to_owned()))
+        }
+    }
+}
+
+fn lock(connection: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    connection.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+    use futures::executor::block_on;
+    use jolt_git::{CheckedOut, RepositoryState};
+
+    use super::*;
+    use crate::{MachinePath, ReadChanges, ReadCheckedOut, pipe};
+
+    fn request(folder: &str) -> ReadCheckedOut {
+        ReadCheckedOut { folder: MachinePath::local(folder.as_ref()).on_machine().clone() }
+    }
+
+    fn checked_out(branch: &str) -> Option<CheckedOut> {
+        Some(CheckedOut { state: RepositoryState::Normal, branch: Some(branch.to_owned()), detached_hash: None, tag: None })
+    }
+
+    fn respond(worker: &Pipe, number: u64, kind: wire::response::Kind) {
+        let response = wire::envelope::Kind::Response(wire::Response { number, kind: Some(kind) });
+        worker.outgoing.try_send(wire::encoded(response)).unwrap();
+    }
+
+    fn greet(worker: &Pipe, greeting: Greeting) {
+        worker.outgoing.try_send(wire::encoded(wire::envelope::Kind::Greeting(greeting.into()))).unwrap();
+    }
+
+    #[test]
+    fn each_gets_the_answer_to_its_own_request() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let (first, second) = (client.ask(request("/first")), client.ask(request("/second")));
+        let mut requests = Vec::new();
+        while let Ok(message) = there.incoming.try_recv() {
+            match wire::decoded(&message).unwrap().unwrap() {
+                wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from(greeting), Greeting::of_client()),
+                wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadCheckedOut(request)) }) => {
+                    requests.push((number, String::from_utf8(request.folder.unwrap().text).unwrap()));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(requests.iter().map(|(_, folder)| folder.as_str()).collect::<Vec<_>>(), ["/first", "/second"]);
+        // The second is answered first.
+        for (number, folder) in requests.iter().rev() {
+            respond(&there, *number, Response::ReadCheckedOut(checked_out(folder)).encoded());
+        }
+        // One that nobody waits for.
+        respond(&there, 99, Response::ReadCheckedOut(None).encoded());
+        drop(there);
+        block_on(read_answers);
+        assert_eq!(block_on(first), Ok(checked_out("/first")));
+        assert_eq!(block_on(second), Ok(checked_out("/second")));
+    }
+
+    #[test]
+    fn nobody_waits_after_the_connection_ended() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let mut before = Box::pin(client.ask(request("/a")));
+        assert!((&mut before).now_or_never().is_none());
+        drop(there);
+        block_on(read_answers);
+        assert_eq!(block_on(before), Err(NoAnswer::Ended));
+        assert_eq!(block_on(client.ask(request("/a"))), Err(NoAnswer::Ended));
+    }
+
+    #[test]
+    fn an_older_worker_says_what_it_does_not_know() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let unknown = client.ask(request("/a"));
+        assert!(client.supports::<ReadCheckedOut>());
+        greet(&there, Greeting { requests: vec![ReadChanges::NAME.to_owned()], ..Greeting::of_worker() });
+        respond(&there, 1, wire::response::Kind::NotSupported(wire::NotSupported {}));
+        drop(there);
+        block_on(read_answers);
+        assert_eq!(block_on(unknown), Err(NoAnswer::NotSupported));
+        assert!(client.supports::<ReadChanges>() && !client.supports::<ReadCheckedOut>());
+    }
+
+    #[test]
+    fn versions_too_far_apart_do_not_work_together() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let worker = Greeting { version: 9, oldest: 8, requests: Vec::new() };
+        greet(&there, worker.clone());
+        block_on(read_answers);
+        assert_eq!(block_on(client.ask(request("/a"))), Err(NoAnswer::OtherVersion(worker)));
+    }
+
+    /// Messages of a newer version, written by hand: fields 1000 and 14 aren't in `worker.proto`.
+    #[test]
+    fn a_worker_answers_a_newer_jolt() {
+        struct Nothing;
+        impl crate::Answers for Nothing {
+            fn ReadCheckedOut(&self, _: ReadCheckedOut) -> Option<CheckedOut> {
+                None
+            }
+
+            fn ReadChanges(&self, _: ReadChanges) -> Option<crate::Changes> {
+                None
+            }
+        }
+        let (here, there) = pipe();
+        // A kind of message and a kind of request that are unknown, the latter with the number 7.
+        here.outgoing.try_send(vec![0xc2, 0x3e, 0x00]).unwrap();
+        here.outgoing.try_send(vec![0x12, 0x04, 0x08, 0x07, 0x72, 0x00]).unwrap();
+        // One without its folder.
+        let incomplete = wire::request::Kind::ReadCheckedOut(wire::ReadCheckedOut::default());
+        let incomplete = wire::Request { number: 8, kind: Some(incomplete) };
+        here.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(incomplete))).unwrap();
+        here.outgoing.close();
+        block_on(crate::serve(there, Arc::new(Nothing), |_| panic!("nothing to do")));
+        let mut kinds = Vec::new();
+        while let Ok(message) = here.incoming.try_recv() {
+            if let Some(wire::envelope::Kind::Response(response)) = wire::decoded(&message).unwrap() {
+                kinds.push((response.number, response.kind.unwrap()));
+            }
+        }
+        let invalid = wire::response::Kind::Invalid(wire::Invalid { what: "folder".to_owned() });
+        assert_eq!(kinds, [(7, wire::response::Kind::NotSupported(wire::NotSupported {})), (8, invalid)]);
+    }
+}

@@ -209,6 +209,17 @@ pub enum RepositoryState {
     Reverting,
 }
 
+/// What a repository has checked out, or what it is in the middle of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedOut {
+    pub state: RepositoryState,
+    /// During a rebase, the branch that is rebased.
+    pub branch: Option<String>,
+    /// Without a branch: the start of the commit's hash, and a tag of the commit.
+    pub detached_hash: Option<String>,
+    pub tag: Option<String>,
+}
+
 /// The working tree's state: the changes against `HEAD` and the files git does not track.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
@@ -826,6 +837,17 @@ impl Repository {
         let head = std::fs::read_to_string(self.git_dir.join("HEAD")).ok()?;
         let hash = head.trim();
         (!hash.is_empty() && !hash.starts_with("ref: ")).then(|| hash.chars().take(8).collect())
+    }
+
+    pub fn checked_out(&self) -> CheckedOut {
+        let state = self.state();
+        let detached = state == RepositoryState::Detached;
+        CheckedOut {
+            state,
+            branch: if state == RepositoryState::Rebasing { self.rebased_branch() } else { self.current_branch() },
+            detached_hash: detached.then(|| self.detached_hash()).flatten(),
+            tag: detached.then(|| self.tag_at_head()).flatten(),
+        }
     }
 
     /// The first of the tags on the commit that is checked out (`GitRefUtil.getCurrentReference`).

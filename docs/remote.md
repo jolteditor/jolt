@@ -1,7 +1,7 @@
 # Remote projects
 
-How Jolt will work on projects that are on another computer, starting with servers reached over SSH. Nothing of this is
-built yet: this is the plan.
+How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. Of
+its [steps](#steps), the first is being built: a worker inside Jolt reads the branch and the changes of local projects.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -36,6 +36,8 @@ several people who edit one file together.
 - **The UI is local, the work is where the project is.** A program on the server, the worker, has the files, Git, search,
   language servers, terminals and runs.
 - **Local projects use the same worker and the same messages.** Only what carries the messages differs.
+- **The protocol is Protobuf messages**, with Jolt's own requests, streams and way to take up a dropped connection. Jolt and
+  a worker can be of different versions, [within limits](#encoding-and-versions).
 - **Messages say what is wanted, such as "commit these files".** There is no message to run any program or to read any
   file for a feature that has none for its purpose.
 - **Every path of a project names its machine.** The standard library's functions for files don't take such a path.
@@ -123,10 +125,37 @@ what changed, and the UI reads the copy that it has.
 - **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
   file or a noisy terminal doesn't hold up completion.
 - **Messages are compressed** above a small size.
-- **No versions.** Jolt talks only to a worker of the same build. The exception is a holder: what is said to one may only
-  gain optional fields.
 - **Search leaves out files with unsaved text.** Jolt searches those itself.
 - **A language server hears of a save** after the worker has answered it.
+
+### Encoding and versions
+
+Messages are Protobuf, defined in `crates/jolt-protocol/proto`. `prost` makes Rust types from them, and `protox` compiles
+the files, so building Jolt needs no other program. Requests, streams and taking up a dropped connection are Jolt's own.
+
+| Not chosen | Because |
+|---|---|
+| gRPC | It adds an HTTP/2 stack and a second async runtime to Jolt, and its streams end with a connection. Worth another look if Hangar has to work with the proxies and tools of businesses |
+| Cap'n Proto | Its strengths, reading without decoding and its system for requests, would not be used. Needs more code for each request |
+| CBOR or MessagePack made from Rust types | A renamed field or a new kind of value can break other versions. The Rust libraries see little work |
+| `postcard` | Every change to a message breaks other versions |
+| JSON-RPC | Large and slow for file contents, without streams |
+
+The types made from the files stay in `jolt-protocol`. It has other types for the rest of Jolt, and refuses messages that
+lack something, so a change in Jolt can't change the protocol by accident.
+
+Over SSH, Jolt brings a worker of its own version. With Hangar the versions can differ, as a business may decide which one
+its server has. The same goes for a holder, which can be older than the worker that attaches to it.
+
+- **The first message of each side** has its version, the oldest version that it works with, and the requests that it knows.
+- **A new field** needs no new version. A side that doesn't know it ignores it.
+- **A new request** is answered with "not supported" by an older worker. Jolt disables the feature and says why.
+- **What can't be done like that** raises the version. The newer side adapts to the older.
+- **Versions too far apart** don't connect. Jolt says which side needs an update.
+
+How long old versions work is decided when a business needs it. Until then Hangar can keep workers of several versions, and
+start the one that fits the Jolt that connects. Before the first release with Hangar, CI compares the `.proto` files with
+those of the last release, to find changes that break it.
 
 `jolt-git` and `jolt-lsp` don't depend on gpui, and the UI already calls operations such as `commit` and `blame`, about 150
 of them, so they can move into the worker as they are. The settings that they have for the whole process, the path of
@@ -216,8 +245,8 @@ Connecting:
 - **A setting to download on the server** can follow, if copying is too slow for some.
 
 The worker is a static Linux program, so the version of the system's C library doesn't matter. Hangar's comparable program
-is 3.8 MB. Its files go to a folder in the user's home that
-only the user can read. Workers of versions that nobody used for 30 days are deleted.
+is 3.8 MB. Its files go to a folder in the user's home that only the user can read. Workers of versions that nobody used for
+30 days are deleted.
 
 **Reconnecting is a new login.** With a key or an agent nobody notices. Jolt keeps a password in memory until it quits. A
 code from a second factor has to be entered each time.
@@ -349,9 +378,9 @@ Each step, and each feature in the second, is merged once it works.
 2. **Features, one at a time:** the rest of Git, files and saving, the list of files and watching, search, language servers
    and plugins. Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
-4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the states of a
-   server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed, and sleep
-   and a change of network go unnoticed.
+4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the
+   states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,
+   and sleep and a change of network go unnoticed.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.
 6. **Runs and forwarded ports.**
 

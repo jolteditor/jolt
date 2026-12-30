@@ -31,6 +31,7 @@ use crate::file_path_popup::PopupPlace;
 use crate::tab_navigation::TabStep;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement,
@@ -146,6 +147,8 @@ pub struct Workbench {
     /// What changed while the settings said not to look.
     held_changes: crate::file_watcher::Changes,
     toolbar: MainToolbarModel,
+    /// The requests for its branch.
+    branch_reads: crate::workers::Order,
     /// The list of the open projects, at the left.
     sidebar: Entity<ProjectSidebar>,
     tool_windows: Vec<ToolWindowInfo>,
@@ -693,7 +696,7 @@ impl Workbench {
             toolbar: MainToolbarModel {
                 // The branch beside it tells which worktree it is.
                 project_name: main.as_deref().map_or(project_name, crate::project_sidebar::name_of),
-                branch: BranchWidget::shown(&root, trusted, cx),
+                branch: None,
                 branch_place: Default::default(),
                 stored_color: main_toolbar::stored_color_index(main.as_deref().unwrap_or(&root)),
                 file: None,
@@ -701,6 +704,7 @@ impl Workbench {
                 subject: if is_scratch { ToolbarSubject::Scratch } else { ToolbarSubject::Project },
                 popup: None,
             },
+            branch_reads: Default::default(),
             root,
             processes,
             progress_panel,
@@ -797,6 +801,8 @@ impl Workbench {
             ],
         };
         workbench.restore_layout(window, cx);
+        // For the first frame, unless the project is far away.
+        workbench.read_branch(Duration::from_millis(20), cx);
         workbench
     }
 
@@ -876,7 +882,7 @@ impl Workbench {
         });
         let telling = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                cx.background_executor().timer(Duration::from_millis(100)).await;
                 // GitBundle `git.fetch.progress` over git's last line (`withIndicator`, `doFetch`).
                 let (text, details) = ("Fetching\u{2026}".into(), told.line().into());
                 let status = crate::background_processes::Status { text, details, fraction: None };
@@ -2168,9 +2174,38 @@ impl Workbench {
 
     /// After a branch operation: the toolbar's branch, the log and the changes.
     pub(crate) fn refresh_branch(&mut self, cx: &mut Context<Self>) {
-        self.toolbar.branch = BranchWidget::shown(&self.root, self.trusted, cx);
+        self.read_branch(Duration::ZERO, cx);
         self.refresh_vcs(cx);
         cx.notify();
+    }
+
+    /// Reads for the toolbar what is checked out. It waits as long as `patience` for the answer, and shows it later if it takes longer.
+    fn read_branch(&mut self, patience: Duration, cx: &mut Context<Self>) {
+        let number = self.branch_reads.next();
+        if !self.trusted {
+            self.branch_reads.is_current(number);
+            self.toolbar.branch = Some(BranchWidget::safe_mode());
+            return;
+        }
+        let answer = crate::workers::ask(&self.root, |folder| jolt_protocol::ReadCheckedOut { folder }, cx);
+        let answer = match cx.foreground_executor().block_with_timeout(patience, answer) {
+            Ok(checked_out) => return self.show_branch(number, checked_out, cx),
+            Err(answer) => answer,
+        };
+        cx.spawn(async move |this, cx| {
+            let checked_out = answer.await;
+            this.update(cx, |this, cx| this.show_branch(number, checked_out, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// `None` is no answer, and `Some(None)` no repository.
+    fn show_branch(&mut self, number: u64, checked_out: Option<Option<jolt_git::CheckedOut>>, cx: &mut Context<Self>) {
+        let Some(checked_out) = checked_out else { return };
+        if self.branch_reads.is_current(number) {
+            self.toolbar.branch = checked_out.map(|checked_out| BranchWidget::of(checked_out, cx));
+            cx.notify();
+        }
     }
 
     /// Whether a fetch runs (`GitFetchSupport.isFetchRunning`).

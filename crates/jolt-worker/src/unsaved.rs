@@ -3,28 +3,20 @@
 // - plugins/git4idea/backend/src/status/GitChangeProvider.java
 // - plugins/git4idea/backend/src/index/GitStageTracker.kt
 
-//! The changes that are only in memory yet: git doesn't know of a document's unsaved text, but the trees show its file as
+//! The changes that are only in the editor: git doesn't know of a document's unsaved text, but the trees show its file as
 //! changed.
 
 use std::path::{Path, PathBuf};
 
-use gpui::App;
 use jolt_git::{Change, FileStatus, Repository, Status, StatusRecord};
 
-use crate::editor_area::EditorArea;
-
 /// The files whose documents have unsaved changes: the ones on disk and the ones in git's index.
-#[derive(Default)]
-pub(super) struct Unsaved {
-    files: Vec<PathBuf>,
-    staged: Vec<PathBuf>,
+pub(crate) struct Unsaved {
+    pub files: Vec<PathBuf>,
+    pub staged: Vec<PathBuf>,
 }
 
 impl Unsaved {
-    pub fn of(editors: &EditorArea, _: &App) -> Self {
-        Self { files: editors.unsaved_paths(), staged: editors.unsaved_staged_paths() }
-    }
-
     /// `GitChangeProvider.NonChangedHolder.feedBuilder`: files that git finds unchanged.
     pub fn add_to_status(&self, status: &mut Status, repository: &Repository) {
         add_to_status(&self.files, status, repository.root(), |path| repository.is_tracked(path));

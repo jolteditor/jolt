@@ -1,0 +1,19 @@
+[package]
+name = "jolt-protocol"
+description = "What Jolt and the worker of a project say to each other, and the paths of files on a worker's computer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel = "2"
+futures = "0.3"
+jolt-git.workspace = true
+log.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+prost-build = { version = "0.14", default-features = false }
+# Compiles the .proto files without a program that would have to be installed.
+protox = "0.10"

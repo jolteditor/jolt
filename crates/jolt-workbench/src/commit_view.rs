@@ -23,7 +23,6 @@
 mod message_policy;
 mod partial;
 mod progress_panel;
-mod unsaved;
 mod workflow;
 
 use std::collections::HashSet;
@@ -36,6 +35,7 @@ use gpui::{
 };
 use jolt_editor::Editor;
 use jolt_git::{Commit, FileStatus, Repository, Status, StatusRecord};
+use jolt_protocol::{Changes, ChangesByKind, ReadChanges, WorkerPath};
 use jolt_settings::{AppFlags, VcsAppOption};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, OptionButton, OptionList};
@@ -60,9 +60,9 @@ use crate::file_statuses::{FileStatuses, PathStatus};
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
+use crate::workers::Order;
 use message_policy::MessagePolicy;
 use progress_panel::ProgressPanel;
-use unsaved::Unsaved;
 
 /// What the trees' selections can have done to them from the keyboard: the actions of `ChangesViewPopupMenu` and `Git.Stage.Tree.Menu`
 /// that work.
@@ -122,12 +122,6 @@ fn changes_minimum_height(theme: &jolt_ui::Theme) -> f32 {
     jolt_ui::action_toolbar::minimum_height(theme) + 1. + 5. + f32::from(jolt_ui::scrollbar::THICKNESS)
 }
 
-/// What a refresh read: the changes, or the staging area's records.
-enum Refreshed {
-    Status(Status),
-    Records(Vec<StatusRecord>),
-}
-
 /// The version control options the workbench follows, set from the Git settings
 /// (`GitVcsApplicationSettings`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,6 +149,8 @@ pub struct CommitView {
     repository: Option<Repository>,
     /// Whether the staging area is shown (`GitStagingAreaCommitMode`).
     staging: bool,
+    /// The requests for the changes.
+    refreshes: Order,
     status: Status,
     stage: Stage,
     error: Option<SharedString>,
@@ -400,6 +396,7 @@ impl CommitView {
             repository: Repository::discover(&root),
             root,
             staging,
+            refreshes: Order::default(),
             status: Status::default(),
             stage: Stage::default(),
             error: None,
@@ -435,37 +432,36 @@ impl CommitView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // There is one once the project is trusted, or `git init` made it.
         self.repository = self.repository.take().or_else(|| Repository::discover(&self.root));
-        let Some(repository) = self.repository.clone() else { return };
+        if self.repository.is_none() {
+            return;
+        }
         let staging = self.staging;
         let with_ignored = if staging { &self.stage_tree } else { &self.changes_tree }.read(cx).shows_ignored();
-        let unsaved = self.editors.upgrade().map(|editors| Unsaved::of(editors.read(cx), cx)).unwrap_or_default();
+        let (unsaved, unsaved_staged) = self
+            .editors
+            .upgrade()
+            .map(|editors| (editors.read(cx).unsaved_paths(), editors.read(cx).unsaved_staged_paths()))
+            .unwrap_or_default();
         self.editors.update(cx, |editors, cx| editors.refresh_staged_documents(cx)).ok();
-        let task = cx.background_spawn(async move {
-            let messages = (repository.prepared_message(), repository.commit_template());
-            let result = if staging {
-                repository.status_records(true).map(|mut records| {
-                    unsaved.add_to_records(&mut records, &repository);
-                    Refreshed::Records(records)
-                })
-            } else {
-                repository.status(true).map(|mut status| {
-                    unsaved.add_to_status(&mut status, &repository);
-                    Refreshed::Status(status)
-                })
-            };
-            (result, messages)
-        });
+        let on_worker = |paths: Vec<PathBuf>| paths.iter().map(|path| WorkerPath::of_this_computer(path)).collect();
+        let request =
+            |folder| ReadChanges { folder, by_stage: staging, unsaved: on_worker(unsaved), unsaved_staged: on_worker(unsaved_staged) };
+        let answer = crate::workers::ask(&self.root, request, cx);
+        let number = self.refreshes.next();
         cx.spawn(async move |this, cx| {
-            let (mut result, (merge, template)) = task.await;
+            let Some(Changes { changes: mut result, prepared_message, commit_template }) = answer.await.flatten() else { return };
             this.update(cx, |this, cx| {
+                if !this.refreshes.is_current(number) {
+                    return;
+                }
                 let current = message_text(&this.message, cx);
-                if let Some(text) = this.message_policy.read(merge, template, &current) {
+                if let Some(text) = this.message_policy.read(prepared_message, commit_template, &current) {
                     set_message(&this.message, &text, cx);
                 }
                 let root = this.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
                 let project = this.root.clone();
                 match &mut result {
-                    Ok(Refreshed::Status(status)) => {
+                    Ok(ChangesByKind::Status(status)) => {
                         let changed = status.changes.iter().map(|change| (root.join(&change.path), change.status.into()));
                         let unversioned = status.unversioned.iter().map(|path| (root.join(path), PathStatus::Unversioned));
                         let moved = status.changes.iter().filter_map(|change| change.old_path.as_ref()).map(|path| root.join(path));
@@ -475,7 +471,7 @@ impl CommitView {
                             status.ignored.clear();
                         }
                     }
-                    Ok(Refreshed::Records(records)) => {
+                    Ok(ChangesByKind::Records(records)) => {
                         let statuses = records.iter().filter(|record| !record.is_ignored()).map(|record| {
                             let status = if record.is_untracked() { None } else { record.staged_status().or(record.unstaged_status()) };
                             (root.join(&record.path), status.into())
@@ -488,7 +484,7 @@ impl CommitView {
                     Err(_) => {}
                 }
                 match result {
-                    Ok(Refreshed::Status(status)) => {
+                    Ok(ChangesByKind::Status(status)) => {
                         // Files that no longer change leave the commit.
                         let present: HashSet<&PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
@@ -509,7 +505,7 @@ impl CommitView {
                         this.release_partial_changes(cx);
                         this.error = None;
                     }
-                    Ok(Refreshed::Records(records)) => {
+                    Ok(ChangesByKind::Records(records)) => {
                         this.error = None;
                         this.set_records(records, cx);
                     }

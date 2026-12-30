@@ -1,0 +1,161 @@
+// What Jolt and a worker say to each other. The two can be of different versions, so:
+// - A field's number and type never change. The number of one that is gone is `reserved`.
+// - A new field is one that the other side may not know. Who reads it must do without it.
+// - A new request is answered with `NotSupported` by an older worker.
+// - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+message Envelope {
+  oneof kind {
+    Greeting greeting = 1;
+    Request request = 2;
+    Response response = 3;
+  }
+}
+
+// The first message of each side.
+message Greeting {
+  uint32 version = 1;
+  // The oldest version that this side still works with.
+  uint32 oldest = 2;
+  // The requests that it answers, by their names in `Request`.
+  repeated string requests = 3;
+}
+
+message Request {
+  // The response has the same.
+  uint64 number = 1;
+  oneof kind {
+    ReadCheckedOut read_checked_out = 10;
+    ReadChanges read_changes = 11;
+  }
+}
+
+message Response {
+  uint64 number = 1;
+  oneof kind {
+    NotSupported not_supported = 2;
+    // The request lacks something, or has what the worker doesn't know.
+    Invalid invalid = 3;
+    // The answers have the numbers of their requests.
+    ReadCheckedOutAnswer read_checked_out = 10;
+    ReadChangesAnswer read_changes = 11;
+  }
+}
+
+message NotSupported {}
+
+message Invalid {
+  string what = 1;
+}
+
+// The full path of a file or folder, as the bytes that its system has for it. They need not be Unicode.
+message Path {
+  bytes text = 1;
+  System system = 2;
+}
+
+enum System {
+  SYSTEM_UNSPECIFIED = 0;
+  // `/` divides the parts.
+  SYSTEM_UNIX = 1;
+  // `\` and `/` do.
+  SYSTEM_WINDOWS = 2;
+}
+
+// What the project's repository has checked out.
+message ReadCheckedOut {
+  Path folder = 1;
+}
+
+message ReadCheckedOutAnswer {
+  // None without a repository, or in a project that isn't trusted.
+  CheckedOut checked_out = 1;
+}
+
+message CheckedOut {
+  RepositoryState state = 1;
+  // During a rebase, the branch that is rebased.
+  optional string branch = 2;
+  // Without a branch: the start of the commit's hash, and a tag of the commit.
+  optional string detached_hash = 3;
+  optional string tag = 4;
+}
+
+enum RepositoryState {
+  REPOSITORY_STATE_UNSPECIFIED = 0;
+  REPOSITORY_STATE_NORMAL = 1;
+  REPOSITORY_STATE_MERGING = 2;
+  REPOSITORY_STATE_REBASING = 3;
+  REPOSITORY_STATE_DETACHED = 4;
+  REPOSITORY_STATE_CHERRY_PICKING = 5;
+  REPOSITORY_STATE_REVERTING = 6;
+}
+
+// The changes in the project's repository, and what a commit's message starts with.
+message ReadChanges {
+  Path folder = 1;
+  // Whether the staging area is used.
+  bool by_stage = 2;
+  // Files whose text in the editor isn't saved, so that they are changed whatever is on the disk.
+  repeated Path unsaved = 3;
+  // The same for texts of the staging area.
+  repeated Path unsaved_staged = 4;
+}
+
+message ReadChangesAnswer {
+  // None as in `ReadCheckedOutAnswer`.
+  Changes changes = 1;
+}
+
+message Changes {
+  oneof kind {
+    // Git's message.
+    string error = 1;
+    Status status = 2;
+    // What is asked for with `by_stage`.
+    StatusRecords records = 3;
+  }
+  // The message that git prepared for a merge.
+  optional string prepared_message = 4;
+  optional string commit_template = 5;
+}
+
+// The paths in it are from the repository's root.
+message Status {
+  repeated Change changes = 1;
+  repeated bytes unversioned = 2;
+  // The paths of folders that are ignored as a whole end with a separator.
+  repeated bytes ignored = 3;
+}
+
+message Change {
+  bytes path = 1;
+  FileStatus status = 2;
+  // What a rename changed.
+  optional bytes old_path = 3;
+}
+
+enum FileStatus {
+  FILE_STATUS_UNSPECIFIED = 0;
+  FILE_STATUS_MODIFIED = 1;
+  FILE_STATUS_ADDED = 2;
+  FILE_STATUS_DELETED = 3;
+  FILE_STATUS_CONFLICT = 4;
+}
+
+message StatusRecords {
+  repeated StatusRecord records = 1;
+}
+
+// A line of `git status --porcelain`.
+message StatusRecord {
+  // The two letters, as their Unicode numbers.
+  uint32 index = 1;
+  uint32 work_tree = 2;
+  bytes path = 3;
+  optional bytes orig_path = 4;
+}

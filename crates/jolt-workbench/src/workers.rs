@@ -1,0 +1,83 @@
+//! The connections to the workers, which have the projects' files and run their programs (`docs/remote.md`). The one for this
+//! computer's projects runs in Jolt.
+
+use std::path::Path;
+use std::task::Poll;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use gpui::{App, BackgroundExecutor, Global};
+use jolt_protocol::{Ask, Client, MachinePath, WorkerPath, pipe};
+
+struct Workers {
+    local: Client,
+}
+
+impl Global for Workers {}
+
+/// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
+/// answer if the connection ends.
+pub(crate) fn ask<R: Ask>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
+    let folder = MachinePath::local(root);
+    if !cx.has_global::<Workers>() {
+        cx.set_global(Workers { local: local(cx.background_executor()) });
+    }
+    let answer = cx.global::<Workers>().local.ask(request(folder.on_machine().clone()));
+    Box::pin(async move { answer.await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok() })
+}
+
+/// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.
+#[derive(Default)]
+pub(crate) struct Order {
+    asked: u64,
+    answered: u64,
+}
+
+impl Order {
+    /// The number of a new request.
+    pub fn next(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    /// Whether the answer to a request is to be used.
+    pub fn is_current(&mut self, number: u64) -> bool {
+        let is_current = number > self.answered;
+        self.answered = self.answered.max(number);
+        is_current
+    }
+}
+
+/// Starts the worker for this computer's projects. The messages to it are the same as to any other.
+fn local(executor: &BackgroundExecutor) -> Client {
+    let (mut here, there) = pipe();
+    if let Some(milliseconds) = std::env::var("JOLT_WORKER_DELAY").ok().and_then(|delay| delay.parse().ok()) {
+        let (slow, task) = jolt_protocol::delay(here, waiting(milliseconds, executor.clone()));
+        executor.spawn(task).detach();
+        here = slow;
+    }
+    let (client, read_answers) = Client::new(here);
+    executor.spawn(read_answers).detach();
+    let tasks = executor.clone();
+    executor.spawn(jolt_worker::serve(there, move |task| tasks.spawn(task).detach())).detach();
+    client
+}
+
+/// To try what a slow connection does (`JOLT_WORKER_DELAY`): waits as long as a message takes. Tests, whose clock stands still,
+/// let all else that is ready run as many times instead.
+fn waiting(milliseconds: u64, executor: BackgroundExecutor) -> impl Fn() -> BoxFuture<'static, ()> {
+    move || {
+        if !executor.is_test() {
+            return Box::pin(executor.timer(Duration::from_millis(milliseconds)));
+        }
+        let mut turns = milliseconds;
+        Box::pin(std::future::poll_fn(move |cx| {
+            if turns == 0 {
+                return Poll::Ready(());
+            }
+            turns -= 1;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }))
+    }
+}

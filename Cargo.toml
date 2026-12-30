@@ -18,12 +18,14 @@ jolt-icons = { path = "crates/jolt-icons" }
 jolt-lsp = { path = "crates/jolt-lsp" }
 jolt-platform = { path = "crates/jolt-platform" }
 jolt-plugins = { path = "crates/jolt-plugins" }
+jolt-protocol = { path = "crates/jolt-protocol" }
 jolt-settings = { path = "crates/jolt-settings" }
 jolt-syntax = { path = "crates/jolt-syntax" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
 jolt-update = { path = "crates/jolt-update" }
 jolt-workbench = { path = "crates/jolt-workbench" }
+jolt-worker = { path = "crates/jolt-worker" }
 ttf-parser = "0.25"
 
 anyhow = "1"
@@ -37,6 +39,8 @@ gpui = { git = "https://github.com/jolteditor/gpui", rev = "fb0ce970c7f5e2a87702
 gpui_platform = { git = "https://github.com/jolteditor/gpui", rev = "fb0ce970c7f5e2a87702d9ed06e5c364881dd736", features = ["font-kit", "wayland", "x11"] }
 indexmap = "2"
 log = "0.4"
+# The messages between Jolt and a worker.
+prost = "0.14"
 # For random tests: the version whose `StdRng` `gpui::test` seeds.
 rand = "0.9"
 roxmltree = "0.21"

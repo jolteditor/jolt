@@ -59,6 +59,8 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-env` | The login shell's environment, for the programs Jolt runs. No gpui dependency | `EnvironmentUtil.java`, `ShellEnvironmentReader.java` |
 | `jolt-update` | Looks for new versions of Jolt and installs them, or puts the old one back. No gpui dependency. `docs/distribution.md` has the reasons | New, but for `ExternalUpdateManager.java` |
 | `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below). No gpui dependency | None |
+| `jolt-protocol` | What Jolt and the worker of a project say to each other, defined in Protobuf, and the paths of files on a worker's computer. No gpui dependency. `docs/remote.md` has the plan | None |
+| `jolt-worker` | Has a project's files and runs its programs, for local projects within Jolt. So far it reads the branch and the changes. No gpui dependency | `git4idea`: `GitChangeProvider.java`, `GitStageTracker.kt` |
 | `jolt-command` | The `jolt` command for terminals on Windows, where Jolt itself has no console | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 
@@ -209,6 +211,10 @@ What ends up in a file or a commit is checked with random texts, too, against a 
 (`intellij_tests/random.rs`, which has `RUNS` and `SEED`), the lines ticked for a commit and reformatted lines in `jolt-workbench`
 (`partial_changes.rs`, `layout_code/edits.rs`), git's staging area and saving in any encoding in `jolt-editor` (`line_status/staged.rs`,
 `document.rs`), and commits and rollbacks of any files of a real repository in `jolt-git` (`random_changes.rs`).
+
+`JOLT_WORKER_DELAY=100` makes the connection to the worker slow: each message takes 100 ms in either direction. Tests don't
+wait, but let everything else run 100 times before a message arrives. Run them with it after a change of what a worker does:
+`JOLT_WORKER_DELAY=200 cargo test`.
 
 See [visual parity checks](visual-parity.md) for paired GPU screenshots,
 component differences, animation samples and regression baselines.
