@@ -44,6 +44,7 @@ several people who edit one file together.
 - **Files are not synced.** The server has the only copy. Jolt has the text of open files, unsaved text and the list of
   files.
 - **The implementation of the Language Server Protocol is Jolt's**, also the part that lets several Jolts use one server.
+- **Jolt contains the workers for Linux and copies them to servers**, over the SSH connection that it has.
 - **A plugin has a file that describes it and a part that runs in the worker.** A part for the UI comes when a plugin
   needs one.
 
@@ -200,8 +201,19 @@ Connecting:
 
 1. `ssh` starts `sh` on the server, with a short script.
 2. The script reports the system and the processor, and whether the worker with this hash is there.
-3. If it isn't, Jolt sends it over the same connection. The server needs no internet access.
+3. If it isn't, Jolt sends it, compressed, over the same connection. `scp` would need a second login, and some servers don't
+   allow it.
 4. The script starts it. It finds the worker that is running, or starts one, and passes messages on.
+
+**Where the worker comes from:**
+
+- **Every Jolt contains the workers for Linux x64 and arm64.** So the version always matches, the server needs no internet
+  access, and builds from source work too.
+- **Workers for macOS and Windows** are for later. Jolt downloads them when they are first needed, checks their signature and
+  copies them, so that not everybody has them.
+- **A worker is known by the hash of its content.** A new Jolt whose worker is the same as before sends nothing. For this, the
+  same code has to give the same file in each build.
+- **A setting to download on the server** can follow, if copying is too slow for some.
 
 The worker is a static Linux program, so the version of the system's C library doesn't matter. Hangar's comparable program
 is 3.8 MB. Its files go to a folder in the user's home that
@@ -337,7 +349,7 @@ Each step, and each feature in the second, is merged once it works.
 2. **Features, one at a time:** the rest of Git, files and saving, the list of files and watching, search, language servers
    and plugins. Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
-4. **SSH.** The worker for Linux, connecting, questions in dialogs, Add Server, choosing a folder, and the states of a
+4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the states of a
    server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed, and sleep
    and a change of network go unnoticed.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.
@@ -357,11 +369,11 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 
 To measure or try:
 
-- The size of the worker with the plugins' runtime. It decides whether Jolt contains the workers for Linux or downloads
-  them.
+- The size of the worker with the plugins' runtime, before step 4. If the two for Linux make Jolt much larger, they are
+  downloaded when needed, as those for macOS.
 - How a Mac builds the worker for Linux during development. Rust alone can do it for code without C, as Hangar does, but
   `wasmtime`, which runs the plugins, has a small C file on Linux.
-- Whether a push that changes only the UI leaves the worker's hash as it was, so that nothing has to be sent.
+- Whether two builds of the same code give the same worker, so that a push that changes only the UI sends nothing.
 
 ## Sources
 
