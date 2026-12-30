@@ -13,8 +13,10 @@ mod server;
 
 pub use client::{Asked, Client, NoAnswer};
 pub use messages::{
-    Answers, Ask, Changes, ChangesByKind, FindRepositories, Greeting, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut,
-    ReadOrigin, ReadPending, ReadRepositories, ReadWorktreePending, Repository, RepositoryAtHome, Request, Worktree, WorktreeOf,
+    AddWorktree, AddedWorktree, Answers, Ask, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion,
+    FindRepositories, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending,
+    ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository, RepositoryAtHome, Request, Worktree, WorktreeLoss,
+    WorktreeOf,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};

@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, Global, Window};
-use jolt_git::{Error, OnlyThere, Progress, RefKind, Repository, WorktreeFailure};
+use jolt_git::{Error, NewWorktree, Progress, RefKind};
+use jolt_protocol::{AddWorktree, AddedWorktree, BranchInUse, DeleteWorktree, ReadRefs, ReadWorktreeLoss, Refs, Repository, WorktreeLoss};
 use jolt_settings::{ProjectProperties, trusted_projects};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, INSET_X};
@@ -26,6 +27,7 @@ use crate::open_projects::OpenProjects;
 use crate::project_widget::path_to_display;
 use crate::projects_window::{self, ProjectsWindow};
 use crate::workbench::{Workbench, notify_error_with_details, notify_success};
+use crate::workers;
 
 /// `LAST_PARENT_PATH_KEY`: the folder that the project's last worktree was put into.
 const LAST_LOCATION: &str = "Git.CreateWorkingTree.LastParentPath";
@@ -36,26 +38,32 @@ const ADD_FAILED: &str = "git.worktree.add.failed";
 /// `GitNotificationIdsHolder.WORKING_TREE_COULD_NOT_DELETE`.
 const DELETE_FAILED: &str = "git.working.tree.not.deleted";
 
-/// The repository that worktrees can be made of for the project in `root`: git may run in it, and it has a commit
-/// (`GitCreateWorkingTreeAction.update`).
-pub(crate) fn repository_of(root: &Path) -> Option<Repository> {
-    Repository::discover(root).filter(|repository| repository.head().is_some())
-}
-
 /// `collectDataAndCreateWorkingTree`: asks for the worktree that is to be made of the repository of the project in `root`, from the
 /// branch or tag `from` if there is one, makes it and opens it.
 pub(crate) fn new_worktree(root: PathBuf, from: Option<(RefKind, String)>, cx: &mut App) {
-    projects_window::with_window(cx, move |_, window, cx| {
-        if !jolt_ui::dialog::has_modal(cx) {
-            show_dialog(root, from, window, cx);
+    let repository = workers::repository(&root, false, cx);
+    let refs = workers::ask(&root, |folder| ReadRefs { folder }, cx);
+    cx.spawn(async move |cx| {
+        // There are no branches if git may not run (`GitCreateWorkingTreeAction.update`).
+        let (Some(repository), Some(Some(refs))) = futures::join!(repository, refs) else { return };
+        // A worktree starts from a commit.
+        if refs.head.is_none() {
+            return;
         }
-    });
+        cx.update(|cx| {
+            projects_window::with_window(cx, move |_, window, cx| {
+                if !jolt_ui::dialog::has_modal(cx) {
+                    show_dialog(root, repository, refs, from, window, cx);
+                }
+            });
+        });
+    })
+    .detach();
 }
 
-fn show_dialog(root: PathBuf, from: Option<(RefKind, String)>, window: &mut Window, cx: &mut App) {
-    let Some(repository) = repository_of(&root) else { return };
-    let location = usual_location(&root, &repository);
-    let content = cx.new(|cx| NewWorktreeDialog::new(&repository, from.as_ref(), &location.display().to_string(), window, cx));
+fn show_dialog(root: PathBuf, repository: Repository, refs: Refs, from: Option<(RefKind, String)>, window: &mut Window, cx: &mut App) {
+    let location = usual_location(&root, repository.root.to_path_buf().as_deref().unwrap_or(&root));
+    let content = cx.new(|cx| NewWorktreeDialog::new(&repository, refs, from.as_ref(), &location.display().to_string(), window, cx));
     let (preferred, least) = content.update(cx, |dialog, cx| {
         let preferred = dialog.preferred_size(DIALOG_WIDTH - 2. * INSET_X, window, cx);
         (preferred, gpui::size(dialog.least_width(window, cx), preferred.height))
@@ -79,17 +87,17 @@ fn show_dialog(root: PathBuf, from: Option<(RefKind, String)>, window: &mut Wind
         let chosen = (closed == DialogResult::Button(1)).then(|| result.read(cx).chosen(cx)).flatten();
         let Some(chosen) = chosen else { return };
         ProjectProperties::set(&root, LAST_LOCATION, chosen.location.as_str().into());
-        create(root, repository, chosen, false, cx);
+        create(root, chosen, false, cx);
     };
     DialogWrapper::open(options, window, answered, cx);
 }
 
 /// Where the last worktree was put, or else beside the project (`computeInitialParentPath`).
-fn usual_location(root: &Path, repository: &Repository) -> PathBuf {
+fn usual_location(root: &Path, repository: &Path) -> PathBuf {
     if let Some(last) = ProjectProperties::get(root, LAST_LOCATION).as_ref().and_then(|last| last.as_str()) {
         return PathBuf::from(last);
     }
-    let above = repository.root().ancestors().skip(1).find(|folder| !folder.starts_with(root));
+    let above = repository.ancestors().skip(1).find(|folder| !folder.starts_with(root));
     above.map_or_else(|| std::env::home_dir().unwrap_or_default().join("Projects"), Path::to_owned)
 }
 
@@ -100,7 +108,7 @@ fn shown_in(root: &Path, cx: &App) -> Option<Entity<Workbench>> {
 }
 
 /// `doCreateWorkingTree`.
-fn create(root: PathBuf, repository: Repository, chosen: Chosen, force: bool, cx: &mut App) {
+fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
     let progress = Progress::default();
     let process = shown_in(&root, cx).map(|workbench| {
         let (processes, progress) = (workbench.read(cx).processes.clone(), progress.clone());
@@ -109,31 +117,27 @@ fn create(root: PathBuf, repository: Repository, chosen: Chosen, force: bool, cx
         let id = processes.update(cx, |processes, cx| processes.start("Creating worktree", Some(cancel), Default::default(), cx));
         (processes, id)
     });
-    let run = {
-        let (repository, new) = (repository.clone(), chosen.worktree.clone());
-        cx.background_spawn(async move {
-            let made = repository.add_worktree(&new, force, &progress);
-            (made, dunce::canonicalize(&new.folder).unwrap_or(new.folder))
-        })
-    };
+    let NewWorktree { folder, from, branch, is_trusted } = chosen.worktree.clone();
+    let worktree = workers::folder(&folder);
+    let add = |folder| AddWorktree { folder, worktree, from, branch, is_trusted, shares_branch };
+    let added = workers::change(&root, add, &progress, cx);
     cx.spawn(async move |cx| {
-        let (made, folder) = run.await;
+        let added = added.await.unwrap_or_else(AddedWorktree::Failed);
         cx.update(|cx| {
             if let Some((processes, id)) = process {
                 processes.update(cx, |processes, cx| processes.finish(id, cx));
             }
             // The list of projects reads the repository's files again.
             cx.default_global::<crate::WorktreesChanged>();
-            match made {
-                None => {}
-                Some(Ok(())) => {
+            match added {
+                AddedWorktree::Cancelled => {}
+                AddedWorktree::Made(made) => {
+                    let folder = made.to_path_buf().unwrap_or(folder);
                     trusted_projects::worktree_made(&folder, chosen.is_own, cx);
                     crate::open_or_activate(folder, cx);
                 }
-                Some(Err(WorktreeFailure::InUse { branch, folder, error })) if !force => {
-                    ask_to_share(root, repository, chosen, (&branch, &folder), error, cx);
-                }
-                Some(Err(WorktreeFailure::InUse { error, .. } | WorktreeFailure::Other(error))) => failed(&root, &error, cx),
+                AddedWorktree::InUse(in_use) if !shares_branch => ask_to_share(root, chosen, in_use, cx),
+                AddedWorktree::InUse(BranchInUse { error, .. }) | AddedWorktree::Failed(error) => failed(&root, &error, cx),
             }
         });
     })
@@ -154,11 +158,11 @@ pub(crate) fn conflict(branch: &str, folder: &Path, buttons: &[&'static str]) ->
 }
 
 /// `confirmCreateWorktreeIgnoringOtherWorktree`: another worktree has the branch, which git only gives to a second one when it is told.
-fn ask_to_share(root: PathBuf, repository: Repository, chosen: Chosen, (branch, folder): (&str, &Path), error: Error, cx: &mut App) {
-    let options = conflict(branch, folder, &["Create Anyway", "&Cancel"]);
+fn ask_to_share(root: PathBuf, chosen: Chosen, BranchInUse { branch, folder, error }: BranchInUse, cx: &mut App) {
+    let options = conflict(&branch, &folder.to_path_buf().unwrap_or_default(), &["Create Anyway", "&Cancel"]);
     projects_window::with_window(cx, move |_, window, cx| {
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
-            Some(0) => create(root, repository, chosen, true, cx),
+            Some(0) => create(root, chosen, true, cx),
             // `createGitWorkingTree` tells of what git said then too.
             _ => failed(&root, &error, cx),
         };
@@ -175,8 +179,7 @@ impl Global for Deleting {}
 /// Asks whether to delete the worktree in `folder` of the repository in `main`, and deletes it. The dialog is Jolt's own: it says what
 /// is lost, and that an open project closes, for which IntelliJ asks another question (`shouldStopDeletion`).
 pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
-    let Some(repository) = Repository::discover(&main) else { return };
-    if cx.default_global::<Deleting>().0.contains(&folder) {
+    if !trusted_projects::is_trusted(&main) || is_deleting(&folder, cx) {
         return;
     }
     let is_open = OpenProjects::has(&folder, cx);
@@ -184,31 +187,20 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
         // What isn't saved is lost too, and is counted then.
         crate::workbench::save_all(cx);
     }
-    let read = {
-        let (repository, folder, is_trusted) = (repository.clone(), folder.clone(), trusted_projects::is_trusted(&folder));
-        cx.background_spawn(async move {
-            let worktrees = repository.worktrees();
-            let worktree = worktrees.iter().find(|worktree| worktree.path == folder && !worktree.is_main)?;
-            let is_shared = |branch: &str| worktrees.iter().filter(|other| other.branch.as_deref() == Some(branch)).count() > 1;
-            let branch =
-                worktree.branch.clone().filter(|branch| !is_shared(branch) && repository.default_branch().as_ref() != Some(branch));
-            // Git takes those in its folder along.
-            let inside = worktrees.iter().filter(|other| other.path != folder && other.path.starts_with(&folder)).count();
-            Some((repository.only_in_worktree(worktree, is_trusted), inside, branch, worktree.branch.is_none()))
-        })
-    };
+    let worktree = workers::folder(&folder);
+    let read = workers::ask(&main, |folder| ReadWorktreeLoss { folder, worktree }, cx);
     cx.spawn(async move |cx| {
-        let Some((only, inside, branch, is_detached)) = read.await else { return };
+        let Some(Some(loss)) = read.await else { return };
         cx.update(|cx| {
             let protected = crate::update_process::git_options(cx).protected_branches;
-            let branch = branch.filter(|branch| !crate::push_dialog::is_branch_protected(branch, &protected));
+            let branch = loss.branch.clone().filter(|branch| !crate::push_dialog::is_branch_protected(branch, &protected));
             let options = AlertOptions {
                 title: "Delete Worktree".into(),
-                message: question(&folder, only, inside, is_detached, is_open).into(),
+                message: question(&folder, &loss, is_open).into(),
                 options: vec!["Delete Worktree".into(), "&Cancel".into()],
                 default: 0,
                 icon: AlertIcon::Question,
-                do_not_ask: branch.as_ref().map(|branch| match only.commits {
+                do_not_ask: branch.as_ref().map(|branch| match loss.commits {
                     0 => format!("Also delete branch \u{2018}{branch}\u{2019}").into(),
                     count => format!("Also delete branch \u{2018}{branch}\u{2019} with {}", counted(count, "unpushed commit")).into(),
                 }),
@@ -216,7 +208,7 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
             };
             let answered = move |choice: Option<usize>, with_branch: bool, cx: &mut App| {
                 if choice == Some(0) {
-                    close_and_delete(main, repository, folder, branch.filter(|_| with_branch), cx);
+                    close_and_delete(main, folder, branch.filter(|_| with_branch), cx);
                 }
             };
             projects_window::with_window(cx, move |_, window, cx| {
@@ -234,16 +226,16 @@ pub(crate) fn counted(count: usize, what: &str) -> String {
 }
 
 /// What is asked, and what goes with the folder. Commits go with it only if no branch has them.
-fn question(folder: &Path, only: OnlyThere, inside: usize, is_detached: bool, is_open: bool) -> String {
+fn question(folder: &Path, loss: &WorktreeLoss, is_open: bool) -> String {
     let mut lost = Vec::new();
-    if only.files > 0 {
-        lost.push(counted(only.files, "changed file"));
+    if loss.files > 0 {
+        lost.push(counted(loss.files, "changed file"));
     }
-    if is_detached && only.commits > 0 {
-        lost.push(format!("{} without a branch", counted(only.commits, "commit")));
+    if loss.is_detached && loss.commits > 0 {
+        lost.push(format!("{} without a branch", counted(loss.commits, "commit")));
     }
-    if inside > 0 {
-        lost.push(format!("{} in this folder", counted(inside, "other worktree")));
+    if loss.worktrees > 0 {
+        lost.push(format!("{} in this folder", counted(loss.worktrees, "other worktree")));
     }
     let mut text = format!("Delete worktree at {}?", path_to_display(folder));
     if !lost.is_empty() {
@@ -259,8 +251,9 @@ fn question(folder: &Path, only: OnlyThere, inside: usize, is_detached: bool, is
 #[test]
 fn what_the_question_says() {
     let folder = Path::new("/work/app-side");
-    let ask = |files, commits, inside, is_detached, is_open| {
-        question(folder, OnlyThere { files, commits }, inside, is_detached, is_open).replace("Delete worktree at /work/app-side?", "")
+    let ask = |files, commits, worktrees, is_detached, is_open| {
+        question(folder, &WorktreeLoss { files, commits, worktrees, is_detached, branch: None }, is_open)
+            .replace("Delete worktree at /work/app-side?", "")
     };
     assert_eq!(ask(0, 2, 0, false, false), "");
     assert_eq!(ask(1, 0, 0, false, true), "\n1 changed file will be lost.\nThe project will be closed.");
@@ -273,7 +266,7 @@ fn what_the_question_says() {
 
 /// `doDeleteWorkingTree`: closes the projects in the folder, the repository's own coming to the front for one that was there, and then
 /// deletes it, unless one of them has files that can't be saved.
-fn close_and_delete(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option<String>, cx: &mut App) {
+fn close_and_delete(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: &mut App) {
     let roots = cx.default_global::<OpenProjects>().0.iter().map(|project| project.root.clone());
     let open: Vec<PathBuf> = roots.filter(|root| root.starts_with(&folder) && !main.starts_with(root)).collect();
     let is_in_front = |root: &PathBuf| OpenProjects::at(root, cx).is_some_and(|project| project.in_front);
@@ -282,13 +275,13 @@ fn close_and_delete(main: PathBuf, repository: Repository, folder: PathBuf, bran
     }
     projects_window::with_window(cx, move |this, window, cx| {
         if open.iter().all(|root| this.close(root, window, cx)) {
-            cx.defer(move |cx| delete(main, repository, folder, branch, false, cx));
+            cx.defer(move |cx| delete(main, folder, branch, false, cx));
         }
     });
 }
 
-/// `git worktree remove` in the background. `by_hand` deletes the folder itself first (`retryDeletionOnWindows`).
-fn delete(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option<String>, by_hand: bool, cx: &mut App) {
+/// `git worktree remove` in the background. With `files_first` the folder itself is deleted before (`retryDeletionOnWindows`).
+fn delete(main: PathBuf, folder: PathBuf, branch: Option<String>, files_first: bool, cx: &mut App) {
     if !cx.default_global::<Deleting>().0.insert(folder.clone()) {
         return;
     }
@@ -298,27 +291,20 @@ fn delete(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option
         let id = processes.update(cx, |processes, cx| processes.start("Deleting worktree\u{2026}", None, Default::default(), cx));
         (processes, id)
     });
-    let run = {
-        let (repository, folder) = (repository.clone(), folder.clone());
-        cx.background_spawn(async move {
-            if by_hand && folder.exists() {
-                std::fs::remove_dir_all(&folder).map_err(|error| Error(error.to_string()))?;
-            }
-            repository.remove_worktree(&folder)
-        })
-    };
+    let worktree = workers::folder(&folder);
+    let run = workers::change(&main, |folder| DeleteWorktree { folder, worktree, files_first }, &Progress::default(), cx);
     cx.spawn(async move |cx| {
-        let deleted = run.await;
+        let deleted = run.await.flatten();
         cx.update(|cx| {
             if let Some((processes, id)) = process {
                 processes.update(cx, |processes, cx| processes.finish(id, cx));
             }
             cx.default_global::<Deleting>().0.remove(&folder);
             match deleted {
-                Ok(()) => tell_deleted(&main, repository, &folder, branch, cx),
+                Ok(()) => tell_deleted(&main, &folder, branch, cx),
                 // `isPermissionDenied`: a program that had the folder open may just be ending.
-                Err(error) if cfg!(windows) && !by_hand && error.0.to_lowercase().contains("permission denied") => {
-                    ask_to_try_again(main, repository, folder, branch, cx);
+                Err(error) if cfg!(windows) && !files_first && error.0.to_lowercase().contains("permission denied") => {
+                    ask_to_try_again(main, folder, branch, cx);
                 }
                 Err(error) => deletion_failed(&main, &error, cx),
             }
@@ -340,19 +326,19 @@ pub(crate) fn forget_deleted(folder: &Path, cx: &mut App) {
 }
 
 /// `onWorkingTreeDeleted` and `notifyWorkingTreesDeletedSuccess`, and the branch deleted, which can be restored.
-fn tell_deleted(main: &Path, repository: Repository, folder: &Path, branch: Option<String>, cx: &mut App) {
+fn tell_deleted(main: &Path, folder: &Path, branch: Option<String>, cx: &mut App) {
     forget_deleted(folder, cx);
     let Some(workbench) = shown_in(main, cx) else { return };
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
     let text = format!("Deleted worktree `{}`", jolt_ui::notification_balloon::escape_html(&name));
     notify_success(&workbench.downgrade(), "git.working.tree.deleted", "", &text, cx);
-    if let (Some(branch), Some(window)) = (branch, ProjectsWindow::find(cx)) {
+    if let (Some(branch), Some(window), Some(repository)) = (branch, ProjectsWindow::find(cx), jolt_git::Repository::discover(main)) {
         branch_actions::run(repository, BranchAction::Delete(branch), window.into(), workbench.downgrade(), cx);
     }
 }
 
 /// `retryDeletionOnWindows`.
-fn ask_to_try_again(main: PathBuf, repository: Repository, folder: PathBuf, branch: Option<String>, cx: &mut App) {
+fn ask_to_try_again(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: &mut App) {
     // GitBundle `Git.WorkingTrees.dialog.inuse.message`.
     let message = message("messages.GitBundle", "Git.WorkingTrees.dialog.inuse.message", &[&path_to_display(&folder)], cx);
     projects_window::with_window(cx, move |_, window, cx| {
@@ -367,7 +353,7 @@ fn ask_to_try_again(main: PathBuf, repository: Repository, folder: PathBuf, bran
         };
         let answered = move |choice: Option<usize>, cx: &mut App| {
             if choice == Some(0) {
-                delete(main, repository, folder, branch, true, cx);
+                delete(main, folder, branch, true, cx);
             }
         };
         AlertDialog::show(options, window, answered, cx);

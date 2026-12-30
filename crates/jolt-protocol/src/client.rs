@@ -8,6 +8,7 @@ use std::task::{Context, Poll, ready};
 
 use async_channel::Sender;
 use futures::channel::oneshot;
+use jolt_git::Progress;
 
 use crate::convert::Field as _;
 use crate::messages::{Ask, Greeting, Response};
@@ -50,11 +51,17 @@ pub struct Client {
 /// Reads an answer and passes it to who asked, or why there is none.
 type PassOn = Box<dyn FnOnce(Result<wire::response::Kind, NoAnswer>) + Send>;
 
+struct Waiting {
+    pass_on: PassOn,
+    /// Is told what the worker reports.
+    progress: Option<Progress>,
+}
+
 #[derive(Default)]
 struct Connection {
     last_number: u64,
     /// Who waits for the answer to which request.
-    waiting: HashMap<u64, PassOn>,
+    waiting: HashMap<u64, Waiting>,
     worker: Option<Greeting>,
     /// Why there are no more answers.
     end: Option<NoAnswer>,
@@ -74,10 +81,16 @@ impl Client {
             while let Ok(message) = incoming.recv().await {
                 match wire::decoded(&message) {
                     Ok(Some(wire::envelope::Kind::Response(wire::Response { number, kind }))) => {
-                        let pass_on = lock(&connection).waiting.remove(&number);
+                        let waiting = lock(&connection).waiting.remove(&number);
                         let kind = kind.ok_or_else(|| NoAnswer::Unreadable("a response of an unknown kind".to_owned()));
-                        if let Some(pass_on) = pass_on {
-                            pass_on(kind);
+                        if let Some(waiting) = waiting {
+                            (waiting.pass_on)(kind);
+                        }
+                    }
+                    Ok(Some(wire::envelope::Kind::Progress(wire::Progress { number, line }))) => {
+                        let progress = lock(&connection).waiting.get(&number).and_then(|waiting| waiting.progress.clone());
+                        if let Some(progress) = progress {
+                            progress.report(line);
                         }
                     }
                     Ok(Some(wire::envelope::Kind::Greeting(worker))) => {
@@ -101,7 +114,7 @@ impl Client {
                 connection.end = Some(end.clone());
                 std::mem::take(&mut connection.waiting)
             };
-            waiting.into_values().for_each(|pass_on| pass_on(Err(end.clone())));
+            waiting.into_values().for_each(|waiting| (waiting.pass_on)(Err(end.clone())));
         };
         (client, read_answers)
     }
@@ -112,14 +125,27 @@ impl Client {
     }
 
     /// Sends a request at once, so that requests arrive in the order that they were made in. Answers may come in another order.
-    /// The request is cancelled if what this returns is dropped before.
+    /// If what this returns is dropped before, one that only reads is cancelled.
     pub fn ask<R: Ask>(&self, request: R) -> Asked<R> {
+        self.send(request, None)
+    }
+
+    /// The same for what takes long: `progress` is told what the worker reports, and cancels the request.
+    pub fn ask_with_progress<R: Ask>(&self, request: R, progress: &Progress) -> Asked<R> {
+        let asked = self.send(request, Some(progress.clone()));
+        if let Some((client, number)) = asked.open.clone() {
+            progress.on_cancel(move || client.cancel(number));
+        }
+        asked
+    }
+
+    fn send<R: Ask>(&self, request: R, progress: Option<Progress>) -> Asked<R> {
         let (answer, answered) = oneshot::channel();
         let pass_on = Box::new(move |response: Result<wire::response::Kind, NoAnswer>| {
             // Whoever asked may have lost interest.
             drop(answer.send(response.and_then(read::<R>)));
         });
-        let number = self.wait(pass_on);
+        let number = self.wait(Waiting { pass_on, progress });
         if let Some(number) = number {
             let request = wire::Request { number, kind: Some(request.into().encoded()) };
             drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(request))));
@@ -127,24 +153,24 @@ impl Client {
         Asked { answered, open: number.map(|number| (self.clone(), number)) }
     }
 
-    /// Nobody waits any more for the answer to a request.
+    /// Has the worker stop what it does for a request, unless that is answered.
     fn cancel(&self, number: u64) {
-        if lock(&self.connection).waiting.remove(&number).is_some() {
+        if lock(&self.connection).waiting.contains_key(&number) {
             drop(self.outgoing.try_send(wire::encoded(wire::envelope::Kind::Cancel(wire::Cancel { number }))));
         }
     }
 
-    /// The number for a request, whose answer `pass_on` gets. `None` if there will be none.
-    fn wait(&self, pass_on: PassOn) -> Option<u64> {
+    /// The number for a request that is waited for. `None` if there will be no answer.
+    fn wait(&self, waiting: Waiting) -> Option<u64> {
         let mut connection = lock(&self.connection);
         if let Some(end) = connection.end.clone() {
             drop(connection);
-            pass_on(Err(end));
+            (waiting.pass_on)(Err(end));
             return None;
         }
         connection.last_number += 1;
         let number = connection.last_number;
-        connection.waiting.insert(number, pass_on);
+        connection.waiting.insert(number, waiting);
         Some(number)
     }
 }
@@ -168,8 +194,9 @@ impl<R: Ask> Future for Asked<R> {
 
 impl<R: Ask> Drop for Asked<R> {
     fn drop(&mut self) {
-        if let Some((client, number)) = self.open.take() {
+        if let Some((client, number)) = self.open.take().filter(|_| !R::CHANGES) {
             client.cancel(number);
+            lock(&client.connection).waiting.remove(&number);
         }
     }
 }
@@ -262,6 +289,29 @@ mod tests {
         drop(client.ask(request("/a")));
         let sent = std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
         assert_eq!(sent.last(), Some(wire::envelope::Kind::Cancel(wire::Cancel { number: 1 })));
+    }
+
+    #[test]
+    fn what_changes_something_is_stopped_on_purpose_only() {
+        let (here, there) = pipe();
+        let (client, read_answers) = Client::new(here);
+        let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
+        let delete = crate::DeleteWorktree { folder: folder.clone(), worktree: folder, files_first: false };
+        let sent = || std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+        drop(client.ask(delete.clone()));
+        assert!(matches!(sent().last(), Some(wire::envelope::Kind::Request(wire::Request { number: 1, .. }))));
+
+        let progress = Progress::default();
+        let asked = client.ask_with_progress(delete, &progress);
+        progress.cancel();
+        assert_eq!(sent().last(), Some(wire::envelope::Kind::Cancel(wire::Cancel { number: 2 })));
+        // The worker still says what has become of it.
+        let line = wire::Progress { number: 2, line: "Deleting".into() };
+        there.outgoing.try_send(wire::encoded(wire::envelope::Kind::Progress(line))).unwrap();
+        respond(&there, 2, Response::DeleteWorktree(Ok(())).encoded());
+        drop(there);
+        block_on(read_answers);
+        assert_eq!((block_on(asked), progress.line().as_str()), (Ok(Ok(())), "Deleting"));
     }
 
     #[test]

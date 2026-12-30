@@ -15,7 +15,8 @@ use gpui::{
     Styled as _, Window, div, px, size,
 };
 use jolt_editor::{EditorTextField, Outline as EditorOutline};
-use jolt_git::{NewWorktree, RefKind, Repository, ref_name};
+use jolt_git::{NewWorktree, RefKind, ref_name};
+use jolt_protocol::{Refs, Repository, Worktree};
 use jolt_settings::trusted_projects;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::browse_field::{self, Browse, BrowseField};
@@ -102,12 +103,10 @@ pub(crate) struct NewWorktreeDialog {
 }
 
 /// `computeRefsWithWorkingTrees`: the local branches, the remote ones and the tags, each by name.
-fn starts(repository: &Repository, state: &RefsState) -> Vec<Start> {
-    let refs = repository.refs().unwrap_or_default();
-    let worktrees = repository.worktrees();
-    let has_local = |name: &str| refs.iter().any(|r| r.kind == RefKind::LocalBranch && r.name == name);
+fn starts(repository: &Repository, state: &RefsState, default: Option<String>) -> Vec<Start> {
+    let has_local = |name: &str| state.locals.iter().any(|local| local == name);
     let usual = || ["main", "master"].into_iter().find(|name| has_local(name)).map(str::to_owned);
-    let default = repository.default_branch().or_else(usual);
+    let default = default.or_else(usual);
     let is_default = |kind: RefKind, name: &str| {
         default.as_deref().is_some_and(|default| match kind {
             RefKind::LocalBranch => name == default,
@@ -116,17 +115,18 @@ fn starts(repository: &Repository, state: &RefsState) -> Vec<Start> {
         })
     };
     let start = |kind: RefKind, name: &str| {
-        let checked_out = || worktrees.iter().filter(|worktree| kind == RefKind::LocalBranch && worktree.branch.as_deref() == Some(name));
+        let has_it = |worktree: &&Worktree| kind == RefKind::LocalBranch && worktree.branch.as_deref() == Some(name);
+        let checked_out = || repository.worktrees.iter().filter(has_it).filter_map(|worktree| worktree.folder.to_path_buf());
         Start {
             kind,
             name: name.to_owned(),
-            folder: checked_out().next().map(|worktree| worktree.path.clone()),
-            is_trusted: is_default(kind, name) || checked_out().any(|worktree| trusted_projects::is_trusted(&worktree.path)),
+            folder: checked_out().next(),
+            is_trusted: is_default(kind, name) || checked_out().any(|folder| trusted_projects::is_trusted(&folder)),
         }
     };
     let mut found = Vec::new();
-    for kind in [RefKind::LocalBranch, RefKind::RemoteBranch, RefKind::Tag] {
-        let mut names: Vec<&str> = refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
+    for (kind, names) in [(RefKind::LocalBranch, &state.locals), (RefKind::RemoteBranch, &state.remotes), (RefKind::Tag, &state.tags)] {
+        let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
         // `getLocalBranchesOrCurrent`.
         if kind == RefKind::LocalBranch && names.is_empty() {
             names.extend(state.current.as_deref());
@@ -146,13 +146,15 @@ impl NewWorktreeDialog {
     /// For a worktree of `repository` that starts from `from`, or else from the current branch, in a folder in `location`.
     pub fn new(
         repository: &Repository,
+        refs: Refs,
         from: Option<&(RefKind, String)>,
         location: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = RefsState::read(repository);
-        let starts = starts(repository, &state);
+        let default = refs.default_branch.clone();
+        let state = RefsState::of(refs);
+        let starts = starts(repository, &state, default);
         let is_wanted = |start: &Start| from.is_some_and(|(kind, name)| start.kind == *kind && start.name == *name);
         let is_current = |start: &Start| state.is_current(start.kind, &start.name);
         let selected = starts.iter().position(is_wanted).or_else(|| starts.iter().position(is_current)).unwrap_or(0);
@@ -177,10 +179,9 @@ impl NewWorktreeDialog {
         let (name, place) = (field(cx), field(cx));
         place.update(cx, |field, cx| field.set_text(location, cx));
         cx.on_release(|this, cx| this.tooltips.iter().for_each(|tooltip| tooltip.close(cx))).detach();
-        let base = repository.name_folder().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let mut this = Self {
-            shared: repository.shared_dir(),
-            base,
+            shared: repository.shared.to_path_buf().unwrap_or_default(),
+            base: repository.name.clone(),
             starts,
             from: box_,
             has_branch: false,
@@ -539,9 +540,11 @@ mod tests {
     use std::path::Path;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use jolt_git::{RefKind, Repository};
+    use jolt_git::RefKind;
+    use jolt_protocol::ReadRefs;
 
     use super::{Field, NewWorktreeDialog};
+    use crate::workers;
 
     fn git(folder: &Path, args: &[&str]) {
         let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
@@ -561,11 +564,16 @@ mod tests {
         git(&app, &["update-ref", "refs/remotes/origin/review/42", "main"]);
         git(&app, &["update-ref", "refs/remotes/origin/theirs", "main"]);
         git(&app, &["tag", "--no-sign", "v1"]);
-        let repository = Repository::locate(&app).expect("a repository");
         let open = |kind: RefKind, name: &str, cx: &mut TestAppContext| {
-            let (repository, from, location) = (repository.clone(), (kind, name.to_owned()), place.display().to_string());
+            let (from, location) = ((kind, name.to_owned()), place.display().to_string());
+            let read = cx.update(|cx| {
+                let refs = workers::ask(&app, |folder| ReadRefs { folder }, cx);
+                futures::future::join(workers::repository(&app, false, cx), refs)
+            });
+            let (repository, refs) = cx.foreground_executor().block_on(read);
+            let (repository, refs) = (repository.expect("a repository"), refs.flatten().expect("its branches"));
             let (dialog, mut cx) =
-                cx.add_window_view(move |window, cx| NewWorktreeDialog::new(&repository, Some(&from), &location, window, cx));
+                cx.add_window_view(move |window, cx| NewWorktreeDialog::new(&repository, refs, Some(&from), &location, window, cx));
             cx.run_until_parked_with_frame();
             (dialog, cx.update(|window, _| window.window_handle()))
         };

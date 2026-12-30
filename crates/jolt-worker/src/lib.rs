@@ -5,14 +5,16 @@ mod disk_usage;
 mod git;
 mod repositories;
 mod unsaved;
+mod worktrees;
 
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use jolt_git::{CheckedOut, Pending, Progress};
+use jolt_git::{CheckedOut, Error, Pending, Progress};
 use jolt_protocol::{
-    Answers, Changes, FindRepositories, MeasureWorktree, Origin, Pipe, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending,
-    ReadRepositories, ReadWorktreePending, Repository, RepositoryAtHome,
+    AddWorktree, AddedWorktree, Answers, Changes, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FindRepositories, MeasureWorktree,
+    Origin, Pipe, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss,
+    ReadWorktreePending, Refs, Repository, RepositoryAtHome, WorktreeLoss,
 };
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
@@ -53,11 +55,31 @@ impl Answers for Worker {
     }
 
     fn ReadWorktreePending(&self, request: ReadWorktreePending, _: &Progress) -> Option<Pending> {
-        repositories::pending(&request)
+        worktrees::pending(&request)
     }
 
     fn MeasureWorktree(&self, request: MeasureWorktree, progress: &Progress) -> Option<u64> {
-        repositories::size(&request.folder, progress)
+        worktrees::size(&request.folder, progress)
+    }
+
+    fn ReadRefs(&self, request: ReadRefs, _: &Progress) -> Option<Refs> {
+        git::refs(&request.folder)
+    }
+
+    fn AddWorktree(&self, request: AddWorktree, progress: &Progress) -> AddedWorktree {
+        worktrees::add(request, progress)
+    }
+
+    fn ReadWorktreeLoss(&self, request: ReadWorktreeLoss, _: &Progress) -> Option<WorktreeLoss> {
+        worktrees::loss(&request)
+    }
+
+    fn DeleteWorktree(&self, request: DeleteWorktree, _: &Progress) -> Result<(), Error> {
+        worktrees::delete(&request)
+    }
+
+    fn DeleteUnchangedWorktree(&self, request: DeleteUnchangedWorktree, _: &Progress) -> Deletion {
+        worktrees::delete_unchanged(&request)
     }
 }
 
@@ -155,6 +177,58 @@ mod tests {
             assert_eq!(origin(root), Origin { branch: Some("main".into()), ..Origin::default() });
             let worktree_of = WorktreeOf { shared: Some(on_worker(&root.join(".git"))), main: Some(on_worker(root)) };
             assert_eq!(origin(&side).worktree_of, Some(worktree_of));
+        });
+    }
+
+    #[test]
+    fn makes_and_deletes_worktrees() {
+        with_worker(|client, root| {
+            let beside = tempfile::tempdir().unwrap();
+            let beside = dunce::canonicalize(beside.path()).unwrap();
+            let folder = on_worker(root);
+            let add = |name: &str, branch: Option<&str>, progress: &Progress| {
+                let (from, branch) = (if branch.is_some() { "main" } else { "side" }.to_owned(), branch.map(str::to_owned));
+                let worktree = on_worker(&beside.join(name));
+                let add = AddWorktree { folder: folder.clone(), worktree, from, branch, is_trusted: true, shares_branch: false };
+                block_on(client.ask_with_progress(add, progress)).unwrap()
+            };
+            let progress = Progress::default();
+            let side = on_worker(&beside.join("side"));
+            assert_eq!(add("side", Some("side"), &progress), AddedWorktree::Made(side.clone()));
+            // What git says.
+            assert_eq!(progress.line(), "Preparing worktree (new branch 'side')");
+            let AddedWorktree::InUse(in_use) = add("other", None, &Progress::default()) else { panic!("it was made") };
+            assert_eq!((in_use.branch.as_str(), in_use.folder), ("side", side.clone()));
+            let cancelled = Progress::default();
+            cancelled.cancel();
+            assert_eq!(add("cancelled", Some("cancelled"), &cancelled), AddedWorktree::Cancelled);
+            assert!(!beside.join("cancelled").exists());
+
+            let refs = block_on(client.ask(ReadRefs { folder: folder.clone() })).unwrap().unwrap();
+            assert_eq!((refs.current.as_deref(), refs.head.is_some(), refs.has_remotes), (Some("main"), true, false));
+            let locals: Vec<_> = refs.locals.iter().map(|local| (local.name.as_str(), local.worktree.clone())).collect();
+            assert_eq!(locals, [("main", None), ("side", Some(side.clone()))]);
+
+            let read = ReadRepositories { folders: vec![folder.clone()], with_commits: true };
+            let commit = block_on(client.ask(read)).unwrap().pop().unwrap().unwrap().worktrees[1].commit.clone().unwrap();
+            let delete_unchanged = || {
+                let (folder, worktree, commit) = (folder.clone(), side.clone(), commit.clone());
+                block_on(client.ask(DeleteUnchangedWorktree { folder, worktree, commit, with_branch: true })).unwrap()
+            };
+            std::fs::write(beside.join("side/new"), "text").unwrap();
+            assert_eq!(delete_unchanged(), Deletion { is_gone: false, error: None });
+            let loss = block_on(client.ask(ReadWorktreeLoss { folder: folder.clone(), worktree: side.clone() })).unwrap();
+            assert_eq!(loss, Some(WorktreeLoss { files: 1, branch: Some("side".into()), ..Default::default() }));
+            std::fs::remove_file(beside.join("side/new")).unwrap();
+            assert_eq!(delete_unchanged(), Deletion { is_gone: true, error: None });
+            assert_eq!(block_on(client.ask(ReadRefs { folder: folder.clone() })).unwrap().unwrap().locals.len(), 1);
+
+            assert_eq!(add("side", Some("side"), &Progress::default()), AddedWorktree::Made(side.clone()));
+            let delete = |worktree| DeleteWorktree { folder: folder.clone(), worktree, files_first: false };
+            assert_eq!(block_on(client.ask(delete(side))).unwrap(), Ok(()));
+            assert!(!beside.join("side").exists());
+            // Not the repository's own folder.
+            assert!(block_on(client.ask(delete(folder.clone()))).unwrap().is_err() && root.join("edited").exists());
         });
     }
 

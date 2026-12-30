@@ -450,9 +450,9 @@ impl WorktreesPage {
         };
         let can_go = |row: &Row| row.is_merged && !row.is_locked && !Self::is_open(row.root(), cx);
         let delete = self.rows().iter().any(can_go).then(|| {
-            let root = self.root.clone();
+            let (root, shared) = (self.root.clone(), self.shared.clone());
             let delete = Button::new("delete-merged", "Delete Merged\u{2026}").enabled(can_change && sweep.is_none());
-            delete.on_click(move |_, _, cx| merged_worktrees::delete_merged(root.clone(), cx))
+            delete.on_click(move |_, _, cx| merged_worktrees::delete_merged(root.clone(), shared.clone(), cx))
         });
         let title = div()
             .flex_1()

@@ -171,8 +171,24 @@ pub(super) fn present_commit_action(item: &mut MenuItem, commits: &[Commit]) {
 }
 
 impl Workbench {
-    /// The commits table's popup menu (`Vcs.Log.ContextMenu`).
+    /// The commits table's popup menu (`Vcs.Log.ContextMenu`). It has what can be done with the commit's branches.
     pub(super) fn show_log_menu(&mut self, view: &Entity<GitLogView>, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let log = view.read(cx);
+        let commits = log.table().read(cx).action_commits();
+        if commits.len() == 1 && !log.refs().refs_of(&commits[0].hash).is_empty() {
+            let view = view.clone();
+            return self.with_refs(move |this, refs, cx| this.show_log_menu_with(&view, Some(refs), position, cx), cx);
+        }
+        self.show_log_menu_with(view, None, position, cx);
+    }
+
+    fn show_log_menu_with(
+        &mut self,
+        view: &Entity<GitLogView>,
+        refs: Option<RefsState>,
+        position: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let log = view.read(cx);
         let commits = log.table().read(cx).action_commits();
         let Some(commit) = commits.first() else { return };
@@ -240,10 +256,8 @@ impl Workbench {
                 item.set_enabled(log.refs().current_branch.is_some());
                 operations.push(MenuEntry::Item(item));
             }
-            if !log.refs().refs_of(&commit.hash).is_empty()
-                && let Some(repository) = Repository::discover(&self.root)
-            {
-                operations.extend(branch_operations(log.refs(), &commit.hash, &RefsState::read(&repository), cx));
+            if let Some(refs) = &refs {
+                operations.extend(branch_operations(log.refs(), &commit.hash, refs, cx));
             }
             let is_new_branch = |entry: &MenuEntry| matches!(entry, MenuEntry::Item(item) if item.id == NEW_BRANCH);
             let at = entries.iter().position(is_new_branch).unwrap_or(entries.len());
@@ -313,8 +327,13 @@ impl Workbench {
         }
         let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root)) else { return };
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
-        if let Some((action, kind, name)) = parse_ref_action(id) {
-            return run_ref_action(repository.clone(), &RefsState::read(&repository), workbench, handle, action, kind, name, cx);
+        if parse_ref_action(id).is_some() {
+            let id = id.to_owned();
+            let run = move |_: &mut Self, refs: RefsState, cx: &mut Context<Self>| {
+                let Some((action, kind, name)) = parse_ref_action(&id) else { return };
+                run_ref_action(repository, &refs, workbench, handle, action, kind, name, cx);
+            };
+            return self.with_refs(run, cx);
         }
         match id {
             CHECKOUT_REVISION => branch_actions::run(repository, BranchAction::Checkout(commit.hash.clone()), handle, workbench, cx),

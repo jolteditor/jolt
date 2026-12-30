@@ -4,11 +4,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jolt_git::{Change, CheckedOut, FileStatus, Pending, RepositoryState, Status, StatusRecord};
+use jolt_git::{Change, CheckedOut, Error, FileStatus, Pending, RepositoryState, Status, StatusRecord};
 
 use crate::messages::{
-    Changes, ChangesByKind, FindRepositories, Greeting, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin,
-    ReadPending, ReadRepositories, ReadWorktreePending, Repository, RepositoryAtHome, Worktree, WorktreeOf,
+    AddWorktree, AddedWorktree, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FindRepositories,
+    Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut, ReadOrigin, ReadPending, ReadRefs,
+    ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository, RepositoryAtHome, Worktree, WorktreeLoss, WorktreeOf,
 };
 use crate::wire;
 
@@ -127,6 +128,28 @@ impl Field<u32> for char {
     }
 }
 
+/// Git's message.
+impl Field<String> for Error {
+    fn into_wire(self) -> String {
+        self.0
+    }
+
+    fn from_wire(wire: String) -> Result<Self, Unknown> {
+        Ok(Self(wire))
+    }
+}
+
+/// Its error, if there was one.
+impl Field<Option<String>> for Result<(), Error> {
+    fn into_wire(self) -> Option<String> {
+        self.err().into_wire()
+    }
+
+    fn from_wire(wire: Option<String>) -> Result<Self, Unknown> {
+        Ok(wire.map_or(Ok(()), |error| Err(Error(error))))
+    }
+}
+
 /// Protobuf leaves out any message that is in another. Where Jolt has no `Option` for it, it has to be there.
 macro_rules! required {
     ($own:ty = $wire:ident) => {
@@ -224,10 +247,20 @@ messages! {
     ReadPending = ReadPending { folder }
     Pending = Pending { changed, to_push }
     ReadRepositories = ReadRepositories { folders, with_commits }
-    Repository = Repository { root, branch, is_worktree, has_commits, shared, main_branch, worktrees }
-    Worktree = Worktree { folder, branch, detached_hash, is_main, is_locked, is_there, message, last_used, is_merged }
+    Repository = Repository { root, branch, is_worktree, has_commits, shared, main_branch, worktrees, name }
+    Worktree = Worktree { folder, branch, detached_hash, is_main, is_locked, is_there, message, last_used, is_merged, commit }
     ReadWorktreePending = ReadWorktreePending { folder, worktree }
     MeasureWorktree = MeasureWorktree { folder }
+    ReadRefs = ReadRefs { folder }
+    Refs = Refs { current, head, locals, remotes, tags, recent, has_remotes, default_branch }
+    LocalBranch = LocalBranch { name, upstream, incoming, outgoing, worktree }
+    AddWorktree = AddWorktree { folder, worktree, from, branch, is_trusted, shares_branch }
+    BranchInUse = BranchInUse { branch, folder, error }
+    ReadWorktreeLoss = ReadWorktreeLoss { folder, worktree }
+    WorktreeLoss = WorktreeLoss { files, commits, worktrees, branch, is_detached }
+    DeleteWorktree = DeleteWorktree { folder, worktree, files_first }
+    DeleteUnchangedWorktree = DeleteUnchangedWorktree { folder, worktree, commit, with_branch }
+    Deletion = Deletion { is_gone, error }
     ReadOrigin = ReadOrigin { folder }
     Origin = Origin { branch, remote, worktree_of }
     WorktreeOf = WorktreeOf { shared, main }
@@ -249,6 +282,11 @@ wrapped! {
     Option<u64> = MeasureWorktreeAnswer { size }
     Vec<Option<Repository>> = ReadRepositoriesAnswer { repositories }
     Option<Repository> = FoundRepository { repository }
+    Option<Refs> = ReadRefsAnswer { refs }
+    AddedWorktree = AddWorktreeAnswer { added }
+    Option<WorktreeLoss> = ReadWorktreeLossAnswer { loss }
+    Result<(), Error> = DeleteWorktreeAnswer { error }
+    Deletion = DeleteUnchangedWorktreeAnswer { deletion }
     Origin = ReadOriginAnswer { origin }
     Vec<RepositoryAtHome> = FindRepositoriesAnswer { repositories }
     Option<Changes> = ReadChangesAnswer { changes }
@@ -269,6 +307,28 @@ impl Field<Option<wire::changes::Changes>> for Result<ChangesByKind, String> {
             wire::changes::Changes::Error(error) => Err(error),
             wire::changes::Changes::Status(status) => Ok(ChangesByKind::Status(Field::from_wire(status)?)),
             wire::changes::Changes::Records(records) => Ok(ChangesByKind::Records(Field::from_wire(records)?)),
+        })
+    }
+}
+
+impl Field<Option<wire::add_worktree_answer::Added>> for AddedWorktree {
+    fn into_wire(self) -> Option<wire::add_worktree_answer::Added> {
+        use wire::add_worktree_answer::Added;
+        Some(match self {
+            Self::Made(folder) => Added::Made(folder.into_wire()),
+            Self::Cancelled => Added::Cancelled(wire::Cancelled {}),
+            Self::InUse(in_use) => Added::InUse(in_use.into_wire()),
+            Self::Failed(error) => Added::Error(error.into_wire()),
+        })
+    }
+
+    fn from_wire(wire: Option<wire::add_worktree_answer::Added>) -> Result<Self, Unknown> {
+        use wire::add_worktree_answer::Added;
+        Ok(match wire.ok_or(NOT_KNOWN)? {
+            Added::Made(folder) => Self::Made(Field::from_wire(folder)?),
+            Added::Cancelled(wire::Cancelled {}) => Self::Cancelled,
+            Added::InUse(in_use) => Self::InUse(Field::from_wire(in_use)?),
+            Added::Error(error) => Self::Failed(Error(error)),
         })
     }
 }

@@ -27,6 +27,8 @@ struct State {
     cancelled: AtomicBool,
     line: Mutex<String>,
     child: Mutex<Option<Child>>,
+    on_line: Mutex<Option<Box<dyn Fn(&str) + Send>>>,
+    on_cancel: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -66,6 +68,9 @@ impl Progress {
     /// Stops the command that runs and those still to come.
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
+        if let Some(on_cancel) = locked(&self.0.on_cancel).as_ref() {
+            on_cancel();
+        }
         let state = self.0.clone();
         let end = move || {
             if let Some(child) = locked(&state.child).as_mut() {
@@ -87,6 +92,28 @@ impl Progress {
     /// The last line git reported (`indicator.text2`).
     pub fn line(&self) -> String {
         locked(&self.0.line).clone()
+    }
+
+    /// Has `cancel` called when it is cancelled, or now if it is already: for what runs elsewhere.
+    pub fn on_cancel(&self, cancel: impl Fn() + Send + 'static) {
+        let mut on_cancel = locked(&self.0.on_cancel);
+        if self.is_cancelled() {
+            cancel();
+        }
+        *on_cancel = Some(Box::new(cancel));
+    }
+
+    /// Has `tell` called with each line that is reported.
+    pub fn on_line(&self, tell: impl Fn(&str) + Send + 'static) {
+        *locked(&self.0.on_line) = Some(Box::new(tell));
+    }
+
+    /// Sets the last line.
+    pub fn report(&self, line: String) {
+        if let Some(on_line) = locked(&self.0.on_line).as_ref() {
+            on_line(&line);
+        }
+        *locked(&self.0.line) = line;
     }
 
     /// Runs a command to its end; none once cancelled.
@@ -129,7 +156,7 @@ impl Progress {
         *locked(&self.0.child) = Some(child);
         let recording = Recording::of(command);
         let mut messages = recording.as_ref().map_or_else(Lines::hidden, Recording::messages);
-        let state = self.0.clone();
+        let progress = self.clone();
         let stderr = thread::spawn(move || {
             let (mut bytes, mut buffer) = (Vec::new(), [0; 4096]);
             let Some(mut stderr) = stderr else { return bytes };
@@ -137,7 +164,9 @@ impl Progress {
                 bytes.extend_from_slice(&buffer[..count]);
                 messages.take(&buffer[..count]);
                 if let Some(line) = last_line(&bytes) {
-                    *locked(&state.line) = line;
+                    if line != progress.line() {
+                        progress.report(line);
+                    }
                 }
             }
             bytes

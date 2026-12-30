@@ -34,6 +34,7 @@ use gpui::{
     div, point, px, size,
 };
 use jolt_git::{RefKind, Repository};
+use jolt_protocol::{ReadRefs, Refs};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle};
@@ -176,33 +177,27 @@ pub(crate) struct RefsState {
 }
 
 impl RefsState {
-    pub fn read(repository: &Repository) -> Self {
-        let mut state = Self::default();
-        let others = repository.worktrees().into_iter().filter(|worktree| worktree.path != repository.root());
-        state.elsewhere = others.filter_map(|worktree| Some((worktree.branch?, worktree.path))).collect();
-        let remote_names = repository.remotes().unwrap_or_default();
-        for r in repository.refs().unwrap_or_default() {
-            match r.kind {
-                RefKind::LocalBranch => {
-                    if let Some((_, upstream)) = &r.upstream {
-                        state.upstreams.insert(r.name.clone(), upstream.clone());
-                    }
-                    state.locals.push(r.name);
-                }
-                RefKind::RemoteBranch if !remote_names.contains(&r.name) => state.remotes.push(r.name),
-                RefKind::RemoteBranch => {}
-                RefKind::Tag => state.tags.push(r.name),
+    pub fn of(refs: Refs) -> Self {
+        let mut state = Self {
+            current: refs.current,
+            // `DvcsUtil.getShortHash`.
+            head: refs.head.map(|hash| hash.chars().take(8).collect()),
+            remotes: refs.remotes,
+            tags: refs.tags,
+            // `GitBranchesCollection` keeps the first few.
+            recent: refs.recent.into_iter().take(MAX_RECENT_CHECKOUT_BRANCHES).collect(),
+            has_remotes: refs.has_remotes,
+            ..Self::default()
+        };
+        for branch in refs.locals {
+            let name = branch.name;
+            state.upstreams.extend(branch.upstream.map(|upstream| (name.clone(), upstream)));
+            if branch.incoming + branch.outgoing > 0 {
+                state.in_out.insert(name.clone(), (branch.incoming, branch.outgoing));
             }
+            state.elsewhere.extend(branch.worktree.and_then(|folder| Some((name.clone(), folder.to_path_buf()?))));
+            state.locals.push(name);
         }
-        state.current = repository.current_branch();
-        // `DvcsUtil.getShortHash`.
-        state.head = repository.head().map(|hash| hash.chars().take(8).collect());
-        let locals = state.locals.clone();
-        // `GitBranchesCollection` keeps the first few.
-        state.recent = repository.recent_checkouts(|name| locals.iter().any(|local| local == name));
-        state.recent.truncate(MAX_RECENT_CHECKOUT_BRANCHES);
-        state.in_out = repository.in_out_counts();
-        state.has_remotes = !remote_names.is_empty();
         state
     }
 
@@ -737,17 +732,12 @@ impl BranchesPopup {
     ) {
         let owner = window.window_handle();
         let staging = crate::VcsSettings::get(cx).staging_area;
-        let read = {
-            let repository = repository.clone();
-            cx.background_spawn(async move {
-                let refs = RefsState::read(&repository);
-                let context = crate::context_menus::FileContext::read(&root, false, staging);
-                (refs, context)
-            })
-        };
+        let read = { cx.background_spawn(async move { crate::context_menus::FileContext::read(&root, false, staging) }) };
+        let refs = workers::ask(repository.root(), |folder| ReadRefs { folder }, cx);
         let known = workers::repository(repository.root(), false, cx);
         cx.spawn(async move |cx| {
-            let (refs, context) = read.await;
+            let context = read.await;
+            let refs = RefsState::of(refs.await.flatten().unwrap_or_default());
             let folders = known.await.map(worktrees::folders).unwrap_or_default();
             cx.update(|cx| {
                 cx.update_window(owner, |_, window, cx| Self::open(repository, refs, folders, &context, workbench, position, window, cx))
@@ -1439,11 +1429,11 @@ impl BranchesPopup {
 
     /// Reads the refs again and rebuilds the tree, keeping what is expanded and selected.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let repository = self.repository.clone();
-        let known = workers::repository(repository.root(), false, cx);
-        let read = cx.background_spawn(async move { RefsState::read(&repository) });
+        let refs = workers::ask(self.repository.root(), |folder| ReadRefs { folder }, cx);
+        let known = workers::repository(self.repository.root(), false, cx);
         cx.spawn(async move |this, cx| {
-            let (refs, folders) = (read.await, known.await.map(worktrees::folders).unwrap_or_default());
+            let Some(Some(refs)) = refs.await else { return };
+            let (refs, folders) = (RefsState::of(refs), known.await.map(worktrees::folders).unwrap_or_default());
             this.update(cx, |this, cx| {
                 let folders = open_first(folders, cx);
                 {

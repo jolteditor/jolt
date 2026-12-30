@@ -14,6 +14,7 @@ message Envelope {
     Request request = 2;
     Response response = 3;
     Cancel cancel = 4;
+    Progress progress = 5;
   }
 }
 
@@ -39,6 +40,11 @@ message Request {
     FindRepositories find_repositories = 16;
     ReadWorktreePending read_worktree_pending = 17;
     MeasureWorktree measure_worktree = 18;
+    ReadRefs read_refs = 19;
+    AddWorktree add_worktree = 20;
+    ReadWorktreeLoss read_worktree_loss = 21;
+    DeleteWorktree delete_worktree = 22;
+    DeleteUnchangedWorktree delete_unchanged_worktree = 23;
   }
 }
 
@@ -58,14 +64,26 @@ message Response {
     FindRepositoriesAnswer find_repositories = 16;
     ReadWorktreePendingAnswer read_worktree_pending = 17;
     MeasureWorktreeAnswer measure_worktree = 18;
+    ReadRefsAnswer read_refs = 19;
+    AddWorktreeAnswer add_worktree = 20;
+    ReadWorktreeLossAnswer read_worktree_loss = 21;
+    DeleteWorktreeAnswer delete_worktree = 22;
+    DeleteUnchangedWorktreeAnswer delete_unchanged_worktree = 23;
   }
 }
 
 message NotSupported {}
 
-// Nobody waits any more for the answer to a request, which may have been sent already. There need not be one.
+// Stops what a request does, which may be done already. One that changes something is answered nevertheless. For the others
+// there need not be an answer, as nobody waits for it.
 message Cancel {
   uint64 number = 1;
+}
+
+// What the program that runs for a request reported last.
+message Progress {
+  uint64 number = 1;
+  string line = 2;
 }
 
 message Invalid {
@@ -178,6 +196,8 @@ message Repository {
   optional string main_branch = 6;
   // Its own folder first, and the others by their paths.
   repeated Worktree worktrees = 7;
+  // The name of its own folder, or of a bare repository's.
+  string name = 8;
 }
 
 message Worktree {
@@ -197,6 +217,8 @@ message Worktree {
   optional uint64 last_used = 8;
   // Whether the main branch has all its commits. Only with commits.
   bool is_merged = 9;
+  // The hash of its last commit. Only with commits.
+  optional string commit = 10;
 }
 
 // How much there is to commit, new files too, and to push in another worktree of the project's repository. The project is trusted,
@@ -219,6 +241,131 @@ message MeasureWorktree {
 message MeasureWorktreeAnswer {
   // In bytes. None if it was cancelled.
   optional uint64 size = 1;
+}
+
+// Makes a worktree of the project's repository. Cancelled, it takes away what it had made.
+message AddWorktree {
+  Path folder = 1;
+  Path worktree = 2;
+  // The branch that it has checked out, or a tag with `refs/tags/`. For a new branch, the whole name of what that starts from.
+  string from = 3;
+  // The name of a new branch.
+  optional string branch = 4;
+  // Whether what is checked out may name programs that git then runs.
+  bool is_trusted = 5;
+  // Whether a branch is checked out that another worktree has.
+  bool shares_branch = 6;
+}
+
+message AddWorktreeAnswer {
+  oneof added {
+    // Its folder as the system has it.
+    Path made = 1;
+    Cancelled cancelled = 2;
+    BranchInUse in_use = 3;
+    // Git's message.
+    string error = 4;
+  }
+}
+
+message Cancelled {}
+
+// Another worktree has the branch checked out.
+message BranchInUse {
+  string branch = 1;
+  Path folder = 2;
+  // Git's message.
+  string error = 3;
+}
+
+// What is gone with another worktree of the project's repository if it is deleted.
+message ReadWorktreeLoss {
+  Path folder = 1;
+  Path worktree = 2;
+}
+
+message ReadWorktreeLossAnswer {
+  // None if the repository doesn't have the worktree.
+  WorktreeLoss loss = 1;
+}
+
+message WorktreeLoss {
+  // Files with changes, and new ones that git doesn't ignore.
+  uint64 files = 1;
+  // Commits that no other branch, remote branch or tag has.
+  uint64 commits = 2;
+  // How many other worktrees are in its folder.
+  uint64 worktrees = 3;
+  // Its branch, if that can be deleted too: no other worktree has it, and it isn't the default one.
+  optional string branch = 4;
+  // Whether it has no branch, so that its commits are lost.
+  bool is_detached = 5;
+}
+
+// Deletes another worktree of the project's repository with all that is in it.
+message DeleteWorktree {
+  Path folder = 1;
+  Path worktree = 2;
+  // Whether its files are deleted without git first: on Windows git can't delete those that a program had open just before.
+  bool files_first = 3;
+}
+
+message DeleteWorktreeAnswer {
+  // Git's message, if it wasn't deleted.
+  optional string error = 1;
+}
+
+// Deletes another worktree if nothing in it has changed and `commit` is still its last one.
+message DeleteUnchangedWorktree {
+  Path folder = 1;
+  Path worktree = 2;
+  string commit = 3;
+  // Whether its branch is deleted too, unless another worktree has it.
+  bool with_branch = 4;
+}
+
+message DeleteUnchangedWorktreeAnswer {
+  Deletion deletion = 1;
+}
+
+message Deletion {
+  // It can be gone though there is an error, if its branch is still there.
+  bool is_gone = 1;
+  optional string error = 2;
+}
+
+// The branches and tags of the project's repository.
+message ReadRefs {
+  Path folder = 1;
+}
+
+message ReadRefsAnswer {
+  // None as in `ReadCheckedOutAnswer`.
+  Refs refs = 1;
+}
+
+message Refs {
+  optional string current = 1;
+  // The hash of the commit that is checked out. None before the first one.
+  optional string head = 2;
+  repeated LocalBranch locals = 3;
+  repeated string remotes = 4;
+  repeated string tags = 5;
+  // The branches that were checked out before, the last one first.
+  repeated string recent = 6;
+  bool has_remotes = 7;
+  // The branch that the remote repository `origin` has checked out.
+  optional string default_branch = 8;
+}
+
+message LocalBranch {
+  string name = 1;
+  optional string upstream = 2;
+  // How many commits only the upstream has, and only the branch.
+  uint64 incoming = 3;
+  uint64 outgoing = 4;
+  // The folder of another worktree that has it checked out.
+  Path worktree = 5;
 }
 
 // What the files of a project say about where it is from, for the question whether to trust it. Nobody has looked whether it

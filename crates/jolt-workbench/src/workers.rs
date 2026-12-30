@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use gpui::{App, BackgroundExecutor, Global};
+use jolt_git::{Error, Progress};
 use jolt_protocol::{Ask, Client, MachinePath, ReadRepositories, Repository, WorkerPath, pipe};
 
 struct Workers {
@@ -41,12 +42,28 @@ pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFu
     Box::pin(async move { answer.await?.pop()? })
 }
 
-/// Asks the worker for this computer's projects.
-pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
+/// Has the worker that has the project at `root` change something. It is done though nobody may wait for the answer, unless
+/// `progress` is cancelled.
+pub(crate) fn change<R: Ask>(
+    root: &Path,
+    request: impl FnOnce(WorkerPath) -> R,
+    progress: &Progress,
+    cx: &mut App,
+) -> BoxFuture<'static, Result<R::Answer, Error>> {
+    let answer = client(cx).ask_with_progress(request(folder(root)), progress);
+    Box::pin(async move { answer.await.map_err(|error| Error(format!("No answer from the project's worker: {error}"))) })
+}
+
+fn client(cx: &mut App) -> &Client {
     if !cx.has_global::<Workers>() {
         cx.set_global(Workers { local: local(cx.background_executor()) });
     }
-    let answer = cx.global::<Workers>().local.ask(request);
+    &cx.global::<Workers>().local
+}
+
+/// Asks the worker for this computer's projects.
+pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
+    let answer = client(cx).ask(request);
     Box::pin(async move { answer.await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok() })
 }
 

@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use jolt_git::{CheckedOut, Pending, Progress, Status, StatusRecord};
+use jolt_git::{CheckedOut, Error, Pending, Progress, Status, StatusRecord};
 
 use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
@@ -13,6 +13,8 @@ use crate::wire;
 pub trait Ask: Into<Request> + 'static {
     /// Its name in `worker.proto`.
     const NAME: &'static str;
+    /// Whether it changes something. The worker completes it then, unless it is cancelled on purpose.
+    const CHANGES: bool;
     type Answer: Send + 'static;
 
     /// Its answer in a response. `None` for the answer to another request.
@@ -20,8 +22,17 @@ pub trait Ask: Into<Request> + 'static {
     fn answer(response: Response) -> Option<Self::Answer>;
 }
 
+macro_rules! is_change {
+    () => {
+        false
+    };
+    (changes) => {
+        true
+    };
+}
+
 macro_rules! requests {
-    ($($name:ident = $wire_name:literal -> $answer:ty;)*) => {
+    ($($name:ident = $wire_name:literal -> $answer:ty $(, $changes:ident)?;)*) => {
         /// What Jolt can ask a worker for.
         #[derive(Clone, Debug)]
         pub enum Request {
@@ -38,6 +49,13 @@ macro_rules! requests {
         impl Request {
             /// All that this version knows, by their names in `worker.proto`.
             pub(crate) const NAMES: &[&str] = &[$($wire_name,)*];
+
+            /// [`Ask::CHANGES`]
+            pub(crate) fn changes(&self) -> bool {
+                match self {
+                    $(Self::$name(_) => $name::CHANGES,)*
+                }
+            }
 
             pub(crate) fn encoded(self) -> wire::request::Kind {
                 match self {
@@ -97,6 +115,7 @@ macro_rules! requests {
         $(
             impl Ask for $name {
                 const NAME: &'static str = $wire_name;
+                const CHANGES: bool = is_change!($($changes)?);
                 type Answer = $answer;
 
                 fn answer(response: Response) -> Option<$answer> {
@@ -127,6 +146,11 @@ requests! {
     FindRepositories = "find_repositories" -> Vec<RepositoryAtHome>;
     ReadWorktreePending = "read_worktree_pending" -> Option<Pending>;
     MeasureWorktree = "measure_worktree" -> Option<u64>;
+    ReadRefs = "read_refs" -> Option<Refs>;
+    AddWorktree = "add_worktree" -> AddedWorktree, changes;
+    ReadWorktreeLoss = "read_worktree_loss" -> Option<WorktreeLoss>;
+    DeleteWorktree = "delete_worktree" -> Result<(), Error>, changes;
+    DeleteUnchangedWorktree = "delete_unchanged_worktree" -> Deletion, changes;
 }
 
 /// What the project's repository has checked out. `None` without a repository, or in a project that isn't trusted.
@@ -184,6 +208,8 @@ pub struct Repository {
     pub main_branch: Option<String>,
     /// Its own folder first, and the others by their paths.
     pub worktrees: Vec<Worktree>,
+    /// The name of its own folder, or of a bare repository's.
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +230,8 @@ pub struct Worktree {
     pub last_used: Option<SystemTime>,
     /// Whether the main branch has all its commits. Only with commits.
     pub is_merged: bool,
+    /// The hash of its last commit. Only with commits.
+    pub commit: Option<String>,
 }
 
 /// How much there is to commit, new files too, and to push in another worktree of the project's repository. The project is
@@ -218,6 +246,118 @@ pub struct ReadWorktreePending {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasureWorktree {
     pub folder: WorkerPath,
+}
+
+/// Makes a worktree of the project's repository. Cancelled, it takes away what it had made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddWorktree {
+    pub folder: WorkerPath,
+    pub worktree: WorkerPath,
+    /// The branch that it has checked out, or a tag with `refs/tags/`. For a new branch, the whole name of what that starts from.
+    pub from: String,
+    /// The name of a new branch.
+    pub branch: Option<String>,
+    /// Whether what is checked out may name programs that git then runs.
+    pub is_trusted: bool,
+    /// Whether a branch is checked out that another worktree has.
+    pub shares_branch: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddedWorktree {
+    /// Its folder as the system has it.
+    Made(WorkerPath),
+    Cancelled,
+    InUse(BranchInUse),
+    Failed(Error),
+}
+
+/// Another worktree has the branch checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchInUse {
+    pub branch: String,
+    pub folder: WorkerPath,
+    pub error: Error,
+}
+
+/// What is gone with another worktree of the project's repository if it is deleted. `None` if the repository doesn't have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadWorktreeLoss {
+    pub folder: WorkerPath,
+    pub worktree: WorkerPath,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeLoss {
+    /// Files with changes, and new ones that git doesn't ignore.
+    pub files: usize,
+    /// Commits that no other branch, remote branch or tag has.
+    pub commits: usize,
+    /// How many other worktrees are in its folder.
+    pub worktrees: usize,
+    /// Its branch, if that can be deleted too: no other worktree has it, and it isn't the default one.
+    pub branch: Option<String>,
+    /// Whether it has no branch, so that its commits are lost.
+    pub is_detached: bool,
+}
+
+/// Deletes another worktree of the project's repository with all that is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteWorktree {
+    pub folder: WorkerPath,
+    pub worktree: WorkerPath,
+    /// Whether its files are deleted without git first: on Windows git can't delete those that a program had open just before.
+    pub files_first: bool,
+}
+
+/// Deletes another worktree if nothing in it has changed and `commit` is still its last one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteUnchangedWorktree {
+    pub folder: WorkerPath,
+    pub worktree: WorkerPath,
+    pub commit: String,
+    /// Whether its branch is deleted too, unless another worktree has it.
+    pub with_branch: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Deletion {
+    /// It can be gone though there is an error, if its branch is still there.
+    pub is_gone: bool,
+    pub error: Option<Error>,
+}
+
+/// The branches and tags of the project's repository. `None` as for [`ReadCheckedOut`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadRefs {
+    pub folder: WorkerPath,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refs {
+    pub current: Option<String>,
+    /// The hash of the commit that is checked out. `None` before the first one.
+    pub head: Option<String>,
+    pub locals: Vec<LocalBranch>,
+    pub remotes: Vec<String>,
+    pub tags: Vec<String>,
+    /// The branches that were checked out before, the last one first.
+    pub recent: Vec<String>,
+    pub has_remotes: bool,
+    /// The branch that the remote repository `origin` has checked out.
+    pub default_branch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    pub upstream: Option<String>,
+    /// How many commits only the upstream has.
+    pub incoming: usize,
+    /// How many commits only the branch has.
+    pub outgoing: usize,
+    /// The folder of another worktree that has it checked out.
+    pub worktree: Option<WorkerPath>,
 }
 
 /// What the files of a project say about where it is from, for the question whether to trust it. Nobody has looked whether it

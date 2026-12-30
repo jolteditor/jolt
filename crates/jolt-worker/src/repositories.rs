@@ -3,10 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use jolt_git::{LinkedWorktree, Pending, Progress};
-use jolt_protocol::{Origin, ReadWorktreePending, Repository, RepositoryAtHome, WorkerPath, Worktree, WorktreeOf};
-
-use crate::{disk_usage, git};
+use jolt_git::LinkedWorktree;
+use jolt_protocol::{Origin, Repository, RepositoryAtHome, WorkerPath, Worktree, WorktreeOf};
 
 /// The repository that `folder` is in. Git runs `with_commits` if the folder is trusted.
 pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository> {
@@ -33,6 +31,7 @@ pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository
             message: commit.map(|commit| commit.subject.clone()).or_else(|| there.as_ref()?.last_committed()),
             last_used: there.and_then(|there| there.last_used()),
             is_merged: commit.is_some_and(|commit| commit.is_merged),
+            commit: commit.map(|commit| commit.hash.clone()),
         }
     };
     Some(Repository {
@@ -43,25 +42,8 @@ pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository
         shared: WorkerPath::of_this_computer(&repository.shared_dir()),
         worktrees: all.into_iter().map(worktree).collect(),
         main_branch: commits.main,
+        name: repository.name_folder().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
     })
-}
-
-/// Another worktree in `folder`, if the repository knows it.
-fn worktree_in(repository: &jolt_git::Repository, folder: &WorkerPath) -> Option<jolt_git::Worktree> {
-    let folder = folder.to_path_buf()?;
-    repository.worktrees().into_iter().find(|worktree| worktree.path == folder)
-}
-
-pub(crate) fn pending(request: &ReadWorktreePending) -> Option<Pending> {
-    let repository = git::repository(&request.folder)?;
-    let worktree = worktree_in(&repository, &request.worktree)?;
-    repository.pending_in(&worktree, jolt_git::is_trusted(&worktree.path)).ok()
-}
-
-pub(crate) fn size(folder: &WorkerPath, progress: &Progress) -> Option<u64> {
-    let folder = folder.to_path_buf()?;
-    let others = jolt_git::Repository::locate(&folder).map(|repository| repository.worktrees_inside(&folder)).unwrap_or_default();
-    disk_usage::size_of(&folder, &others, progress)
 }
 
 pub(crate) fn origin(folder: &WorkerPath) -> Origin {

@@ -9,6 +9,7 @@
 
 //! What a tab of the log asks of the workbench, and going to a commit in the log.
 
+use jolt_protocol::ReadRefs;
 use jolt_ui::popup_menu::MenuEntry;
 use jolt_ui::tool_window_balloon::BalloonLink;
 
@@ -17,6 +18,7 @@ use crate::annotate::ShowRevisionInLog;
 use crate::branches_popup::{RefsState, parse_ref_action, ref_menu, run_ref_action, toggle_favorite};
 use crate::log_view::{CommitTarget, LogFilters, LogRequest};
 use crate::main_menu::log_message;
+use crate::workers;
 
 impl Workbench {
     pub(super) fn log_request(&mut self, view: &Entity<GitLogView>, request: &LogRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -38,14 +40,17 @@ impl Workbench {
             LogRequest::CollapseBranches(collapses) => self.collapse_branches(view.clone(), *collapses, window, cx),
             LogRequest::BranchMenu { kind, name, position } => {
                 let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-                let refs = RefsState::read(&repository);
-                let entries = ref_menu(*kind, name, &refs, cx);
-                let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
-                    let Some((action, kind, name)) = parse_ref_action(&id) else { return };
-                    let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
-                    run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
+                let (view, kind, name, position) = (view.clone(), *kind, name.clone(), *position);
+                let show = move |this: &mut Self, refs: RefsState, cx: &mut Context<Self>| {
+                    let entries = ref_menu(kind, &name, &refs, cx);
+                    let choose = move |_: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
+                        let Some((action, kind, name)) = parse_ref_action(&id) else { return };
+                        let (repository, workbench, owner) = (repository.clone(), cx.weak_entity(), window.window_handle());
+                        run_ref_action(repository, &refs, workbench, owner, action, kind, name, cx);
+                    };
+                    this.show_menu_in_log(&view, entries, position, choose, cx);
                 };
-                self.show_menu_in_log(view, entries, *position, choose, cx);
+                self.with_refs(show, cx);
             }
             LogRequest::ChangesMenu(position) => {
                 let (entries, log) = (view.read(cx).changes_menu(cx), view.clone());
@@ -65,6 +70,16 @@ impl Workbench {
             }
             LogRequest::BranchToolbar { action, refs, head } => self.perform_on_branches(action, refs, *head, window, cx),
         }
+    }
+
+    /// Has the branches and tags read, and does `then` with them. Not without a repository, or if the project isn't trusted.
+    pub(super) fn with_refs(&mut self, then: impl FnOnce(&mut Self, RefsState, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let refs = workers::ask(&self.root, |folder| ReadRefs { folder }, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(Some(refs)) = refs.await else { return };
+            this.update(cx, |this, cx| then(this, RefsState::of(refs), cx)).ok();
+        })
+        .detach();
     }
 
     /// Opens a menu in the window that shows the log.
@@ -99,14 +114,20 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let Some(repository) = jolt_git::Repository::discover(&self.root) else { return };
-        let (state, workbench, owner) = (RefsState::read(&repository), cx.weak_entity(), window.window_handle());
-        let run = |action: &'static str, (kind, name): &(jolt_git::RefKind, String), cx: &mut App| {
-            run_ref_action(repository.clone(), &state, workbench.clone(), owner, action, *kind, name, cx);
+        let owner = window.window_handle();
+        let mut run = |action: &'static str, on: &[(jolt_git::RefKind, String)], cx: &mut Context<Self>| {
+            let (repository, on) = (repository.clone(), on.to_vec());
+            let run = move |_: &mut Self, state: RefsState, cx: &mut Context<Self>| {
+                for (kind, name) in &on {
+                    run_ref_action(repository.clone(), &state, cx.weak_entity(), owner, action, *kind, name, cx);
+                }
+            };
+            self.with_refs(run, cx);
         };
         match action {
             "Git.New.Branch.In.Log" if head => self.create_new_branch(window, cx),
-            "Git.New.Branch.In.Log" => refs.first().into_iter().for_each(|of| run("GitCheckoutAsNewBranch", of, cx)),
-            "Git.Delete.Branch" => refs.iter().for_each(|of| run("GitDeleteRefAction", of, cx)),
+            "Git.New.Branch.In.Log" => run("GitCheckoutAsNewBranch", refs.first().map(std::slice::from_ref).unwrap_or_default(), cx),
+            "Git.Delete.Branch" => run("GitDeleteRefAction", refs, cx),
             "Git.Toggle.Favorite" => {
                 refs.iter().for_each(|(kind, name)| toggle_favorite(*kind, name, cx));
                 self.log_view.update(cx, |log, cx| log.refresh(cx));

@@ -33,7 +33,7 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                 }
                 continue;
             }
-            Ok(Some(wire::envelope::Kind::Response(_))) => return,
+            Ok(Some(wire::envelope::Kind::Response(_) | wire::envelope::Kind::Progress(_))) => return,
             // A newer Jolt can do without an answer to what isn't a request.
             Ok(None) => continue,
             Err(error) => return log::error!("a message can't be read: {error}"),
@@ -43,13 +43,19 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
         match request.kind.map(Request::decoded) {
             Some(Ok(request)) => {
                 let progress = Progress::default();
+                let reports = outgoing.clone();
+                progress.on_line(move |line| {
+                    let line = wire::Progress { number, line: line.to_owned() };
+                    drop(reports.try_send(wire::encoded(wire::envelope::Kind::Progress(line))));
+                });
                 lock(&running).insert(number, progress.clone());
                 let (worker, outgoing, running) = (worker.clone(), outgoing.clone(), running.clone());
                 spawn(Box::pin(async move {
+                    let is_awaited = request.changes();
                     // It may be cancelled before it starts.
-                    let answer = (!progress.is_cancelled()).then(|| worker.answer(request, &progress));
+                    let answer = (is_awaited || !progress.is_cancelled()).then(|| worker.answer(request, &progress));
                     lock(&running).remove(&number);
-                    if let Some(answer) = answer.filter(|_| !progress.is_cancelled()) {
+                    if let Some(answer) = answer.filter(|_| is_awaited || !progress.is_cancelled()) {
                         drop(outgoing.try_send(response(number, answer.encoded())));
                     }
                 }));
