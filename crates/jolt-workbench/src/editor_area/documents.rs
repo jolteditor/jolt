@@ -542,7 +542,7 @@ impl EditorArea {
                 }
             }
             let name = jolt_ui::popup_menu::ActionTexts::message("messages.FindBundle", "find.replace.command", &[], cx);
-            this.run_command(&name.unwrap_or_default(), true, Vec::new(), edits, None, cx);
+            this.run_command(&name.unwrap_or_default(), true, Done::default(), edits, None, cx);
         });
     }
 }

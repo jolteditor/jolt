@@ -4,6 +4,8 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "file_commands.proto";
+import "file_stamp.proto";
 import "shared.proto";
 
 message FileRequest {
@@ -12,6 +14,15 @@ message FileRequest {
     ReadChangedFiles read_changed_files = 2;
     SaveFiles save_files = 3;
     ToggleFilesReadOnly toggle_files_read_only = 4;
+    ChangeFiles change_files = 5;
+    CheckFileCommand check_file_command = 6;
+    RepeatFileCommand repeat_file_command = 7;
+    ForgetFileCommands forget_file_commands = 8;
+    PlanFileCopy plan_file_copy = 9;
+    CopyFiles copy_files = 10;
+    ReadPathKinds read_path_kinds = 11;
+    CheckTrash check_trash = 12;
+    CompareFolders compare_folders = 13;
   }
 }
 
@@ -21,6 +32,15 @@ message FileResponse {
     ReadChangedFilesAnswer read_changed_files = 2;
     SaveFilesAnswer save_files = 3;
     ToggleFilesReadOnlyAnswer toggle_files_read_only = 4;
+    FilesChanged change_files = 5;
+    CheckFileCommandAnswer check_file_command = 6;
+    FileCommandRepeated repeat_file_command = 7;
+    ForgetFileCommandsAnswer forget_file_commands = 8;
+    PlanFileCopyAnswer plan_file_copy = 9;
+    FilesCopied copy_files = 10;
+    ReadPathKindsAnswer read_path_kinds = 11;
+    CheckTrashAnswer check_trash = 12;
+    CompareFoldersAnswer compare_folders = 13;
   }
 }
 
@@ -64,14 +84,6 @@ message ToggleFilesReadOnly {
 
 message ToggleFilesReadOnlyAnswer {
   repeated FileToggled files = 1;
-}
-
-// By what a changed file is noticed without reading it.
-message FileStamp {
-  // In nanoseconds since 1970.
-  uint64 modified = 1;
-  uint64 size = 2;
-  bool is_read_only = 3;
 }
 
 message FileOnDisk {

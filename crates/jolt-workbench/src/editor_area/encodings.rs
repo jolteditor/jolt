@@ -32,8 +32,8 @@ use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::popup_window;
 use jolt_ui::title_panel::TitlePanel;
 
-use super::commands::FileStep;
 use super::file_dialogs::{CANCEL_ORDER, south_order};
+use super::file_steps::{Done, FileStep};
 use super::files::Stored;
 use super::{EditorArea, EditorTab, storage};
 use crate::file_path_popup::PopupPlace;
@@ -310,7 +310,7 @@ impl EditorArea {
         if let Some(change) = made {
             let name = change.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let name = message("change.encoding.command.name", &[&name], cx);
-            self.run_command(&name, true, vec![FileStep::Encoding(change)], Vec::new(), None, cx);
+            self.run_command(&name, true, Done { command: None, steps: vec![FileStep::Encoding(change)] }, Vec::new(), None, cx);
         }
         cx.notify();
     }

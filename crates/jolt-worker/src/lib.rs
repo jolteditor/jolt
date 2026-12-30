@@ -3,14 +3,21 @@
 
 mod disk_usage;
 mod file_changes;
+mod file_commands;
+mod file_copies;
 mod file_state;
 mod files;
 mod git;
 mod git_log;
+mod ignored;
 mod operations;
 mod repositories;
+mod trash;
 mod unsaved;
 mod worktrees;
+
+pub use ignored::is_ignored;
+pub use trash::use_test_trash;
 
 use std::sync::Arc;
 
@@ -24,28 +31,30 @@ use jolt_git::{
     Progress, Ref, RemoteTagDeletion, Rewritten, Signature, StagedFile, StashInfo, StashPopFailure, Status,
 };
 use jolt_protocol::{
-    AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeGitLogView,
-    ChangedGitLogView, CheckGitCommitsBeyond, CheckGitIgnored, CheckGitLinearHistory, CheckGitMergeConflicts, CheckGitRemote,
-    CheckGitTracked, CherryPickGitCommits, ClearGitStashes, CloneGitRepository, CommitGitMerge, CommitToGit, CompareGitRevisions,
-    CountGitCommits, CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch,
-    DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree, DeleteUnchangedGitWorktree, DropGitStash, FetchFromGit, FetchGitBranch,
-    FileChange, FileOnDisk, FileSaved, FileToggled, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges,
+    AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeFiles,
+    ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitIgnored, CheckGitLinearHistory,
+    CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckTrash, CherryPickGitCommits, ClearGitStashes, CloneGitRepository,
+    CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence, CreateGitBranch,
+    CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree,
+    DeleteUnchangedGitWorktree, DropGitStash, FetchFromGit, FetchGitBranch, FileChange, FileCommandRepeated, FileObstacles, FileOnDisk,
+    FileSaved, FileToggled, FilesChanged, FilesCopied, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges,
     FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories,
-    FindGitRoots, FollowGitLogRows, GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory,
-    GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase,
-    GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion,
-    GitWorktreeLoss, HashGitContent, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
-    ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles, MeasureGitWorktree, MergeInGit, Pipe, PushToGit, ReadChangedFiles,
-    ReadFile, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails,
-    ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
+    FindGitRoots, FolderDifference, FollowGitLogRows, ForgetFileCommands, GitAppliedCommits, GitBranchUpdate, GitChanges,
+    GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge,
+    GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitStagedSaved,
+    GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, ListGitCommitsAfter, ListGitFolder,
+    ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListGitUntrackedFiles,
+    MeasureGitWorktree, MergeInGit, PathKind, Pipe, PlanFileCopy, PushToGit, ReadChangedFiles, ReadFile, ReadGitChanges,
+    ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages,
+    ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
     ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
     ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
     ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitStagedFile, ReadGitStatus,
-    ReadGitWorktreeLoss, ReadGitWorktreePending, RebaseGit, RebaseGitBranch, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
-    RenameGitBranch, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit,
-    RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, StashGitChanges, TagGitCommit,
-    TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, WatchGitConsole,
-    WatchGitLog, WorkerPath,
+    ReadGitWorktreeLoss, ReadGitWorktreePending, ReadPathKinds, RebaseGit, RebaseGitBranch, RefreshGitLog, RemoveFromGit, RemoveGitRemote,
+    RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits,
+    RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveFiles, SaveGitStagedFile, ShowGitLog, StashGitChanges,
+    TagGitCommit, TellGitOfFiles, ToggleFilesReadOnly, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates,
+    WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 
@@ -70,6 +79,7 @@ pub async fn serve(pipe: Pipe, spawn: impl Fn(BoxFuture<'static, ()>)) {
 
 #[derive(Default)]
 struct Worker {
+    file_commands: file_commands::FileCommands,
     git_logs: git_log::GitLogs,
     stashed_for_rebase: operations::StashedForRebase,
 }
@@ -90,6 +100,42 @@ impl Answers for Worker {
 
     fn ToggleFilesReadOnly(&self, request: ToggleFilesReadOnly, _: &Progress) -> Vec<FileToggled> {
         files::toggle_read_only(&request)
+    }
+
+    fn ChangeFiles(&self, request: ChangeFiles, _: &Progress) -> FilesChanged {
+        self.file_commands.change(&request)
+    }
+
+    fn CheckFileCommand(&self, request: CheckFileCommand, _: &Progress) -> Option<FileObstacles> {
+        self.file_commands.check(&request)
+    }
+
+    fn RepeatFileCommand(&self, request: RepeatFileCommand, _: &Progress) -> FileCommandRepeated {
+        self.file_commands.repeat(&request)
+    }
+
+    fn ForgetFileCommands(&self, request: ForgetFileCommands, _: &Progress) {
+        self.file_commands.forget(&request);
+    }
+
+    fn PlanFileCopy(&self, request: PlanFileCopy, _: &Progress) -> Result<Vec<WorkerPath>, Error> {
+        file_copies::plan(&request)
+    }
+
+    fn CopyFiles(&self, request: CopyFiles, progress: &Progress) -> FilesCopied {
+        file_copies::copy(&request, &self.file_commands, progress)
+    }
+
+    fn ReadPathKinds(&self, request: ReadPathKinds, _: &Progress) -> Vec<PathKind> {
+        request.paths.iter().map(file_commands::kind).collect()
+    }
+
+    fn CheckTrash(&self, request: CheckTrash, _: &Progress) -> bool {
+        trash::can_move_to_trash(&path_bufs(&request.paths))
+    }
+
+    fn CompareFolders(&self, request: CompareFolders, _: &Progress) -> Result<Vec<FolderDifference>, Error> {
+        file_copies::compare(&request)
     }
 
     fn ReadGitCheckedOut(&self, request: ReadGitCheckedOut, _: &Progress) -> Option<CheckedOut> {

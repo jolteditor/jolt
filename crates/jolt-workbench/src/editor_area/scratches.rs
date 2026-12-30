@@ -23,7 +23,7 @@ fn next_buffer() -> usize {
 
 impl EditorArea {
     /// `ScratchFileCreator.doCreateNewScratch`: opens a new scratch file with `text`, next to `folder`'s files if those are
-    /// scratch files. Returns where it is.
+    /// scratch files. `then` gets where it is.
     pub(crate) fn create_scratch(
         &mut self,
         language: &FileType,
@@ -31,24 +31,33 @@ impl EditorArea {
         folder: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
-        let folder = scratches::folder_for(folder)?;
-        let path = scratches::next_available(&folder, "scratch", language.default_extension()?);
-        self.create_opened(path, text, window, cx)
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some((folder, extension)) = scratches::folder_for(folder).zip(language.default_extension()) else { return };
+        let path = scratches::next_available(&folder, "scratch", extension);
+        self.create_opened(path, text, window, cx, then);
     }
 
-    fn create_opened(&mut self, path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) -> Option<PathBuf> {
+    fn create_opened(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
-        if let Err(error) = self.create_file(&command, &path, text, window, cx) {
-            log::error!("cannot create a scratch file: {error}");
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let error = message(UI_BUNDLE, "create.new.file.could.not.create.file.error.message", &[&name], cx);
-            let title = message(UI_BUNDLE, "error.dialog.title", &[], cx);
-            crate::dialogs::show_error(&title, error, &["OK"], window, |_, _| {}, cx);
-            return None;
-        }
-        self.open(path.clone(), window, cx);
-        Some(path)
+        self.create_file(&command, &path.clone(), text, window, cx, move |this, created, window, cx| {
+            if let Err(error) = created {
+                log::error!("cannot create a scratch file: {error}");
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let error = message(UI_BUNDLE, "create.new.file.could.not.create.file.error.message", &[&name], cx);
+                let title = message(UI_BUNDLE, "error.dialog.title", &[], cx);
+                return crate::dialogs::show_error(&title, error, &["OK"], window, |_, _| {}, cx);
+            }
+            this.open(path.clone(), window, cx);
+            then(this, path, window, cx);
+        });
     }
 
     /// `ScratchFileActions.NewBufferAction`: opens the next of a few scratch files, emptied.
@@ -56,7 +65,7 @@ impl EditorArea {
         let Some(folder) = scratches::folder_for(None) else { return };
         let path = folder.join(format!("buffer{}.txt", next_buffer()));
         if !path.is_file() {
-            self.create_opened(path, String::new(), window, cx);
+            self.create_opened(path, String::new(), window, cx, |_, _, _, _| {});
             return;
         }
         self.with_document(&path.clone(), window, cx, move |this, editor, window, cx| {
@@ -64,7 +73,14 @@ impl EditorArea {
                 let length = editor.read(cx).document().len_chars();
                 let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
                 if length > 0 {
-                    this.run_command(&command, true, Vec::new(), vec![(path.clone(), editor, vec![(0..length, String::new())])], None, cx);
+                    this.run_command(
+                        &command,
+                        true,
+                        Done::default(),
+                        vec![(path.clone(), editor, vec![(0..length, String::new())])],
+                        None,
+                        cx,
+                    );
                     this.save_again(&path, window, cx);
                 }
             }
@@ -79,13 +95,16 @@ impl EditorArea {
         language: &'static FileType,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(PathBuf, PathBuf)> {
+        then: impl FnOnce(&mut Self, Vec<(PathBuf, PathBuf)>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let renamed = scratches::renamed_for(files, language);
         let command = message("messages.LangBundle", "command.name.change.language", &[], cx);
         // `changeLanguageWithUndo` passes over files that can't be renamed.
-        if let Err(error) = self.rename_files(&command, renamed.clone(), window, cx) {
-            log::error!("cannot change a language: {error}");
-        }
-        renamed
+        self.rename_files(&command, renamed.clone(), window, cx, |this, done, window, cx| {
+            if let Err(error) = done {
+                log::error!("cannot change a language: {error}");
+            }
+            then(this, renamed, window, cx);
+        });
     }
 }

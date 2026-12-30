@@ -9,7 +9,7 @@
 
 //! The IDE's dialogs for files.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{
     App, AppContext as _, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size,
@@ -20,13 +20,15 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::wrapped_text;
 use jolt_ui::{ActiveTheme, FontMetrics};
 
+use crate::editor_area::Kinds;
+
 /// `DeleteUtil.generateSafeDeleteWarningMessage`: "Delete file "name"?", or how many of each kind.
-fn delete_question(paths: &[PathBuf]) -> String {
+fn delete_question(paths: &[PathBuf], there: &Kinds) -> String {
     // `DeleteTypeDescriptionLocation`.
     let kinds = [("file", "files"), ("directory", "directories"), ("symlink", "symlinks")];
     let kind = |path: &PathBuf| match path {
-        path if path.is_symlink() => 2,
-        path if path.is_dir() => 1,
+        path if there.is_link(path) => 2,
+        path if there.is_folder(path) => 1,
         _ => 0,
     };
     if let [path] = paths {
@@ -49,12 +51,12 @@ fn delete_question(paths: &[PathBuf]) -> String {
 
 /// What is asked before deleting folders, for which there is no safe delete (`DeleteUtil.generateDeleteWarningMessage`); none if
 /// there is no folder among `paths`.
-pub(crate) fn delete_folders_question(paths: &[PathBuf]) -> Option<String> {
-    if !paths.iter().any(|path| path.is_dir()) {
+pub(crate) fn delete_folders_question(paths: &[PathBuf], there: &Kinds) -> Option<String> {
+    if !paths.iter().any(|path| there.is_folder(path)) {
         return None;
     }
-    let question = delete_question(paths);
-    let Some(folder) = paths.iter().find(|path| path.is_dir() && !path.is_symlink()) else { return Some(question) };
+    let question = delete_question(paths, there);
+    let Some(folder) = paths.iter().find(|path| there.is_folder(path) && !there.is_link(path)) else { return Some(question) };
     let place = match paths {
         [_] => format!("\"{}\"", folder.file_name().unwrap_or_default().to_string_lossy()),
         _ => "the selected directory(s)".to_owned(),
@@ -82,8 +84,8 @@ const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 impl SafeDeleteContent {
     /// The dialog for deleting files.
-    pub fn new(paths: &[PathBuf]) -> Self {
-        Self { message: delete_question(paths).into(), safe_delete: true, search_in_comments: true }
+    pub fn new(paths: &[PathBuf], there: &Kinds) -> Self {
+        Self { message: delete_question(paths, there).into(), safe_delete: true, search_in_comments: true }
     }
 
     /// The panel's preferred size (`GridBagLayout`): the widest row with its insets, the rows'
@@ -156,56 +158,6 @@ impl Render for SafeDeleteContent {
     }
 }
 
-/// `TrashBin.createCanMoveToTrashCheck`: whether every file is on the home folder's volume.
-pub(crate) fn can_move_to_trash(paths: &[PathBuf]) -> bool {
-    #[cfg(unix)]
-    let volume = |path: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::symlink_metadata(path).ok()?).into();
-    #[cfg(not(unix))]
-    let volume = |path: &Path| path.canonicalize().ok()?.components().next().map(|drive| drive.as_os_str().to_owned());
-    let home = std::env::home_dir().and_then(|home| volume(&home));
-    let mut checked = std::collections::HashMap::new();
-    home.is_some()
-        && paths.iter().all(|path| {
-            // A folder and a link have a volume of their own, a plain file its folder's.
-            let is_file = std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
-            let place = path.parent().filter(|_| is_file).unwrap_or(path);
-            *checked.entry(place.to_owned()).or_insert_with(|| volume(place) == home)
-        })
-}
-
-/// The folder that a test instance has for the system's trash.
-static TEST_TRASH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// Moves deleted files to `folder`, which must be on their volume, and leaves the system's trash alone: for test instances.
-pub fn use_test_trash(folder: PathBuf) {
-    TEST_TRASH.set(folder).ok();
-}
-
-/// `DeleteHandler.deletePsiElement` for files: to the system's trash (`GeneralSettings.isDeletingToBin`,
-/// on by default), or deleted where there is none.
-pub(crate) fn delete_files(paths: &[PathBuf]) {
-    if let Some(trash) = TEST_TRASH.get() {
-        for path in paths {
-            let number = std::fs::read_dir(trash).map_or(0, |entries| entries.count());
-            let place = trash.join(format!("{number}-{}", path.file_name().unwrap_or_default().to_string_lossy()));
-            if let Err(error) = std::fs::create_dir_all(trash).and_then(|()| std::fs::rename(path, place)) {
-                log::error!("cannot move {} to {}: {error}", path.display(), trash.display());
-            }
-        }
-        return;
-    }
-    let context = trash_context();
-    for path in paths {
-        if let Err(error) = context.delete(path) {
-            log::warn!("cannot move {} to the trash ({error}); deleting it", path.display());
-            let result = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-            if let Err(error) = result {
-                log::error!("cannot delete {}: {error}", path.display());
-            }
-        }
-    }
-}
-
 /// `Messages.showDialog` with the error icon, the first of `options` being the default. `answered` gets which was chosen.
 pub(crate) fn show_error(
     title: &str,
@@ -225,19 +177,6 @@ pub(crate) fn show_error(
         help: None,
     };
     jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
-}
-
-/// The system's trash (`TrashBin`: `java.awt.Desktop.moveToTrash`, which on macOS asks
-/// `NSFileManager`, not Finder, whose automation needs the user's leave).
-fn trash_context() -> trash::TrashContext {
-    #[allow(unused_mut)]
-    let mut context = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        context.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    context
 }
 
 /// The icon `RefactoringMessageDialog` shows for an error (`OptionPane.errorIcon`), and its gap.
@@ -328,8 +267,8 @@ pub(crate) fn show_refactoring_error(title: &str, message: String, help: &'stati
 mod tests {
     use super::*;
 
-    #[test]
-    fn deleting_folders_is_asked_otherwise() {
+    #[gpui::test]
+    fn deleting_folders_is_asked_otherwise(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("jolt-delete-question-{}", std::process::id()));
         let paths = ["a", "b", "c.txt", "d.txt"].map(|name| root.join(name));
         std::fs::create_dir_all(&paths[0]).unwrap();
@@ -337,13 +276,15 @@ mod tests {
         for file in &paths[2..] {
             std::fs::write(file, "").unwrap();
         }
-        assert_eq!(delete_question(&paths[2..3]), "Delete file \"c.txt\"?");
-        assert_eq!(delete_question(&paths[2..]), "Delete 2 files?");
-        assert_eq!(delete_question(&paths[1..]), "Delete 1 directory and 2 files?");
-        assert_eq!(delete_folders_question(&paths[2..]), None);
-        let one = delete_folders_question(&paths[..1]).unwrap();
+        let kinds = cx.update(|cx| Kinds::read(&root, paths.to_vec(), cx));
+        let there = crate::test_support::wait(kinds, cx);
+        assert_eq!(delete_question(&paths[2..3], &there), "Delete file \"c.txt\"?");
+        assert_eq!(delete_question(&paths[2..], &there), "Delete 2 files?");
+        assert_eq!(delete_question(&paths[1..], &there), "Delete 1 directory and 2 files?");
+        assert_eq!(delete_folders_question(&paths[2..], &there), None);
+        let one = delete_folders_question(&paths[..1], &there).unwrap();
         assert!(one.starts_with("Delete directory \"a\"?\nAll files and subdirectories in \"a\" will be deleted.\n"));
-        let all = delete_folders_question(&paths).unwrap();
+        let all = delete_folders_question(&paths, &there).unwrap();
         assert!(all.starts_with("Delete 2 directories and 2 files?\nAll files and subdirectories in the selected directory(s) will"));
         std::fs::remove_dir_all(&root).unwrap();
     }

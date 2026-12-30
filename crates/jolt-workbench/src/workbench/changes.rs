@@ -321,11 +321,21 @@ impl Workbench {
     /// `VirtualFileDeleteProvider.deleteElement`: asks only for files the trash can't take.
     pub(crate) fn delete_to_trash(&mut self, mut files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         files.sort();
-        let Some(first) = files.first() else { return };
-        let command = message("messages.IdeBundle", "command.deleting.files", &[], cx);
-        if crate::dialogs::can_move_to_trash(&files) {
-            return self.delete(&files, Some(command), window, cx);
+        if files.is_empty() {
+            return;
         }
+        let command = message("messages.IdeBundle", "command.deleting.files", &[], cx);
+        let has_trash = crate::workers::ask(&self.root, |_| jolt_protocol::CheckTrash { paths: crate::workers::folders(&files) }, cx);
+        let asked = crate::workers::then_in(has_trash, self, window, cx, |this, has_trash, window, cx| match has_trash {
+            Some(true) => this.delete(&files, Some(command), window, cx),
+            _ => this.confirm_deletion(files, command, window, cx),
+        });
+        crate::workers::detach(asked);
+    }
+
+    /// For files that the trash can't take.
+    fn confirm_deletion(&mut self, files: Vec<PathBuf>, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = files.first() else { return };
         // `createConfirmationMessage`: the changes are files.
         let text = match files.len() {
             1 => {

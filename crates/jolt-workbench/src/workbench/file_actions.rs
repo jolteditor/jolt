@@ -321,9 +321,8 @@ impl Workbench {
     /// The files of `paths` and those in its folders, without what is ignored.
     fn files_under(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
         let settings = self.root.join(".idea");
-        let is_skipped = |path: &Path| {
-            *path == settings || path.file_name().is_some_and(|name| crate::project_view::is_ignored(&name.to_string_lossy()))
-        };
+        let is_skipped =
+            |path: &Path| *path == settings || path.file_name().is_some_and(|name| jolt_worker::is_ignored(&name.to_string_lossy()));
         let mut files = Vec::new();
         let mut left = paths;
         while let Some(path) = left.pop() {

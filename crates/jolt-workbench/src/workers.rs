@@ -73,6 +73,11 @@ pub(crate) fn folder(root: &Path) -> WorkerPath {
     MachinePath::local(root).on_machine().clone()
 }
 
+/// A path of the worker's as it is known here.
+pub(crate) fn path(path: &WorkerPath) -> PathBuf {
+    path.to_path_buf().unwrap_or_default()
+}
+
 /// The folders of projects on this computer as its worker has them.
 pub(crate) fn folders(roots: &[PathBuf]) -> Vec<WorkerPath> {
     roots.iter().map(|root| folder(root)).collect()

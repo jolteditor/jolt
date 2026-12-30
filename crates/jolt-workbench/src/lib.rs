@@ -190,9 +190,9 @@ use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, Wi
 pub use app_update::AppUpdate;
 pub use bookmarks::BookmarkType;
 pub use commit_view::VcsSettings;
-pub use dialogs::use_test_trash;
 pub use editor_area::breadcrumbs::place_breadcrumbs;
 pub use external_files::{ExternalPath, Origin, open_external, show_error, show_last_project};
+pub use jolt_worker::use_test_trash;
 pub use main_toolbar::contents::update as update_main_toolbar;
 pub use open_projects::{OpenProject, OpenProjects, open_project_folders, projects_to_reopen};
 pub(crate) use open_projects::{WorktreesChanged, front_workbench, project_window, project_windows};
@@ -236,7 +236,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
-    cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: project_view::is_ignored });
+    cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: jolt_worker::is_ignored });
     annotate::follow_log_options(cx);
     update_info_filter::init(cx);
     presentation_assistant::init(cx);
@@ -956,9 +956,14 @@ pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut
     area.update(cx, |area, cx| {
         let make =
             move |area: &mut editor_area::EditorArea, answer: Result<(), String>, window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
-                if let Err(error) = answer.and_then(|()| area.make_changes(&name, true, changes, window, cx)) {
-                    log::error!("cannot make the changes: {error}");
+                if let Err(error) = answer {
+                    return log::error!("cannot make the changes: {error}");
                 }
+                area.make_changes(&name, true, changes, window, cx, |_, made, _, _| {
+                    if let Err(error) = made {
+                        log::error!("cannot make the changes: {error}");
+                    }
+                });
             };
         area.read_only_handler(cx.weak_entity()).ensure_writable(edited, area, make, window, cx);
     });

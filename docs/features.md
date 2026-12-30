@@ -5289,6 +5289,17 @@ Settings | Editor | Color Scheme (`crates/jolt-settings/src/pages/color_scheme`)
 - **Checked:** typing, saving, the dialogs for conflicts and read-only files, line separators, encodings, closing a changed file and its
   project, a deleted file, a file of 12 MB: the same pixels and contents as before, also with a slow worker.
 
+#### Commands on files
+
+`editor_area/{file_steps,commands,patching}.rs` and `workbench/transfers.rs` in `jolt-workbench`, `file_commands.rs` and `file_copies.rs` in
+`jolt-worker`. The project's worker makes the changes and keeps what their undo needs (`docs/remote.md`).
+
+- **Works:** New File and Directory, Rename, Copy, Move, Delete, applying patches, and their undo and redo. The dialogs stay open until the
+  worker has checked where files are to go.
+- **Missing:** a hint in a dialog that waits for a slow connection; choosing the other folder of Compare Directories on a server.
+- **Checked:** each command with its undo in an app built before the change and after it: the same pixels and files, also with a slow
+  worker. Applying patches and comparing folders have tests only.
+
 #### Advanced Settings page
 
 `pages/advanced.rs` in `jolt-settings` (`AdvancedSettingsConfigurable`); the settings are in `advanced_settings.rs` in `jolt-ui`, and what

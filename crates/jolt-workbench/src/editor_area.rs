@@ -30,7 +30,8 @@ mod analysis_ignore_banner;
 mod bookmarks;
 mod closed_tabs;
 mod commands;
-pub(crate) use commands::{Contents, FileStep};
+pub(crate) use file_steps::{Done, FileStep, Kinds, back_in};
+pub(crate) use patching::Contents;
 pub(crate) use patching::{ContentChange, FilePatch, Patched};
 pub(crate) mod breadcrumbs;
 mod context_actions;
@@ -41,6 +42,7 @@ mod editor_config_banner;
 pub(crate) mod encodings;
 mod file_dialogs;
 mod file_events;
+mod file_steps;
 mod files;
 mod floating;
 mod forced_wraps_banner;
@@ -478,6 +480,7 @@ impl EditorArea {
             cx.notify();
         })
         .detach();
+        cx.on_release(|this, cx| file_steps::forget(&this.root, this.commands.on_worker(), cx)).detach();
         analysis_ignore_banner::init(cx);
         forced_wraps_banner::init(cx);
         cx.observe_global::<forced_wraps_banner::Disabled>(|_, cx| cx.notify()).detach();

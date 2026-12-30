@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package jolt.worker;
+
+// By what a changed file is noticed without reading it.
+message FileStamp {
+  // In nanoseconds since 1970.
+  uint64 modified = 1;
+  uint64 size = 2;
+  bool is_read_only = 3;
+}

@@ -1460,12 +1460,12 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool) 
                 folder = child.exists().then_some(child);
             }
         }
-        if !is_directory && crate::project_view::is_ignored(file_name) {
+        if !is_directory && jolt_worker::is_ignored(file_name) {
             return error(format!("Trying to create a directory with an ignored name ('{token}'); the result will not be visible"));
         }
     }
     // `checkForWarnings`.
-    let ignored = tokens.iter().find(|token| is_directory && crate::project_view::is_ignored(token))?;
+    let ignored = tokens.iter().find(|token| is_directory && jolt_worker::is_ignored(token))?;
     Some(InputMessage::Warning(
         format!("Trying to create a directory with an ignored name ('{ignored}'); the result will not be visible").into(),
     ))

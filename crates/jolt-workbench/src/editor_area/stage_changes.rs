@@ -100,25 +100,27 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let staged = self.document_of(&Stored::Index(path.to_path_buf()), window, cx);
-        if let Some(staged) = staged
-            && let Some((changes, found)) = self.staged_changes(editor, path, &[range], cx)
-            && let Some(base) = self.line_status.base(path)
-        {
-            let (source, lines, key) = if stages {
-                let unstaged = changes.unstaged_in(&found).into_iter().map(reversed).collect();
-                (editor.read(cx).document().clone(), unstaged, "stage.add.range.command.name")
+        let (editor, path) = (editor.clone(), path.to_path_buf());
+        self.with_stored(vec![Stored::Index(path.clone())], window, cx, move |this, mut editors, window, cx| {
+            if let Some(staged) = editors.pop().flatten()
+                && let Some((changes, found)) = this.staged_changes(&editor, &path, &[range], cx)
+                && let Some(base) = this.line_status.base(&path)
+            {
+                let (source, lines, key) = if stages {
+                    let unstaged = changes.unstaged_in(&found).into_iter().map(reversed).collect();
+                    (editor.read(cx).document().clone(), unstaged, "stage.add.range.command.name")
+                } else {
+                    (Arc::new(Document::from_text(&base)), changes.staged_in(&found), "stage.revert.staged.range.command.name")
+                };
+                take_lines(&staged, source, lines, (GIT, key), window, cx);
+                this.staged_text_changed(&path, cx);
+            }
+            this.refresh_line_status_now(&path, cx);
+            if editor.read(cx).line_status(cx).contains(&range) {
+                this.show_line_status_popup(&editor, &path, range, anchor, window, cx);
             } else {
-                (Arc::new(Document::from_text(&base)), changes.staged_in(&found), "stage.revert.staged.range.command.name")
-            };
-            take_lines(&staged, source, lines, (GIT, key), window, cx);
-            self.staged_text_changed(path, cx);
-        }
-        self.refresh_line_status_now(path, cx);
-        if editor.read(cx).line_status(cx).contains(&range) {
-            self.show_line_status_popup(editor, path, range, anchor, window, cx);
-        } else {
-            self.close_line_status_popup(cx);
-        }
+                this.close_line_status_popup(cx);
+            }
+        });
     }
 }

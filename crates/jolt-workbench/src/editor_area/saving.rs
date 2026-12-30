@@ -317,16 +317,6 @@ impl EditorArea {
         });
     }
 
-    /// Saves a file for the commands on files, which wait for the worker. False if it stays unsaved.
-    pub(super) fn save_here(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (mut saved, sending) = self.send(vec![Stored::Disk(path.to_owned())], window, cx);
-        if let Some((texts, answers)) = sending {
-            let answers = cx.foreground_executor().block_on(answers);
-            self.take_answers(texts, answers, &mut saved, window, cx);
-        }
-        saved.is_complete()
-    }
-
     /// Saves the unsaved files with a name.
     pub(crate) fn save_files_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let is_named = |path: &PathBuf| path.file_name().is_some_and(|own| own == name);

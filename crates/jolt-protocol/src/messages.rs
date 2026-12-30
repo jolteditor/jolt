@@ -16,6 +16,7 @@ use crate::convert::{Field, Unknown};
 use crate::server::{Answering, Updates};
 use crate::wire;
 
+mod file_commands;
 mod files;
 mod git_branches;
 mod git_commits;
@@ -32,6 +33,7 @@ mod git_rewriting;
 mod git_stashes;
 mod git_tags;
 
+pub use file_commands::*;
 pub use files::*;
 pub use git_branches::*;
 pub use git_commits::*;
@@ -183,7 +185,14 @@ macro_rules! requests {
 
             /// Whether what is asked for later has to wait for it: it is to find the files as they are saved.
             pub(crate) fn goes_first(&self) -> bool {
-                matches!(self, Self::SaveFiles(_) | Self::ToggleFilesReadOnly(_) | Self::SaveGitStagedFile(_))
+                matches!(
+                    self,
+                    Self::SaveFiles(_)
+                        | Self::ToggleFilesReadOnly(_)
+                        | Self::ChangeFiles(_)
+                        | Self::RepeatFileCommand(_)
+                        | Self::SaveGitStagedFile(_)
+                )
             }
 
             pub(crate) fn encoded(self) -> wire::request::Kind {
@@ -271,6 +280,15 @@ requests! {
         ReadChangedFiles = "read_changed_files" -> Vec<FileChange>;
         SaveFiles = "save_files" -> Vec<FileSaved>, changes;
         ToggleFilesReadOnly = "toggle_files_read_only" -> Vec<FileToggled>, changes;
+        ChangeFiles = "change_files" -> FilesChanged, changes;
+        CheckFileCommand = "check_file_command" -> Option<FileObstacles>;
+        RepeatFileCommand = "repeat_file_command" -> FileCommandRepeated, changes;
+        ForgetFileCommands = "forget_file_commands" -> (), changes;
+        PlanFileCopy = "plan_file_copy" -> Result<Vec<WorkerPath>, Error>;
+        CopyFiles = "copy_files" -> FilesCopied, changes;
+        ReadPathKinds = "read_path_kinds" -> Vec<PathKind>;
+        CheckTrash = "check_trash" -> bool;
+        CompareFolders = "compare_folders" -> Result<Vec<FolderDifference>, Error>;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;

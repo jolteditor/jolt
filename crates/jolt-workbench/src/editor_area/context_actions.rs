@@ -27,7 +27,8 @@ impl EditorArea {
                 // `ScratchFromSelectionIntention.invoke`.
                 let run = move |window: &mut Window, cx: &mut App| {
                     let language = crate::scratches::language_of_selection(&path);
-                    this.update(cx, |this, cx| this.create_scratch(language, text.clone(), path.parent(), window, cx)).ok();
+                    this.update(cx, |this, cx| this.create_scratch(language, text.clone(), path.parent(), window, cx, |_, _, _, _| {}))
+                        .ok();
                 };
                 actions.push(ContextAction::new(SCRATCH, run));
             }

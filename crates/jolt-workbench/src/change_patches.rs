@@ -7,7 +7,7 @@
 
 //! What reverting or applying a commit's changes, or getting its files, does to the files there are now.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,8 +16,9 @@ use jolt_diff::patch_applier::ApplyStatus;
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::create_patch::text_of;
-use crate::editor_area::{ContentChange, Contents, FilePatch};
+use crate::editor_area::{ContentChange, Contents, FilePatch, Kinds};
 use crate::git::Repository;
+use crate::workers::ProjectWorker;
 
 /// git's modes of files that aren't regular ones.
 const LINK: &str = "120000";
@@ -174,14 +175,24 @@ impl WantedVersion {
 }
 
 /// What makes the files as they are wanted.
-pub(crate) async fn of_versions(repository: &Repository, files: &[WantedVersion], project: &Path) -> Result<Vec<FilePatch>, String> {
+pub(crate) async fn of_versions(
+    repository: &Repository,
+    files: &[WantedVersion],
+    project: &Path,
+    worker: &ProjectWorker,
+) -> Result<Vec<FilePatch>, String> {
     let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()).collect()).await?;
-    let mut patches = Vec::new();
-    for WantedVersion { path, version, moves_back } in files {
+    let place = |WantedVersion { path, version, moves_back }: &WantedVersion| {
         let place = in_project(path, project);
-        let target = version.as_ref().filter(|_| *moves_back).map_or_else(|| place.clone(), |(_, path)| in_project(path, project));
+        let target = version.as_ref().filter(|_| *moves_back).map(|(_, path)| in_project(path, project));
+        (target.unwrap_or_else(|| place.clone()), place)
+    };
+    let places: Vec<_> = files.iter().map(place).collect();
+    let kinds = Kinds::ask(worker, places.iter().flat_map(|(target, place)| [target.clone(), place.clone()]).collect()).await;
+    let mut patches = Vec::new();
+    for (WantedVersion { version, .. }, (target, place)) in files.iter().zip(places) {
         // A file isn't made over another: the patch then says so.
-        let is_there = is_there(&place) || target != place && is_there(&target);
+        let is_there = kinds.is_there(&place) || kinds.is_there(&target);
         let version = match version {
             Some(version) => Some(reader.read(version).await?),
             None => None,
@@ -253,16 +264,16 @@ impl Checked {
     }
 }
 
-fn is_there(path: &Path) -> bool {
-    path.is_symlink() || path.exists()
-}
-
 /// `checkNoSymlink`: whether `path` or a folder on the way to it from one of the `roots` is a link.
-fn is_behind_link(path: &Path, roots: &[&Path]) -> bool {
-    path.ancestors().take_while(|path| !roots.contains(path)).any(Path::is_symlink)
+fn is_behind_link(path: &Path, roots: &[&Path], kinds: &Kinds) -> bool {
+    path.ancestors().take_while(|path| !roots.contains(path)).any(|path| kinds.is_link(path))
 }
 
-pub(crate) fn check(patches: Vec<FilePatch>, roots: &[&Path]) -> Checked {
+pub(crate) async fn check(patches: Vec<FilePatch>, roots: &[&Path], worker: &ProjectWorker) -> Checked {
+    let paths = patches.iter().flat_map(|patch| [&patch.before, &patch.after]).flatten();
+    let paths: HashSet<&Path> = paths.flat_map(|path| path.ancestors().take_while(|path| !roots.contains(path))).collect();
+    let kinds = Kinds::ask(worker, paths.into_iter().map(Path::to_owned).collect()).await;
+    let is_there = |path: &Path| kinds.is_there(path);
     // What goes makes room for others, which IntelliJ doesn't see.
     let gone: Vec<PathBuf> = patches.iter().filter(|patch| patch.after.is_none()).filter_map(|patch| patch.before.clone()).collect();
     let is_taken = |path: &Path| is_there(path) && !gone.iter().any(|gone| gone == path);
@@ -275,13 +286,13 @@ pub(crate) fn check(patches: Vec<FilePatch>, roots: &[&Path]) -> Checked {
                 continue;
             }
             (Some(before), _) if !is_there(before) => Some(Obstacle::Missing(before.clone())),
-            (Some(before), Some(after)) if before != after && is_taken(after) && !crate::workbench::is_same_file(before, after) => {
+            (Some(before), Some(after)) if before != after && is_taken(after) && !kinds.is_same_file(before, after) => {
                 Some(Obstacle::AlreadyThere(after.clone()))
             }
             (before, after) => {
                 let changed = before.as_deref().map(|before| if is_only_moved { before.parent().unwrap_or(before) } else { before });
                 let target = after.as_deref().filter(|_| before != after);
-                let behind = changed.into_iter().chain(target).find(|path| is_behind_link(path, roots));
+                let behind = changed.into_iter().chain(target).find(|path| is_behind_link(path, roots, &kinds));
                 behind.map(|_| Obstacle::BehindLink(patch.path().to_owned()))
             }
         };
@@ -316,8 +327,8 @@ mod tests {
         assert_eq!(without_moved_deletions(vec![deleted.clone(), deleted.clone()]), [deleted]);
     }
 
-    #[test]
-    fn checks_what_is_in_the_way() {
+    #[gpui::test]
+    fn checks_what_is_in_the_way(cx: &mut gpui::TestAppContext) {
         let root = std::env::temp_dir().join(format!("jolt-patch-checks-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let at = |path: &str| root.join(path);
@@ -326,7 +337,11 @@ mod tests {
         }
         let nothing = || ContentChange::Lines { hunks: Vec::new(), versions: None };
         let whole = || ContentChange::Whole(Contents::File(Vec::new().into()));
-        let run = |patches: &[FilePatch]| check(patches.to_vec(), &[&root]);
+        let worker = cx.update(|cx| crate::workers::of_project(&root, cx));
+        let run = |patches: &[FilePatch]| {
+            let (patches, root, worker) = (patches.to_vec(), root.clone(), worker.clone());
+            crate::test_support::wait(async move { check(patches, &[&root], &worker).await }, cx)
+        };
         let (here, there, none) = (at("here"), at("there"), at("none"));
 
         let changed = patch(Some(&none), Some(&none), whole());

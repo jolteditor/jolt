@@ -811,31 +811,34 @@ impl LanguageServers {
         cx: &mut Context<Self>,
     ) {
         let (name, files) = (name.to_owned(), read_only_status::edited_files(&changes));
-        let make = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| {
-            let result = answer.and_then(|()| this.make_writable_changes(run, &name, asks, changes, window, cx));
-            done(this, result, window, cx);
+        let make = move |this: &mut Self, answer: Result<(), String>, window: &mut Window, cx: &mut Context<Self>| match answer {
+            Ok(()) => this.make_writable_changes(run, &name, asks, changes, done, window, cx),
+            Err(error) => done(this, Err(error), window, cx),
         };
         ReadonlyStatusHandler::of(&self.editors, cx).ensure_writable(files, self, make, window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_writable_changes(
-        &self,
+        &mut self,
         run: usize,
         name: &str,
         asks: bool,
         changes: Vec<FileChange>,
+        done: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) {
         let client = self.running.iter().find(|running| running.run == run).map(|running| &running.client);
         for change in &changes {
             if let FileChange::Edit { path, version: Some(version), .. } = change
                 && client.and_then(|client| client.version(path)).is_some_and(|current| current != *version)
             {
-                return Err("the text has changed meanwhile".into());
+                return done(self, Err("the text has changed meanwhile".into()), window, cx);
             }
         }
-        self.editors.update(cx, |editors, cx| editors.make_changes(name, asks, changes, window, cx))
+        let made = crate::editor_area::back_in(window, cx, done);
+        self.editors.update(cx, |editors, cx| editors.make_changes(name, asks, changes, window, cx, made));
     }
 
     /// `isSupportedFile`, for any server: a file of the project that isn't excluded, nor too large.

@@ -817,34 +817,6 @@ pub(crate) fn file_cell(path: &Path, file: bool, exclusions: &Exclusions, height
     cell
 }
 
-/// File names IntelliJ hides by default (`FileTypeManagerImpl.DEFAULT_IGNORED`).
-const IGNORED: &[&str] = &[
-    "*.pyc",
-    "*.pyo",
-    "*.rbc",
-    "*.yarb",
-    "*~",
-    ".DS_Store",
-    ".git",
-    ".hg",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".svn",
-    "CVS",
-    "__pycache__",
-    "_svn",
-    "vssver.scc",
-    "vssver2.scc",
-];
-
-pub(crate) fn is_ignored(name: &str) -> bool {
-    IGNORED.iter().any(|pattern| match pattern.strip_prefix('*') {
-        Some(suffix) => name.ends_with(suffix),
-        None => name == *pattern,
-    })
-}
-
 /// The visible entries, before scope filtering and sorting.
 pub(crate) fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
     entries(dir).collect()
@@ -852,7 +824,7 @@ pub(crate) fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
 
 fn entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok);
-    entries.filter(|entry| !is_ignored(&entry.file_name().to_string_lossy())).map(|entry| {
+    entries.filter(|entry| !jolt_worker::is_ignored(&entry.file_name().to_string_lossy())).map(|entry| {
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false) || entry.path().is_dir();
         (entry.path(), is_dir)
     })
@@ -889,13 +861,5 @@ mod tests {
         Presentation::default().build(root.clone(), &mut state, Some((&selected, usize::MAX)), &Model::default());
         assert_eq!(state, HashSet::from([root.clone(), selected.clone(), selected.join("nested")]));
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn ignores_default_patterns() {
-        assert!(is_ignored(".git"));
-        assert!(is_ignored("module.pyc"));
-        assert!(is_ignored("notes~"));
-        assert!(!is_ignored(".gitignore"));
     }
 }

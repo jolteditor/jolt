@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::commands::{FileStep, moved};
+use super::file_steps::{FileStep, moved};
 
 /// `VcsVFSListener.StateProcessor`: the files made, deleted and moved by one command, with where they were before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,10 +23,10 @@ impl FileEvents {
         let mut events = Self::default();
         for step in steps {
             match step {
-                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } | FileStep::Make(path, _) => events.create(path),
+                FileStep::Create(path, _) | FileStep::Copy(path, _) => events.create(path),
                 FileStep::Delete(path, _) => events.delete(path),
                 FileStep::Rename { old, new } => events.relocate(old, new),
-                FileStep::CreateFolder(_) | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable(..) => {}
+                FileStep::CreateFolder | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable => {}
             }
         }
         events
@@ -37,13 +37,10 @@ impl FileEvents {
         let mut events = Self::default();
         for step in steps.iter().rev() {
             match step {
-                FileStep::Create(path, _) | FileStep::Copy { to: path, .. } | FileStep::Make(path, _) => events.delete(path),
-                FileStep::Delete(_, kept) => {
-                    let files = kept.iter().flatten().filter(|kept| !kept.is_folder());
-                    files.for_each(|kept| events.create(kept.path()));
-                }
+                FileStep::Create(path, _) | FileStep::Copy(path, _) => events.delete(path),
+                FileStep::Delete(_, files) => files.iter().for_each(|file| events.create(file)),
                 FileStep::Rename { old, new } => events.relocate(new, old),
-                FileStep::CreateFolder(_) | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable(..) => {}
+                FileStep::CreateFolder | FileStep::Encoding(_) | FileStep::Write { .. } | FileStep::Executable => {}
             }
         }
         events
@@ -93,9 +90,9 @@ mod tests {
 
     #[test]
     fn follows_files_through_a_command() {
-        let create = |at: &str| FileStep::Create(path(at), String::new());
+        let create = |at: &str| FileStep::Create(path(at), jolt_protocol::FileStamp { modified: 0, size: 0, is_read_only: false });
         let rename = |old: &str, new: &str| FileStep::Rename { old: path(old), new: path(new) };
-        let delete = |at: &str| FileStep::Delete(path(at), None);
+        let delete = |at: &str| FileStep::Delete(path(at), Vec::new());
         let events = |created: &[&str], deleted: &[&str], moved: &[(&str, &str)]| FileEvents {
             created: created.iter().map(|at| path(at)).collect(),
             deleted: deleted.iter().map(|at| path(at)).collect(),

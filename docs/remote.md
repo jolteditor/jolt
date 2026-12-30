@@ -181,8 +181,13 @@ they are awaited.
 - **Closing a tab, a project or Jolt waits for the save.**
 - **A file that changed on the disk is compared with the hash of what Jolt has read or sent**, so Jolt's own saves are not taken
   for changes by others.
-- **Commands on files still wait for the worker**: New, Rename, Move, Delete, applying a patch and their undo. Their steps move to
-  the worker next, as one request for each command.
+- **A command on files is one request with all its steps**: New, Rename, Move, Delete, changing language or encoding, what a language
+  server asks for, and applying a patch. The worker keeps what is needed to undo it, such as deleted files, and gives the command a
+  number. Undo and Redo name that number. Jolt keeps the changes of texts and the order of the commands.
+- **Before an undo Jolt asks what is in the way**, files that have changed since, and puts that to the user.
+- **Copying has two requests.** The first says which files are in the way. The second copies, with the user's choice among them.
+  Cancel ends the copying, and what was copied stays.
+- **Jolt tells the worker to forget commands** that can't be undone any more, or whose project has closed.
 
 ### Encoding and versions
 
@@ -440,8 +445,8 @@ Each step, and each feature in the second, is merged once it works.
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
 2. **Features, one at a time:** Git (done, except for what search and the navigation bar read), reading and
-   saving files (done), commands on files and patches, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
-   disk or start programs, and local projects are as quick as before.
+   saving files (done), commands on files and patches (done), the list of files and watching, search, language servers and plugins.
+   Done when the UI crates no longer use the disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.
 4. **SSH.** The workers for Linux in each package, connecting, questions in dialogs, Add Server, choosing a folder, and the
    states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,

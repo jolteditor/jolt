@@ -42,11 +42,13 @@ impl Workbench {
                 None => None,
             };
             let Some((language, text)) = chosen else { return };
-            let made = this.editors.update(cx, |editors, cx| editors.create_scratch(language, text, folder.as_deref(), window, cx));
-            // `IdeView.selectElement`.
-            if let Some(path) = made.filter(|_| !in_editor) {
-                this.project_view.update(cx, |view, cx| view.select(&path, cx));
-            }
+            let created = crate::editor_area::back_in(window, cx, move |this: &mut Self, path: PathBuf, _, cx| {
+                // `IdeView.selectElement`.
+                if !in_editor {
+                    this.project_view.update(cx, |view, cx| view.select(&path, cx));
+                }
+            });
+            this.editors.update(cx, |editors, cx| editors.create_scratch(language, text, folder.as_deref(), window, cx, created));
         };
         self.show_languages(popup, choose, window, cx);
     }
@@ -73,8 +75,10 @@ impl Workbench {
         let popup = scratches::languages_popup(title.clone(), None, &self.root, window, cx);
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             let Some(Chosen::Language(language)) = scratches::chosen(&id, &title, &this.root) else { return };
-            let renamed = this.editors.update(cx, |editors, cx| editors.change_language(&files, language, window, cx));
-            this.project_view.update(cx, |view, cx| view.relocated(&renamed, cx));
+            let renamed = crate::editor_area::back_in(window, cx, |this: &mut Self, renamed: Vec<_>, _, cx| {
+                this.project_view.update(cx, |view, cx| view.relocated(&renamed, cx));
+            });
+            this.editors.update(cx, |editors, cx| editors.change_language(&files, language, window, cx, renamed));
         };
         self.show_languages(popup, choose, window, cx);
     }

@@ -132,11 +132,12 @@ impl Workbench {
         let title = message(VCS, "changes.progress.title.choice.revert.apply.changes", &[which], cx);
         let failed = ActionTexts::message(VCS, "changes.dialog.message.failed.to.revert.apply.changes", &[which], cx).unwrap_or_default();
         let project = self.root.clone();
-        let repository = repository_at(&root, cx);
+        let (repository, worker) = (repository_at(&root, cx), crate::workers::of_project(&self.root, cx));
         let work = async move {
             let repository = repository?;
             let patches = change_patches::of_changes(&repository, changes, reverse, &project).await?;
-            Ok((change_patches::check(patches, &[&project, repository.root()]), repository.root().to_owned()))
+            let checked = change_patches::check(patches, &[&project, repository.root()], &worker).await;
+            Ok((checked, repository.root().to_owned()))
         };
         let checked = self.run_in_background(title.clone(), String::new(), work, cx);
         cx.spawn_in(window, async move |this, cx| match checked.await {
@@ -307,10 +308,7 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
     }
     let name = cx.update(|_, cx| message(VCS, "patch.apply.command", &[], cx)).ok()?;
     let patches = checked.ready;
-    let patched = this
-        .update_in(cx, |this, window, cx| this.editors.update(cx, |editors, cx| editors.apply_patches(&name, patches, window, cx)))
-        .ok()?;
-    let Patched { command, events, status: applied, failed, messages } = patched;
+    let Patched { command, events, status: applied, failed, messages } = patch(this, name, patches, cx).await?;
     if !messages.is_empty() {
         tell(this, title, messages.join("\n"), AlertIcon::Error, cx).await;
     }
@@ -329,12 +327,24 @@ async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, 
     .ok()
 }
 
+async fn patch(this: &WeakEntity<Workbench>, name: String, patches: Vec<FilePatch>, cx: &mut AsyncWindowContext) -> Option<Patched> {
+    let (done, patched) = futures::channel::oneshot::channel();
+    this.update_in(cx, |this, window, cx| {
+        this.editors.update(cx, |editors, cx| {
+            editors.apply_patches(&name, patches, window, cx, |_, patched, _, _| _ = done.send(patched));
+        });
+    })
+    .ok()?;
+    patched.await.ok()
+}
+
 /// `GetVersionAction.MyWriteVersionTask`.
 async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersion>, cx: &mut AsyncWindowContext) -> Option<()> {
     let load = this.update(cx, |this, cx| {
         let project = this.root.clone();
         let repository = repository_at(&root, cx);
-        let work = async move { change_patches::of_versions(&repository?, &files, &project).await };
+        let worker = crate::workers::of_project(&project, cx);
+        let work = async move { change_patches::of_versions(&repository?, &files, &project, &worker).await };
         this.run_in_background(message(VCS, "show.diff.progress.title", &[], cx), String::new(), work, cx)
     });
     let title = cx.update(|_, cx| message(VCS, "message.title.get.revision.content", &[], cx)).ok()?;
@@ -347,13 +357,8 @@ async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersi
         }
     };
     let name = cx.update(|_, cx| message(VCS, "message.title.get.version", &[], cx)).ok()?;
-    let (messages, told) = this
-        .update_in(cx, |this, window, cx| {
-            let patched = this.editors.update(cx, |editors, cx| editors.apply_patches(&name, patches, window, cx));
-            (patched.messages, this.tell_git_of_patch(patched.events, window, cx))
-        })
-        .ok()?;
-    told.await;
+    let Patched { events, messages, .. } = patch(this, name, patches, cx).await?;
+    this.update_in(cx, |this, window, cx| this.tell_git_of_patch(events, window, cx)).ok()?.await;
     if !messages.is_empty() {
         let text = cx.update(|_, cx| message(VCS, "message.text.cannot.save.content", &[&messages.join("\n")], cx)).ok()?;
         tell(this, title, text, AlertIcon::Error, cx).await;
@@ -364,18 +369,21 @@ async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersi
 impl Workbench {
     /// `PatchApplier.rollbackUnderProgressIfNeeded`.
     fn roll_back_patches(&mut self, command: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
-        let result =
-            self.editors.update(cx, |editors, cx| command.map_or(Ok(()), |command| editors.roll_back_patches(command, window, cx)));
-        self.refresh_vcs(cx);
-        match result {
-            Ok(()) => notify_rolled_back(&cx.weak_entity(), cx),
-            Err(error) => {
-                // IntelliJ's message sends to its Local History, which there is none of.
-                log::error!("cannot take a patch back: {error}");
-                let title = message(VCS, "patch.apply.rollback.failed.title", &[], cx);
-                notify_important_warning(&cx.weak_entity(), "vcs.patch.apply.rollback.failed", title, error, cx);
+        let rolled_back = |this: &mut Self, result: Result<(), String>, _: &mut Window, cx: &mut Context<Self>| {
+            this.refresh_vcs(cx);
+            match result {
+                Ok(()) => notify_rolled_back(&cx.weak_entity(), cx),
+                Err(error) => {
+                    // IntelliJ's message sends to its Local History, which there is none of.
+                    log::error!("cannot take a patch back: {error}");
+                    let title = message(VCS, "patch.apply.rollback.failed.title", &[], cx);
+                    notify_important_warning(&cx.weak_entity(), "vcs.patch.apply.rollback.failed", title, error, cx);
+                }
             }
-        }
+        };
+        let Some(command) = command else { return rolled_back(self, Ok(()), window, cx) };
+        let rolled_back = crate::editor_area::back_in(window, cx, rolled_back);
+        self.editors.update(cx, |editors, cx| editors.roll_back_patches(command, window, cx, rolled_back));
     }
 }
 

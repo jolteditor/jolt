@@ -1,0 +1,270 @@
+// Commands on files, such as New, Rename, Copy and Delete, and undoing them.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "file_stamp.proto";
+import "shared.proto";
+
+// Changes files as one command of the user does it. The worker keeps what it needs to undo and to redo that.
+message ChangeFiles {
+  repeated FileOperation operations = 1;
+  // Whether everything is taken back if one of them can't be done. Otherwise what was done stays.
+  bool is_all_or_nothing = 2;
+}
+
+message FileOperation {
+  // If one can't be done, the later ones of its group aren't either.
+  uint32 group = 1;
+  FileAction action = 2;
+}
+
+message FileAction {
+  oneof kind {
+    CreateFile create = 1;
+    // Also those that are missing on the way to it.
+    Path create_folder = 2;
+    RenameFile rename = 3;
+    DeleteFile delete = 4;
+    // Takes a file away for another in its place. It goes to the trash only if undoing couldn't bring it back.
+    Path remove = 5;
+    WriteFile write = 6;
+    SetFileExecutable set_executable = 7;
+  }
+}
+
+message CreateFile {
+  Path path = 1;
+  bytes content = 2;
+  IfFileExists if_exists = 3;
+}
+
+// Renames or moves a file or folder.
+message RenameFile {
+  Path old = 1;
+  Path new = 2;
+  IfFileExists if_exists = 3;
+}
+
+// Deletes a file or folder, to the trash if there is one.
+message DeleteFile {
+  Path path = 1;
+  // Whether a folder may have something in it.
+  bool is_recursive = 2;
+}
+
+// Gives a file these contents, or makes it.
+message WriteFile {
+  Path path = 1;
+  FileContents contents = 2;
+}
+
+message FileContents {
+  oneof kind {
+    bytes file = 1;
+    // Where it leads.
+    string link = 2;
+  }
+}
+
+message SetFileExecutable {
+  Path path = 1;
+  bool is_executable = 2;
+}
+
+enum IfFileExists {
+  IF_FILE_EXISTS_UNSPECIFIED = 0;
+  IF_FILE_EXISTS_FAIL = 1;
+  IF_FILE_EXISTS_OVERWRITE = 2;
+  // Leaves the operation out.
+  IF_FILE_EXISTS_SKIP = 3;
+}
+
+message FilesChanged {
+  // By what it is undone. None if nothing was done.
+  optional uint64 command = 1;
+  // In the order of the operations.
+  repeated FileOperationDone operations = 2;
+}
+
+message FileOperationDone {
+  // None for one that was left out.
+  repeated FileStep steps = 1;
+  // What the system says.
+  optional string error = 2;
+}
+
+// What was done to a file.
+message FileStep {
+  oneof kind {
+    CreatedFile create = 1;
+    Path create_folder = 2;
+    MovedFile rename = 3;
+    DeletedFile delete = 4;
+    CopiedFile copy = 5;
+    WrittenFile write = 6;
+    Path set_executable = 7;
+  }
+}
+
+message CreatedFile {
+  Path path = 1;
+  FileStamp stamp = 2;
+}
+
+message MovedFile {
+  Path old = 1;
+  Path new = 2;
+}
+
+message DeletedFile {
+  Path path = 1;
+  // It, or the files that were in it, if they can be brought back.
+  repeated Path files = 2;
+}
+
+message CopiedFile {
+  Path old = 1;
+  Path new = 2;
+  FileStamp stamp = 3;
+}
+
+message WrittenFile {
+  Path path = 1;
+  FileStamp stamp = 2;
+  // What it had, if that can be brought back.
+  optional bytes before = 3;
+}
+
+// What stands in the way of undoing or redoing a command.
+message CheckFileCommand {
+  uint64 command = 1;
+  bool is_redo = 2;
+  // The files whose texts Jolt has checked.
+  repeated Path checked = 3;
+}
+
+message FileObstacles {
+  // Files that have changed since.
+  repeated Path changed = 1;
+  // Files of which too little is known.
+  repeated Path not_undoable = 2;
+}
+
+message CheckFileCommandAnswer {
+  FileObstacles obstacles = 1;
+}
+
+// Undoes or redoes a command, up to the first step that can't be.
+message RepeatFileCommand {
+  uint64 command = 1;
+  bool is_redo = 2;
+}
+
+message FileCommandRepeated {
+  // Those that were done, or taken back, in the order of the command.
+  repeated FileStep steps = 1;
+  // What the system says.
+  optional string error = 2;
+}
+
+// Commands that can't be undone or redone any more.
+message ForgetFileCommands {
+  repeated uint64 commands = 1;
+}
+
+message ForgetFileCommandsAnswer {}
+
+// Finds what is in the way of copying files and folders into a folder.
+message PlanFileCopy {
+  FilesToCopy files = 1;
+}
+
+message FilesToCopy {
+  repeated Path paths = 1;
+  // A new name for a single one.
+  optional string name = 2;
+  Path target = 3;
+}
+
+message PlanFileCopyAnswer {
+  // Why they can't be copied.
+  optional string error = 1;
+  repeated Path existing = 2;
+}
+
+// Copies files and folders into a folder. It can be cancelled, and what was done stays then.
+message CopyFiles {
+  FilesToCopy files = 1;
+  // The files in the way that are to go. Others stay as they are.
+  repeated Path overwritten = 2;
+}
+
+message FilesCopied {
+  optional uint64 command = 1;
+  repeated FileStep steps = 2;
+  optional string error = 3;
+}
+
+// Says what is at paths. The answers are in their order.
+message ReadPathKinds {
+  repeated Path paths = 1;
+}
+
+message ReadPathKindsAnswer {
+  repeated PathKind kinds = 1;
+}
+
+message PathKind {
+  PathType type = 1;
+  bool is_link = 2;
+  bool is_read_only = 3;
+  bool is_executable = 4;
+  // The same for two paths that lead to the same file. None if nothing is there.
+  optional string identity = 5;
+}
+
+enum PathType {
+  PATH_TYPE_UNSPECIFIED = 0;
+  // A link that leads nowhere is missing, too.
+  PATH_TYPE_MISSING = 1;
+  PATH_TYPE_FILE = 2;
+  PATH_TYPE_FOLDER = 3;
+  // Such as a device.
+  PATH_TYPE_OTHER = 4;
+}
+
+// Whether all of them can go to the trash.
+message CheckTrash {
+  repeated Path paths = 1;
+}
+
+message CheckTrashAnswer {
+  bool has_trash = 1;
+}
+
+// Finds the files that two folders don't have in common, or that differ.
+message CompareFolders {
+  Path left = 1;
+  Path right = 2;
+}
+
+message CompareFoldersAnswer {
+  optional string error = 1;
+  repeated FolderDifference differences = 2;
+}
+
+message FolderDifference {
+  // From the folders.
+  string path = 1;
+  FolderSide side = 2;
+}
+
+enum FolderSide {
+  FOLDER_SIDE_UNSPECIFIED = 0;
+  FOLDER_SIDE_LEFT = 1;
+  FOLDER_SIDE_RIGHT = 2;
+  // They differ.
+  FOLDER_SIDE_BOTH = 3;
+}

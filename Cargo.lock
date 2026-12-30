@@ -3794,7 +3794,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "trash",
 ]
 
 [[package]]
@@ -3809,6 +3808,7 @@ dependencies = [
  "log",
  "rustix",
  "tempfile",
+ "trash",
 ]
 
 [[package]]

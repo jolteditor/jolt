@@ -159,14 +159,4 @@ impl EditorArea {
         }
         then(self, editors, window, cx);
     }
-
-    /// The file's editor for the commands on files, which wait for the worker.
-    pub(super) fn document_here(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
-        if self.entry(path).is_none_or(EditorTab::is_loading) {
-            let read = disk::read(&self.root, path, cx);
-            let read = cx.foreground_executor().block_on(read);
-            return self.document_editor(path, Self::opened_or_not(read), window, cx);
-        }
-        self.cached_editor(path)
-    }
 }

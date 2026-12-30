@@ -21,7 +21,7 @@ use tempfile::NamedTempFile;
 
 const OTHER_SYSTEM: &str = "The path is not valid on this system";
 
-fn stamp(metadata: &Metadata) -> FileStamp {
+pub fn stamp(metadata: &Metadata) -> FileStamp {
     let modified = metadata.modified().ok().and_then(|modified| modified.duration_since(UNIX_EPOCH).ok());
     FileStamp {
         modified: modified.map_or(0, |modified| modified.as_nanos() as u64),
@@ -77,6 +77,9 @@ fn change(file: &KnownFile, request: &ReadChangedFiles) -> FileChange {
             false => FileChange::Stamp(stamp),
         },
         FileOnDisk::TooLarge(stamp) if file.stamp == Some(stamp) => FileChange::None,
+        FileOnDisk::TooLarge(stamp) if file.stamp.is_none() && file.hash.is_some() && hash(&path).ok() == Some(file.hash) => {
+            FileChange::Stamp(stamp)
+        }
         other => FileChange::File(other),
     }
 }
@@ -132,7 +135,7 @@ fn toggle(path: &Path) -> io::Result<()> {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub enum Failure {
     /// The file doesn't have the content that was to be replaced.
     Conflict,
     Write(io::Error),
@@ -151,7 +154,7 @@ fn hash(path: &Path) -> io::Result<Option<ContentHash>> {
 
 /// Stages the content beside the target, flushes it, then replaces the file. A link is resolved, not replaced. It never splits
 /// hard links silently, nor does it raise permissions. [`settle`] makes it last. Whether the file had other content.
-fn replace(path: &Path, expected: Option<ContentHash>, content: &[u8]) -> Result<bool, Failure> {
+pub fn replace(path: &Path, expected: Option<ContentHash>, content: &[u8]) -> Result<bool, Failure> {
     let current = hash(path)?;
     if current == Some(ContentHash::of(content)) {
         return Ok(false);
@@ -197,7 +200,7 @@ fn hand_over(file: &fs::File) -> io::Result<()> {
 }
 
 /// Makes what [`replace`] did to files last through a loss of power.
-fn settle(paths: &[PathBuf]) {
+pub fn settle(paths: &[PathBuf]) {
     // Windows can't open folders so.
     if cfg!(unix) {
         let targets = paths.iter().filter_map(|path| path.canonicalize().ok());

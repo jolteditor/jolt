@@ -117,7 +117,7 @@ fn build_nodes(
     let Ok(entries) = std::fs::read_dir(root.join(dir)) else { return Vec::new() };
     let mut children: Vec<(bool, PathBuf)> = entries
         .filter_map(Result::ok)
-        .filter(|entry| !crate::project_view::is_ignored(&entry.file_name().to_string_lossy()))
+        .filter(|entry| !jolt_worker::is_ignored(&entry.file_name().to_string_lossy()))
         .filter_map(|entry| {
             let relative = dir.join(entry.file_name());
             let is_dir = entry.file_type().ok()?.is_dir();

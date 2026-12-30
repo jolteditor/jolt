@@ -75,6 +75,12 @@ pub(crate) fn wait<T>(future: impl Future<Output = T>, cx: &gpui::TestAppContext
     cx.foreground_executor().block_on(future)
 }
 
+/// What something was told that the app does on its own.
+pub(crate) fn told<T>(mut told: futures::channel::oneshot::Receiver<T>, cx: &mut gpui::TestAppContext) -> T {
+    cx.run_until_parked();
+    told.try_recv().expect("it was not dropped").expect("it is done")
+}
+
 /// Commits the files with all else that has changed.
 pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
     for (name, text) in files {
