@@ -45,6 +45,30 @@ pub(crate) fn is_scratch(path: &Path) -> bool {
     scratch_dir().is_some_and(|scratches| path != scratches && path.starts_with(scratches))
 }
 
+/// The name of the scratch files' folder where that opens as a project does. Jolt's own.
+pub(crate) const PLACE: &str = "Scratch";
+/// `AllIcons.Scope.Scratches`.
+pub(crate) const PLACE_ICON: &str = "expui/fileTypes/scratches.svg";
+
+/// The scratch files' folder, which is there from now on.
+pub(crate) fn place() -> Option<PathBuf> {
+    let folder = scratch_dir()?;
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        log::error!("cannot create {}: {error}", folder.display());
+    }
+    Some(folder)
+}
+
+/// The text of the action that makes a scratch file, where nothing tells that it is about new ones.
+pub(crate) fn new_file_text(cx: &App) -> SharedString {
+    message("messages.ActionsBundle", "action.NewScratchFile.text.with.new", &[], cx).into()
+}
+
+/// Whether what is open at `root` is the scratch files' folder.
+pub(crate) fn is_place(root: &Path) -> bool {
+    scratch_dir().is_some_and(|scratches| root == scratches)
+}
+
 /// `getLanguageItems`: the types that a new file can have, by name.
 fn languages() -> Vec<&'static FileType> {
     let mut languages: Vec<_> = file_type::all().into_iter().filter(|file_type| file_type.default_extension().is_some()).collect();

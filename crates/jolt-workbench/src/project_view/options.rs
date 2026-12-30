@@ -108,7 +108,7 @@ impl ProjectView {
             "ProjectView.FoldersAlwaysOnTop" => self.model.mix_folders = !self.model.mix_folders,
             "ProjectView.ShowScratchesAndConsoles" => {
                 self.shows_scratches = !self.shows_scratches;
-                self.model.hide_scratches = !(self.shows_scratches && SHOW_SCRATCHES.is_on());
+                self.model.hide_scratches = self.hides_scratches();
                 self.save_presentation();
             }
             "ProjectView.CompactDirectories" => {

@@ -235,12 +235,8 @@ impl Workbench {
                 crate::close_projects(others, cx);
             }
             "NextProjectWindow" | "PreviousProjectWindow" => {
-                let projects = crate::open_project_folders(cx);
-                let this = projects.iter().position(|other| *other == self.root).unwrap_or_default();
-                let step = if id == "NextProjectWindow" { 1 } else { projects.len().saturating_sub(1) };
-                let Some(next) = projects.get((this + step) % projects.len().max(1)).cloned().filter(|_| projects.len() > 1) else {
-                    return false;
-                };
+                let next = crate::open_projects::project_beside(Some(&self.root), id == "NextProjectWindow", cx);
+                let Some(next) = next else { return false };
                 crate::reopen_project(next, window.window_handle(), cx);
             }
             "NewScratchFile" => self.new_scratch_file(paths.into_iter().next(), in_editor, window, cx),

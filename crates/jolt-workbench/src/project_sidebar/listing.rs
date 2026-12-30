@@ -14,6 +14,8 @@ use crate::groups::GroupId;
 pub(crate) enum Item {
     /// This computer, which the others are in.
     Place,
+    /// The scratch files, which are in no project.
+    Scratch,
     /// A group of projects.
     Group(GroupId),
     /// A project by its folder, open or closed.
@@ -141,5 +143,8 @@ pub(super) const CLOSED: usize = 3;
 
 /// The name of the project at `root`.
 pub(crate) fn name_of(root: &Path) -> SharedString {
+    if crate::scratches::is_place(root) {
+        return crate::scratches::PLACE.into();
+    }
     root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into()
 }

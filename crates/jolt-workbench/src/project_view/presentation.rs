@@ -129,6 +129,9 @@ impl Presentation {
         anchor: Option<(&Path, usize)>,
         model: &Model,
     ) -> Vec<TreeNode<PathBuf>> {
+        if model.pane == Pane::Project && crate::scratches::is_place(&root) {
+            self.labels.insert(root.clone(), crate::scratches::PLACE.into());
+        }
         let mut roots = vec![self.directory(root, expanded, anchor, model)];
         if model.pane == Pane::Project && !model.hide_scratches {
             // ScratchTreeStructureProvider.MyProjectNode is synthetic. Its empty

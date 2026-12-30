@@ -111,6 +111,7 @@ pub(crate) fn color_of(path: &Path) -> usize {
         branch_place: Default::default(),
         file: None,
         gradient: false,
+        is_scratch: false,
         popup: None,
         stored_color: crate::main_toolbar::stored_color_index(path),
     }

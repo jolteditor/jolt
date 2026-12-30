@@ -18,16 +18,16 @@ use super::{NoProject, PADDING, PAGE_BOTTOM, changes};
 use crate::project_sidebar::{self, FEWER_TEXT, Item, ProjectSidebar, TableLine, folder, more_text};
 use crate::repositories::{self, Found};
 
-const ICON: i32 = 18;
+pub(super) const ICON: i32 = 18;
 /// The room of the arrow before a project with worktrees, and how much farther in those are.
 const ARROW: f32 = 18.;
 const WORKTREE_INDENT: f32 = 26.;
 const BRANCH_WIDTH: f32 = 150.;
 const MEMORY_WIDTH: f32 = 90.;
 /// Of up to three buttons.
-const BUTTONS_WIDTH: f32 = 66.;
+pub(super) const BUTTONS_WIDTH: f32 = 66.;
 /// The name keeps this much, and the other columns go before it has less.
-const LEAST_NAME: f32 = 180.;
+pub(super) const LEAST_NAME: f32 = 180.;
 /// How many closed projects show at first, the last used first.
 const CLOSED: usize = 8;
 
@@ -172,10 +172,10 @@ impl NoProject {
         cx.notify();
     }
 
-    /// Where a row's top is in the page; `from_end` is 1 for the last row. The table is the last thing on the page.
+    /// Where a row's top is in the page; `from_end` is 1 for the last row. Only the scratch files are below the table.
     fn line_top(&self, from_end: usize) -> Pixels {
         let height = self.scroll.max_offset().y + self.scroll.bounds().size.height;
-        height - px(PAGE_BOTTOM) - px(ROW_HEIGHT) * from_end as f32
+        height - px(PAGE_BOTTOM + self.scratches_height()) - px(ROW_HEIGHT) * from_end as f32
     }
 
     /// Scrolls to a row, if it is out of view.

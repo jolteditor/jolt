@@ -31,6 +31,7 @@ use super::{
 use crate::cloning::CloneState;
 use crate::island::island;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
+use crate::scratches;
 use crate::worktree_operations::new_worktree;
 
 /// A project's icon in its line, and the room of a smaller one there.
@@ -100,10 +101,7 @@ impl ProjectSidebar {
 
     /// The projects by name.
     pub(super) fn render_open(&mut self, frame: SidebarFrame, cx: &mut Context<Self>) -> AnyElement {
-        let none = match &self.found {
-            Some(found) => found.items.is_empty().then_some("No matches found"),
-            None => (self.items().is_empty() && !self.is_shut(cx)).then_some("No projects"),
-        };
+        let none = self.found.as_ref().filter(|found| found.items.is_empty()).map(|_| "No matches found");
         let layout = self.tree.read(cx).layout();
         let muted = window_theme::info_foreground(cx.theme());
         // Where the first one would be.
@@ -156,6 +154,7 @@ impl ProjectSidebar {
         let list = list.upgrade()?;
         match item {
             Item::Place => Some(Self::render_place(&list, state, cx)),
+            Item::Scratch => Some(Self::render_scratch(&list, state, window, cx)),
             Item::Group(id) => Self::render_group(&list, *id, state, cx),
             Item::Project(root) => Some(Self::render_project(&list, root, state, window, cx)),
             Item::Worktree(root) => Some(Self::render_worktree(&list, root, state, window, cx)),
@@ -185,6 +184,16 @@ impl ProjectSidebar {
         });
         let laptop = div().flex_none().child(icon(LAPTOP).size(px(16.)));
         line(state, [laptop.into_any_element(), name.into_any_element()].into_iter().chain(add)).into_any_element()
+    }
+
+    /// The line of the scratch files.
+    fn render_scratch(list: &Entity<Self>, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
+        let name = list.read(cx).name_text(scratches::PLACE, None, state.row_height, window, cx);
+        let add = state.hovered.then(|| {
+            let add = ActionButton::new("new-scratch-file", general::ADD).tooltip(scratches::new_file_text(cx));
+            buttons([add.on_click(|_, _, cx| crate::projects_window::new_scratch_file(cx))])
+        });
+        line(state, [line_icon(scratches::PLACE_ICON), name.into_any_element()].into_iter().chain(add)).into_any_element()
     }
 
     /// A project, muted unless it is open.

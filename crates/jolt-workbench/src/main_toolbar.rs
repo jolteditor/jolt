@@ -340,6 +340,8 @@ pub struct MainToolbarModel {
     pub file: Option<FileWidget>,
     /// `ProjectWindowCustomizerService.isActive`: the project's color is behind the toolbar.
     pub gradient: bool,
+    /// Whether it is about the scratch files rather than a project.
+    pub is_scratch: bool,
     /// The combo widget whose popup is open.
     pub popup: Option<ToolbarWidget>,
 }
@@ -854,8 +856,12 @@ fn has_settings(cx: &App) -> bool {
 fn project_combo(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> ToolbarCombo {
     let theme = cx.theme();
     let size = main_toolbar::icon_size(theme);
-    let widget = ToolbarCombo::button("project-widget", model.project_name.clone())
-        .left_icon(project_avatar(&model.project_name, model.color_index(), size, theme), size)
+    let widget = ToolbarCombo::button("project-widget", model.project_name.clone());
+    let widget = match model.is_scratch {
+        true => widget.left_icon(header_icon(crate::scratches::PLACE_ICON, theme).size(px(ICON as f32)), ICON),
+        false => widget.left_icon(project_avatar(&model.project_name, model.color_index(), size, theme), size),
+    };
+    let widget = widget
         // The projects are in the list beside it.
         .chevron(has_settings(cx));
     combo(widget, ToolbarWidget::Project, width, model, on_click, focus, theme)
@@ -1094,7 +1100,10 @@ impl ToolbarWidths {
             ItemWidth { text: text.to_owned(), frame, preferred, minimum, rest: 0 }
         };
         let width = |item: &ToolbarItem| match item {
-            ToolbarItem::Widget(ToolbarWidget::Project) => combo(&model.project_name, main_toolbar::icon_size(theme), has_settings(cx)),
+            ToolbarItem::Widget(ToolbarWidget::Project) => {
+                let icon = if model.is_scratch { ICON } else { main_toolbar::icon_size(theme) };
+                combo(&model.project_name, icon, has_settings(cx))
+            }
             ToolbarItem::Widget(ToolbarWidget::Vcs) => combo(model.branch.as_ref().map_or("", |branch| &branch.text), ICON, true),
             ToolbarItem::Widget(ToolbarWidget::File) => combo(model.file.as_ref().map_or("", |file| &file.text), ICON, true),
             ToolbarItem::Widget(ToolbarWidget::RunConfiguration) => Self::run_widget(&measures, theme),
@@ -1634,6 +1643,7 @@ mod compression_tests {
                 stored_color: None,
                 file: Some(file),
                 gradient: false,
+                is_scratch: false,
                 popup: None,
             },
             focus: cx.new(|cx| BarFocus::new(crate::bar_focus::PassesTo::SamePlace, cx)),

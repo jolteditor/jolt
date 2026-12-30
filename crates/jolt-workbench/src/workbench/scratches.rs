@@ -13,7 +13,7 @@ use crate::scratches::{self, Chosen};
 impl Workbench {
     /// `NewFileAction.actionPerformed`: asks for the language of a new scratch file. `path` is the current file or folder; with
     /// `in_editor`, the text selected in its editor may go into the new file.
-    pub(super) fn new_scratch_file(&mut self, path: Option<PathBuf>, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_scratch_file(&mut self, path: Option<PathBuf>, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editors.read(cx).active_editor().filter(|_| in_editor);
         let selected = editor.and_then(|(path, editor)| {
             let text = editor.read(cx).selected_text().filter(|text| !text.is_empty())?;
@@ -32,7 +32,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let folder = path.map(|path| if path.is_dir() { path } else { path.parent().map(Path::to_path_buf).unwrap_or_default() });
-        let title: SharedString = message("messages.ActionsBundle", "action.NewScratchFile.text.with.new", &[], cx).into();
+        let title = scratches::new_file_text(cx);
         let selection = selected.as_ref().map(|(language, _)| *language);
         let popup = scratches::languages_popup(title.clone(), selection, &self.root, window, cx);
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {

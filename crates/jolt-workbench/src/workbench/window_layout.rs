@@ -118,6 +118,9 @@ impl Workbench {
     pub(super) fn start_with_layout(&mut self, layout: WindowLayout, window: &Window, cx: &App) {
         self.docked.weights = layout.weights;
         self.tool_windows = layout.completed(&self.tool_windows).windows;
+        if self.toolbar.is_scratch {
+            take_off_git(&mut self.tool_windows);
+        }
         let is_shown = |tool: &&mut ToolWindowInfo| tool.visible && !tool.floating;
         let mut shown = Vec::new();
         for tool in self.tool_windows.iter_mut().filter(is_shown) {
@@ -140,6 +143,9 @@ impl Workbench {
         self.docked.rescale(factor());
         self.maximized = None;
         let mut new = layout.completed(&self.tool_windows).windows;
+        if self.toolbar.is_scratch {
+            take_off_git(&mut new);
+        }
         for tool in &mut new {
             // "if it can't be shown, don't consider it visible".
             tool.visible &= self.has_window(tool, cx);
@@ -202,8 +208,19 @@ impl Workbench {
             layout::HIERARCHY => !self.hierarchy_views.read(cx).contents().tabs.is_empty(),
             layout::CHANGES => !self.changes_window.read(cx).contents().tabs.is_empty(),
             layout::REPOSITORIES => !self.repository_browsers.read(cx).contents().tabs.is_empty(),
-            _ => true,
+            _ => !(self.toolbar.is_scratch && is_about_git(tool.id)),
         }
+    }
+}
+
+/// Whether a tool window has nothing to show for the scratch files, which are in no repository.
+fn is_about_git(id: &str) -> bool {
+    matches!(id, "Commit" | VCS_TOOL_WINDOW)
+}
+
+fn take_off_git(tools: &mut [ToolWindowInfo]) {
+    for tool in tools.iter_mut().filter(|tool| is_about_git(tool.id)) {
+        (tool.visible, tool.on_stripe) = (false, false);
     }
 }
 

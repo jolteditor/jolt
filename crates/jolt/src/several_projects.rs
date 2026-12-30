@@ -9,10 +9,15 @@ use jolt_workbench::{LastOpen, OpenProjects, Showing, SidebarState};
 
 use crate::random_input::{own_folder, run_alone, start};
 
-/// How far down the middle of a line of the open list is: a tree's lines, under the toolbar, the search field and the computer's name.
+/// How far down the middle of a line of the open list is, the first project's being 0: a tree's lines, under the toolbar, the search
+/// field, the computer's name and the scratch files.
 fn line_at(row: f32) -> f32 {
-    LIST_TOP + 24. * (row + 1.5)
+    LIST_TOP + 24. * (row + 2.5)
 }
+
+/// The lines over the projects.
+const PLACE: f32 = -2.;
+const SCRATCH: f32 = -1.;
 
 const LIST_TOP: f32 = 84.;
 
@@ -40,6 +45,13 @@ fn perform(id: &'static str, window: AnyWindowHandle, cx: &mut TestAppContext) {
 fn home(cx: &TestAppContext) -> Vec<String> {
     let rows = cx.read(jolt_workbench::describe_empty);
     rows.iter().map(|row| row.split('\t').next().unwrap_or_default().to_owned()).collect()
+}
+
+/// The list of projects, without the line of the scratch files.
+fn sidebar(cx: &TestAppContext) -> Vec<String> {
+    let mut lines = cx.read(jolt_workbench::describe_sidebar);
+    lines.retain(|line| line != "  Scratch");
+    lines
 }
 
 fn unsaved(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<PathBuf> {
@@ -75,7 +87,7 @@ fn one_window(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert!(hint_seen());
     let window = cx.windows()[0];
-    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
+    let list = |cx: &mut TestAppContext| sidebar(cx);
     assert_eq!(list(cx)[1..], ["  a", "* b", "  c"]);
     let click = |row: f32, cx: &mut TestAppContext| {
         let place = gpui::point(gpui::px(100.), gpui::px(line_at(row)));
@@ -207,7 +219,7 @@ fn cloning(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
     let shown = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_empty).first().cloned().unwrap_or_default();
-    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].to_vec();
+    let list = |cx: &mut TestAppContext| sidebar(cx)[1..].to_vec();
     // The address goes into the dialog, and the folder is beside the project used last.
     let clone = |url: &Path, cx: &mut TestAppContext| {
         perform("Git.Clone", window, cx);
@@ -422,7 +434,7 @@ fn restart(cx: &mut TestAppContext) {
     // The one in front is loaded, and the others keep their places until they are selected.
     assert_eq!(open(cx), ["(a)", "B", "(c)", "(d)"]);
     assert_eq!(jolt_workbench::last_open(), Some(last));
-    assert_eq!(cx.read(jolt_workbench::describe_sidebar)[1..], ["  a", "* b", "  c", "  d"]);
+    assert_eq!(sidebar(cx)[1..], ["  a", "* b", "  c", "  d"]);
     assert_eq!(cx.read(jolt_workbench::projects_to_reopen), [1, 0, 2, 3].map(|index| roots[index].clone()));
     assert!(cx.update(jolt_workbench::save_all));
     // Dragging changes the order, which is kept. The projects go on waiting.
@@ -507,7 +519,7 @@ fn searching(cx: &mut TestAppContext) {
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
-    let list = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar);
+    let list = |cx: &mut TestAppContext| sidebar(cx);
     let all = ["  website", "  web", "* editor", "  docs (closed)", "  old-web (closed)"];
     assert_eq!(list(cx)[1..], all);
     let click = |y: f32, cx: &mut TestAppContext| {
@@ -548,7 +560,8 @@ fn searching(cx: &mut TestAppContext) {
     // A closed one opens with a click too.
     click(FIELD, cx);
     write("web", cx);
-    click(line_at(2.), cx);
+    // The scratch files have no line then.
+    click(line_at(1.), cx);
     assert_eq!(open(cx), ["website", "web", "editor", "OLD-WEB"]);
     // Typing in the list goes to the field, and its folder finds a project too.
     perform("FocusProjectList", window, cx);
@@ -589,8 +602,7 @@ fn closed(cx: &mut TestAppContext) {
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
-    let list =
-        |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].join(",").replace(" (closed)", "-").replace("  ", "");
+    let list = |cx: &mut TestAppContext| sidebar(cx)[1..].join(",").replace(" (closed)", "-").replace("  ", "");
     let click = |row: f32, button: gpui::MouseButton, cx: &mut TestAppContext| {
         let place = gpui::point(gpui::px(100.), gpui::px(line_at(row)));
         let mut cx = VisualTestContext::from_window(window, cx);
@@ -618,8 +630,8 @@ fn closed(cx: &mut TestAppContext) {
     click(2., middle, cx);
     assert_eq!(list(cx), "a,* b,g-,e-,d-,Show 1 more");
     // The arrow of this computer's line takes them all away, and the keys do too.
-    let arrow = gpui::point(gpui::px(6. + 12. + 8.), gpui::px(line_at(-1.)));
-    let is_shut = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[0].ends_with(" (shut)");
+    let arrow = gpui::point(gpui::px(6. + 12. + 8.), gpui::px(line_at(PLACE)));
+    let is_shut = |cx: &mut TestAppContext| sidebar(cx)[0].ends_with(" (shut)");
     for shut in [true, false] {
         VisualTestContext::from_window(window, cx).simulate_click(arrow, gpui::Modifiers::default());
         cx.run_until_parked_with_frame();
@@ -629,7 +641,7 @@ fn closed(cx: &mut TestAppContext) {
     // As in any tree: to what the line is in, then collapse that.
     press("left left", cx);
     assert!(is_shut(cx));
-    press("right right down", cx);
+    press("right right down down", cx);
     assert!(!is_shut(cx));
     // The keys go on to the next line when theirs goes away, and Enter opens a closed project.
     press("down delete", cx);
@@ -678,11 +690,11 @@ fn at_home(cx: &mut TestAppContext) {
         VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
         cx.run_until_parked_with_frame();
     };
-    let is_in_front = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar)[0].starts_with("* ");
+    let is_in_front = |cx: &mut TestAppContext| sidebar(cx)[0].starts_with("* ");
     assert_eq!((home(cx), is_in_front(cx)), (Vec::new(), false));
     // A click on this computer's line shows its home. The projects stay open, and the next start has the one that was in front.
     let front = jolt_workbench::last_open().and_then(|last| last.front);
-    click(100., line_at(-1.), cx);
+    click(100., line_at(PLACE), cx);
     assert_eq!((home(cx), is_in_front(cx)), (["home", "  a +1", "  b", "  c (closed)"].map(String::from).into(), true));
     assert_eq!((open(cx), front.as_ref()), (vec!["a".into(), "b".into()], Some(&roots[1])));
     assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), front);
@@ -816,7 +828,7 @@ fn pinned(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
     let list = |cx: &mut TestAppContext| {
-        let lines = cx.read(jolt_workbench::describe_sidebar)[1..].join(",");
+        let lines = sidebar(cx)[1..].join(",");
         lines.replace(" (closed)", "-").replace(" (pinned)", "!").replace("  ", "")
     };
     // The buttons are there while the mouse is over the line: the pin, and at the end what closes it.
@@ -865,10 +877,10 @@ fn pinned(cx: &mut TestAppContext) {
     assert_eq!(list(cx), "b!-,d!-,* c,a,e-");
     press("up enter", cx);
     assert_eq!((list(cx).as_str(), open(cx)), ("* b!,d!-,c,a,e-", vec!["B".into(), "c".into(), "a".into()]));
-    // The folded list has the pinned ones too, closed or not, under this computer's icon.
+    // The folded list has the pinned ones too, closed or not, under this computer's icon and that of the scratch files.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
     cx.run_until_parked_with_frame();
-    let icon = |row: f32| (24., 40. + 34. * (row + 1.5));
+    let icon = |row: f32| (24., 40. + 34. * (row + 2.5));
     drag(icon(0.), (24., icon(1.).1 + 10.), cx);
     assert_eq!(list(cx), "d!-,* b!,c,a,e-");
     drag(icon(3.), icon(0.), cx);
@@ -929,7 +941,7 @@ fn worktrees(cx: &mut TestAppContext) {
     let window = cx.windows()[0];
     let list = |cx: &mut TestAppContext| {
         cx.run_until_parked_with_frame();
-        cx.read(jolt_workbench::describe_sidebar)[1..].join("\n").replace(" (closed)", "-")
+        sidebar(cx)[1..].join("\n").replace(" (closed)", "-")
     };
     let press = |keys: &str, cx: &mut TestAppContext| {
         VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
@@ -1019,7 +1031,7 @@ fn lines(cx: &TestAppContext) -> String {
         let depth = (line.len() - 2 - name.len()) / 2;
         format!("{}{}{name}", if line.starts_with('*') { "*" } else { "" }, ".".repeat(depth)).replace(" (closed)", "-")
     };
-    let lines: Vec<_> = cx.read(jolt_workbench::describe_sidebar)[1..].iter().map(line).collect();
+    let lines: Vec<_> = sidebar(cx)[1..].iter().map(line).collect();
     lines.join(" ").replace(" (pinned)", "!")
 }
 
@@ -1110,7 +1122,7 @@ fn grouped(cx: &mut TestAppContext) {
     // The folded list has them too, where the first is a tile and the second a frame with a head.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
     cx.run_until_parked_with_frame();
-    const RAIL: f32 = 40.;
+    const RAIL: f32 = 40. + 34.;
     let head = RAIL + 34. * 2. + 2. + 9.;
     click(24., head, cx);
     assert_eq!(lines(cx), "*New Group/ +1 Games/ +3 d-");
@@ -1139,7 +1151,7 @@ fn grouped(cx: &mut TestAppContext) {
     press("escape", cx);
     assert_eq!(lines(cx), "Tools/ *.c Games/ +3 d-");
     // Out of its group on this computer's line, where it is pinned then.
-    drag(at(110., line_at(1.)), at(110., line_at(-1.)), cx);
+    drag(at(110., line_at(1.)), at(110., line_at(PLACE)), cx);
     assert_eq!(lines(cx), "Tools/ Games/ +3 *c! d-");
     // The next start has them, and the open projects in their order.
     let kept = jolt_workbench::last_open().expect("they are open").folders;
@@ -1353,14 +1365,14 @@ fn new_worktree(cx: &mut TestAppContext) {
     // Deleted from the menu of its line: what isn't saved goes with it, and the repository's own folder comes to the front.
     std::fs::write(made.join("text.txt"), "text\n").expect("a file");
     let delete = |branch: &str, keys: &str, cx: &mut TestAppContext| {
-        let lines = cx.read(jolt_workbench::describe_sidebar);
+        let lines = sidebar(cx);
         let row = lines[1..].iter().position(|line| line.contains(branch)).expect("its line");
         let place = gpui::point(gpui::px(100.), gpui::px(line_at(row as f32)));
         let mut list = VisualTestContext::from_window(window, cx);
         list.simulate_mouse_down(place, gpui::MouseButton::Right, Default::default());
         list.simulate_mouse_up(place, gpui::MouseButton::Right, Default::default());
         settle(cx);
-        let marked = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_sidebar).iter().position(|line| line.ends_with(" (menu)"));
+        let marked = |cx: &mut TestAppContext| sidebar(cx).iter().position(|line| line.ends_with(" (menu)"));
         assert_eq!(marked(cx), Some(row + 1));
         // The menu has its keys from the window that it is over.
         VisualTestContext::from_window(window, cx).simulate_keystrokes("up enter");
@@ -1376,5 +1388,70 @@ fn new_worktree(cx: &mut TestAppContext) {
     assert_eq!((made.exists(), open(cx)), (false, vec!["APP".to_owned(), "app-main".to_owned()]));
     assert_eq!(trusted_projects::state(&made), TrustedState::Unsure);
     assert!(!app.join(".git/refs/heads/fix/one-two").exists());
-    assert!(!cx.read(jolt_workbench::describe_sidebar).iter().any(|line| line.contains("one-two")));
+    assert!(!sidebar(cx).iter().any(|line| line.contains("one-two")));
+}
+
+#[test]
+fn have_the_scratch_files_over_them() {
+    run_alone("several_projects::scratch");
+}
+
+#[gpui::test]
+#[ignore = "have_the_scratch_files_over_them runs it in a process of its own"]
+fn scratch(cx: &mut TestAppContext) {
+    let Some(folder) = own_folder() else { return };
+    start(&folder, "Islands Dark", cx);
+    let root = folder.path().join("a");
+    std::fs::create_dir(&root).expect("a folder");
+    cx.update(|cx| {
+        trusted_projects::set_trusted(&root, true, cx);
+        jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
+        jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let window = cx.windows()[0];
+    let click = |row: f32, cx: &mut TestAppContext| {
+        let place = gpui::point(gpui::px(100.), gpui::px(line_at(row)));
+        VisualTestContext::from_window(window, cx).simulate_click(place, gpui::Modifiers::default());
+        cx.run_until_parked_with_frame();
+    };
+    let list = |cx: &TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].to_vec();
+    let scratches = jolt_settings::scratch_folder().expect("the settings have a folder");
+    assert_eq!((list(cx), scratches.exists()), (vec!["  Scratch".into(), "* a".into()], false));
+
+    // They open as a project does, which is neither asked about nor one of the recent ones.
+    click(SCRATCH, cx);
+    assert_eq!((list(cx), open(cx)), (vec!["* Scratch".into(), "  a".into()], vec!["SCRATCH".into(), "a".into()]));
+    assert_eq!((scratches.is_dir(), trusted_projects::state(&scratches)), (true, TrustedState::Yes));
+    let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect::<Vec<_>>();
+    assert_eq!(recent(), [root.as_path()]);
+    assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), Some(scratches.clone()));
+    // The next project is the one that isn't in front, and the one after that is itself.
+    for _ in 0..2 {
+        perform("NextProjectWindow", window, cx);
+        assert_eq!(open(cx), ["Scratch", "A"]);
+    }
+
+    // The home has those changed last.
+    std::fs::create_dir(scratches.join("sql")).expect("a folder");
+    std::fs::write(scratches.join("sql/due.sql"), "select 1;").expect("a file");
+    click(PLACE, cx);
+    assert_eq!(home(cx), ["home", "  a", "scratch due.sql sql"]);
+    // A new one is asked about in their window.
+    perform("NewScratchFile", window, cx);
+    assert_eq!((list(cx), home(cx).len()), (vec!["* Scratch".into(), "  a".into()], 0));
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+
+    // They are found by name.
+    find("scr", window, cx);
+    assert_eq!(list(cx), ["* Scratch <"]);
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+    cx.run_until_parked_with_frame();
+    // The home comes after the last project, not they, and after them the project.
+    perform("CloseProject", window, cx);
+    assert_eq!((list(cx), open(cx)), (vec!["  Scratch".into(), "* a".into()], vec!["A".into()]));
+    click(SCRATCH, cx);
+    click(0., cx);
+    perform("CloseProject", window, cx);
+    assert_eq!((home(cx)[0].as_str(), open(cx)), ("home", vec!["Scratch".into()]));
 }

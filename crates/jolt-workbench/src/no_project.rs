@@ -4,6 +4,7 @@
 
 mod changes;
 mod rows;
+mod scratch_files;
 mod table;
 mod usage;
 mod worktrees;
@@ -81,6 +82,7 @@ pub(crate) struct NoProject {
     table: table::Table,
     changes: changes::Changes,
     usage: usage::Usage,
+    scratches: scratch_files::ScratchFiles,
     /// What the main menu knows of the window.
     full_screen: Option<bool>,
     scroll: ScrollHandle,
@@ -113,6 +115,7 @@ impl NoProject {
             table: table::Table::default(),
             changes: changes::Changes::default(),
             usage: usage::Usage::new(cx),
+            scratches: scratch_files::ScratchFiles::default(),
             full_screen: None,
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
@@ -122,12 +125,14 @@ impl NoProject {
             if ApplicationActivation::is_active(cx) {
                 this.read_changes(true, cx);
                 this.read_usage(cx);
+                this.read_scratches(cx);
             }
         })
         .detach();
         this.update_table(Task::ready(()), cx);
         this.read_changes(true, cx);
         this.read_usage(cx);
+        this.read_scratches(cx);
         this
     }
 
@@ -181,6 +186,7 @@ impl NoProject {
         self.scroll.set_offset(Default::default());
         self.update_table(ended, cx);
         self.read_usage(cx);
+        self.read_scratches(cx);
     }
 
     /// The window shows a project from now on.
@@ -230,12 +236,11 @@ impl NoProject {
                 }
             }
             "NextProjectWindow" | "PreviousProjectWindow" => {
-                let projects = crate::open_project_folders(cx);
-                let next = if id == "NextProjectWindow" { projects.first() } else { projects.last() };
-                if let Some(next) = next {
-                    crate::reopen_project(next.clone(), window.window_handle(), cx);
+                if let Some(next) = crate::open_projects::project_beside(None, id == "NextProjectWindow", cx) {
+                    crate::reopen_project(next, window.window_handle(), cx);
                 }
             }
+            "NewScratchFile" => projects_window::new_scratch_file(cx),
             "CloseAllProjects" => crate::close_projects(crate::open_project_folders(cx), cx),
             main_menu::SHOW_MENU => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             "ToggleFullScreen" => window.toggle_fullscreen(),
@@ -285,7 +290,7 @@ impl NoProject {
     /// What it shows, for the debug port.
     pub fn describe(&self, cx: &App) -> Vec<String> {
         let clone = match &self.content {
-            Content::Home => return self.describe_table(cx),
+            Content::Home => return self.describe_table(cx).into_iter().chain(self.describe_scratches()).collect(),
             Content::Worktrees(page) => return page.read(cx).describe(cx),
             Content::Clone { cloning, .. } => cloning.read(cx),
         };
@@ -361,7 +366,11 @@ impl NoProject {
             .flex_wrap()
             .gap(px(BUTTON_GAP - 2. * button::INSETS))
             .child(Button::new("open-folder", "Open Folder\u{2026}").on_click(|_, _, cx| crate::open_project_with_chooser(cx)))
-            .child(Button::new("clone", "Clone Repository\u{2026}").on_click(|_, _, cx| projects_window::clone_repository(cx)));
+            .child(Button::new("clone", "Clone Repository\u{2026}").on_click(|_, _, cx| projects_window::clone_repository(cx)))
+            .child(
+                Button::new("new-scratch-file", crate::scratches::new_file_text(cx))
+                    .on_click(|_, _, cx| projects_window::new_scratch_file(cx)),
+            );
         let logo = div().w(area.width).h(area.height).flex_none().children(image);
         div().px(px(PADDING)).flex().flex_wrap().items_center().justify_between().gap(px(GAP)).child(logo).child(buttons)
     }
@@ -376,8 +385,9 @@ impl NoProject {
             None => {
                 let room = f32::from(window.viewport_size().width - project_sidebar::width(cx)) - 2. * PAGE_SIDE;
                 let table = self.render_table(room.min(WIDTH), window, cx);
+                let scratches = self.render_scratches(room.min(WIDTH), cx);
                 let content = content.max_w(px(WIDTH)).pt(px(TOP));
-                content.child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table)
+                content.child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table).children(scratches)
             }
         };
         let page = div()
@@ -426,6 +436,7 @@ impl Render for NoProject {
             stored_color: Some(project_widget::color_of(&root) - 1),
             file: None,
             gradient: false,
+            is_scratch: false,
             popup: self.popup_of,
         });
         let title = project.as_ref().map_or_else(|| jolt_settings::product_name().into(), |project| project.project_name.clone());

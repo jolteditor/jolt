@@ -149,7 +149,7 @@ impl NoProject {
 
     pub(super) fn render_usage(&self, cx: &App) -> impl IntoElement + use<> {
         let muted = window_theme::info_foreground(cx.theme());
-        let open = match cx.try_global::<OpenProjects>().map_or(0, |open| open.0.len()) {
+        let open = match crate::open_project_folders(cx).len() {
             0 => None,
             1 => Some("1 open project".to_owned()),
             count => Some(format!("{count} open projects")),

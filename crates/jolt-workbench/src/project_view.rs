@@ -26,7 +26,7 @@ use presentation::Presentation;
 pub(crate) use presentation::file_size;
 
 pub(crate) fn scratch_dir() -> Option<PathBuf> {
-    jolt_settings::config_dir().map(|p| p.join("scratches"))
+    jolt_settings::scratch_folder()
 }
 /// The file color of the scope Non-Project Files, which excluded files are in
 /// (`NonProjectFilesScope.getDefaultColorName`, `FileColorManagerImpl.ourDefaultColors`).
@@ -201,7 +201,7 @@ impl ProjectView {
         .detach();
         // `ScratchTreeStructureProvider`'s listener.
         cx.observe_global::<advanced_settings::Changed>(|this, cx| {
-            if this.model.hide_scratches == (this.shows_scratches && SHOW_SCRATCHES.is_on()) {
+            if this.model.hide_scratches != this.hides_scratches() {
                 this.update_presentation(cx);
                 this.rebuild(cx);
             }
@@ -258,12 +258,17 @@ impl ProjectView {
         self.model.sort(entries);
     }
 
+    /// Whether the scratch files have no node beside the project's. They are what it shows in their own window.
+    fn hides_scratches(&self) -> bool {
+        !(self.shows_scratches && SHOW_SCRATCHES.is_on()) || crate::scratches::is_place(&self.root)
+    }
+
     fn update_presentation(&mut self, cx: &App) {
         let options = jolt_settings::ProjectProperties::get(&self.root, "projectView").unwrap_or_default();
         self.model.compact = options["compactDirectories"].as_bool().unwrap_or(false);
         self.model.disable_nesting = !options["useFileNestingRules"].as_bool().unwrap_or(true);
         self.shows_scratches = options["showScratchesAndConsoles"].as_bool().unwrap_or(true);
-        self.model.hide_scratches = !(self.shows_scratches && SHOW_SCRATCHES.is_on());
+        self.model.hide_scratches = self.hides_scratches();
         if let Some(settings) = cx.try_global::<jolt_settings::TreePresentation>() {
             self.model.details = settings.file_details;
             self.model.rules = presentation::closure(&settings.rules);
@@ -663,7 +668,9 @@ fn project_cell(
         Some(Some(wave)) => name.wave(jolt_ui::hsla(wave)),
         _ => name,
     };
-    if is_root {
+    if is_root && crate::scratches::is_place(root) {
+        cell.append(with_problems(Fragment::bold(crate::scratches::PLACE, color)))
+    } else if is_root {
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
         cell.append(with_problems(Fragment::bold(name, color))).append(Fragment::new(location.clone(), window::info_foreground(theme)))
     } else {

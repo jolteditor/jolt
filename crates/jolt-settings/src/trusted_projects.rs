@@ -126,8 +126,16 @@ pub fn init(cx: &mut App) {
     *PATHS.write().unwrap_or_else(|e| e.into_inner()) = Some(paths.unwrap_or_default());
 }
 
+/// Whether it is about scratch files: those are the user's own.
+fn is_scratch(path: &Path) -> bool {
+    crate::scratch_folder().is_some_and(|scratches| path.starts_with(scratches))
+}
+
 /// `getProjectTrustedState`.
 pub fn state(path: &Path) -> TrustedState {
+    if is_scratch(path) {
+        return TrustedState::Yes;
+    }
     PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(TrustedState::Yes, |paths| paths.state(path))
 }
 
@@ -139,7 +147,8 @@ pub fn is_trusted(path: &Path) -> bool {
 /// Whether the user hasn't said if they trust the project at `path`, and hasn't been asked.
 pub fn is_new(path: &Path) -> bool {
     let paths = PATHS.read().unwrap_or_else(|e| e.into_inner());
-    paths.as_ref().is_some_and(|paths| paths.state(path) == TrustedState::Unsure && !paths.asked.contains(path))
+    let is_new = |paths: &TrustedPaths| paths.state(path) == TrustedState::Unsure && !paths.asked.contains(path);
+    paths.as_ref().is_some_and(is_new) && !is_scratch(path)
 }
 
 /// The user is asked about the project at `path`, which happens by itself only once.
@@ -162,7 +171,7 @@ pub fn opened(path: &Path, cx: &mut App) {
         !paths.projects.contains_key(path) && LinkedWorktree::at(path).is_some_and(|worktree| paths.is_one_of_all(&worktree))
     };
     let is_one_of_all = PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(is_one_of_all);
-    if is_trusted(path) && !is_one_of_all {
+    if is_trusted(path) && !is_one_of_all && !is_scratch(path) {
         set_trusted(path, true, cx);
     }
 }

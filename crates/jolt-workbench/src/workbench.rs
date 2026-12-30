@@ -346,8 +346,9 @@ impl Workbench {
             }
         })
         .detach();
-        let project_name: SharedString =
-            root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()).into();
+        let project_name = Some(crate::project_sidebar::name_of(&root)).filter(|name| !name.is_empty());
+        let project_name = project_name.unwrap_or_else(|| root.display().to_string().into());
+        let is_scratch = crate::scratches::is_place(&root);
         let main = jolt_git::LinkedWorktree::main_of(&root);
         let same_name = |project: &crate::OpenProject| project.root != root && project.name == project_name;
         // `PlatformFrameTitleBuilder.getProjectTitle`.
@@ -701,7 +702,8 @@ impl Workbench {
                 branch_place: Default::default(),
                 stored_color: main_toolbar::stored_color_index(main.as_deref().unwrap_or(&root)),
                 file: None,
-                gradient: true,
+                gradient: !is_scratch,
+                is_scratch,
                 popup: None,
             },
             root,
@@ -4247,7 +4249,7 @@ impl Render for Workbench {
         let options_changed = self.shows_full_paths != full_paths;
         self.shows_full_paths = full_paths;
         self.toolbar.file = self.editors.read(cx).file_widget(full_paths, cx);
-        self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar;
+        self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar && !self.toolbar.is_scratch;
         // The Branches popup tells when it has closed.
         let is_open = self.toolbar_popup.as_ref().is_some_and(|popup| popup.is_open());
         self.toolbar.popup = self.toolbar.popup.filter(|widget| is_open || *widget == main_toolbar::ToolbarWidget::Vcs);

@@ -53,6 +53,10 @@ fn read(text: &str) -> Vec<RecentProject> {
 
 /// `projectOpened`: the project at `path` becomes the most recently activated.
 pub fn project_opened(path: &Path) {
+    // The scratch files' folder isn't a project, though it opens as one.
+    if crate::scratch_folder().is_some_and(|scratches| path == scratches) {
+        return;
+    }
     let mut projects = recent_projects();
     projects.retain(|project| project.path != path);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);

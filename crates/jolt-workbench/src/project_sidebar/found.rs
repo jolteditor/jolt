@@ -39,6 +39,11 @@ impl Found {
             || self.matcher.matches(&format!("{name}{HARD_SEPARATORS}{name} {}", path_to_display(root)))
     }
 
+    /// Whether something that is no project has the text in its name.
+    pub fn has_place(&self, name: &str) -> bool {
+        self.matcher.matches(name)
+    }
+
     /// Whether a worktree has the text in its line, its branch or the name of its folder. Its path has that of the project, which would
     /// find all of them.
     pub fn has_worktree(&self, name: &str, branch: Option<&str>, root: &Path) -> bool {

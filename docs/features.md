@@ -1929,6 +1929,30 @@ Jolt's own, at the left of the window (`project_sidebar.rs`). It has no counterp
   `several_projects` and `jolt-workbench` have tests.
 - **Not checked:** Windows and Linux.
 
+#### Scratch
+
+The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/scratch_files.rs`). Jolt's own: IntelliJ shows
+[scratch files](#scratch-files) in every project only.
+
+- **Works:**
+  - Scratch is the first line under the computer's name, and the second icon of the folded list. It is always there, also while a
+    search finds it by name. A click opens it; + under the mouse, or New Scratch File in its menu, asks for the language of a new file
+    there. The menu also has Reveal in Finder.
+  - Its window has the files in the Project view, under "Scratch", and tabs and a layout that are kept like a project's. The next start
+    shows it if it was in front.
+  - It isn't a project: it is always trusted, never asks, has no Git, so neither Commit nor Git among the tool windows, and isn't
+    among the recent projects, in the home's table or its number of open ones. Next Project, Previous Project, Close Other Projects
+    and Close All Projects leave it out. When the last project closes the home shows, not Scratch.
+  - The home has the three files changed last, with their folder and when that was. A click opens one in Scratch, Show All opens Scratch.
+    New Scratch File is a button there, and its shortcut works.
+- **Missing:**
+  - The design's "Opened Files": files opened alone, from the file manager or a terminal. They open in the project used last, or else
+    their folder opens as a project.
+  - The scratch files on the home aren't reached by the arrow keys.
+- **Differs from the design:** Scratches and Consoles stays in each project's Project view.
+- **Checked:** on macOS, dark and light, the list open and folded, a narrow window; every click above. `several_projects` has a test.
+- **Not checked:** Windows and Linux.
+
 #### All worktrees of a project
 
 `no_project/worktrees.rs`, for repositories with hundreds of them, as agents leave them behind. Jolt's own.
@@ -1990,7 +2014,7 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - A click on the computer's name in the list of projects shows it, with "This Mac", "This PC" or "This Computer" in the toolbar. The
     projects stay open, and the next start shows the one that was in front. It is also there before the first project and once all are
     closed, which the next start remembers.
-  - Jolt's logo, Open Folder… and Clone Repository….
+  - Jolt's logo, Open Folder…, Clone Repository… and New Scratch File. Under the table are the last [scratch files](#scratch).
   - Three bars (`no_project/usage.rs`): the memory of Jolt with all that it has started and how many projects are open, and how full the
     computer's memory and disk are. They count as Activity Monitor, GNOME's System Monitor and Windows' private bytes do, and are
     read every three seconds while Jolt is active.
@@ -2014,7 +2038,7 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   - Next Project and Previous Project go to the first and the last open one. What needs a project in front is disabled in the main menu.
   - A folder can be dropped on the window. The list of projects, the toolbar's update button and Settings work as with a project.
 - **Missing:**
-  - The design's sections for scratch files and what runs.
+  - The design's section for what runs.
   - Speed search and dragging in the table; the list has both.
   - Search Everywhere, and the quick switches (Theme, Keymap, View Mode) in the gear's menu.
   - A tooltip over a name or branch that is cut off. The progress of an update's download.

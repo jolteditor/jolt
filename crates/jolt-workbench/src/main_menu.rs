@@ -1018,7 +1018,7 @@ pub fn require_project(entries: &mut [MenuEntry], cx: &App) {
 const BETWEEN_PROJECTS: [&str; 3] = ["NextProjectWindow", "PreviousProjectWindow", "CloseAllProjects"];
 
 fn works_without_project(id: &str) -> bool {
-    const WITHOUT: [&str; 14] = [
+    const WITHOUT: [&str; 15] = [
         "Exit",
         "About",
         "ShowSettings",
@@ -1026,6 +1026,7 @@ fn works_without_project(id: &str) -> bool {
         "CreateLauncherScript",
         "ShowLog",
         "OpenFile",
+        "NewScratchFile",
         "Vcs.VcsClone",
         "Git.Clone",
         "ToggleFullScreen",

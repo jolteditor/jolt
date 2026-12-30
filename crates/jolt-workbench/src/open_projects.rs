@@ -46,7 +46,7 @@ impl OpenProject {
     fn new(window: WindowId, root: PathBuf, workbench: Option<WeakEntity<Workbench>>) -> Self {
         Self {
             window,
-            name: root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default().into(),
+            name: crate::project_sidebar::name_of(&root),
             main: jolt_git::LinkedWorktree::main_of(&root),
             root,
             in_front: false,
@@ -181,10 +181,23 @@ pub(crate) fn is_in_front(workbench: EntityId, cx: &App) -> bool {
     projects.is_some_and(|projects| projects.0.iter().any(|project| project.in_front && project.workbench.entity_id() == workbench))
 }
 
-/// The folders of the open projects, those that are waiting too, in the order of the list.
+/// The folders of the open projects, those that are waiting too, in the order of the list. The scratch files' isn't one.
 pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
-    let projects = cx.try_global::<OpenProjects>();
-    projects.map(|projects| projects.0.iter().map(|project| project.root.clone()).collect()).unwrap_or_default()
+    let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
+    projects.iter().map(|project| project.root.clone()).filter(|root| !crate::scratches::is_place(root)).collect()
+}
+
+/// The open project after or, unless `forward`, before the one at `root` in the list. The first or the last one if that isn't in it.
+pub(crate) fn project_beside(root: Option<&Path>, forward: bool, cx: &App) -> Option<PathBuf> {
+    let projects = open_project_folders(cx);
+    let at = root.and_then(|root| projects.iter().position(|other| other == root));
+    let next = match (at, forward) {
+        (Some(at), true) => (at + 1) % projects.len(),
+        (Some(at), false) => (at + projects.len() - 1) % projects.len(),
+        (None, true) => 0,
+        (None, false) => projects.len().checked_sub(1)?,
+    };
+    projects.into_iter().nth(next).filter(|next| Some(next.as_path()) != root)
 }
 
 /// The same for the Jolt that opens them again: it shows the first one.

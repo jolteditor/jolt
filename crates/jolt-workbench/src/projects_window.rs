@@ -350,8 +350,10 @@ impl ProjectsWindow {
         placed.extend(crate::pinned::pinned());
         let owners: Vec<PathBuf> = self.projects.iter().map(|project| project.owner().to_owned()).collect();
         self.projects.sort_by_key(|project| {
+            // The scratch files are over the projects.
+            let is_project = !crate::scratches::is_place(&project.root);
             let place = |roots: &[PathBuf]| roots.iter().position(|root| root == project.owner()).unwrap_or(usize::MAX);
-            (place(&placed), place(&owners), project.main.is_some())
+            (is_project, place(&placed), place(&owners), project.main.is_some())
         });
         OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
         self.remember();
@@ -457,9 +459,10 @@ impl ProjectsWindow {
     }
 
     /// The project to show instead of the one at `index`: the one after it, or else the one before it. One that is waiting only if
-    /// there is no other.
+    /// there is no other. Without a project it is this computer's home, not the scratch files.
     fn nearest(&self, index: usize) -> Option<PathBuf> {
         let near = || self.projects.iter().skip(index + 1).chain(self.projects.iter().take(index).rev());
+        let near = || near().filter(|project| !crate::scratches::is_place(&project.root));
         let found = near().find(|project| project.workbench.is_some()).or_else(|| near().find(|project| project.root.is_dir()))?;
         Some(found.root.clone())
     }
@@ -548,6 +551,33 @@ pub fn clone_repository(cx: &mut App) {
 /// Shows this computer's home.
 pub(crate) fn show_home(cx: &mut App) {
     with_window(cx, |this, window, cx| this.show_home(window, cx));
+}
+
+/// Shows the scratch files.
+pub(crate) fn show_scratch(cx: &mut App) {
+    if let Some(folder) = crate::scratches::place() {
+        cx.defer(move |cx| crate::open_project(folder, Showing::InFront, |_, _, _| {}, cx));
+    }
+}
+
+/// Shows the scratch files, and opens the one at `path`.
+pub(crate) fn show_scratch_file(path: PathBuf, cx: &mut App) {
+    if let Some(folder) = crate::scratches::place() {
+        let open = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+            workbench.open_file_at(path, None, 0, window, cx);
+        };
+        cx.defer(move |cx| crate::open_project(folder, Showing::InFront, open, cx));
+    }
+}
+
+/// Shows the scratch files, and asks for the language of a new one.
+pub(crate) fn new_scratch_file(cx: &mut App) {
+    if let Some(folder) = crate::scratches::place() {
+        let ask = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+            workbench.new_scratch_file(None, false, window, cx);
+        };
+        cx.defer(move |cx| crate::open_project(folder, Showing::InFront, ask, cx));
+    }
 }
 
 /// Shows the page with all worktrees of the repository whose own folder is `main`.

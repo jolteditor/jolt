@@ -16,17 +16,18 @@ use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
 
-use super::listing::{Item, Shown, name_of};
-use super::{
-    ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, this_computer,
-    toggle_text,
-};
+use super::listing::{Item, name_of};
+use super::{ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, toggle_text};
 use crate::groups::GroupId;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
+use crate::scratches;
 
 /// A project in the folded list.
 const CELL: (f32, f32) = (36., 34.);
 const CELL_ICON: i32 = 24;
+
+/// The cells before the projects': this computer's own and the scratch files'.
+pub(super) const PLACES: usize = 2;
 
 /// The line over what is in an open group, which has the arrow that collapses it.
 const HEAD: f32 = 18.;
@@ -135,9 +136,9 @@ impl ProjectSidebar {
         }
     }
 
-    /// What it shows: this computer's icon and those of the projects.
+    /// What it shows: this computer's icon, that of the scratch files and those of the projects.
     pub(super) fn cells(&self) -> Vec<Item> {
-        std::iter::once(Item::Place).chain(self.icons()).collect()
+        [Item::Place, Item::Scratch].into_iter().chain(self.icons()).collect()
     }
 
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -149,12 +150,24 @@ impl ProjectSidebar {
             Some(frames.around(cell, cx.theme()))
         });
         let cells: Vec<_> = cells.collect();
-        let is_lead = lead == Some(Item::Place);
-        let place = cell(("place", 0), CELL, self.shown == Shown::Home, self.menu_item == Some(Item::Place), cx.theme())
-            .on_click(cx.listener(|this, _, window, cx| this.open_item(&Item::Place, window, cx)))
-            .child(icon(LAPTOP).size(px(16.)))
-            .children(is_lead.then(|| lead_ring(cx.theme())));
-        let place = HelpTooltip::new(this_computer()).location(Alignment::Right).install_on(place, "place-help", window, cx);
+        let front = self.front_cell();
+        let mut place = |at: usize, item: Item, path: &'static str| {
+            let (in_front, has_menu) = (front.as_ref() == Some(&item), self.menu_item.as_ref() == Some(&item));
+            let (is_lead, name, shown) = (lead.as_ref() == Some(&item), self.name_of(&item), item.clone());
+            let place = cell(("place", at), CELL, in_front, has_menu, cx.theme())
+                .on_click(cx.listener(move |this, _, window, cx| this.open_item(&item, window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.show_line_menu(&shown, event.position, window, cx);
+                    }),
+                )
+                .child(icon(path).size(px(16.)))
+                .children(is_lead.then(|| lead_ring(cx.theme())));
+            HelpTooltip::new(name).location(Alignment::Right).install_on(place, ("place-help", at), window, cx)
+        };
+        let places = [place(0, Item::Place, LAPTOP), place(1, Item::Scratch, scratches::PLACE_ICON)];
         let list = div()
             .id("projects")
             .size_full()
@@ -163,7 +176,7 @@ impl ProjectSidebar {
             .flex()
             .flex_col()
             .items_center()
-            .child(place)
+            .children(places)
             .children(cells)
             .key_context(KEY_CONTEXT);
         // A press in it leaves the focus where it is.
@@ -265,7 +278,7 @@ impl ProjectSidebar {
                 (avatar, card::worktree_card(self, root))
             }
             Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), card::clone_card(row)))?,
-            Item::Place | Item::More | Item::MoreWorktrees(_) => return None,
+            Item::Place | Item::Scratch | Item::More | Item::MoreWorktrees(_) => return None,
         };
         let cell = cell(("project", at), (width, height), in_front, self.menu_item.as_ref() == Some(item), theme).child(content);
         let cell = cell.children(is_lead.then(|| lead_ring(theme)));
@@ -321,8 +334,7 @@ impl RowOwner for ProjectSidebar {
     }
 
     fn row_extent(&self, row: usize, _: &App) -> (f32, f32) {
-        // After this computer's own.
-        let place = self.scroll.bounds_for_item(row + 1).unwrap_or_default();
+        let place = self.scroll.bounds_for_item(row + PLACES).unwrap_or_default();
         ((place.top() + self.scroll.offset().y - self.scroll.bounds().top()).into(), place.size.height.into())
     }
 

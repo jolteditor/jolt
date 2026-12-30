@@ -331,6 +331,8 @@ pub struct ProjectSidebar {
     clones: Vec<CloneRow>,
     /// What the window shows, if not a project.
     shown: Shown,
+    /// Whether it shows the scratch files, which open as a project does.
+    shows_scratch: bool,
     watched_clones: Vec<Subscription>,
     /// Those that are always in the list, open or not: the ones in groups, and the pinned ones.
     groups: Groups,
@@ -424,6 +426,7 @@ impl ProjectSidebar {
             rows: Vec::new(),
             clones: Vec::new(),
             shown: Shown::Project,
+            shows_scratch: false,
             watched_clones: Vec::new(),
             groups: Groups::default(),
             pinned: Vec::new(),
@@ -531,9 +534,12 @@ impl ProjectSidebar {
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
         let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
-        let rows: Vec<Row> = projects.iter().filter_map(|project| Row::new(project, cx)).collect();
-        if rows != self.rows {
+        let (scratch, others): (Vec<_>, Vec<_>) = projects.iter().partition(|project| crate::scratches::is_place(&project.root));
+        let rows: Vec<Row> = others.into_iter().filter_map(|project| Row::new(project, cx)).collect();
+        let shows_scratch = scratch.iter().any(|scratch| scratch.in_front);
+        if rows != self.rows || shows_scratch != self.shows_scratch {
             let before = self.front();
+            self.shows_scratch = shows_scratch;
             // A worktree that opens is in view. Those that are open again after a start are as the user left them.
             let is_new = |row: &&Row| {
                 let is_waiting = projects.iter().any(|project| project.is_waiting && project.root == row.root);
@@ -589,7 +595,7 @@ impl ProjectSidebar {
         let more = (self.closed.len() > CLOSED).then_some(Item::More);
         let groups = self.groups.inside(None).map(|group| Item::Group(group.id));
         let closed = self.closed[..closed].iter().cloned().map(Item::Project);
-        groups.chain(self.ungrouped()).chain(closed).chain(more).collect()
+        std::iter::once(Item::Scratch).chain(groups).chain(self.ungrouped()).chain(closed).chain(more).collect()
     }
 
     /// The projects that are there whatever was used last: those in groups and the others.
@@ -635,7 +641,8 @@ impl ProjectSidebar {
 
     /// Those that have the text of the field.
     fn matching(&self, found: &Found) -> Vec<Item> {
-        let mut items = Vec::new();
+        let has_scratch = found.has_place(crate::scratches::PLACE);
+        let mut items: Vec<_> = has_scratch.then_some(Item::Scratch).into_iter().collect();
         for item in self.members().into_iter().chain(self.closed.iter().cloned().map(Item::Project)) {
             let has = match &item {
                 Item::Project(root) => {
@@ -723,6 +730,7 @@ impl ProjectSidebar {
         match &self.shown {
             Shown::Home => return Some(Item::Place),
             Shown::Worktrees(main) => return Some(self.line_of_worktrees(main)),
+            Shown::Project if self.shows_scratch => return Some(Item::Scratch),
             Shown::Project | Shown::Clone(_) => {}
         }
         let row = self.rows.iter().find(|row| row.in_front).map(Row::item);
@@ -733,8 +741,7 @@ impl ProjectSidebar {
         if !self.is_open
             && let Some(cell) = self.cells().iter().position(|cell| *cell == item)
         {
-            // This computer's own is the first cell.
-            self.lead_cell = cell.saturating_sub(1);
+            self.lead_cell = cell.saturating_sub(icons::PLACES);
             self.scroll.scroll_to_item(cell);
         }
         self.tree.update(cx, |tree, cx| tree.select(Some(item), cx));
@@ -743,7 +750,8 @@ impl ProjectSidebar {
 
     fn go_to_front(&mut self, cx: &mut Context<Self>) {
         let front = if self.is_open { self.front_line(cx) } else { self.front_cell() };
-        let front = front.or_else(|| self.items().first().cloned()).filter(|_| !self.is_open || !self.is_shut(cx));
+        let front =
+            front.or_else(|| self.items().into_iter().find(|item| *item != Item::Scratch)).filter(|_| !self.is_open || !self.is_shut(cx));
         self.go_to(front.unwrap_or(Item::Place), cx);
     }
 
@@ -766,6 +774,7 @@ impl ProjectSidebar {
     fn name_of(&self, item: &Item) -> SharedString {
         match item {
             Item::Place => this_computer().into(),
+            Item::Scratch => crate::scratches::PLACE.into(),
             Item::Group(id) => self.groups.get(*id).map(|group| group.name.clone()).unwrap_or_default().into(),
             Item::Project(root) => name_of(root),
             Item::Worktree(root) => self.name_of_worktree(root),
@@ -806,7 +815,7 @@ impl ProjectSidebar {
                 }
                 Item::Worktree(root) => line += if self.row(root).is_none() { " (closed)" } else { "" },
                 Item::Clone(id) => line.extend(self.clone_row(*id).map(|row| format!("\t{}", row.status))),
-                Item::Place | Item::More | Item::MoreWorktrees(_) => {}
+                Item::Place | Item::Scratch | Item::More | Item::MoreWorktrees(_) => {}
             }
             line += if self.menu.is_open() && self.menu_item.as_ref() == Some(&item) { " (menu)" } else { "" };
             line + if self.found.is_some() && lead == Some(&item) { " <" } else { "" }
@@ -904,6 +913,7 @@ impl ProjectSidebar {
             Item::Project(root) | Item::Worktree(root) => show(root, cx),
             Item::Clone(id) => projects_window::show_clone(*id, cx),
             Item::Place => projects_window::show_home(cx),
+            Item::Scratch => projects_window::show_scratch(cx),
             Item::MoreWorktrees(main) => projects_window::show_worktrees(main.clone(), cx),
             Item::More | Item::Group(_) => {}
         }
@@ -1024,7 +1034,7 @@ impl ProjectSidebar {
         match item {
             Item::Project(root) => self.row(root).is_some() || self.closed.contains(root),
             Item::Worktree(root) => self.row(root).is_some(),
-            Item::Group(_) => false,
+            Item::Group(_) | Item::Scratch => false,
             _ => true,
         }
     }
@@ -1038,7 +1048,7 @@ impl ProjectSidebar {
             }
             Item::Project(root) => self.forget(root, cx),
             Item::Clone(id) => projects_window::remove_clone(*id, cx),
-            Item::Worktree(_) | Item::Place | Item::Group(_) | Item::More | Item::MoreWorktrees(_) => {}
+            Item::Worktree(_) | Item::Place | Item::Scratch | Item::Group(_) | Item::More | Item::MoreWorktrees(_) => {}
         }
     }
 
@@ -1064,6 +1074,7 @@ impl ProjectSidebar {
             Item::Worktree(root) => self.show_worktree_menu(root.clone(), position, window, cx),
             Item::Clone(id) => self.show_clone_menu(*id, position, window, cx),
             Item::Group(id) => self.show_group_menu(*id, position, window, cx),
+            Item::Scratch => self.show_scratch_menu(position, window, cx),
             Item::Place | Item::More | Item::MoreWorktrees(_) => self.show_state_menu(position, window, cx),
         }
     }
@@ -1156,6 +1167,21 @@ impl ProjectSidebar {
             "CopyAbsolutePath" => jolt_ui::clipboard::write(root.display().to_string(), cx),
             "RevealIn" => context_menus::reveal(&root, cx),
             place => this.place_chosen(&root, place, window, cx),
+        };
+        ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
+    }
+
+    fn show_scratch_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let new = MenuItem::new(NEW_SCRATCH_FILE, crate::scratches::new_file_text(cx));
+        let reveal = MenuItem::new("RevealIn", context_menus::reveal_text());
+        let entries = vec![MenuEntry::Item(new), MenuEntry::Separator, MenuEntry::Item(reveal)];
+        let chosen = |_: &mut Self, id: SharedString, _: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
+            NEW_SCRATCH_FILE => projects_window::new_scratch_file(cx),
+            _ => {
+                if let Some(folder) = crate::scratches::place() {
+                    context_menus::reveal(&folder, cx);
+                }
+            }
         };
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
@@ -1273,6 +1299,7 @@ pub(crate) fn more_text(count: usize) -> SharedString {
 
 const PIN: &str = "pin";
 const NEW_WORKTREE: &str = "Git.CreateNewWorkingTree";
+const NEW_SCRATCH_FILE: &str = "NewScratchFile";
 
 pub(crate) const LAPTOP: &str = "own/laptop.svg";
 const SHOW_WORKTREES: &str = "worktrees";

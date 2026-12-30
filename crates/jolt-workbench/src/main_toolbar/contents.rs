@@ -210,6 +210,7 @@ mod tests {
             stored_color: None,
             file: None,
             gradient: false,
+            is_scratch: false,
             popup: None,
         }
     }

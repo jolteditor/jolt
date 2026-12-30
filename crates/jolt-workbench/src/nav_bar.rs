@@ -274,9 +274,16 @@ impl NavBar {
         let items = (0..self.items.len()).map(|index| {
             let chevron = if index == 0 { 0 } else { ICON + measures.chevron_inset };
             let icon = self.item_icon(index).map_or(0., |(_, size)| size as f32 + ICON_TEXT_GAP);
-            (own + chevron) as f32 + icon + measures.text_width(&self.items[index].text(), window)
+            (own + chevron) as f32 + icon + measures.text_width(&self.item_text(index), window)
         });
         gpui::size((measures.insets.left + measures.insets.right) as f32 + items.sum::<f32>(), measures.height())
+    }
+
+    /// An item's text. The folder of the scratch files has the name that it opens with as a project does.
+    fn item_text(&self, index: usize) -> SharedString {
+        let item = &self.items[index];
+        let is_place = item.is_content_root(&self.root) && crate::scratches::is_place(&self.root);
+        if is_place { crate::scratches::PLACE.into() } else { item.text() }
     }
 
     /// `effectiveIcon`: an item's icon and its size. The last item and those in a file have one.
@@ -625,8 +632,9 @@ impl NavBar {
 
     /// The items as text, for the debug port: the selected one in brackets, then those of the popup.
     pub fn describe(&self) -> String {
-        let text =
-            |(at, item): (usize, &Item)| if self.selected == Some(at) { format!("[{}]", item.text()) } else { item.text().to_string() };
+        let text = |(at, _): (usize, &Item)| {
+            if self.selected == Some(at) { format!("[{}]", self.item_text(at)) } else { self.item_text(at).to_string() }
+        };
         let items = self.items.iter().enumerate().map(text).collect::<Vec<_>>().join(" > ");
         let children = |popup: &Popup| popup.children.iter().map(|child| child.text().to_string()).collect::<Vec<_>>().join(", ");
         self.popup.as_ref().map_or(items.clone(), |popup| format!("{items}: {}", children(popup)))
@@ -691,7 +699,7 @@ impl Render for NavBar {
             .items
             .iter()
             .enumerate()
-            .map(|(index, item)| {
+            .map(|(index, _)| {
                 let state = Breadcrumb { hovered: self.hovered == Some(index), selected: self.selected == Some(index), focused, floating };
                 let bounds = self.bounds.clone();
                 let crumb = div()
@@ -728,8 +736,8 @@ impl Render for NavBar {
                                     .child(div().flex_none().mt(px(icon_top as f32)).child(icon(path).size(px(size as f32))))
                                     .child(div().flex_none().w(px(ICON_TEXT_GAP)))
                             })
-                            .child(div().flex_none().w(px(measures.text_width(&item.text(), window))).child(text_at_baseline(
-                                item.text(),
+                            .child(div().flex_none().w(px(measures.text_width(&self.item_text(index), window))).child(text_at_baseline(
+                                self.item_text(index),
                                 baseline,
                                 metrics,
                             ))),

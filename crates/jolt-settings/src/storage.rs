@@ -106,6 +106,11 @@ pub fn use_test_folder(folder: PathBuf) {
     TEST_FOLDER.set(Some(folder));
 }
 
+/// The folder that scratch files are in (`ScratchFileService.getRootPath`).
+pub fn scratch_folder() -> Option<PathBuf> {
+    Some(config_dir()?.join("scratches"))
+}
+
 /// The configuration directory: `~/Library/Application Support/Jolt` on macOS, the XDG one on
 /// Linux, `%APPDATA%\Jolt` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
