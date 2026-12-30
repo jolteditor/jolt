@@ -2477,7 +2477,7 @@ impl Workbench {
         let path = self.project_view.read(cx).selected(cx).unwrap_or(&self.root);
         // NewGroup needs the destination only. Avoid querying Git on the UI thread.
         let context = FileContext { is_directory: path.is_dir(), ..FileContext::of(path) };
-        let items = context_menus::new_items(&context, cx);
+        let items = context_menus::new_items(&context, &self.root, cx);
         self.activate(layout::PROJECT, window, cx);
         self.header_menu_tool = Some(layout::PROJECT);
         jolt_ui::popup_menu::ContextMenu::show_list_styled(
@@ -2534,7 +2534,7 @@ impl Workbench {
         let in_view = |this: &Self, path: PathBuf, cx: &App| this.selection_context(path, this.project_view.read(cx).selection(cx), cx);
         let context = in_view(self, path.clone(), cx);
         let entries_for = |this: &Self, context: &FileContext, cx: &App| {
-            let mut entries = context_menus::project_view_menu(context, cx);
+            let mut entries = context_menus::project_view_menu(context, &this.root, cx);
             this.present_fetch(&mut entries, cx);
             entries
         };

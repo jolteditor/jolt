@@ -439,7 +439,7 @@ pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
         "TW.MoveToGroup" => Some(active.map(|tool| tool.places.clone()).unwrap_or_default()),
         crate::workbench::WIDGETS_GROUP => Some(crate::workbench::widgets_menu(cx)),
         crate::workbench::MENU_MODES => crate::workbench::menu_modes(cx),
-        "NewElementInMenuGroup" => Some(crate::context_menus::new_menu(cx)),
+        "NewElementInMenuGroup" => Some(crate::context_menus::new_menu(state.root.as_deref(), cx)),
         // `RecentProjectsGroup`, without the project of the window.
         "$LRU" => {
             let project = |(text, path): &(String, PathBuf)| {

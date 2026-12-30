@@ -1439,13 +1439,24 @@ fn scratch(cx: &mut TestAppContext) {
         cx.run_until_parked_with_frame();
     };
     let list = |cx: &TestAppContext| cx.read(jolt_workbench::describe_sidebar)[1..].to_vec();
+    let new_menu = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            jolt_workbench::main_menu::catch_up(cx);
+            let entries = jolt_workbench::main_menu::group_entries("NewElementInMenuGroup", cx).expect("the group is known");
+            let id = |entry| if let jolt_ui::popup_menu::MenuEntry::Item(item) = entry { Some(item.id.to_string()) } else { None };
+            entries.into_iter().filter_map(id).collect::<Vec<_>>()
+        })
+    };
     let scratches = jolt_settings::scratch_folder().expect("the settings have a folder");
     assert_eq!((list(cx), scratches.exists()), (vec!["  Scratch".into(), "* a".into()], false));
+    assert_eq!(new_menu(cx), ["NewFile", "NewScratchFile", "NewDir"]);
 
     // They open as a project does, which is neither asked about nor one of the recent ones.
     click(SCRATCH, cx);
     assert_eq!((list(cx), open(cx)), (vec!["* Scratch".into(), "  a".into()], vec!["SCRATCH".into(), "a".into()]));
     assert_eq!((scratches.is_dir(), trusted_projects::state(&scratches)), (true, TrustedState::Yes));
+    // New offers one way to make a file there.
+    assert_eq!(new_menu(cx), ["NewFile", "NewDir"]);
     let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect::<Vec<_>>();
     assert_eq!(recent(), [root.as_path()]);
     assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), Some(scratches.clone()));

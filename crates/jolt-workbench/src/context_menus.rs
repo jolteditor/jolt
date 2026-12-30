@@ -227,9 +227,17 @@ impl FileContext {
 /// `ActionPlaces.PROJECT_VIEW_POPUP`.
 const PROJECT_VIEW_POPUP: &str = "ProjectViewPopup";
 
-/// The Project view's popup menu (`IdeActions.GROUP_PROJECT_VIEW_POPUP`) for a file or folder.
-pub(crate) fn project_view_menu(context: &FileContext, cx: &App) -> Vec<MenuEntry> {
-    let new_group = ActionGroups::entries_at("NewGroup", PROJECT_VIEW_POPUP, cx);
+/// What New has in the project at `root`. Where the scratch files are the project, File and Scratch File would make one in the same
+/// folder, so only File is there.
+fn new_group(entries: Vec<MenuEntry>, root: Option<&Path>) -> Vec<MenuEntry> {
+    let is_scratch = root.is_some_and(crate::scratches::is_place);
+    let is_left_out = |entry: &MenuEntry| is_scratch && matches!(entry, MenuEntry::Item(item) if item.id == "NewScratchFile");
+    entries.into_iter().filter(|entry| !is_left_out(entry)).collect()
+}
+
+/// The Project view's popup menu (`IdeActions.GROUP_PROJECT_VIEW_POPUP`) for a file or folder of the project at `root`.
+pub(crate) fn project_view_menu(context: &FileContext, root: &Path, cx: &App) -> Vec<MenuEntry> {
+    let new_group = new_group(ActionGroups::entries_at("NewGroup", PROJECT_VIEW_POPUP, cx), Some(root));
     let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
     present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
         id if crate::bookmarks::is_action(id) => context.bookmark.present_item(item, cx),
@@ -248,8 +256,8 @@ fn present_change_language(item: &mut MenuItem, context: &FileContext, cx: &App)
 
 /// The main menu's New (`NewActionGroup` with `WeighingNewActionGroup`): what the Project view's has, `ActionPlaces.MAIN_MENU`'s
 /// texts.
-pub(crate) fn new_menu(cx: &App) -> Vec<MenuEntry> {
-    present(ActionGroups::entries_at("NewGroup", "MainMenu", cx), &|item| match item.id.as_ref() {
+pub(crate) fn new_menu(root: Option<&Path>, cx: &App) -> Vec<MenuEntry> {
+    present(new_group(ActionGroups::entries_at("NewGroup", "MainMenu", cx), root), &|item| match item.id.as_ref() {
         "NewFile" => {
             item.set_enabled(true);
             true
@@ -271,8 +279,9 @@ pub(crate) fn new_menu(cx: &App) -> Vec<MenuEntry> {
     })
 }
 
-pub(crate) fn new_items(context: &FileContext, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
-    let items = present(ActionGroups::entries("NewGroup", cx), &|item| present_project_view(item, context, &[], &[]) && item.enabled);
+pub(crate) fn new_items(context: &FileContext, root: &Path, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+    let entries = new_group(ActionGroups::entries("NewGroup", cx), Some(root));
+    let items = present(entries, &|item| present_project_view(item, context, &[], &[]) && item.enabled);
     jolt_ui::list_popup::from_menu(items)
 }
 

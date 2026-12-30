@@ -1940,6 +1940,7 @@ The scratch files' folder, opened as a project is (`scratches.rs`, `no_project/s
     there. The menu also has Reveal in Finder.
   - Its window has the files in the Project view, under "Scratch", and tabs and a layout that are kept like a project's. The next start
     shows it if it was in front.
+  - New has File and Directory there, without Scratch File, which would make a file in the same folder. ⇧⌘N and + do.
   - It isn't a project: it is always trusted, never asks, has no Git, so neither Commit nor Git among the tool windows, and isn't
     among the recent projects, in the home's table or its number of open ones. Next Project, Previous Project, Close Other Projects
     and Close All Projects leave it out. When the last project closes the home shows, not Scratch.
