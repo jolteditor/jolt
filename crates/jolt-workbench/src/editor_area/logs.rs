@@ -164,10 +164,10 @@ impl EditorArea {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use jolt_vcs_log::Filters;
 
     use super::*;
     use crate::change_diff::{ChangeRequest, Revision};
-    use crate::log_filters::Filters;
 
     /// The tabs with their titles, the selected one in brackets.
     fn tabs(area: &EditorArea, cx: &App) -> String {

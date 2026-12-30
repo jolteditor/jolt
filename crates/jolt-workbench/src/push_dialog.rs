@@ -1632,7 +1632,7 @@ fn commit_fragments(subject: &str, foreground: gpui::Hsla, cx: &App) -> Vec<Frag
 fn commit_tooltip(commit: &Commit, cx: &App) -> SharedString {
     let text = |key: &str, args: &[&str]| crate::main_menu::message("messages.DvcsBundle", key, args, cx);
     let date = jolt_ui::date_format::pretty_date(commit.author_time, &chrono::Local::now()) + " ";
-    let author = crate::log_filters::user_name(&commit.author, &commit.author_email);
+    let author = jolt_vcs_log::users::user_name(&commit.author, &commit.author_email);
     let hash = crate::change_diff::short_hash(&commit.hash);
     let message = jolt_editor::with_links(&commit.message);
     let about = text("push.commit.node.tooltip.0.hash.1.date.2.author.3.message", &[&hash, &date, &author, &message]);

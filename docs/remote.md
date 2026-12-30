@@ -36,7 +36,11 @@ several people who edit one file together.
 
 - **The UI is local, the work is where the project is.** A program on the server, the worker, has the files, Git, search,
   language servers, terminals and runs.
-- **Local projects use the same worker and the same messages.** Only what carries the messages differs.
+- **The worker does the complex work, and Jolt is as simple as is reasonable.** The worker keeps the data, filters and sorts it,
+  and sends what is shown. Jolt does something itself where waiting for an answer would be felt in general use, such as
+  typing.
+- **Local projects use the same worker and the same messages**, and nothing in Jolt asks whether a project is local. Only
+  what carries the messages differs.
 - **The protocol is Protobuf messages**, with Jolt's own requests, streams and way to take up a dropped connection. Jolt and
   a worker can be of different versions, [within limits](#encoding-and-versions).
 - **Messages say what is wanted, such as "commit these files".** There is no message to run any program or to read any
@@ -129,6 +133,20 @@ what changed, and the UI reads the copy that it has.
 - **Messages are compressed** above a small size.
 - **Search leaves out files with unsaved text.** Jolt searches those itself.
 - **A language server hears of a save** after the worker has answered it.
+
+### The Git log
+
+The worker keeps the graph of all commits in memory and up to date, also while no Jolt is connected. It filters, searches,
+sorts and collapses it, and finds commits.
+
+- **Jolt asks for rows**, such as 1,000 to 2,000 of the log with a filter and an order, and gets how many there are. A row has
+  the first line of the message, the author, the date and the lines to draw.
+- **The next rows are asked for before they are scrolled to.** 1,000 take about 50 KB.
+- **The rest of a message** is asked for when its commit is selected.
+- **While disconnected**, the rows that Jolt has can be scrolled. Filters need the worker.
+
+A graph in Jolt was the other choice. Filters would need no answer from the worker, but all commits would have to be sent
+first, about 5 MB for 100,000.
 
 ### Encoding and versions
 

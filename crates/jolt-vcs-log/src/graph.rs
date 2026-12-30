@@ -15,7 +15,7 @@
 //! (`GraphLayoutBuilder`), the order of the nodes and edges in each row by those indexes, and
 //! their colors by the head of their fragment.
 
-use jolt_actions::java_hash;
+use jolt_util::strings::java_hash;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

@@ -29,13 +29,14 @@ use jolt_settings::vcs_configuration::{VcsOption, is_on, replace_commit_message,
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::ErrorCheck;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationHandle, NotificationType, escape_html};
+use jolt_vcs_log::WholeLog;
 
 use super::applying::ask;
 use super::*;
 use crate::change_diff::short_hash;
 use crate::editor_area::SaveReason;
 use crate::interactive_rebase::InteractiveRebaseDialog;
-use crate::log_data::WholeLog;
+use crate::log_refs;
 use crate::main_menu::message;
 use crate::new_commit_message_dialog::{NewCommitMessageDialog, NewMessage};
 use crate::rebase_process::{self, RebaseStep};
@@ -167,7 +168,7 @@ pub(super) fn why_not_rewritable(log: &WholeLog, commits: &[&str], cx: &App) -> 
         return Some(message(GIT, "rebase.log.commit.editing.action.commit.not.in.head.error.text", &[], cx));
     }
     let patterns = crate::update_process::git_options(cx).protected_branches;
-    let protected = log.refs.protected_remote_branch(&containing.concat(), &patterns)?;
+    let protected = log_refs::protected_remote_branch(&log.refs, &containing.concat(), &patterns)?;
     Some(message(GIT, "rebase.log.commit.editing.action.commit.pushed.to.protected.branch.error.text", &[protected], cx))
 }
 
@@ -313,7 +314,7 @@ impl Workbench {
             }
             let last = commits.last()?;
             let patterns = crate::update_process::git_options(cx).protected_branches;
-            let protected = log.refs().protected_remote_branch(&log.containing_branches(last), &patterns)?;
+            let protected = log_refs::protected_remote_branch(log.refs(), &log.containing_branches(last), &patterns)?;
             Some(message(GIT, "rebase.log.reword.dialog.failed.pushed.to.protected.message", &[&count, last, protected], cx).into())
         })
     }

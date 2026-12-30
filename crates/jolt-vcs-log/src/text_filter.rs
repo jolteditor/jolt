@@ -13,7 +13,7 @@ use std::ops::Range;
 
 /// `VcsLogTextFilter`: what a commit's message must hold.
 #[derive(Debug, Clone)]
-pub(crate) enum TextFilter {
+pub enum TextFilter {
     /// `VcsLogTextFilterImpl`: the text, case ignored unless matched.
     Plain { text: String, match_case: bool },
     /// `VcsLogRegexTextFilter`: a regular expression found anywhere in it.
@@ -23,7 +23,7 @@ pub(crate) enum TextFilter {
 }
 
 /// `VcsLogUtil.isRegexp`: a text with any of the regular expressions' special characters.
-pub(crate) fn is_regexp(text: &str) -> bool {
+pub fn is_regexp(text: &str) -> bool {
     text.chars().any(|ch| "()[]{}.*?+^$\\|".contains(ch))
 }
 
@@ -60,7 +60,7 @@ fn plain_ranges(text: &str, pattern: &str, match_case: bool) -> Vec<Range<usize>
 impl TextFilter {
     /// `VcsLogFilterObject.fromPattern`: a regular expression when allowed and the text looks
     /// like one and compiles, the text itself otherwise.
-    pub(crate) fn from_pattern(text: &str, regex_allowed: bool, match_case: bool) -> Self {
+    pub fn from_pattern(text: &str, regex_allowed: bool, match_case: bool) -> Self {
         if regex_allowed
             && is_regexp(text)
             // Line by line, as git matches, which IntelliJ mostly asks; its own check takes the message as one.
@@ -72,14 +72,14 @@ impl TextFilter {
     }
 
     /// `fromPatternsList`, case ignored.
-    pub(crate) fn from_patterns(patterns: Vec<String>) -> Self {
+    pub fn from_patterns(patterns: Vec<String>) -> Self {
         match <[String; 1]>::try_from(patterns) {
             Ok([single]) => Self::from_pattern(&single, false, false),
             Err(patterns) => Self::Patterns { patterns, match_case: false },
         }
     }
 
-    pub(crate) fn matches(&self, message: &str) -> bool {
+    pub fn matches(&self, message: &str) -> bool {
         match self {
             // Also where what it finds is empty.
             Self::Regex(regex) => regex.is_match(message),
@@ -88,7 +88,7 @@ impl TextFilter {
     }
 
     /// `VcsLogTextFilterWithMatches.matchingRanges`: the byte ranges of the matches in `text`.
-    pub(crate) fn matching_ranges(&self, text: &str) -> Vec<Range<usize>> {
+    pub fn matching_ranges(&self, text: &str) -> Vec<Range<usize>> {
         match self {
             Self::Plain { text: pattern, match_case } => plain_ranges(text, pattern, *match_case),
             Self::Regex(regex) => regex.find_iter(text).filter(|m| !m.is_empty()).map(|m| m.range()).collect(),
@@ -103,7 +103,7 @@ impl TextFilter {
 
 /// `VcsLogFilterObject.fromHash`: the words of `text` (split at whitespace, commas and
 /// semicolons) when every one is a hash, 7 to 64 hexadecimal digits (`GIT_HASH_REGEX`).
-pub(crate) fn hashes(text: &str) -> Option<Vec<String>> {
+pub fn hashes(text: &str) -> Option<Vec<String>> {
     let words: Vec<String> =
         text.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()).filter(|word| !word.is_empty()).map(str::to_owned).collect();
     let is_hash = |word: &String| (7..=64).contains(&word.len()) && word.chars().all(|ch| ch.is_ascii_hexdigit());

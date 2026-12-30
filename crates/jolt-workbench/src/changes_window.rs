@@ -9,6 +9,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, SharedString, Window,
     div, prelude::*,
 };
+use jolt_vcs_log::WholeLog;
 
 use crate::affected_files::{AffectedFiles, AffectedFilesOf};
 use crate::change_diff::ChangeRequest;
@@ -16,7 +17,6 @@ use crate::changes_tree::{ChangesTree, ChangesTreeEvent, OPEN_PREVIEW};
 use crate::commit_view::PreviewChange;
 use crate::compared_changes::{ComparedChanges, Comparison};
 use crate::contents::{Content, ContentManager, Contents};
-use crate::log_data::WholeLog;
 
 #[derive(Clone)]
 pub(crate) enum ChangesContentEvent {

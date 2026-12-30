@@ -29,7 +29,7 @@ use jolt_ui::{ActiveTheme as _, FontMetrics};
 
 use super::graph_painter::{GraphMetrics, element_width, paint_graph_row};
 use super::labels::{Labels, RIGHT_PADDING};
-use crate::log_graph::Row as GraphRow;
+use jolt_vcs_log::graph::Row as GraphRow;
 
 /// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
 /// need more.

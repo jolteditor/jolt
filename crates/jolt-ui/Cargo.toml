@@ -21,6 +21,7 @@ futures = "0.3"
 gpui.workspace = true
 jolt-icons.workspace = true
 jolt-theme.workspace = true
+jolt-util.workspace = true
 log.workspace = true
 roxmltree.workspace = true
 rand = { workspace = true, optional = true }

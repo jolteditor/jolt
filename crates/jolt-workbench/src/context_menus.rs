@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use crate::analysis_ignore::Cancel;
 use crate::bookmarks::BookmarkState;
 use crate::changes_comparator::system_independent;
-use crate::log_filters::Filters;
+use crate::log_filters;
 use crate::opened_files;
 use crate::scratches::CHANGE_LANGUAGE;
 use crate::workers;
@@ -228,7 +228,7 @@ impl FileContext {
     pub fn can_show_history(&self, paths: &[PathBuf]) -> bool {
         self.vcs.as_ref().is_some_and(|vcs| match paths {
             [_] if self.is_file() => vcs.has_history(),
-            _ => vcs.has_log && !vcs.ignored && Filters::of_folders(&vcs.root, paths).is_some(),
+            _ => vcs.has_log && !vcs.ignored && log_filters::of_folders(&vcs.root, paths).is_some(),
         })
     }
 

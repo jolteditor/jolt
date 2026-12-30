@@ -3462,6 +3462,7 @@ dependencies = [
 name = "jolt-actions"
 version = "0.1.0"
 dependencies = [
+ "jolt-util",
  "log",
  "roxmltree",
  "rust-embed",
@@ -3696,6 +3697,7 @@ dependencies = [
  "image",
  "jolt-icons",
  "jolt-theme",
+ "jolt-util",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3740,6 +3742,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-util"
+version = "0.1.0"
+
+[[package]]
+name = "jolt-vcs-log"
+version = "0.1.0"
+dependencies = [
+ "jolt-git",
+ "jolt-util",
+ "regex",
+ "tempfile",
+]
+
+[[package]]
 name = "jolt-workbench"
 version = "0.1.0"
 dependencies = [
@@ -3763,6 +3779,8 @@ dependencies = [
  "jolt-theme",
  "jolt-ui",
  "jolt-update",
+ "jolt-util",
+ "jolt-vcs-log",
  "jolt-worker",
  "log",
  "notify",

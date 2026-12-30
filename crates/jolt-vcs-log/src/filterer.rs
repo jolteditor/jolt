@@ -11,21 +11,22 @@ use std::sync::Arc;
 
 use jolt_git::{LogQuery, Progress, QueryText, RefKind, Repository};
 
-use crate::log_data::WholeLog;
-use crate::log_filter::{self, TextFilter};
-use crate::log_filters::{self, BranchFilter, DateFilter, Filters, User, UserResolver};
+use crate::filters::{self, BranchFilter, DateFilter, Filters};
 use crate::permanent_graph::{GraphOptions, PermanentGraph};
+use crate::text_filter::{self, TextFilter};
+use crate::users::{User, UserResolver};
+use crate::whole_log::WholeLog;
 
 /// The text filter with its options.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AppliedText {
+pub struct AppliedText {
     pub text: String,
     pub is_regex: bool,
     pub match_case: bool,
 }
 
 impl AppliedText {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
     }
 
@@ -41,7 +42,7 @@ impl AppliedText {
 
 /// How many commits are looked for (`CommitCountStage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CommitCount(usize);
+pub struct CommitCount(usize);
 
 impl CommitCount {
     /// `INITIAL`.
@@ -55,14 +56,14 @@ impl CommitCount {
         self.0 == 0
     }
 
-    pub(crate) fn next(self) -> Self {
+    pub fn next(self) -> Self {
         Self((self.0 + 1).min(Self::STAGES.len() - 1))
     }
 }
 
 /// What to filter, and by what.
 #[derive(Clone)]
-pub(crate) struct LogFilterer {
+pub struct LogFilterer {
     pub log: WholeLog,
     pub repository: Option<Repository>,
     pub me: Option<User>,
@@ -74,7 +75,7 @@ pub(crate) struct LogFilterer {
 
 /// What is left of the log.
 #[derive(Default)]
-pub(crate) struct Filtered {
+pub struct Filtered {
     pub log: WholeLog,
     /// The filters that it is left by.
     pub text: AppliedText,
@@ -94,13 +95,13 @@ pub(crate) struct Filtered {
 }
 
 impl Filtered {
-    pub(crate) fn has_filters(&self) -> bool {
+    pub fn has_filters(&self) -> bool {
         !self.text.is_empty() || !self.filters.is_empty()
     }
 
     /// The commits filtered by branches alone (`VisiblePackBuilder` matches no commits), so the graph is `CollapsedController`'s,
     /// whose clicks collapse; other filters make it `FilteredController`'s, which takes no actions, and so does First Parent.
-    pub(crate) fn is_collapsible(&self) -> bool {
+    pub fn is_collapsible(&self) -> bool {
         self.options != GraphOptions::FirstParent && self.text.is_empty() && Filters { branch: None, ..self.filters.clone() }.is_empty()
     }
 }
@@ -119,14 +120,14 @@ impl Found {
 
 impl LogFilterer {
     /// Whether it takes no time.
-    pub(crate) fn is_in_memory(&self) -> bool {
+    pub fn is_in_memory(&self) -> bool {
         self.filters.paths.is_none()
             && (self.text.is_empty() || self.log.has_all_messages())
             && (self.options != GraphOptions::Topological || self.log.graph.is_sorted())
     }
 
     /// The commits that the filters let through; none once `progress` is cancelled.
-    pub(crate) fn filter(self, progress: &Progress) -> Option<Filtered> {
+    pub fn filter(self, progress: &Progress) -> Option<Filtered> {
         let has_text = !self.text.is_empty();
         if !has_text && self.filters.is_empty() {
             let (graph, rows) = self.shown(None, None);
@@ -137,7 +138,7 @@ impl LogFilterer {
         let mut highlight = has_text.then(|| self.text.filter());
         let mut found = Ok(None);
         // Hashes show whether they match other filters or not.
-        if let Some(hashes) = log_filter::hashes(&self.text.text).filter(|_| has_text) {
+        if let Some(hashes) = text_filter::hashes(&self.text.text).filter(|_| has_text) {
             found = self.by_hashes(&hashes, progress);
             if !matches!(found, Ok(None)) {
                 highlight = Some(TextFilter::from_patterns(hashes));
@@ -249,7 +250,7 @@ impl LogFilterer {
             before: others.date.and_then(|date| date.before),
             text: query,
             authors: authors.unwrap_or_default(),
-            paths: paths.into_iter().flatten().map(|path| log_filters::plain_path(path).to_owned()).collect(),
+            paths: paths.into_iter().flatten().map(|path| filters::plain_path(path).to_owned()).collect(),
             limit: is_exact.then_some(limit + 1),
             first_parents: self.options == GraphOptions::FirstParent,
             no_merges: others.no_merges,
@@ -361,7 +362,7 @@ impl Branches {
             let named = branch.or_else(|| refs.iter().find(|r| r.name == name));
             named.and_then(|r| graph.row_of(&r.target)).or_else(|| graph.row_of(name))
         };
-        let filter = BranchFilter::new(values, &log_filters::branch_names(refs));
+        let filter = BranchFilter::new(values, &filters::branch_names(refs));
         let mut heads: Vec<usize> = Vec::new();
         if filter.has_branches() {
             heads.extend(head.filter(|_| filter.matches("HEAD")));
@@ -470,11 +471,7 @@ mod tests {
             (text("^main (2|3)$", true, false), none(), vec!["Main 3", "Main 2"]),
             (text("BODY", false, false), Filters { user: one("ann b."), ..none() }, vec!["Main 6", "Main 3"]),
             (text("body", false, true), Filters { user: one("ann b."), ..none() }, vec!["Main 6", "Main 3"]),
-            (
-                text("a", false, false),
-                Filters { user: one(log_filters::ME), date: date(Some(9), None), ..none() },
-                vec!["Main 11", "Main 10"],
-            ),
+            (text("a", false, false), Filters { user: one(filters::ME), date: date(Some(9), None), ..none() }, vec!["Main 11", "Main 10"]),
             (text("a", false, false), Filters { user: one("nobody"), ..none() }, vec![]),
             (
                 text("i", false, false),

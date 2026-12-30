@@ -8,10 +8,11 @@ use std::path::Path;
 
 use gpui::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, Window};
 use jolt_settings::{LogProperties, PathsFilter, PathsFilterUi};
+use jolt_vcs_log::{Filters, WholeLog};
 
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
-use crate::log_data::{LogData, WholeLog};
-use crate::log_filters::{self, Filters};
+use crate::log_data::LogData;
+use crate::log_filters;
 
 /// The paths that updates' commits are filtered by, from the root.
 pub(crate) fn update_paths(project_root: &Path) -> Option<Vec<String>> {

@@ -23,7 +23,6 @@ use jolt_ui::tool_window_balloon::MessageType;
 
 use super::{GitLogView, LogRequest};
 use crate::changes_tree::toggle_entry;
-use crate::log_filters;
 use crate::main_menu::{log_message, message};
 use crate::table_properties;
 
@@ -151,7 +150,7 @@ impl GitLogView {
 
     /// The branch whose commits alone show (`getComparedBranchFromFilters`), or the end of the only range that does.
     fn filtered_branch(&self) -> Option<String> {
-        log_filters::compared_branch(self.filter.set.branch.as_deref()?, &self.log.refs)
+        jolt_vcs_log::filters::compared_branch(self.filter.set.branch.as_deref()?, &self.log.refs)
     }
 
     /// Shows the commits of a branch alone and which of them the current branch lacks.

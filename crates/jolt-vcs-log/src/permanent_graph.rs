@@ -18,16 +18,14 @@ use std::sync::{Arc, OnceLock};
 
 use jolt_git::{Commit, CommitHash, TimedCommit};
 
-use crate::commit_table::CommitRows;
+use crate::graph::{self, EdgeKind, Edges, ShownGraph};
 use crate::graph_sort;
-use crate::known_commits::KnownCommits;
-use crate::log_filters::User;
-use crate::log_graph::{self, EdgeKind, Edges, ShownGraph};
-use crate::log_refs::LogRefs;
+use crate::refs::LogRefs;
+use crate::users::User;
 
 /// How the graph shows (`PermanentGraph.Options`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum GraphOptions {
+pub enum GraphOptions {
     /// Every commit before its parents, and besides by their times (`SortType.Normal`).
     #[default]
     ByDate,
@@ -38,10 +36,10 @@ pub(crate) enum GraphOptions {
 }
 
 impl GraphOptions {
-    pub(crate) const ALL: [Self; 3] = [Self::ByDate, Self::Topological, Self::FirstParent];
+    pub const ALL: [Self; 3] = [Self::ByDate, Self::Topological, Self::FirstParent];
 
     /// As they are kept (`GraphOptionsUtil.toStringList`).
-    pub(crate) fn kept(self) -> &'static [&'static str] {
+    pub fn kept(self) -> &'static [&'static str] {
         match self {
             Self::ByDate => &["Base", "Off"],
             Self::Topological => &["Base", "Standard"],
@@ -49,12 +47,12 @@ impl GraphOptions {
         }
     }
 
-    pub(crate) fn from_kept(kept: &[String]) -> Option<Self> {
+    pub fn from_kept(kept: &[String]) -> Option<Self> {
         Self::ALL.into_iter().find(|options| options.kept() == kept)
     }
 
     /// `presentationForTabTitle`.
-    pub(crate) fn text_in_tab(self) -> &'static str {
+    pub fn text_in_tab(self) -> &'static str {
         if self == Self::FirstParent { "--first-parent" } else { "" }
     }
 }
@@ -62,14 +60,14 @@ impl GraphOptions {
 /// `CollapsedGraph`'s changes to the graph: the commits collapsing hid, and the dotted
 /// edges (upper and lower commit) standing in for them.
 #[derive(Default, PartialEq)]
-pub(crate) struct Collapsed {
-    pub(crate) hidden: HashSet<CommitHash>,
-    pub(crate) edges: Vec<(CommitHash, CommitHash)>,
+pub struct Collapsed {
+    pub hidden: HashSet<CommitHash>,
+    pub edges: Vec<(CommitHash, CommitHash)>,
 }
 
 /// What the graph of a table is like (the kinds of `LinearGraphController`).
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum GraphKind<'a> {
+pub enum GraphKind<'a> {
     /// One whose clicks do nothing (`FilteredController`).
     Fixed,
     /// One whose clicks hide commits and show them again, with those that they hid (`CollapsedController`).
@@ -117,7 +115,7 @@ impl HashIndex {
 
 /// Collects commits, each before its parents, to make a graph of them.
 #[derive(Default)]
-pub(crate) struct GraphBuilder {
+pub struct GraphBuilder {
     hashes: Vec<CommitHash>,
     /// The parents of all, and where those of each commit end.
     parents: Vec<CommitHash>,
@@ -131,7 +129,7 @@ pub(crate) struct GraphBuilder {
 }
 
 impl GraphBuilder {
-    pub(crate) fn push(&mut self, commit: TimedCommit) {
+    pub fn push(&mut self, commit: TimedCommit) {
         self.hashes.push(commit.hash);
         self.parents.extend(commit.parents);
         self.ends.push(self.parents.len() as u32);
@@ -156,7 +154,7 @@ impl GraphBuilder {
         self.push(TimedCommit { hash, parents, time: commit.commit_time, author, author_email });
     }
 
-    pub(crate) fn of_commits(commits: &[Commit]) -> Self {
+    pub fn of_commits(commits: &[Commit]) -> Self {
         let mut this = Self::default();
         for commit in commits {
             let parents: Vec<CommitHash> = commit.parents.iter().filter_map(|parent| CommitHash::parse(parent)).collect();
@@ -165,7 +163,7 @@ impl GraphBuilder {
         this
     }
 
-    pub(crate) fn finish(self, refs: &LogRefs) -> PermanentGraph {
+    pub fn finish(self, refs: &LogRefs) -> PermanentGraph {
         let index = HashIndex::new(&self.hashes);
         let mut not_read: HashMap<u32, Vec<CommitHash>> = HashMap::new();
         let mut start = 0;
@@ -196,7 +194,7 @@ impl GraphBuilder {
         let branches: HashSet<usize> = refs.branch_targets().filter_map(row).collect();
         // `VcsLogGraphDataFactory`: branches, and what nothing leads to. A tag alone makes no head.
         heads.retain(|row| branches.contains(row) || edges.nodes(*row, true).next().is_none());
-        let layout = log_graph::layout_indexes(&edges, &heads, |row| head_refs.get(&row).cloned());
+        let layout = graph::layout_indexes(&edges, &heads, |row| head_refs.get(&row).cloned());
         let on_current_branch = edges.reached_from(refs.head.as_deref().and_then(row));
         PermanentGraph {
             index,
@@ -218,7 +216,7 @@ impl GraphBuilder {
 
 /// All commits of the log, the newest first and each before its parents, with the edges between them.
 #[derive(Default)]
-pub(crate) struct PermanentGraph {
+pub struct PermanentGraph {
     hashes: Vec<CommitHash>,
     index: HashIndex,
     /// The edges between commits and their parents; those to parents that aren't here come after the others.
@@ -243,9 +241,22 @@ pub(crate) struct PermanentGraph {
     topological: OnceLock<Arc<PermanentGraph>>,
 }
 
+/// What a table shows of a graph (`VisibleGraph`).
+pub struct VisibleGraph {
+    /// All commits, of which it shows some.
+    pub whole: Arc<PermanentGraph>,
+    /// The rows there of those shown, in the same order, unless all are.
+    pub shown: Option<Vec<u32>>,
+    pub graph: ShownGraph,
+    /// Whether clicks on the graph collapse it (`CollapsedController`), and the edges that stand for what they collapsed (upper
+    /// and lower commit).
+    pub is_collapsible: bool,
+    pub collapsed_edges: Vec<(CommitHash, CommitHash)>,
+}
+
 impl PermanentGraph {
     /// Commits without edges, as if none was another's parent.
-    pub(crate) fn without_edges(commits: &[Commit], refs: &LogRefs) -> Self {
+    pub fn without_edges(commits: &[Commit], refs: &LogRefs) -> Self {
         let mut builder = GraphBuilder::default();
         for commit in commits {
             builder.push_commit(commit, &[]);
@@ -253,49 +264,49 @@ impl PermanentGraph {
         builder.finish(refs)
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.hashes.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.hashes.is_empty()
     }
 
-    pub(crate) fn hash(&self, row: usize) -> CommitHash {
+    pub fn hash(&self, row: usize) -> CommitHash {
         self.hashes[row]
     }
 
     /// The row of a commit, by its whole hash.
-    pub(crate) fn row_of(&self, hash: &str) -> Option<usize> {
+    pub fn row_of(&self, hash: &str) -> Option<usize> {
         self.find(&CommitHash::parse(hash)?)
     }
 
-    pub(crate) fn find(&self, hash: &CommitHash) -> Option<usize> {
+    pub fn find(&self, hash: &CommitHash) -> Option<usize> {
         if self.hashes.is_empty() { None } else { self.index.find(hash, &self.hashes).ok() }
     }
 
     /// The rows whose hashes start so, in either case (`CommitIdByStringCondition`).
-    pub(crate) fn rows_starting_with<'a>(&'a self, start: &'a str) -> impl Iterator<Item = usize> + 'a {
+    pub fn rows_starting_with<'a>(&'a self, start: &'a str) -> impl Iterator<Item = usize> + 'a {
         (0..self.len()).filter(move |row| self.hashes[*row].starts_with(start))
     }
 
     /// When a row's commit was made, in seconds since the epoch.
-    pub(crate) fn time(&self, row: usize) -> i64 {
+    pub fn time(&self, row: usize) -> i64 {
         self.times[row]
     }
 
     /// Which of the [`users`](Self::users) made it.
-    pub(crate) fn author(&self, row: usize) -> usize {
+    pub fn author(&self, row: usize) -> usize {
         self.authors[row] as usize
     }
 
     /// The authors of all commits, maybe some of them twice.
-    pub(crate) fn users(&self) -> &[User] {
+    pub fn users(&self) -> &[User] {
         &self.users
     }
 
     /// The hashes of all parents of the commit in `row`.
-    pub(crate) fn parents(&self, row: usize) -> Vec<CommitHash> {
+    pub fn parents(&self, row: usize) -> Vec<CommitHash> {
         let mut parents: Vec<CommitHash> = self.edges.nodes(row, false).map(|parent| self.hashes[parent]).collect();
         let not_read = self.edges.down(row).filter(|edge| edge.kind == EdgeKind::NotRead);
         for (edge, hash) in not_read.zip(self.not_read.get(&(row as u32)).into_iter().flatten()) {
@@ -306,12 +317,12 @@ impl PermanentGraph {
 
     /// The same commits in the order of [`GraphOptions::Topological`] (`SortedBaseController`), which is worked out when it is
     /// asked for first.
-    pub(crate) fn topological(&self) -> &Arc<Self> {
+    pub fn topological(&self) -> &Arc<Self> {
         self.topological.get_or_init(|| Arc::new(self.sorted()))
     }
 
     /// Whether that is known.
-    pub(crate) fn is_sorted(&self) -> bool {
+    pub fn is_sorted(&self) -> bool {
         self.topological.get().is_some()
     }
 
@@ -350,7 +361,7 @@ impl PermanentGraph {
 
     /// Which rows are on the ways down from `starts`, or from all branches, that take the first parent of each commit
     /// (`FirstParentController.getVisibleNodesAndHiddenEdges`).
-    pub(crate) fn first_parents(&self, starts: Option<Vec<usize>>) -> Vec<bool> {
+    pub fn first_parents(&self, starts: Option<Vec<usize>>) -> Vec<bool> {
         let starts = starts.unwrap_or_else(|| {
             let is_start = |row: &usize| self.branches.contains(row) || self.edges.nodes(*row, true).next().is_none();
             (0..self.len()).filter(is_start).collect()
@@ -366,12 +377,12 @@ impl PermanentGraph {
     }
 
     /// Whether it has no more than one parent here (`VcsLogFilterObject.noMerges`).
-    pub(crate) fn is_no_merge(&self, row: usize) -> bool {
+    pub fn is_no_merge(&self, row: usize) -> bool {
         self.edges.nodes(row, false).nth(1).is_none()
     }
 
     /// Hides the commits inside all linear branches (`CollapsedActionManager.COLLAPSE_ALL`) of the rows `shown`, or of all.
-    pub(crate) fn all_collapsed(&self, shown: Option<&[u32]>) -> Collapsed {
+    pub fn all_collapsed(&self, shown: Option<&[u32]>) -> Collapsed {
         let mut is_hidden = vec![shown.is_some(); self.len()];
         shown.into_iter().flatten().for_each(|row| is_hidden[*row as usize] = false);
         let mut collapsed = Collapsed::default();
@@ -391,22 +402,22 @@ impl PermanentGraph {
     }
 
     /// The rows between two on ways from one to the other (`getMiddleNodes`).
-    pub(crate) fn rows_between(&self, up: usize, down: usize) -> HashSet<usize> {
+    pub fn rows_between(&self, up: usize, down: usize) -> HashSet<usize> {
         self.edges.middle_nodes(up, down, true)
     }
 
     /// Which rows are of commits that those in `starts` lead to, themselves included (`getContainedInBranchCondition`).
-    pub(crate) fn reached_from(&self, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
+    pub fn reached_from(&self, starts: impl IntoIterator<Item = usize>) -> Vec<bool> {
         self.edges.reached_from(starts)
     }
 
-    pub(crate) fn is_on_current_branch(&self, row: usize) -> bool {
+    pub fn is_on_current_branch(&self, row: usize) -> bool {
         self.on_current_branch[row]
     }
 
     /// `ContainingBranchesGetter.GraphTask`: for each of `hashes` the branch references (the head,
     /// local and remote branches) whose commits reach it, in the labels' order.
-    pub(crate) fn containing_branches(&self, hashes: &[&str], refs: &LogRefs) -> Vec<Vec<String>> {
+    pub fn containing_branches(&self, hashes: &[&str], refs: &LogRefs) -> Vec<Vec<String>> {
         hashes.chunks(u64::BITS as usize).flat_map(|hashes| self.branches_containing(hashes, refs)).collect()
     }
 
@@ -430,14 +441,7 @@ impl PermanentGraph {
 
     /// What a table shows of these commits (`createVisibleGraph`): the rows `shown`, in their order, or all of them, and long
     /// edges whole or only at their ends (`ActionController.setLongEdgesHidden`).
-    pub(crate) fn visible_rows(
-        self: &Arc<Self>,
-        shown: Option<Vec<u32>>,
-        known: &KnownCommits,
-        refs: &Arc<LogRefs>,
-        kind: GraphKind,
-        show_long_edges: bool,
-    ) -> CommitRows {
+    pub fn visible_rows(self: &Arc<Self>, shown: Option<Vec<u32>>, kind: GraphKind, show_long_edges: bool) -> VisibleGraph {
         let shown = shown.filter(|shown| shown.len() < self.len());
         let collapsed = if let GraphKind::Collapsible(collapsed) = kind { Some(collapsed) } else { None };
         let edges = if kind == GraphKind::FirstParents { Arc::new(self.edges.to_first_parents()) } else { self.edges.clone() };
@@ -445,15 +449,12 @@ impl PermanentGraph {
             None => ShownGraph::new(edges, self.layout.clone(), self.colors.clone(), show_long_edges),
             Some(shown) => self.graph_of(&edges, shown, collapsed, show_long_edges),
         };
-        CommitRows {
+        VisibleGraph {
             whole: self.clone(),
             shown,
-            known: known.clone(),
             graph,
-            collapsible: collapsed.is_some(),
+            is_collapsible: collapsed.is_some(),
             collapsed_edges: collapsed.map(|collapsed| collapsed.edges.clone()).unwrap_or_default(),
-            refs: refs.clone(),
-            ..CommitRows::default()
         }
     }
 
@@ -476,7 +477,7 @@ impl PermanentGraph {
         // keeps both, side by side. Then its additional edges.
         let by_collapsing = collapsed.iter().flat_map(|collapsed| &collapsed.edges);
         let by_collapsing = by_collapsing.filter_map(|(up, down)| Some((self.find(up)?, self.find(down)?)));
-        let dotted = log_graph::dotted_edges(edges, &visible).into_iter().chain(by_collapsing);
+        let dotted = graph::dotted_edges(edges, &visible).into_iter().chain(by_collapsing);
         let mut dotted: Vec<(usize, usize)> = dotted.filter_map(|(up, down)| Some((shown_row(up)?, shown_row(down)?))).collect();
         dotted.sort_by_key(|(up, _)| *up);
         let mut dotted = dotted.into_iter().peekable();
@@ -498,7 +499,7 @@ impl PermanentGraph {
 
     /// The graph after the repository changed (`VcsLogJoiner.addCommits`): `recent` are its last commits as they are now, and
     /// `refs` its references, `before` those this graph was made with. None where these commits don't tell all that is new.
-    pub(crate) fn joined_with(&self, recent: &[Commit], refs: &LogRefs, before: &LogRefs) -> Option<Self> {
+    pub fn joined_with(&self, recent: &[Commit], refs: &LogRefs, before: &LogRefs) -> Option<Self> {
         let parse = |hashes: &[String]| -> Vec<CommitHash> { hashes.iter().filter_map(|hash| CommitHash::parse(hash)).collect() };
         // The new ones, the newest first, with their parents.
         let mut added: Vec<(&Commit, Vec<CommitHash>)> = Vec::new();
@@ -631,13 +632,14 @@ mod tests {
 
     /// The commits of the rows, each with those that its edges lead to; dotted ones below zero.
     fn shown(graph: &Arc<PermanentGraph>, rows: Option<Vec<u32>>, kind: GraphKind) -> Vec<(usize, Vec<i32>)> {
-        let rows = graph.visible_rows(rows, &KnownCommits::default(), &Default::default(), kind, true);
-        let number = |row: usize| usize::from_str_radix(&rows.hash(row).to_string(), 16).unwrap();
-        let end = |edge: log_graph::Edge| {
+        let rows = graph.visible_rows(rows, kind, true);
+        let of_all = |row: usize| rows.shown.as_ref().map_or(row, |shown| shown[row] as usize);
+        let number = |row: usize| usize::from_str_radix(&graph.hash(of_all(row)).to_string(), 16).unwrap();
+        let end = |edge: graph::Edge| {
             let end = number(edge.down) as i32;
             if edge.kind == EdgeKind::Dotted { -end } else { end }
         };
-        (0..rows.len()).map(|row| (number(row), rows.graph.edges().down(row).map(end).collect())).collect()
+        (0..rows.graph.edges().len()).map(|row| (number(row), rows.graph.edges().down(row).map(end).collect())).collect()
     }
 
     /// `FirstParentTest`.

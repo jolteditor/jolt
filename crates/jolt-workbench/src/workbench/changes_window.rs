@@ -11,6 +11,7 @@
 use jolt_git::{Commit, Repository};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::ContextMenu;
+use jolt_vcs_log::WholeLog;
 
 use super::*;
 use crate::affected_files::{AffectedFiles, AffectedFilesOf};
@@ -20,7 +21,6 @@ use crate::commit_files::{COPY_REVISION, existing_files};
 use crate::compared_changes::{Compared, ComparedChanges, Comparison, GET, REFRESH};
 use crate::context_menus::CREATE_PATCH;
 use crate::editor_area::SaveReason;
-use crate::log_data::WholeLog;
 
 impl Workbench {
     /// Compares the older of two commits with the other, or a single one with the files on the disk

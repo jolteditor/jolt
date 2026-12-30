@@ -19,8 +19,9 @@ use jolt_git::RefKind;
 use jolt_settings::LogProperties;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::filter_component::FilterComponent;
+use jolt_vcs_log::WholeLog;
 
-use crate::log_data::{LogData, WholeLog};
+use crate::log_data::LogData;
 use crate::log_filters;
 
 /// The log's filters, in the toolbar's order (`VcsLogClassicFilterUi.createActionGroup`).
@@ -57,14 +58,14 @@ const BRANCH_POPUP_MIN_WIDTH: f32 = 250.;
 
 /// The filters set, the values filtered by lately, and the filter popup showing.
 pub(crate) struct FilterState {
-    pub(crate) set: log_filters::Filters,
+    pub(crate) set: jolt_vcs_log::Filters,
     /// Where the values filtered by lately are kept, for all tabs alike.
     recent: LogProperties,
     pub(crate) popup: Option<jolt_ui::list_popup::PopupChain>,
 }
 
 impl FilterState {
-    pub(crate) fn new(set: log_filters::Filters, recent: LogProperties) -> Self {
+    pub(crate) fn new(set: jolt_vcs_log::Filters, recent: LogProperties) -> Self {
         Self { set, recent, popup: None }
     }
 }
@@ -115,7 +116,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
             FilterKind::User => {
                 self.filter().set.user.as_ref().map(|values| log_filters::values_text(&log_filters::localized_users(values)))
             }
-            FilterKind::Date => self.filter().set.date.map(|date| date.text()),
+            FilterKind::Date => self.filter().set.date.map(|date| log_filters::date_text(&date)),
             FilterKind::Paths => match &self.filter().set.paths {
                 Some(paths) => Some(log_filters::paths_text(paths)),
                 // `getTextFromRoots`: all of the repositories, as there is one.
@@ -185,7 +186,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
             FilterKind::User => self.filter().set.user.as_ref().map(|values| log_filters::localized_users(values)),
             // `EditPathsAction`: the paths in order, one a line (`path2Text`).
             FilterKind::Paths => self.filter().set.paths.clone().map(|mut paths| {
-                paths.sort_by(|a, b| log_filters::plain_path(a).cmp(log_filters::plain_path(b)));
+                paths.sort_by(|a, b| jolt_vcs_log::filters::plain_path(a).cmp(jolt_vcs_log::filters::plain_path(b)));
                 paths
             }),
             FilterKind::Date => {
@@ -193,7 +194,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 let view = cx.entity().downgrade();
                 crate::date_filter_dialog::show(after, before, window, cx, move |after, before, cx| {
                     view.update(cx, |this, cx| {
-                        this.filter_mut().set.date = Some(log_filters::DateFilter { after, before });
+                        this.filter_mut().set.date = Some(jolt_vcs_log::DateFilter { after, before });
                         this.apply_filters(cx);
                     })
                     .ok();
@@ -206,7 +207,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
         // `getAllValues`.
         let completed = match kind {
             FilterKind::Branch => {
-                let names = log_filters::branch_names(&self.whole_log().refs.refs).into_iter().collect();
+                let names = jolt_vcs_log::filters::branch_names(&self.whole_log().refs.refs).into_iter().collect();
                 Some(crate::multiline_popup::completion(names, Some(log_filters::typed_branch)))
             }
             FilterKind::User => {
@@ -230,7 +231,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                     let values: Vec<String> = match kind {
                         FilterKind::User => values
                             .into_iter()
-                            .map(|value| if value == log_filters::ME_TEXT { log_filters::ME.to_owned() } else { value })
+                            .map(|value| if value == log_filters::ME_TEXT { jolt_vcs_log::filters::ME.to_owned() } else { value })
                             .collect(),
                         // `text2Path`: relative to the root, a folder when it ends with a slash or
                         // is one.
@@ -294,7 +295,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 // only from the searchable group.
                 if self.log_data().read(cx).me().is_some() {
                     entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::NotWhileSearching)));
-                    steps.push(("me".into(), FilterChoice::Values(vec![log_filters::ME.to_owned()], true)));
+                    steps.push(("me".into(), FilterChoice::Values(vec![jolt_vcs_log::filters::ME.to_owned()], true)));
                 }
                 entries.extend(recent_entries(&self.filter().recent.recent_groups(kind.name()), &mut steps, |values| {
                     log_filters::action_name(&log_filters::localized_users(values))
@@ -313,7 +314,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 for (index, (text, after)) in log_filters::date_presets(Local::now()).into_iter().enumerate() {
                     let id = SharedString::from(format!("d{index}"));
                     entries.push(ListEntry::Item(ListItem::new(id.clone(), text)));
-                    steps.push((id, FilterChoice::Date(log_filters::DateFilter { after: Some(after), before: None })));
+                    steps.push((id, FilterChoice::Date(jolt_vcs_log::DateFilter { after: Some(after), before: None })));
                 }
                 0.
             }
@@ -492,7 +493,7 @@ enum FilterChoice {
         kind: Option<RefKind>,
         name: String,
     },
-    Date(log_filters::DateFilter),
+    Date(jolt_vcs_log::DateFilter),
     /// A submenu's entries.
     Group(Vec<jolt_ui::list_popup::ListEntry>),
     /// Select…: the values typed in a popup (`SelectMultipleValuesAction`).

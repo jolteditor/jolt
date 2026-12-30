@@ -8,8 +8,7 @@
 //! them is under the mouse.
 
 use gpui::{Bounds, Hsla, Pixels, Window, point, px};
-
-use crate::log_graph::{self, EdgeHalf, EdgeKind, GraphElement, Row as GraphRow};
+use jolt_vcs_log::graph::{self, EdgeHalf, EdgeKind, GraphElement, Row as GraphRow};
 
 /// The graph's unaligned lane width and text gap from `PaintParameters`' 22 pixel rows (see [`GraphMetrics`] for the painted
 /// sizes).
@@ -180,7 +179,7 @@ pub(crate) fn paint_graph_row(
     // path is dashed and stroked.
     let normalize = |c: f32| jolt_ui::java2d::normalize(c * scale) / scale;
     let color = |id: i32| -> Hsla {
-        let (r, g, b) = log_graph::color(id, saturation, brightness);
+        let (r, g, b) = graph::color(id, saturation, brightness);
         gpui::rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
     };
     let left = f32::from(bounds.origin.x);
@@ -288,7 +287,7 @@ mod tests {
         let width = |node: usize, recommended: usize| graph_width(&GraphRow { node, node_color: 0, edges: Vec::new() }, recommended, 26.);
         assert_eq!([width(0, 0), width(3, 0), width(0, 3), width(0, 9)], [20., 77., 58., 115.]);
         // 5.5 times 16 * 26 / 22 is 104, which single precision falls short of.
-        let edge = log_graph::Edge { up: 0, down: 1, kind: EdgeKind::Usual };
+        let edge = graph::Edge { up: 0, down: 1, kind: EdgeKind::Usual };
         let half = EdgeHalf { from: 4, to: 5, down: true, color: 0, edge, arrow: false, terminal: false };
         assert_eq!(graph_width(&GraphRow { node: 4, node_color: 0, edges: vec![half] }, 0, 26.), 106.);
     }

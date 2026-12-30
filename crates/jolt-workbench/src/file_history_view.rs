@@ -26,6 +26,7 @@ use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_vcs_log::WholeLog;
 
 use crate::affected_files::AffectedFilesOf;
 use crate::change_diff::ChangeRequest;
@@ -37,7 +38,7 @@ use crate::contents::Content;
 use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::go_to_ref::{GoToRefOwner, Shown};
-use crate::log_data::{LogData, LogDataEvent, WholeLog};
+use crate::log_data::{LogData, LogDataEvent};
 use crate::log_layout;
 use crate::log_view::CommitTarget;
 use crate::main_menu::log_message;
@@ -171,7 +172,7 @@ impl FileHistoryView {
         cx.subscribe(&details, |_, _, OpenCommit(hash), cx| cx.emit(HistoryRequest::ShowInLog(hash.clone()))).detach();
         // `initialFilters`: the revision, or the current branch.
         let branch = Some(vec![of.revision.clone().unwrap_or_else(|| "HEAD".to_owned())]);
-        let filter = FilterState::new(crate::log_filters::Filters { branch, ..Default::default() }, properties.clone());
+        let filter = FilterState::new(jolt_vcs_log::Filters { branch, ..Default::default() }, properties.clone());
         let mut this = Self {
             of,
             log: WholeLog::default(),

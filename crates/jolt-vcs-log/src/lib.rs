@@ -1,0 +1,25 @@
+//! The log of a repository (`platform/vcs-log`): the graph of all its commits, how a table shows them, and which of them filters
+//! let through. It knows nothing of the UI.
+
+pub mod filters;
+pub mod graph;
+pub mod text_filter;
+pub mod users;
+
+mod filterer;
+mod graph_sort;
+mod known_commits;
+mod permanent_graph;
+mod refs;
+#[cfg(test)]
+mod test_support;
+mod whole_log;
+
+pub use filterer::{AppliedText, CommitCount, Filtered, LogFilterer};
+pub use filters::{BranchFilter, DateFilter, Filters};
+pub use known_commits::KnownCommits;
+pub use permanent_graph::{Collapsed, GraphBuilder, GraphKind, GraphOptions, PermanentGraph, VisibleGraph};
+pub use refs::{LabelKey, LogRefs, labels_cmp};
+pub use text_filter::TextFilter;
+pub use users::{User, UserResolver};
+pub use whole_log::{Read, Users, WholeLog, read_all, read_recent};

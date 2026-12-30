@@ -220,7 +220,6 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ("oklab", "mixes colors"),
     ("show_hide_animator", "says how much shows of something that fades"),
     ("size_aware", "tells a component its size"),
-    ("strings", "text"),
     ("text_drag", "shows only while text is dragged from an editor: drag some into the find bar in Jolt"),
     ("text_metrics", "measures text"),
     ("tree_state", "saves which nodes are expanded"),

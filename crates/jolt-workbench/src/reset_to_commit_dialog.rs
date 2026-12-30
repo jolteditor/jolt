@@ -11,9 +11,9 @@ use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form_layout::{Cell, Row, layout_dialog};
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::strings::shorten_text_with_symbol;
+use jolt_vcs_log::users::user_name;
 
 use crate::change_diff::short_hash;
-use crate::log_filters::user_name;
 use crate::main_menu::message;
 
 const GIT: &str = "messages.GitBundle";

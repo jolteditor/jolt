@@ -45,15 +45,16 @@ use jolt_ui::spinning_icon::PicturesIcon;
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
+use jolt_vcs_log::{
+    KnownCommits, LogRefs, PermanentGraph, VisibleGraph,
+    graph::{self, EdgeHalf, EdgeKind, GraphElement, ShownGraph},
+};
 
 use crate::commit_files::COPY_REVISION;
 use crate::commit_links::{self, PrefixLinks};
-use crate::known_commits::{self, KnownCommits};
-use crate::log_filters;
-use crate::log_graph::{self, EdgeHalf, EdgeKind, GraphElement, ShownGraph};
-use crate::log_refs::LogRefs;
+use crate::known_commits;
+use crate::log_refs;
 use crate::main_menu::log_message;
-use crate::permanent_graph::PermanentGraph;
 use crate::repository_colors;
 use cells::{
     ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
@@ -148,9 +149,9 @@ pub(crate) struct CommitRows {
     /// Where the commits are from.
     pub(crate) repository: Option<jolt_git::Repository>,
     /// The users whose commits show in bold (`MyCommitsHighlighter`): the current one's names.
-    pub(crate) bold_users: HashSet<log_filters::User>,
+    pub(crate) bold_users: HashSet<jolt_vcs_log::User>,
     /// The text filter, whose matches the subjects highlight.
-    pub(crate) highlight: Option<crate::log_filter::TextFilter>,
+    pub(crate) highlight: Option<jolt_vcs_log::TextFilter>,
 }
 
 /// The rows that have a background of their own while they aren't selected.
@@ -172,6 +173,11 @@ enum ArrowTarget {
 }
 
 impl CommitRows {
+    pub(crate) fn new(visible: VisibleGraph, known: KnownCommits, refs: Arc<LogRefs>) -> Self {
+        let VisibleGraph { whole, shown, graph, is_collapsible, collapsed_edges } = visible;
+        Self { whole, shown, known, graph, collapsible: is_collapsible, collapsed_edges, refs, ..Self::default() }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.shown.as_ref().map_or(self.whole.len(), Vec::len)
     }
@@ -868,7 +874,7 @@ impl CommitTable {
     /// column.
     fn is_bold(&self, commit: &jolt_git::Commit, column: LogColumn) -> bool {
         (column == LogColumn::Author || !self.columns.contains(&LogColumn::Author))
-            && self.rows.bold_users.contains(&log_filters::User::new(&commit.author, &commit.author_email))
+            && self.rows.bold_users.contains(&jolt_vcs_log::User::new(&commit.author, &commit.author_email))
     }
 
     /// The font of a cell's text (`VcsLogGraphTable.getStyle`).
@@ -1323,7 +1329,7 @@ impl CommitTable {
         /// What the labels leave of a message at least, where they aren't compact.
         const DISPLAYED_MESSAGE_PART: f32 = 80.;
         let compact = LogOption::CompactReferences.is_on(cx);
-        let groups = self.rows.refs.label_groups(&self.rows.hash(row).to_string(), compact, LogOption::TagNames.is_on(cx));
+        let groups = log_refs::label_groups(&self.rows.refs, &self.rows.hash(row).to_string(), compact, LogOption::TagNames.is_on(cx));
         if groups.is_empty() {
             return Labels::default();
         }
@@ -1409,7 +1415,11 @@ impl CommitTable {
             if let Some(tip) = tip {
                 let size = match tip {
                     Tip::DetachedHead(_) => labels::detached_head_tooltip(window, cx).size(),
-                    _ => labels::refs_tooltip_size(&self.rows.refs.refs_tooltip_lines(&self.rows.hash(row).to_string()), window, cx),
+                    _ => labels::refs_tooltip_size(
+                        &log_refs::refs_tooltip_lines(&self.rows.refs, &self.rows.hash(row).to_string()),
+                        window,
+                        cx,
+                    ),
                 };
                 // `showTooltip`: the expandable items handler goes off, its hint with it, so the
                 // cell doesn't expand under the labels while their tooltip shows.
@@ -1520,7 +1530,7 @@ impl CommitTable {
             let halves = graph.edges.iter().enumerate();
             match &self.graph_selection {
                 GraphSelection::Nodes(nodes) => {
-                    let ends_in = |edge: log_graph::Edge| nodes.contains(&edge.up) && nodes.contains(&edge.down);
+                    let ends_in = |edge: graph::Edge| nodes.contains(&edge.up) && nodes.contains(&edge.down);
                     let selected = halves.map(|(_, half)| half.edge.kind != EdgeKind::NotRead && ends_in(half.edge));
                     (nodes.contains(&index), selected.collect())
                 }
@@ -1823,7 +1833,7 @@ impl CommitTable {
         let tip = self.label_tooltip.painted().and_then(|key| match Tip::of_key(key) {
             Tip::Labels(row) => {
                 let hash = (row < self.rows.len()).then(|| self.rows.hash(row).to_string())?;
-                Some(labels::refs_tooltip(self.rows.refs.refs_tooltip_lines(&hash), window, cx))
+                Some(labels::refs_tooltip(log_refs::refs_tooltip_lines(&self.rows.refs, &hash), window, cx))
             }
             Tip::DetachedHead(_) => Some(labels::detached_head_tooltip(window, cx).render(cx)),
             Tip::Arrow(row, half) => {

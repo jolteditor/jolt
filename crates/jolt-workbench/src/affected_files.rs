@@ -17,6 +17,7 @@ use jolt_git::{Commit, Repository};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::{ActionButton, ActiveTheme as _, scrollbar};
+use jolt_vcs_log::{KnownCommits, WholeLog};
 
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPEN_PREVIEW, TreeKind, browser_toolbar, under_toolbar};
@@ -25,10 +26,8 @@ use crate::commit_details_list::{CommitDetailsList, OpenCommit};
 use crate::commit_files::{BROWSER_MENU, COPY_REVISION, CommitFiles, HISTORY, REVERT};
 use crate::commit_view::PreviewChange;
 use crate::context_menus::action_icon;
-use crate::known_commits::KnownCommits;
 use crate::loading_changes::LoadingChanges;
 use crate::log_changes::{CommitChanges, LogChange};
-use crate::log_data::WholeLog;
 use crate::log_layout;
 use crate::log_view::commit_file_icon;
 use crate::main_menu::log_message;

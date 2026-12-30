@@ -7,7 +7,7 @@
 //   shortenTextWithEllipsis)
 // - platform/editor-ui-api/src/com/intellij/ide/util/treeView/FileNameComparator.java
 
-//! String helpers the IDE's comparators use. They work on UTF-16 code units, as Java's `char`s,
+//! String helpers the IDE's comparators use, and Java's `String.hashCode`. They work on UTF-16 code units, as Java's `char`s,
 //! so lengths and differences come out as IntelliJ's do.
 
 use std::cmp::Ordering;
@@ -28,6 +28,11 @@ pub fn natural_compare_with(a: &str, b: &str, ignore_case: bool, like_file_names
     let s1: Vec<u16> = a.encode_utf16().collect();
     let s2: Vec<u16> = b.encode_utf16().collect();
     compare_units(&s1, &s2, ignore_case, like_file_names)
+}
+
+/// `String.hashCode`
+pub fn java_hash(text: &str) -> i32 {
+    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(unit as i32))
 }
 
 const SPACE: u16 = b' ' as u16;

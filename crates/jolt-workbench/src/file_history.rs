@@ -16,13 +16,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use jolt_git::{Commit, CommitHash, FileRevision, Repository};
+use jolt_vcs_log::{BranchFilter, GraphKind, KnownCommits, PermanentGraph, WholeLog};
 
 use crate::commit_table::{CommitRows, HighlightedRows, RowPaths};
-use crate::known_commits::KnownCommits;
 use crate::log_changes::{LogChange, Side};
-use crate::log_data::WholeLog;
-use crate::log_filters::{self, BranchFilter};
-use crate::permanent_graph::{GraphKind, PermanentGraph};
 
 /// `FileHistoryFilterer.initialCommitCount`: how many commits show before the others are read.
 const FIRST_COMMITS: usize = 30;
@@ -74,7 +71,7 @@ impl HistoryQuery {
     fn starts(&self, log: &WholeLog) -> Result<Vec<String>, HistoryError> {
         let Some(values) = &self.branches else { return Ok(jolt_git::LOG_ALL.map(str::to_owned).to_vec()) };
         let refs = &log.refs.refs;
-        let filter = BranchFilter::new(values, &log_filters::branch_names(refs));
+        let filter = BranchFilter::new(values, &jolt_vcs_log::filters::branch_names(refs));
         if let Some((from, to)) = filter.ranges.first() {
             return Err(HistoryError::UnsupportedFilter(format!("{from}..{to}")));
         }
@@ -117,7 +114,8 @@ impl HistoryQuery {
         let (shown, revisions): (Vec<usize>, Vec<FileRevision>) = revisions.into_iter().unzip();
         let shown = shown.into_iter().map(|row| row as u32).collect();
         let (commits, files) = split(revisions);
-        let mut rows = graph.visible_rows(Some(shown), &KnownCommits::new(commits), &log.refs, GraphKind::Fixed, false);
+        let mut rows =
+            CommitRows::new(graph.visible_rows(Some(shown), GraphKind::Fixed, false), KnownCommits::new(commits), log.refs.clone());
         self.finish(&mut rows, &files);
         Ok(History { rows, files, has_graph: true, log })
     }
@@ -125,7 +123,7 @@ impl HistoryQuery {
     fn without_graph(&self, revisions: Vec<FileRevision>, log: WholeLog) -> History {
         let (commits, files) = split(revisions);
         let graph = Arc::new(PermanentGraph::without_edges(&commits, &log.refs));
-        let mut rows = graph.visible_rows(None, &KnownCommits::new(commits), &log.refs, GraphKind::Fixed, false);
+        let mut rows = CommitRows::new(graph.visible_rows(None, GraphKind::Fixed, false), KnownCommits::new(commits), log.refs.clone());
         self.finish(&mut rows, &files);
         History { rows, files, has_graph: false, log }
     }
@@ -135,10 +133,10 @@ impl HistoryQuery {
     fn finish(&self, rows: &mut CommitRows, files: &[FileState]) {
         let branches = self.branches.as_deref();
         rows.highlighted = match &self.revision {
-            Some(revision) if !branches.is_some_and(|values| log_filters::has_revisions(values, &rows.refs)) => {
+            Some(revision) if !branches.is_some_and(|values| jolt_vcs_log::filters::has_revisions(values, &rows.refs)) => {
                 HighlightedRows::Revision(rows.whole.reached_from(rows.whole.row_of(revision)))
             }
-            None if log_filters::highlights_current_branch(branches, &rows.refs) => HighlightedRows::CurrentBranch,
+            None if jolt_vcs_log::filters::highlights_current_branch(branches, &rows.refs) => HighlightedRows::CurrentBranch,
             _ => HighlightedRows::None,
         };
         let known = if self.known_paths.is_empty() { std::slice::from_ref(&self.path) } else { &self.known_paths };
@@ -193,8 +191,8 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileState], has_graph:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permanent_graph::GraphBuilder;
     use crate::test_support::hash;
+    use jolt_vcs_log::GraphBuilder;
 
     fn rows(files: &[(&str, bool)], parents: &[&[usize]]) -> (CommitRows, Vec<FileState>) {
         let commits: Vec<Commit> = (0..files.len())
@@ -202,7 +200,7 @@ mod tests {
             .collect();
         let graph = Arc::new(GraphBuilder::of_commits(&commits).finish(&Default::default()));
         let files = files.iter().map(|(path, is_deleted)| FileState { path: path.into(), is_deleted: *is_deleted }).collect();
-        (graph.visible_rows(None, &KnownCommits::new(commits), &Default::default(), GraphKind::Fixed, true), files)
+        (CommitRows::new(graph.visible_rows(None, GraphKind::Fixed, true), KnownCommits::new(commits), Default::default()), files)
     }
 
     fn told(change: Option<LogChange>) -> Option<(String, String)> {

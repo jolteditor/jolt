@@ -14,7 +14,7 @@ use super::commit_editing::Editing;
 use super::*;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
-use crate::log_filters::Filters;
+use crate::log_filters;
 use crate::log_view::{CommitTarget, LogFilters};
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
@@ -32,7 +32,7 @@ impl Workbench {
     fn show_folder_history(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let filters = {
             let repository = self.log_view.read(cx).data().read(cx).repository();
-            repository.and_then(|repository| Filters::of_folders(repository.root(), folders))
+            repository.and_then(|repository| log_filters::of_folders(repository.root(), folders))
         };
         let Some(filters) = filters else { return };
         if let Some(log) = self.further_log_with(&filters, cx) {

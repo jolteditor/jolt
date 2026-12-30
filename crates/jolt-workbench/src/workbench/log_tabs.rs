@@ -16,6 +16,7 @@ use jolt_settings::{LogProperties, VcsAppOption};
 use jolt_ui::content_tab_strip::ContentTabStrip;
 use jolt_ui::list_popup::{self, ListEntry, ListItem, ListPopup, PopupWindow};
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
+use jolt_vcs_log::Filters;
 
 use super::content_tabs::HeaderTab;
 use super::vcs_tabs::{Shown, TabGroup, VcsTab, VcsTabs};
@@ -24,7 +25,6 @@ use crate::commit_view::{PreviewChange, ShowDiff};
 use crate::contents::Content;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistories, FileHistoryView};
-use crate::log_filters::Filters;
 use crate::log_view::{LogFilters, LogRequest, OPEN_IN_EDITOR};
 
 /// `OpenAnotherLogTabAction.InToolWindow`.

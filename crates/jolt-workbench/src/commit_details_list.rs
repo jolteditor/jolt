@@ -17,12 +17,12 @@ use gpui::{
 use jolt_git::{Commit, CommitHash, Repository};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_vcs_log::{KnownCommits, LabelKey, WholeLog};
 
-use crate::commit_details::{self, Details, DetailsRef, LabelKey, MessageText, RefsState, SHOW_HIDE_BRANCHES};
+use crate::commit_details::{self, Details, DetailsRef, MessageText, RefsState, SHOW_HIDE_BRANCHES};
 use crate::commit_links::{self, PrefixLinks};
 use crate::commit_signatures::{SignatureLoader, Signatures};
-use crate::known_commits::KnownCommits;
-use crate::log_data::WholeLog;
+use crate::commit_table::labels::RefColor;
 
 /// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
 /// panel shows.
@@ -169,7 +169,7 @@ impl CommitDetailsList {
     fn show_loaded(&mut self, commits: &[Arc<Commit>], log: &WholeLog, repository: &Repository, cx: &mut Context<Self>) {
         let containing = log.containing_branches(&commits.iter().map(|commit| commit.hash.as_str()).collect::<Vec<_>>());
         let named = |labels: Vec<LabelKey>| -> Vec<DetailsRef> {
-            labels.into_iter().map(|label| DetailsRef { color: label.color(), name: label.name }).collect()
+            labels.into_iter().map(|label| DetailsRef { color: RefColor::of_label(&label), name: label.name }).collect()
         };
         let panels: Vec<Details> = commits
             .iter()

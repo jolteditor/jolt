@@ -10,7 +10,6 @@
 //! The log's commit details (`CommitDetailsPanel`): the message, the hash and the author, the
 //! commit's branches and tags, and the branches that contain it, one under another.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -18,7 +17,7 @@ use chrono::{Local, TimeZone as _};
 use gpui::{
     AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled, Window, canvas, div, px,
 };
-use jolt_git::{CommitDetails as GitDetails, RefKind, Signature};
+use jolt_git::{CommitDetails as GitDetails, Signature};
 use jolt_settings::commit_message_inspections::{InspectionProfile, MessageInspection};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -236,69 +235,6 @@ impl RefsState {
         }
         self.branches_visible = !branches.is_empty();
         self.tags_visible = !tags.is_empty();
-    }
-}
-
-/// `GitLabelComparator`: the head, the current branch, main or master, origin's, other local
-/// branches, remote branches and tags, then by name (`NaturalComparator`).
-pub fn labels_cmp(a: &LabelKey, b: &LabelKey) -> Ordering {
-    a.rank().cmp(&b.rank()).then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name))
-}
-
-/// `GitBranchLayoutComparator`: which reference of a head commit leads the graph's layout and
-/// colors its branch: origin's master or main, remote branches, master or main, local branches,
-/// tags, then `HEAD`; then by name.
-pub fn layout_cmp(a: &LabelKey, b: &LabelKey) -> Ordering {
-    a.layout_rank().cmp(&b.layout_rank()).then_with(|| jolt_ui::strings::natural_compare(&a.name, &b.name))
-}
-
-/// A reference as `GitLabelComparator` sees it.
-pub struct LabelKey {
-    pub name: String,
-    pub kind: RefKind,
-    pub head: bool,
-    pub current: bool,
-}
-
-impl LabelKey {
-    pub fn head() -> Self {
-        Self { name: "HEAD".into(), kind: RefKind::LocalBranch, head: true, current: false }
-    }
-
-    pub fn color(&self) -> RefColor {
-        match self.kind {
-            _ if self.head => RefColor::Head,
-            RefKind::LocalBranch => RefColor::LocalBranch,
-            RefKind::RemoteBranch => RefColor::RemoteBranch,
-            RefKind::Tag => RefColor::Tag,
-        }
-    }
-
-    fn layout_rank(&self) -> usize {
-        if self.head {
-            return 6;
-        }
-        match self.kind {
-            RefKind::RemoteBranch if self.name == "origin/master" || self.name == "origin/main" => 0,
-            RefKind::RemoteBranch => 1,
-            RefKind::LocalBranch if self.name == "master" || self.name == "main" => 2,
-            RefKind::LocalBranch => 3,
-            RefKind::Tag => 4,
-        }
-    }
-
-    fn rank(&self) -> usize {
-        if self.head {
-            return 0;
-        }
-        match self.kind {
-            RefKind::LocalBranch if self.current => 1,
-            RefKind::LocalBranch if self.name == "master" || self.name == "main" => 2,
-            RefKind::RemoteBranch if self.name == "origin/master" || self.name == "origin/main" => 3,
-            RefKind::LocalBranch => 4,
-            RefKind::RemoteBranch => 5,
-            RefKind::Tag => 6,
-        }
     }
 }
 

@@ -60,19 +60,18 @@ use crate::commit_view::PreviewChange;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::go_to_ref::{GO_TO_REF, GoToRefOwner};
 use crate::log_changes::{self, CommitChanges, LogChange};
-use crate::log_data::{LogData, LogDataEvent, WholeLog};
-use crate::log_filterer::{AppliedText, CommitCount, Filtered, LogFilterer};
+use crate::log_data::{LogData, LogDataEvent};
 use crate::log_filters;
-use crate::log_graph::GraphElement;
 use crate::log_layout;
-use crate::log_refs::LogRefs;
 use crate::main_menu::{git_message, log_message, message};
-use crate::permanent_graph::{Collapsed, GraphKind, GraphOptions};
 use crate::stage_tree::{self, Place};
 use crate::table_properties;
 use jolt_settings::log_properties::LogProperty;
 use jolt_settings::{LogOption, LogOptions, LogProperties, LogPropertiesChanged};
 use jolt_ui::status_text::StatusLine;
+use jolt_vcs_log::{
+    AppliedText, Collapsed, CommitCount, Filtered, GraphKind, GraphOptions, LogFilterer, LogRefs, WholeLog, graph::GraphElement,
+};
 
 /// `IdeActions.ACTION_FIND`, which has a meaning of its own in the branches and in their field.
 pub(crate) const FIND: &str = "Find";
@@ -114,7 +113,7 @@ const TEXT_FILTER_MIN_WIDTH: f32 = 150.;
 
 /// The filters the dynamic columns were measured for: the text filter's text and options, and
 /// the others.
-type MeasuredFilters = (AppliedText, log_filters::Filters);
+type MeasuredFilters = (AppliedText, jolt_vcs_log::Filters);
 
 /// `VcsLogClassicFilterUi.VCS_LOG_TEXT_FILTER_HISTORY`.
 const TEXT_HISTORY_KEY: &str = "Vcs.Log.Text.Filter.History";
@@ -350,7 +349,7 @@ impl GitLogView {
     pub(crate) fn of_update(root: PathBuf, data: Entity<LogData>, range: String, cx: &mut Context<Self>) -> Self {
         let properties = LogProperties::of_updates(&root);
         let paths = crate::update_info_filter::update_paths(&root);
-        let filters = log_filters::Filters { branch: Some(vec![range]), paths, ..Default::default() };
+        let filters = jolt_vcs_log::Filters { branch: Some(vec![range]), paths, ..Default::default() };
         let filters = LogFilters { filters, ..Default::default() };
         Self { keeps_filters: false, ..Self::with(root, data, properties, filters, None, cx) }.behind(cx)
     }
@@ -745,7 +744,7 @@ impl GitLogView {
     /// when more commits are looked for than before.
     fn refilter(&mut self, is_increase: bool, cx: &mut Context<Self>) {
         self.filtering = None;
-        let me = self.data.read(cx).me().map(|(name, email)| log_filters::User::new(name, email));
+        let me = self.data.read(cx).me().map(|(name, email)| jolt_vcs_log::User::new(name, email));
         let LogFilters { filters, text } = self.filters();
         let filterer = LogFilterer {
             log: self.log.clone(),
@@ -842,10 +841,10 @@ impl GitLogView {
             _ if self.filtered.is_collapsible() => GraphKind::Collapsible(&self.collapsed),
             _ => GraphKind::Fixed,
         };
-        let filtered_by_me = filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == log_filters::ME));
+        let filtered_by_me = filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == jolt_vcs_log::filters::ME));
         let highlights = |property| self.properties.is_on(property);
         let highlights_branch =
-            highlights(view_options::CURRENT_BRANCH) && log_filters::highlights_current_branch(filters.branch.as_deref(), refs);
+            highlights(view_options::CURRENT_BRANCH) && jolt_vcs_log::filters::highlights_current_branch(filters.branch.as_deref(), refs);
         let show_long_edges = self.properties.is_on(view_options::LONG_EDGES);
         let mut rows = CommitRows {
             highlight: highlight.clone(),
@@ -858,7 +857,7 @@ impl GitLogView {
             repository: self.data.read(cx).repository().cloned(),
             grays_merges: highlights(view_options::MERGE_COMMITS),
             can_request_more: self.filtered.can_request_more,
-            ..graph.visible_rows(shown, known, refs, kind, show_long_edges)
+            ..CommitRows::new(graph.visible_rows(shown, kind, show_long_edges), known.clone(), refs.clone())
         };
         // `updateDataPack`: other filters measure the dynamic columns again.
         let filters = self.filtered.has_filters().then(|| (text.clone(), filters.clone()));
@@ -905,7 +904,7 @@ impl GitLogView {
         if !has_text && self.filter.set.is_empty() && options.is_empty() {
             return String::new();
         }
-        let filters = match crate::log_filter::hashes(text).filter(|_| has_text) {
+        let filters = match jolt_vcs_log::text_filter::hashes(text).filter(|_| has_text) {
             // `VcsLogHashFilterImpl.getDisplayText`: `VcsLogUtil.getShortHash` of each.
             Some(hashes) => hashes.iter().map(|hash| crate::change_diff::short_hash(hash)).collect::<Vec<_>>().join(", "),
             None => log_filters::presentation(&self.filter.set, has_text.then(|| format!("'{text}'")), !options.is_empty()),
@@ -2192,10 +2191,8 @@ mod tests {
         main.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         let data = main.read_with(cx, |view, _| view.data().clone());
-        let filters = LogFilters {
-            filters: crate::log_filters::Filters { paths: Some(vec!["b.txt".into()]), ..Default::default() },
-            ..Default::default()
-        };
+        let filters =
+            LogFilters { filters: jolt_vcs_log::Filters { paths: Some(vec!["b.txt".into()]), ..Default::default() }, ..Default::default() };
         let subjects = |view: &Entity<GitLogView>, cx: &TestAppContext| {
             view.read_with(cx, |view, cx| {
                 let rows = view.table.read(cx).rows();

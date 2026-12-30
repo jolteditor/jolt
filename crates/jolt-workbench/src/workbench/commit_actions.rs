@@ -21,6 +21,7 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem, present};
+use jolt_vcs_log::LogRefs;
 
 use super::commit_editing::{Editing, why_not_rewritable};
 use super::{Workbench, notify, notify_error_with_details, notify_success};
@@ -32,7 +33,7 @@ use crate::commit_files::FilesRequest;
 use crate::commit_table::{GO_TO_CHILD, GO_TO_PARENT};
 use crate::context_menus;
 use crate::editor_area::DiffSource;
-use crate::log_refs::LogRefs;
+use crate::log_refs;
 use crate::log_view::GitLogView;
 use crate::main_menu::message;
 use crate::push_dialog::PushSource;
@@ -199,7 +200,7 @@ impl Workbench {
         let entries = present(ActionGroups::entries_at(LOG_MENU, LOG_MENU, cx), &|item| {
             match item.id.as_ref() {
                 "Git.CheckoutGroup" if !single => return false,
-                "Git.CheckoutGroup" => *item = checkout(&log.refs().checkout_branches(&commit.hash)),
+                "Git.CheckoutGroup" => *item = checkout(&log_refs::checkout_branches(log.refs(), &commit.hash)),
                 // Its children, which the group had already.
                 id if id == CHECKOUT_REVISION || id == "DefaultActionGroup" || parse_ref_action(id).is_some() => {}
                 // `GitSingleCommitEditingAction`s (`Prohibited` unless one commit is selected) and Compare with Local

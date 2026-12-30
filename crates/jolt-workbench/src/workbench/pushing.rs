@@ -159,7 +159,7 @@ impl Workbench {
 
     /// Shows the commits of these branches in a tab of the log.
     fn show_branches_in_log(&mut self, branches: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let filters = crate::log_filters::Filters { branch: Some(branches), ..Default::default() };
+        let filters = jolt_vcs_log::Filters { branch: Some(branches), ..Default::default() };
         self.open_log_tab(crate::log_view::LogFilters { filters, ..Default::default() }, window, cx);
     }
 }

@@ -14,6 +14,7 @@ use jolt_git::RefKind;
 use jolt_ui::ide_tooltip::TipText;
 use jolt_ui::strings::shorten_text_with_ellipsis;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_vcs_log::LabelKey;
 
 use crate::commit_details;
 use crate::log_refs::RefGroup;
@@ -28,6 +29,10 @@ pub(crate) enum RefColor {
 }
 
 impl RefColor {
+    pub(crate) fn of_label(label: &LabelKey) -> Self {
+        if label.head { Self::Head } else { Self::of(label.kind) }
+    }
+
     pub(crate) fn of(kind: RefKind) -> Self {
         match kind {
             RefKind::LocalBranch => Self::LocalBranch,

@@ -34,7 +34,7 @@ impl Received {
         let range = format!("{start}..{end}");
         let commits = repository.count_commits(&range).filter(|commits| *commits > 0)?;
         let matching = paths.and_then(|paths| {
-            let paths = paths.iter().map(|path| crate::log_filters::plain_path(path).to_owned()).collect();
+            let paths = paths.iter().map(|path| jolt_vcs_log::filters::plain_path(path).to_owned()).collect();
             let query = LogQuery { starts: vec![range.clone()], paths, ..Default::default() };
             Some(repository.find_commits(&query, &Progress::default()).ok()??.len())
         });

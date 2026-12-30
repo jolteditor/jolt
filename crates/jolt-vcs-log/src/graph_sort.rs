@@ -13,11 +13,11 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::log_graph::Edges;
+use crate::graph::Edges;
 
 /// The rows of `graph` in that order. `layout` and `heads` are the graph's (`GraphLayoutImpl`), and `times` when each commit was
 /// made, in seconds.
-pub(crate) fn sorted_rows(graph: &Edges, layout: &[i32], heads: &[usize], times: &[i64]) -> Vec<u32> {
+pub fn sorted_rows(graph: &Edges, layout: &[i32], heads: &[usize], times: &[i64]) -> Vec<u32> {
     let (branches, restrictions) = Creator::new(graph, layout).branches(heads);
     let sorted = Merger::new(graph, times, branches, restrictions).merge();
     // `SortChecker`. Never seen to fail; the usual order is a right one.
@@ -216,7 +216,7 @@ impl<'a> Merger<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_graph::{layout_indexes, usual_edges};
+    use crate::graph::{layout_indexes, usual_edges};
 
     /// The nodes with these parents in their new order, the heads laid out from the first to the last.
     fn sorted(parents: &[Vec<usize>], times: &[i64]) -> Vec<u32> {

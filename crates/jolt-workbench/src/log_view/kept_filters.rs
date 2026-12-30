@@ -11,10 +11,9 @@ use std::path::PathBuf;
 
 use jolt_settings::LogProperties;
 use jolt_settings::log_properties::LogProperty;
+use jolt_vcs_log::{AppliedText, DateFilter, Filters};
 
 use crate::changes_comparator::system_independent;
-use crate::log_filterer::AppliedText;
-use crate::log_filters::{DateFilter, Filters};
 
 /// `TextFilterSettings`.
 const REGEX: LogProperty = ("TEXT_FILTER_SETTINGS.REGEX", false);

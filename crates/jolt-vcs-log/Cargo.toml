@@ -1,0 +1,15 @@
+[package]
+name = "jolt-vcs-log"
+description = "The log of a repository: its graph, and which commits filters let through."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jolt-git.workspace = true
+jolt-util.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -15,12 +15,12 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme as _, live_indicator};
+use jolt_vcs_log::{Collapsed, GraphOptions};
 
 use super::{GitLogView, LogRequest};
 use crate::changes_tree::toggle_entry;
 use crate::filter_popups::FilterOwner as _;
 use crate::main_menu::log_message;
-use crate::permanent_graph::{Collapsed, GraphOptions};
 
 /// `MainVcsLogUiProperties.GRAPH_OPTIONS`.
 const GRAPH_OPTIONS: &str = "GRAPH_OPTIONS";

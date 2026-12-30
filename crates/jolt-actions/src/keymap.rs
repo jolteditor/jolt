@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use jolt_util::strings::java_hash;
+
 /// One key press with modifiers. `key` uses gpui's key names (`a`, `f5`, `backspace`, `/`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyStroke {
@@ -403,11 +405,6 @@ impl ResolvedKeymap {
         }
         bound
     }
-}
-
-/// `String.hashCode`.
-pub fn java_hash(text: &str) -> i32 {
-    text.encode_utf16().fold(0i32, |hash, unit| hash.wrapping_mul(31).wrapping_add(unit as i32))
 }
 
 /// Puts items in the order a `java.util.HashMap` they were added to one by one lists them: by
