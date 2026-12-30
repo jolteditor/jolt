@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{Action, App, TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext, px, size};
 use jolt_actions::MenuEntry;
@@ -168,7 +169,11 @@ fn actions(cx: &App) -> Vec<(String, Box<dyn Action>)> {
 
 /// A new folder in that of the test's process; none in any other process.
 pub(crate) fn own_folder() -> Option<tempfile::TempDir> {
-    Some(tempfile::tempdir_in(std::env::var_os(OWN_FOLDER)?).expect("a folder"))
+    // A search of projects finds parts of their paths too, so a random name would be found now and then.
+    static MADE: AtomicUsize = AtomicUsize::new(1);
+    let name = MADE.fetch_add(1, Ordering::Relaxed).to_string();
+    let folder = tempfile::Builder::new().prefix(&name).rand_bytes(0).tempdir_in(std::env::var_os(OWN_FOLDER)?);
+    Some(folder.expect("a folder"))
 }
 
 /// The program without a project, with its settings in `folder`.
