@@ -68,14 +68,22 @@ impl Rules {
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkerPath {
     rules: Rules,
-    /// As the system has it, which need not be Unicode.
+    /// As the system has it, which need not be Unicode. Windows takes two separators, of which this has `\` only, so that a folder
+    /// has one path: git tells some with `/`.
     text: Vec<u8>,
 }
 
 impl WorkerPath {
+    fn new(rules: Rules, mut text: Vec<u8>) -> Self {
+        if rules == Rules::Windows {
+            text.iter_mut().filter(|byte| **byte == b'/').for_each(|byte| *byte = b'\\');
+        }
+        Self { rules, text }
+    }
+
     /// For a worker, and for what Jolt knows to be local.
     pub fn of_this_computer(path: &Path) -> Self {
-        Self { rules: Rules::HERE, text: convert::bytes(path) }
+        Self::new(Rules::HERE, convert::bytes(path))
     }
 
     /// For a worker, whose own files these are. `None` if the path is of another system.
@@ -163,7 +171,7 @@ impl Field<wire::Path> for WorkerPath {
             wire::System::Unix => Rules::Unix,
             wire::System::Windows => Rules::Windows,
         };
-        if path.text.is_empty() { Err(Unknown("path")) } else { Ok(Self { rules, text: path.text }) }
+        if path.text.is_empty() { Err(Unknown("path")) } else { Ok(Self::new(rules, path.text)) }
     }
 }
 
@@ -187,11 +195,11 @@ mod tests {
     use super::*;
 
     fn unix(text: &str) -> WorkerPath {
-        WorkerPath { rules: Rules::Unix, text: text.into() }
+        WorkerPath::new(Rules::Unix, text.into())
     }
 
     fn windows(text: &str) -> WorkerPath {
-        WorkerPath { rules: Rules::Windows, text: text.into() }
+        WorkerPath::new(Rules::Windows, text.into())
     }
 
     #[test]
@@ -201,6 +209,8 @@ mod tests {
         assert_eq!(windows(r"C:\work").join("a/b.rs"), windows(r"C:\work\a\b.rs"));
         assert_eq!(unix(r"/home/a\b").file_name().as_deref(), Some(r"a\b"));
         assert_eq!(windows(r"C:\home/a\b").file_name().as_deref(), Some("b"));
+        assert_eq!((windows("C:/work/a"), windows("C:/work/a").to_string().as_str()), (windows(r"C:\work\a"), r"C:\work\a"));
+        assert_ne!(unix("/a/b"), unix(r"/a\b"));
     }
 
     #[test]
