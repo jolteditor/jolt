@@ -11,7 +11,7 @@ use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Window, div, px, size,
 };
-use jolt_protocol::{Origin, WorkerPath, WorktreeOf};
+use jolt_protocol::{GitOrigin, GitWorktreeOf, WorkerPath};
 use jolt_settings::trusted_projects;
 use jolt_ui::button::{self, Button};
 use jolt_ui::checkbox::{self, CheckBox};
@@ -108,9 +108,9 @@ fn short_name(path: &Path, length: usize) -> String {
 }
 
 impl Others {
-    fn new(root: &Path, worktree_of: Option<&WorktreeOf>) -> Option<Self> {
+    fn new(root: &Path, worktree_of: Option<&GitWorktreeOf>) -> Option<Self> {
         match worktree_of {
-            Some(WorktreeOf { shared, main }) => {
+            Some(GitWorktreeOf { shared, main }) => {
                 let folder = main.as_ref().and_then(WorkerPath::to_path_buf);
                 let shared = shared.as_ref()?.to_path_buf()?;
                 // Those of a bare repository are often in the same folder as a hidden one with it.
@@ -194,7 +194,7 @@ impl Focusable for TrustPopup {
 }
 
 impl TrustPopup {
-    pub fn new(root: PathBuf, origin: Origin, by_itself: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: PathBuf, origin: GitOrigin, by_itself: bool, cx: &mut Context<Self>) -> Self {
         let is_worktree = origin.worktree_of.is_some();
         let branch = origin.branch.filter(|_| is_worktree);
         let remote = origin.remote.and_then(|remote| shown_remote(&remote));
@@ -383,13 +383,13 @@ mod tests {
         let here = |path: &Path| WorkerPath::of_this_computer(path);
         for (shared, main, name) in [("app/.git", Some("app"), "app"), ("store/.bare", None, "store"), ("lib.git", None, "lib.git")] {
             let shared = folder.join(shared);
-            let worktree_of = WorktreeOf { shared: Some(here(&shared)), main: main.map(|main| here(&folder.join(main))) };
+            let worktree_of = GitWorktreeOf { shared: Some(here(&shared)), main: main.map(|main| here(&folder.join(main))) };
             let others = Others::new(&folder.join("side"), Some(&worktree_of)).expect("its repository");
             assert_eq!(others.check_box_text().0, format!("Trust all worktrees of '{name}', including new ones"));
             assert!(matches!(others, Others::Worktrees { shared: known, .. } if known == shared));
         }
         // It only claims to be one.
-        assert_eq!(Others::new(&folder.join("side"), Some(&WorktreeOf { shared: None, main: None })), None);
+        assert_eq!(Others::new(&folder.join("side"), Some(&GitWorktreeOf { shared: None, main: None })), None);
         assert_eq!(Others::new(&folder.join("app"), None), Some(Others::Projects(folder)));
     }
 

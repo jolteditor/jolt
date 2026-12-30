@@ -35,7 +35,7 @@ use gpui::{
 };
 use jolt_editor::Editor;
 use jolt_git::{Commit, FileStatus, Repository, Status, StatusRecord};
-use jolt_protocol::{Changes, ChangesByKind, ReadChanges, WorkerPath};
+use jolt_protocol::{GitChanges, GitChangesByKind, ReadGitChanges, WorkerPath};
 use jolt_settings::{AppFlags, VcsAppOption};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, OptionButton, OptionList};
@@ -445,11 +445,11 @@ impl CommitView {
         self.editors.update(cx, |editors, cx| editors.refresh_staged_documents(cx)).ok();
         let on_worker = |paths: Vec<PathBuf>| paths.iter().map(|path| WorkerPath::of_this_computer(path)).collect();
         let request =
-            |folder| ReadChanges { folder, by_stage: staging, unsaved: on_worker(unsaved), unsaved_staged: on_worker(unsaved_staged) };
+            |folder| ReadGitChanges { folder, by_stage: staging, unsaved: on_worker(unsaved), unsaved_staged: on_worker(unsaved_staged) };
         let answer = crate::workers::ask(&self.root, request, cx);
         let number = self.refreshes.next();
         cx.spawn(async move |this, cx| {
-            let Some(Changes { changes: mut result, prepared_message, commit_template }) = answer.await.flatten() else { return };
+            let Some(GitChanges { changes: mut result, prepared_message, commit_template }) = answer.await.flatten() else { return };
             this.update(cx, |this, cx| {
                 if !this.refreshes.is_current(number) {
                     return;
@@ -461,7 +461,7 @@ impl CommitView {
                 let root = this.repository.as_ref().map(|repository| repository.root().to_path_buf()).unwrap_or_default();
                 let project = this.root.clone();
                 match &mut result {
-                    Ok(ChangesByKind::Status(status)) => {
+                    Ok(GitChangesByKind::Status(status)) => {
                         let changed = status.changes.iter().map(|change| (root.join(&change.path), change.status.into()));
                         let unversioned = status.unversioned.iter().map(|path| (root.join(path), PathStatus::Unversioned));
                         let moved = status.changes.iter().filter_map(|change| change.old_path.as_ref()).map(|path| root.join(path));
@@ -471,7 +471,7 @@ impl CommitView {
                             status.ignored.clear();
                         }
                     }
-                    Ok(ChangesByKind::Records(records)) => {
+                    Ok(GitChangesByKind::Records(records)) => {
                         let statuses = records.iter().filter(|record| !record.is_ignored()).map(|record| {
                             let status = if record.is_untracked() { None } else { record.staged_status().or(record.unstaged_status()) };
                             (root.join(&record.path), status.into())
@@ -484,7 +484,7 @@ impl CommitView {
                     Err(_) => {}
                 }
                 match result {
-                    Ok(ChangesByKind::Status(status)) => {
+                    Ok(GitChangesByKind::Status(status)) => {
                         // Files that no longer change leave the commit.
                         let present: HashSet<&PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
@@ -505,7 +505,7 @@ impl CommitView {
                         this.release_partial_changes(cx);
                         this.error = None;
                     }
-                    Ok(ChangesByKind::Records(records)) => {
+                    Ok(GitChangesByKind::Records(records)) => {
                         this.error = None;
                         this.set_records(records, cx);
                     }

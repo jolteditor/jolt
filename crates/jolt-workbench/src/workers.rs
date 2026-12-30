@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use gpui::{App, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{Ask, Client, MachinePath, ReadRepositories, Repository, WorkerPath, pipe};
+use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, WorkerPath, pipe};
 
 struct Workers {
     local: Client,
@@ -37,8 +37,8 @@ pub(crate) fn folders(roots: &[PathBuf]) -> Vec<WorkerPath> {
 }
 
 /// The repository that the project at `root` is in, with its worktrees.
-pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFuture<'static, Option<Repository>> {
-    let answer = ask(root, |folder| ReadRepositories { folders: vec![folder], with_commits }, cx);
+pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFuture<'static, Option<GitRepository>> {
+    let answer = ask(root, |folder| ReadGitRepositories { folders: vec![folder], with_commits }, cx);
     Box::pin(async move { answer.await?.pop()? })
 }
 

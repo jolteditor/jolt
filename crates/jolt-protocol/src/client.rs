@@ -223,10 +223,10 @@ mod tests {
     use jolt_git::{CheckedOut, RepositoryState};
 
     use super::*;
-    use crate::{MachinePath, ReadChanges, ReadCheckedOut, pipe};
+    use crate::{MachinePath, ReadGitChanges, ReadGitCheckedOut, pipe};
 
-    fn request(folder: &str) -> ReadCheckedOut {
-        ReadCheckedOut { folder: MachinePath::local(folder.as_ref()).on_machine().clone() }
+    fn request(folder: &str) -> ReadGitCheckedOut {
+        ReadGitCheckedOut { folder: MachinePath::local(folder.as_ref()).on_machine().clone() }
     }
 
     fn checked_out(branch: &str) -> Option<CheckedOut> {
@@ -251,7 +251,7 @@ mod tests {
         while let Ok(message) = there.incoming.try_recv() {
             match wire::decoded(&message).unwrap().unwrap() {
                 wire::envelope::Kind::Greeting(greeting) => assert_eq!(Greeting::from_wire(greeting), Ok(Greeting::of_client())),
-                wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadCheckedOut(request)) }) => {
+                wire::envelope::Kind::Request(wire::Request { number, kind: Some(wire::request::Kind::ReadGitCheckedOut(request)) }) => {
                     requests.push((number, String::from_utf8(request.folder.unwrap().text).unwrap()));
                 }
                 other => panic!("{other:?}"),
@@ -260,10 +260,10 @@ mod tests {
         assert_eq!(requests.iter().map(|(_, folder)| folder.as_str()).collect::<Vec<_>>(), ["/first", "/second"]);
         // The second is answered first.
         for (number, folder) in requests.iter().rev() {
-            respond(&there, *number, Response::ReadCheckedOut(checked_out(folder)).encoded());
+            respond(&there, *number, Response::ReadGitCheckedOut(checked_out(folder)).encoded());
         }
         // One that nobody waits for.
-        respond(&there, 99, Response::ReadCheckedOut(None).encoded());
+        respond(&there, 99, Response::ReadGitCheckedOut(None).encoded());
         drop(there);
         block_on(read_answers);
         assert_eq!(block_on(first), Ok(checked_out("/first")));
@@ -296,7 +296,7 @@ mod tests {
         let (here, there) = pipe();
         let (client, read_answers) = Client::new(here);
         let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
-        let delete = crate::DeleteWorktree { folder: folder.clone(), worktree: folder, files_first: false };
+        let delete = crate::DeleteGitWorktree { folder: folder.clone(), worktree: folder, files_first: false };
         let sent = || std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
         drop(client.ask(delete.clone()));
         assert!(matches!(sent().last(), Some(wire::envelope::Kind::Request(wire::Request { number: 1, .. }))));
@@ -308,7 +308,7 @@ mod tests {
         // The worker still says what has become of it.
         let line = wire::Progress { number: 2, line: "Deleting".into() };
         there.outgoing.try_send(wire::encoded(wire::envelope::Kind::Progress(line))).unwrap();
-        respond(&there, 2, Response::DeleteWorktree(Ok(())).encoded());
+        respond(&there, 2, Response::DeleteGitWorktree(Ok(())).encoded());
         drop(there);
         block_on(read_answers);
         assert_eq!((block_on(asked), progress.line().as_str()), (Ok(Ok(())), "Deleting"));
@@ -319,13 +319,13 @@ mod tests {
         let (here, there) = pipe();
         let (client, read_answers) = Client::new(here);
         let unknown = client.ask(request("/a"));
-        assert!(client.supports::<ReadCheckedOut>());
-        greet(&there, Greeting { requests: vec![ReadChanges::NAME.to_owned()], ..Greeting::of_worker() });
+        assert!(client.supports::<ReadGitCheckedOut>());
+        greet(&there, Greeting { requests: vec![ReadGitChanges::NAME.to_owned()], ..Greeting::of_worker() });
         respond(&there, 1, wire::response::Kind::NotSupported(wire::NotSupported {}));
         drop(there);
         block_on(read_answers);
         assert_eq!(block_on(unknown), Err(NoAnswer::NotSupported));
-        assert!(client.supports::<ReadChanges>() && !client.supports::<ReadCheckedOut>());
+        assert!(client.supports::<ReadGitChanges>() && !client.supports::<ReadGitCheckedOut>());
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(block_on(client.ask(request("/a"))), Err(NoAnswer::OtherVersion(worker)));
     }
 
-    /// Messages of a newer version, written by hand: a field 1000 isn't in `worker.proto`.
+    /// Messages of a newer version, written by hand: a field 1000 isn't in the .proto files.
     #[test]
     fn a_worker_answers_a_newer_jolt() {
         let (here, there) = pipe();
@@ -346,7 +346,7 @@ mod tests {
         here.outgoing.try_send(vec![0xc2, 0x3e, 0x00]).unwrap();
         here.outgoing.try_send(vec![0x12, 0x05, 0x08, 0x07, 0xc2, 0x3e, 0x00]).unwrap();
         // One without its folder.
-        let incomplete = wire::request::Kind::ReadCheckedOut(wire::ReadCheckedOut::default());
+        let incomplete = wire::request::Kind::ReadGitCheckedOut(wire::ReadGitCheckedOut::default());
         let incomplete = wire::Request { number: 8, kind: Some(incomplete) };
         here.outgoing.try_send(wire::encoded(wire::envelope::Kind::Request(incomplete))).unwrap();
         here.outgoing.close();

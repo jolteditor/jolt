@@ -2188,7 +2188,7 @@ impl Workbench {
             self.toolbar.branch = Some(BranchWidget::safe_mode());
             return;
         }
-        let answer = crate::workers::ask(&self.root, |folder| jolt_protocol::ReadCheckedOut { folder }, cx);
+        let answer = crate::workers::ask(&self.root, |folder| jolt_protocol::ReadGitCheckedOut { folder }, cx);
         let answer = match crate::workers::in_time(answer, cx) {
             Ok(checked_out) => return self.show_branch(number, checked_out, cx),
             Err(answer) => answer,

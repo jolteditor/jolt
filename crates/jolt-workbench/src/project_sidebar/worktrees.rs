@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{Context, Pixels, Point, SharedString, Window};
-use jolt_protocol::ReadRepositories;
+use jolt_protocol::ReadGitRepositories;
 use jolt_settings::AppProperties;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuItem};
 use jolt_ui::tree::TreeNode;
@@ -41,7 +41,7 @@ pub(crate) struct Worktree {
 
 impl Repository {
     /// The one that was read for the project in `folder`, if that is its top folder. The worktrees of another are listed with that.
-    fn of(folder: &Path, read: jolt_protocol::Repository) -> Option<Self> {
+    fn of(folder: &Path, read: jolt_protocol::GitRepository) -> Option<Self> {
         if read.root.to_path_buf()? != folder {
             return None;
         }
@@ -56,14 +56,14 @@ impl Repository {
 
 impl Worktree {
     /// Those beside the repository's own folder, the one used last first.
-    fn beside(all: Vec<jolt_protocol::Worktree>) -> Vec<Self> {
+    fn beside(all: Vec<jolt_protocol::GitWorktree>) -> Vec<Self> {
         let linked = all.into_iter().filter(|worktree| !worktree.is_main && worktree.is_there);
         let mut linked: Vec<_> = linked.filter_map(Self::of).collect();
         linked.sort_by(|a, b| b.used.cmp(&a.used));
         linked
     }
 
-    fn of(read: jolt_protocol::Worktree) -> Option<Self> {
+    fn of(read: jolt_protocol::GitWorktree) -> Option<Self> {
         let root = read.folder.to_path_buf()?;
         let head = read.branch.clone().unwrap_or_else(|| name_of(&root).to_string());
         let name = if is_generated(&head) { read.message.unwrap_or(head) } else { head };
@@ -81,7 +81,7 @@ pub(crate) struct Folder {
 }
 
 /// The folders of the repository, its own first and then the one used last first; none when it has no other.
-pub(crate) fn folders(repository: jolt_protocol::Repository) -> Vec<Folder> {
+pub(crate) fn folders(repository: jolt_protocol::GitRepository) -> Vec<Folder> {
     let main = repository.worktrees.iter().find(|worktree| worktree.is_main).cloned();
     let linked = Worktree::beside(repository.worktrees);
     if linked.is_empty() {
@@ -119,7 +119,7 @@ impl ProjectSidebar {
     pub(super) fn read_repositories(&mut self, cx: &mut Context<Self>) {
         let projects = self.members().into_iter().filter_map(|item| if let Item::Project(root) = item { Some(root) } else { None });
         let projects: Vec<PathBuf> = projects.chain(self.closed.iter().cloned()).collect();
-        let read = workers::ask_local(ReadRepositories { folders: workers::folders(&projects), with_commits: false }, cx);
+        let read = workers::ask_local(ReadGitRepositories { folders: workers::folders(&projects), with_commits: false }, cx);
         self.reading = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else { return };
             let read = projects.into_iter().zip(read).filter_map(|(root, read)| Some((Repository::of(&root, read?)?, root)));

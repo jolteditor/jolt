@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use jolt_git::{Error, Ref, RefKind, Repository};
-use jolt_protocol::{Changes, ChangesByKind, LocalBranch, ReadChanges, Refs, WorkerPath};
+use jolt_protocol::{GitChanges, GitChangesByKind, GitRefs, LocalGitBranch, ReadGitChanges, WorkerPath};
 
 use crate::unsaved::Unsaved;
 
@@ -18,25 +18,25 @@ pub(crate) fn changeable(folder: &WorkerPath) -> Result<Repository, Error> {
     repository(folder).ok_or_else(|| Error(format!("{folder} has no repository that Git may change")))
 }
 
-pub(crate) fn refs(folder: &WorkerPath) -> Option<Refs> {
+pub(crate) fn refs(folder: &WorkerPath) -> Option<GitRefs> {
     let repository = repository(folder)?;
     let remotes = repository.remotes().unwrap_or_default();
     let in_out = repository.in_out_counts();
     let others = repository.worktrees().into_iter().filter(|worktree| worktree.path != repository.root());
     let elsewhere: HashMap<String, PathBuf> = others.filter_map(|worktree| Some((worktree.branch?, worktree.path))).collect();
-    let mut refs = Refs {
+    let mut refs = GitRefs {
         current: repository.current_branch(),
         head: repository.head(),
         has_remotes: !remotes.is_empty(),
         default_branch: repository.default_branch(),
-        ..Refs::default()
+        ..GitRefs::default()
     };
     for Ref { name, kind, upstream, .. } in repository.refs().unwrap_or_default() {
         match kind {
             RefKind::LocalBranch => {
                 let (incoming, outgoing) = in_out.get(&name).copied().unwrap_or_default();
                 let worktree = elsewhere.get(&name).map(|folder| WorkerPath::of_this_computer(folder));
-                refs.locals.push(LocalBranch { upstream: upstream.map(|(_, name)| name), incoming, outgoing, worktree, name });
+                refs.locals.push(LocalGitBranch { upstream: upstream.map(|(_, name)| name), incoming, outgoing, worktree, name });
             }
             // What the remote has checked out has the remote's name.
             RefKind::RemoteBranch if remotes.contains(&name) => {}
@@ -53,22 +53,22 @@ pub(crate) fn branch(folder: &WorkerPath) -> Option<String> {
     Repository::locate(&folder.to_path_buf()?)?.current_branch()
 }
 
-pub(crate) fn changes(request: ReadChanges) -> Option<Changes> {
+pub(crate) fn changes(request: ReadGitChanges) -> Option<GitChanges> {
     let repository = repository(&request.folder)?;
     let paths = |paths: Vec<WorkerPath>| paths.iter().filter_map(WorkerPath::to_path_buf).collect::<Vec<PathBuf>>();
     let unsaved = Unsaved { files: paths(request.unsaved), staged: paths(request.unsaved_staged) };
     let changes = if request.by_stage {
         repository.status_records(true).map(|mut records| {
             unsaved.add_to_records(&mut records, &repository);
-            ChangesByKind::Records(records)
+            GitChangesByKind::Records(records)
         })
     } else {
         repository.status(true).map(|mut status| {
             unsaved.add_to_status(&mut status, &repository);
-            ChangesByKind::Status(status)
+            GitChangesByKind::Status(status)
         })
     };
-    Some(Changes {
+    Some(GitChanges {
         changes: changes.map_err(|error| error.to_string()),
         prepared_message: repository.prepared_message(),
         commit_template: repository.commit_template(),

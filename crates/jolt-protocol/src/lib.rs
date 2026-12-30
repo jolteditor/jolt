@@ -1,8 +1,9 @@
 //! What Jolt and the worker of a project say to each other. The worker has the project's files and runs its programs, in Jolt
 //! itself for a local project. `docs/remote.md` has the plan.
 //!
-//! `proto/worker.proto` defines the messages. The types made from it stay in this crate, which has a type of its own or of
-//! `jolt-git` for each, so that a change of those doesn't change the messages.
+//! The files in `proto` define the messages: `connection.proto` what every connection needs, `shared.proto` what several features
+//! have, and one for each feature, such as `git.proto`. The types made from them stay in this crate. The others get types of its
+//! own or of `jolt-git`, so that a change of those doesn't change the messages.
 
 mod client;
 mod convert;
@@ -13,16 +14,17 @@ mod server;
 
 pub use client::{Asked, Client, NoAnswer};
 pub use messages::{
-    AddWorktree, AddedWorktree, Answers, Ask, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion,
-    FileInRepository, FileState, FindRepositories, FindRoots, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges,
-    ReadCheckedOut, ReadFileState, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs,
-    Repository, RepositoryAtHome, RepositoryStatus, Request, Worktree, WorktreeLoss, WorktreeOf,
+    AddGitWorktree, AddedGitWorktree, Answers, Ask, DeleteGitWorktree, DeleteUnchangedGitWorktree, FileInGitRepository,
+    FindGitRepositories, FindGitRoots, GitBranchInUse, GitChanges, GitChangesByKind, GitFileState, GitOrigin, GitRefs, GitRepository,
+    GitRepositoryAtHome, GitRepositoryStatus, GitWorktree, GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, LocalGitBranch,
+    MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut, ReadGitCurrentBranches, ReadGitFileState, ReadGitOrigin, ReadGitPending,
+    ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss, ReadGitWorktreePending, Request,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, pipe};
 pub use server::serve;
 
-/// The types made from `proto/worker.proto`.
+/// The types made from the files in `proto`.
 mod wire {
     #![allow(clippy::all)]
     include!(concat!(env!("OUT_DIR"), "/jolt.worker.rs"));

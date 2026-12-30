@@ -15,7 +15,10 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, Global, Window};
 use jolt_git::{Error, NewWorktree, Progress, RefKind};
-use jolt_protocol::{AddWorktree, AddedWorktree, BranchInUse, DeleteWorktree, ReadRefs, ReadWorktreeLoss, Refs, Repository, WorktreeLoss};
+use jolt_protocol::{
+    AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, GitBranchInUse, GitRefs, GitRepository, GitWorktreeLoss, ReadGitRefs,
+    ReadGitWorktreeLoss,
+};
 use jolt_settings::{ProjectProperties, trusted_projects};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, INSET_X};
@@ -42,7 +45,7 @@ const DELETE_FAILED: &str = "git.working.tree.not.deleted";
 /// branch or tag `from` if there is one, makes it and opens it.
 pub(crate) fn new_worktree(root: PathBuf, from: Option<(RefKind, String)>, cx: &mut App) {
     let repository = workers::repository(&root, false, cx);
-    let refs = workers::ask(&root, |folder| ReadRefs { folder }, cx);
+    let refs = workers::ask(&root, |folder| ReadGitRefs { folder }, cx);
     cx.spawn(async move |cx| {
         // There are no branches if git may not run (`GitCreateWorkingTreeAction.update`).
         let (Some(repository), Some(Some(refs))) = futures::join!(repository, refs) else { return };
@@ -61,7 +64,14 @@ pub(crate) fn new_worktree(root: PathBuf, from: Option<(RefKind, String)>, cx: &
     .detach();
 }
 
-fn show_dialog(root: PathBuf, repository: Repository, refs: Refs, from: Option<(RefKind, String)>, window: &mut Window, cx: &mut App) {
+fn show_dialog(
+    root: PathBuf,
+    repository: GitRepository,
+    refs: GitRefs,
+    from: Option<(RefKind, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let location = usual_location(&root, repository.root.to_path_buf().as_deref().unwrap_or(&root));
     let content = cx.new(|cx| NewWorktreeDialog::new(&repository, refs, from.as_ref(), &location.display().to_string(), window, cx));
     let (preferred, least) = content.update(cx, |dialog, cx| {
@@ -119,10 +129,10 @@ fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
     });
     let NewWorktree { folder, from, branch, is_trusted } = chosen.worktree.clone();
     let worktree = workers::folder(&folder);
-    let add = |folder| AddWorktree { folder, worktree, from, branch, is_trusted, shares_branch };
+    let add = |folder| AddGitWorktree { folder, worktree, from, branch, is_trusted, shares_branch };
     let added = workers::change(&root, add, &progress, cx);
     cx.spawn(async move |cx| {
-        let added = added.await.unwrap_or_else(AddedWorktree::Failed);
+        let added = added.await.unwrap_or_else(AddedGitWorktree::Failed);
         cx.update(|cx| {
             if let Some((processes, id)) = process {
                 processes.update(cx, |processes, cx| processes.finish(id, cx));
@@ -130,14 +140,14 @@ fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
             // The list of projects reads the repository's files again.
             cx.default_global::<crate::WorktreesChanged>();
             match added {
-                AddedWorktree::Cancelled => {}
-                AddedWorktree::Made(made) => {
+                AddedGitWorktree::Cancelled => {}
+                AddedGitWorktree::Made(made) => {
                     let folder = made.to_path_buf().unwrap_or(folder);
                     trusted_projects::worktree_made(&folder, chosen.is_own, cx);
                     crate::open_or_activate(folder, cx);
                 }
-                AddedWorktree::InUse(in_use) if !shares_branch => ask_to_share(root, chosen, in_use, cx),
-                AddedWorktree::InUse(BranchInUse { error, .. }) | AddedWorktree::Failed(error) => failed(&root, &error, cx),
+                AddedGitWorktree::InUse(in_use) if !shares_branch => ask_to_share(root, chosen, in_use, cx),
+                AddedGitWorktree::InUse(GitBranchInUse { error, .. }) | AddedGitWorktree::Failed(error) => failed(&root, &error, cx),
             }
         });
     })
@@ -158,7 +168,7 @@ pub(crate) fn conflict(branch: &str, folder: &Path, buttons: &[&'static str]) ->
 }
 
 /// `confirmCreateWorktreeIgnoringOtherWorktree`: another worktree has the branch, which git only gives to a second one when it is told.
-fn ask_to_share(root: PathBuf, chosen: Chosen, BranchInUse { branch, folder, error }: BranchInUse, cx: &mut App) {
+fn ask_to_share(root: PathBuf, chosen: Chosen, GitBranchInUse { branch, folder, error }: GitBranchInUse, cx: &mut App) {
     let options = conflict(&branch, &folder.to_path_buf().unwrap_or_default(), &["Create Anyway", "&Cancel"]);
     projects_window::with_window(cx, move |_, window, cx| {
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
@@ -188,7 +198,7 @@ pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
         crate::workbench::save_all(cx);
     }
     let worktree = workers::folder(&folder);
-    let read = workers::ask(&main, |folder| ReadWorktreeLoss { folder, worktree }, cx);
+    let read = workers::ask(&main, |folder| ReadGitWorktreeLoss { folder, worktree }, cx);
     cx.spawn(async move |cx| {
         let Some(Some(loss)) = read.await else { return };
         cx.update(|cx| {
@@ -226,7 +236,7 @@ pub(crate) fn counted(count: usize, what: &str) -> String {
 }
 
 /// What is asked, and what goes with the folder. Commits go with it only if no branch has them.
-fn question(folder: &Path, loss: &WorktreeLoss, is_open: bool) -> String {
+fn question(folder: &Path, loss: &GitWorktreeLoss, is_open: bool) -> String {
     let mut lost = Vec::new();
     if loss.files > 0 {
         lost.push(counted(loss.files, "changed file"));
@@ -252,7 +262,7 @@ fn question(folder: &Path, loss: &WorktreeLoss, is_open: bool) -> String {
 fn what_the_question_says() {
     let folder = Path::new("/work/app-side");
     let ask = |files, commits, worktrees, is_detached, is_open| {
-        question(folder, &WorktreeLoss { files, commits, worktrees, is_detached, branch: None }, is_open)
+        question(folder, &GitWorktreeLoss { files, commits, worktrees, is_detached, branch: None }, is_open)
             .replace("Delete worktree at /work/app-side?", "")
     };
     assert_eq!(ask(0, 2, 0, false, false), "");
@@ -292,7 +302,7 @@ fn delete(main: PathBuf, folder: PathBuf, branch: Option<String>, files_first: b
         (processes, id)
     });
     let worktree = workers::folder(&folder);
-    let run = workers::change(&main, |folder| DeleteWorktree { folder, worktree, files_first }, &Progress::default(), cx);
+    let run = workers::change(&main, |folder| DeleteGitWorktree { folder, worktree, files_first }, &Progress::default(), cx);
     cx.spawn(async move |cx| {
         let deleted = run.await.flatten();
         cx.update(|cx| {

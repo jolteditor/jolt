@@ -46,7 +46,7 @@ use crate::workers;
 use futures::future::BoxFuture;
 use gpui::{App, Context, Window};
 use jolt_git::{FileStatus, Repository, RepositoryState};
-use jolt_protocol::{FileState, FindRoots, ReadFileState, RepositoryStatus, WorkerPath};
+use jolt_protocol::{FindGitRoots, GitFileState, GitRepositoryStatus, ReadGitFileState, WorkerPath};
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
 
@@ -103,7 +103,7 @@ pub(crate) struct VcsContext {
     pub staging: bool,
     /// Whether git ignores the file (`ChangeListManager.isIgnoredFile`).
     pub ignored: bool,
-    pub repository: RepositoryStatus,
+    pub repository: GitRepositoryStatus,
 }
 
 impl VcsContext {
@@ -123,7 +123,7 @@ impl VcsContext {
 #[derive(Clone)]
 pub(crate) struct KnownRepository {
     root: PathBuf,
-    status: RepositoryStatus,
+    status: GitRepositoryStatus,
 }
 
 /// What a file or folder is, and what git has of it: the part of a [`FileContext`] that is read where the project is.
@@ -138,11 +138,11 @@ impl FileInfo {
     pub fn read(path: &Path, known: Option<KnownRepository>, cx: &mut App) -> BoxFuture<'static, Self> {
         let staging = crate::VcsSettings::get(cx).staging_area;
         let root = known.as_ref().map(|known| workers::folder(&known.root));
-        let answer = workers::ask(path, |path| ReadFileState { path, known: root }, cx);
+        let answer = workers::ask(path, |path| ReadGitFileState { path, known: root }, cx);
         Box::pin(async move { Self::of(answer.await.unwrap_or_default(), known, staging) })
     }
 
-    fn of(state: FileState, known: Option<KnownRepository>, staging: bool) -> Self {
+    fn of(state: GitFileState, known: Option<KnownRepository>, staging: bool) -> Self {
         let vcs = state.in_repository.and_then(|file| {
             let root = file.root.to_path_buf()?;
             let (has_log, known) = known.map_or((true, None), |known| (known.root == root, Some(known.status)));
@@ -1624,7 +1624,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
         return jolt_ui::popup_menu::ContextMenu::show_list_with(view, menu, title, entries, position, style, |_, _, _, _| {}, window, cx);
     }
     let files = files.to_vec();
-    let roots = workers::ask(&root, |_| FindRoots { paths: workers::folders(&files) }, cx);
+    let roots = workers::ask(&root, |_| FindGitRoots { paths: workers::folders(&files) }, cx);
     let show = move |view: &mut V, roots: Option<Vec<Option<WorkerPath>>>, window: &mut Window, cx: &mut Context<V>| {
         let mut roots = roots.unwrap_or_default().into_iter();
         let in_repository = |path| (path, roots.next().flatten().and_then(|root| root.to_path_buf()));

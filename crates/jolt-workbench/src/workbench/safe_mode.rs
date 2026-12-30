@@ -4,7 +4,7 @@
 use gpui::{
     AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
-use jolt_protocol::{Origin, ReadOrigin};
+use jolt_protocol::{GitOrigin, ReadGitOrigin};
 use jolt_settings::trusted_projects;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::current_theme::window as window_theme;
@@ -110,7 +110,7 @@ impl Workbench {
                 }
             });
         }
-        let origin = workers::ask(&self.root, |folder| ReadOrigin { folder }, cx);
+        let origin = workers::ask(&self.root, |folder| ReadGitOrigin { folder }, cx);
         match workers::in_time(origin, cx) {
             Ok(origin) => self.open_trust_popup(origin.unwrap_or_default(), by_itself, window, cx),
             Err(origin) => cx
@@ -122,7 +122,7 @@ impl Workbench {
         }
     }
 
-    fn open_trust_popup(&mut self, origin: Origin, by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_trust_popup(&mut self, origin: GitOrigin, by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
         // It may have taken a while to read.
         if self.trusted || self.trust_popup.is_some() {
             return;

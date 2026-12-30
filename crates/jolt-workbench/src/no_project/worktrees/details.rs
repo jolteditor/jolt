@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use futures::future::BoxFuture;
 use gpui::{App, Context, Global, Task};
 use jolt_git::Pending;
-use jolt_protocol::{MeasureWorktree, ReadWorktreePending};
+use jolt_protocol::{MeasureGitWorktree, ReadGitWorktreePending};
 use jolt_settings::trusted_projects::is_trusted;
 
 use super::WorktreesPage;
@@ -78,11 +78,11 @@ impl WorktreesPage {
         let read: BoxFuture<'static, Detail> = match kind {
             Kind::Pending => {
                 let worktree = workers::folder(&root);
-                let pending = workers::ask(&self.root, |folder| ReadWorktreePending { folder, worktree }, cx);
+                let pending = workers::ask(&self.root, |folder| ReadGitWorktreePending { folder, worktree }, cx);
                 Box::pin(async move { Detail { pending: pending.await.flatten(), size: None } })
             }
             Kind::Size => {
-                let size = workers::ask(&root, |folder| MeasureWorktree { folder }, cx);
+                let size = workers::ask(&root, |folder| MeasureGitWorktree { folder }, cx);
                 Box::pin(async move { Detail { pending: None, size: size.await.flatten() } })
             }
         };

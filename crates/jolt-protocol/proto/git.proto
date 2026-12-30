@@ -1,125 +1,23 @@
-// What Jolt and a worker say to each other. The two can be of different versions, so:
-// - A field's number and type never change. The number of one that is gone is `reserved`.
-// - A new field is one that the other side may not know. Who reads it must do without it.
-// - A new request is answered with `NotSupported` by an older worker.
-// - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
+// Git: repositories, their branches, worktrees and changes.
 
 syntax = "proto3";
 
 package jolt.worker;
 
-message Envelope {
-  oneof kind {
-    Greeting greeting = 1;
-    Request request = 2;
-    Response response = 3;
-    Cancel cancel = 4;
-    Progress progress = 5;
-  }
-}
-
-// The first message of each side.
-message Greeting {
-  uint32 version = 1;
-  // The oldest version that this side still works with.
-  uint32 oldest = 2;
-  // The requests that it answers, by their names in `Request`.
-  repeated string requests = 3;
-}
-
-message Request {
-  // The response has the same.
-  uint64 number = 1;
-  oneof kind {
-    ReadCheckedOut read_checked_out = 10;
-    ReadChanges read_changes = 11;
-    ReadBranches read_branches = 12;
-    ReadPending read_pending = 13;
-    ReadRepositories read_repositories = 14;
-    ReadOrigin read_origin = 15;
-    FindRepositories find_repositories = 16;
-    ReadWorktreePending read_worktree_pending = 17;
-    MeasureWorktree measure_worktree = 18;
-    ReadRefs read_refs = 19;
-    AddWorktree add_worktree = 20;
-    ReadWorktreeLoss read_worktree_loss = 21;
-    DeleteWorktree delete_worktree = 22;
-    DeleteUnchangedWorktree delete_unchanged_worktree = 23;
-    ReadFileState read_file_state = 24;
-    FindRoots find_roots = 25;
-  }
-}
-
-message Response {
-  uint64 number = 1;
-  oneof kind {
-    NotSupported not_supported = 2;
-    // The request lacks something, or has what the worker doesn't know.
-    Invalid invalid = 3;
-    // The answers have the numbers of their requests.
-    ReadCheckedOutAnswer read_checked_out = 10;
-    ReadChangesAnswer read_changes = 11;
-    ReadBranchesAnswer read_branches = 12;
-    ReadPendingAnswer read_pending = 13;
-    ReadRepositoriesAnswer read_repositories = 14;
-    ReadOriginAnswer read_origin = 15;
-    FindRepositoriesAnswer find_repositories = 16;
-    ReadWorktreePendingAnswer read_worktree_pending = 17;
-    MeasureWorktreeAnswer measure_worktree = 18;
-    ReadRefsAnswer read_refs = 19;
-    AddWorktreeAnswer add_worktree = 20;
-    ReadWorktreeLossAnswer read_worktree_loss = 21;
-    DeleteWorktreeAnswer delete_worktree = 22;
-    DeleteUnchangedWorktreeAnswer delete_unchanged_worktree = 23;
-    ReadFileStateAnswer read_file_state = 24;
-    FindRootsAnswer find_roots = 25;
-  }
-}
-
-message NotSupported {}
-
-// Stops what a request does, which may be done already. One that changes something is answered nevertheless. For the others
-// there need not be an answer, as nobody waits for it.
-message Cancel {
-  uint64 number = 1;
-}
-
-// What the program that runs for a request reported last.
-message Progress {
-  uint64 number = 1;
-  string line = 2;
-}
-
-message Invalid {
-  string what = 1;
-}
-
-// The full path of a file or folder, as the bytes that its system has for it. They need not be Unicode.
-message Path {
-  bytes text = 1;
-  System system = 2;
-}
-
-enum System {
-  SYSTEM_UNSPECIFIED = 0;
-  // `/` divides the parts.
-  SYSTEM_UNIX = 1;
-  // `\` and `/` do.
-  SYSTEM_WINDOWS = 2;
-}
+import "shared.proto";
 
 // What the project's repository has checked out.
-message ReadCheckedOut {
+message ReadGitCheckedOut {
   Path folder = 1;
 }
 
-message ReadCheckedOutAnswer {
+message ReadGitCheckedOutAnswer {
   // None without a repository, or in a project that isn't trusted.
-  CheckedOut checked_out = 1;
+  GitCheckedOut checked_out = 1;
 }
 
-message CheckedOut {
-  RepositoryState state = 1;
+message GitCheckedOut {
+  GitRepositoryState state = 1;
   // During a rebase, the branch that is rebased.
   optional string branch = 2;
   // Without a branch: the start of the commit's hash, and a tag of the commit.
@@ -127,42 +25,42 @@ message CheckedOut {
   optional string tag = 4;
 }
 
-enum RepositoryState {
-  REPOSITORY_STATE_UNSPECIFIED = 0;
-  REPOSITORY_STATE_NORMAL = 1;
-  REPOSITORY_STATE_MERGING = 2;
-  REPOSITORY_STATE_REBASING = 3;
-  REPOSITORY_STATE_DETACHED = 4;
-  REPOSITORY_STATE_CHERRY_PICKING = 5;
-  REPOSITORY_STATE_REVERTING = 6;
+enum GitRepositoryState {
+  GIT_REPOSITORY_STATE_UNSPECIFIED = 0;
+  GIT_REPOSITORY_STATE_NORMAL = 1;
+  GIT_REPOSITORY_STATE_MERGING = 2;
+  GIT_REPOSITORY_STATE_REBASING = 3;
+  GIT_REPOSITORY_STATE_DETACHED = 4;
+  GIT_REPOSITORY_STATE_CHERRY_PICKING = 5;
+  GIT_REPOSITORY_STATE_REVERTING = 6;
 }
 
 // The branches that projects have checked out. No git runs for it, so projects that aren't trusted have one, too.
-message ReadBranches {
+message ReadGitCurrentBranches {
   repeated Path folders = 1;
 }
 
-message ReadBranchesAnswer {
+message ReadGitCurrentBranchesAnswer {
   // For each folder, in the same order.
-  repeated Branch branches = 1;
+  repeated GitCurrentBranch branches = 1;
 }
 
-message Branch {
+message GitCurrentBranch {
   // None without a repository or without a branch.
   optional string name = 1;
 }
 
 // How much there is to commit and to push in a project.
-message ReadPending {
+message ReadGitPending {
   Path folder = 1;
 }
 
-message ReadPendingAnswer {
-  // None as in `ReadCheckedOutAnswer`, or if git has an error.
-  Pending pending = 1;
+message ReadGitPendingAnswer {
+  // None as in `ReadGitCheckedOutAnswer`, or if git has an error.
+  GitPending pending = 1;
 }
 
-message Pending {
+message GitPending {
   // How many files git knows to have changed.
   uint64 changed = 1;
   // How many commits the branch has that its upstream lacks.
@@ -170,23 +68,23 @@ message Pending {
 }
 
 // The repositories of projects, with their worktrees. It is read from their files, so projects that aren't trusted have it, too.
-message ReadRepositories {
+message ReadGitRepositories {
   repeated Path folders = 1;
   // Whether git runs to tell which worktrees are merged. It doesn't in projects that aren't trusted.
   bool with_commits = 2;
 }
 
-message ReadRepositoriesAnswer {
+message ReadGitRepositoriesAnswer {
   // For each folder, in the same order.
-  repeated FoundRepository repositories = 1;
+  repeated FoundGitRepository repositories = 1;
 }
 
-message FoundRepository {
+message FoundGitRepository {
   // None if the folder isn't in one.
-  Repository repository = 1;
+  GitRepository repository = 1;
 }
 
-message Repository {
+message GitRepository {
   // The top folder of its files, which the project may be in.
   Path root = 1;
   optional string branch = 2;
@@ -199,12 +97,12 @@ message Repository {
   // The branch that others are merged into. Only with commits, and if that can be told.
   optional string main_branch = 6;
   // Its own folder first, and the others by their paths.
-  repeated Worktree worktrees = 7;
+  repeated GitWorktree worktrees = 7;
   // The name of its own folder, or of a bare repository's.
   string name = 8;
 }
 
-message Worktree {
+message GitWorktree {
   Path folder = 1;
   // Without a branch: the start of the commit's hash.
   optional string branch = 2;
@@ -227,28 +125,28 @@ message Worktree {
 
 // How much there is to commit, new files too, and to push in another worktree of the project's repository. The project is trusted,
 // but the worktree need not be: git runs nothing of its own there then.
-message ReadWorktreePending {
+message ReadGitWorktreePending {
   Path folder = 1;
   Path worktree = 2;
 }
 
-message ReadWorktreePendingAnswer {
-  // None as in `ReadPendingAnswer`.
-  Pending pending = 1;
+message ReadGitWorktreePendingAnswer {
+  // None as in `ReadGitPendingAnswer`.
+  GitPending pending = 1;
 }
 
 // How much of the disk the files of a worktree take, without those of other worktrees in its folder.
-message MeasureWorktree {
+message MeasureGitWorktree {
   Path folder = 1;
 }
 
-message MeasureWorktreeAnswer {
+message MeasureGitWorktreeAnswer {
   // In bytes. None if it was cancelled.
   optional uint64 size = 1;
 }
 
 // Makes a worktree of the project's repository. Cancelled, it takes away what it had made.
-message AddWorktree {
+message AddGitWorktree {
   Path folder = 1;
   Path worktree = 2;
   // The branch that it has checked out, or a tag with `refs/tags/`. For a new branch, the whole name of what that starts from.
@@ -261,21 +159,19 @@ message AddWorktree {
   bool shares_branch = 6;
 }
 
-message AddWorktreeAnswer {
+message AddGitWorktreeAnswer {
   oneof added {
     // Its folder as the system has it.
     Path made = 1;
     Cancelled cancelled = 2;
-    BranchInUse in_use = 3;
+    GitBranchInUse in_use = 3;
     // Git's message.
     string error = 4;
   }
 }
 
-message Cancelled {}
-
 // Another worktree has the branch checked out.
-message BranchInUse {
+message GitBranchInUse {
   string branch = 1;
   Path folder = 2;
   // Git's message.
@@ -283,17 +179,17 @@ message BranchInUse {
 }
 
 // What is gone with another worktree of the project's repository if it is deleted.
-message ReadWorktreeLoss {
+message ReadGitWorktreeLoss {
   Path folder = 1;
   Path worktree = 2;
 }
 
-message ReadWorktreeLossAnswer {
+message ReadGitWorktreeLossAnswer {
   // None if the repository doesn't have the worktree.
-  WorktreeLoss loss = 1;
+  GitWorktreeLoss loss = 1;
 }
 
-message WorktreeLoss {
+message GitWorktreeLoss {
   // Files with changes, and new ones that git doesn't ignore.
   uint64 files = 1;
   // Commits that no other branch, remote branch or tag has.
@@ -307,20 +203,20 @@ message WorktreeLoss {
 }
 
 // Deletes another worktree of the project's repository with all that is in it.
-message DeleteWorktree {
+message DeleteGitWorktree {
   Path folder = 1;
   Path worktree = 2;
   // Whether its files are deleted without git first: on Windows git can't delete those that a program had open just before.
   bool files_first = 3;
 }
 
-message DeleteWorktreeAnswer {
+message DeleteGitWorktreeAnswer {
   // Git's message, if it wasn't deleted.
   optional string error = 1;
 }
 
 // Deletes another worktree if nothing in it has changed and `commit` is still its last one.
-message DeleteUnchangedWorktree {
+message DeleteUnchangedGitWorktree {
   Path folder = 1;
   Path worktree = 2;
   string commit = 3;
@@ -328,34 +224,34 @@ message DeleteUnchangedWorktree {
   bool with_branch = 4;
 }
 
-message DeleteUnchangedWorktreeAnswer {
-  Deletion deletion = 1;
+message DeleteUnchangedGitWorktreeAnswer {
+  GitWorktreeDeletion deletion = 1;
 }
 
-message Deletion {
+message GitWorktreeDeletion {
   // It can be gone though there is an error, if its branch is still there.
   bool is_gone = 1;
   optional string error = 2;
 }
 
 // What a file or folder is, and what git has of it, for the actions on it.
-message ReadFileState {
+message ReadGitFileState {
   Path path = 1;
   // A repository whose own state is known. It is left out for what is in it.
   Path known = 2;
 }
 
-message ReadFileStateAnswer {
-  FileState state = 1;
+message ReadGitFileStateAnswer {
+  GitFileState state = 1;
 }
 
-message FileState {
+message GitFileState {
   bool is_folder = 1;
   // None without a repository, or in a project that isn't trusted.
-  FileInRepository in_repository = 2;
+  FileInGitRepository in_repository = 2;
 }
 
-message FileInRepository {
+message FileInGitRepository {
   Path root = 1;
   // From the root. Empty for the root.
   bytes path = 2;
@@ -365,13 +261,13 @@ message FileInRepository {
   bool is_ignored = 5;
   bool is_conflicted = 6;
   // What has changed about the file, or about any file in the folder.
-  repeated FileStatus statuses = 7;
+  repeated GitFileStatus statuses = 7;
   // None if it is known.
-  RepositoryStatus repository = 8;
+  GitRepositoryStatus repository = 8;
 }
 
-message RepositoryStatus {
-  RepositoryState state = 1;
+message GitRepositoryStatus {
+  GitRepositoryState state = 1;
   bool has_changes = 2;
   bool has_conflicts = 3;
   bool has_stashes = 4;
@@ -380,35 +276,35 @@ message RepositoryStatus {
 }
 
 // The repositories that files or folders are in. No git runs for it.
-message FindRoots {
+message FindGitRoots {
   repeated Path paths = 1;
 }
 
-message FindRootsAnswer {
+message FindGitRootsAnswer {
   // For each path, in the same order.
-  repeated FoundRoot roots = 1;
+  repeated FoundGitRoot roots = 1;
 }
 
-message FoundRoot {
-  // None as in `FileState`.
+message FoundGitRoot {
+  // None as in `GitFileState`.
   Path root = 1;
 }
 
 // The branches and tags of the project's repository.
-message ReadRefs {
+message ReadGitRefs {
   Path folder = 1;
 }
 
-message ReadRefsAnswer {
-  // None as in `ReadCheckedOutAnswer`.
-  Refs refs = 1;
+message ReadGitRefsAnswer {
+  // None as in `ReadGitCheckedOutAnswer`.
+  GitRefs refs = 1;
 }
 
-message Refs {
+message GitRefs {
   optional string current = 1;
   // The hash of the commit that is checked out. None before the first one.
   optional string head = 2;
-  repeated LocalBranch locals = 3;
+  repeated LocalGitBranch locals = 3;
   repeated string remotes = 4;
   repeated string tags = 5;
   // The branches that were checked out before, the last one first.
@@ -418,7 +314,7 @@ message Refs {
   optional string default_branch = 8;
 }
 
-message LocalBranch {
+message LocalGitBranch {
   string name = 1;
   optional string upstream = 2;
   // How many commits only the upstream has, and only the branch.
@@ -430,47 +326,47 @@ message LocalBranch {
 
 // What the files of a project say about where it is from, for the question whether to trust it. Nobody has looked whether it
 // is true.
-message ReadOrigin {
+message ReadGitOrigin {
   Path folder = 1;
 }
 
-message ReadOriginAnswer {
-  Origin origin = 1;
+message ReadGitOriginAnswer {
+  GitOrigin origin = 1;
 }
 
-message Origin {
+message GitOrigin {
   optional string branch = 1;
   // The address of the remote repository.
   optional string remote = 2;
   // None for a repository's own folder, and without a repository.
-  WorktreeOf worktree_of = 3;
+  GitWorktreeOf worktree_of = 3;
 }
 
 // The repository that a folder is another worktree of.
-message WorktreeOf {
-  // As in `Repository`. None if the folder only claims to be a worktree.
+message GitWorktreeOf {
+  // As in `GitRepository`. None if the folder only claims to be a worktree.
   Path shared = 1;
   // The repository's own folder. A bare one has none.
   Path main = 2;
 }
 
 // Looks for repositories below the user's home folder, which takes seconds.
-message FindRepositories {}
+message FindGitRepositories {}
 
-message FindRepositoriesAnswer {
+message FindGitRepositoriesAnswer {
   // The last changed first.
-  repeated RepositoryAtHome repositories = 1;
+  repeated GitRepositoryAtHome repositories = 1;
 }
 
-message RepositoryAtHome {
+message GitRepositoryAtHome {
   Path folder = 1;
   optional string branch = 2;
-  // As in `Worktree`.
+  // As in `GitWorktree`.
   optional uint64 last_used = 3;
 }
 
 // The changes in the project's repository, and what a commit's message starts with.
-message ReadChanges {
+message ReadGitChanges {
   Path folder = 1;
   // Whether the staging area is used.
   bool by_stage = 2;
@@ -480,18 +376,18 @@ message ReadChanges {
   repeated Path unsaved_staged = 4;
 }
 
-message ReadChangesAnswer {
-  // None as in `ReadCheckedOutAnswer`.
-  Changes changes = 1;
+message ReadGitChangesAnswer {
+  // None as in `ReadGitCheckedOutAnswer`.
+  GitChanges changes = 1;
 }
 
-message Changes {
+message GitChanges {
   oneof changes {
     // Git's message.
     string error = 1;
-    Status status = 2;
+    GitStatus status = 2;
     // What is asked for with `by_stage`.
-    StatusRecords records = 3;
+    GitStatusRecords records = 3;
   }
   // The message that git prepared for a merge.
   optional string prepared_message = 4;
@@ -499,34 +395,34 @@ message Changes {
 }
 
 // The paths in it are from the repository's root.
-message Status {
-  repeated Change changes = 1;
+message GitStatus {
+  repeated GitChange changes = 1;
   repeated bytes unversioned = 2;
   // The paths of folders that are ignored as a whole end with a separator.
   repeated bytes ignored = 3;
 }
 
-message Change {
+message GitChange {
   bytes path = 1;
-  FileStatus status = 2;
+  GitFileStatus status = 2;
   // What a rename changed.
   optional bytes old_path = 3;
 }
 
-enum FileStatus {
-  FILE_STATUS_UNSPECIFIED = 0;
-  FILE_STATUS_MODIFIED = 1;
-  FILE_STATUS_ADDED = 2;
-  FILE_STATUS_DELETED = 3;
-  FILE_STATUS_CONFLICT = 4;
+enum GitFileStatus {
+  GIT_FILE_STATUS_UNSPECIFIED = 0;
+  GIT_FILE_STATUS_MODIFIED = 1;
+  GIT_FILE_STATUS_ADDED = 2;
+  GIT_FILE_STATUS_DELETED = 3;
+  GIT_FILE_STATUS_CONFLICT = 4;
 }
 
-message StatusRecords {
-  repeated StatusRecord records = 1;
+message GitStatusRecords {
+  repeated GitStatusRecord records = 1;
 }
 
 // A line of `git status --porcelain`.
-message StatusRecord {
+message GitStatusRecord {
   // The two letters, as their Unicode numbers.
   uint32 index = 1;
   uint32 work_tree = 2;

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jolt_git::LinkedWorktree;
-use jolt_protocol::{Origin, Repository, RepositoryAtHome, WorkerPath, Worktree, WorktreeOf};
+use jolt_protocol::{GitOrigin, GitRepository, GitRepositoryAtHome, GitWorktree, GitWorktreeOf, WorkerPath};
 
 /// The repository that `folder` is in. Git runs `with_commits` if the folder is trusted.
-pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository> {
+pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<GitRepository> {
     let folder = folder.to_path_buf()?;
     let repository = jolt_git::Repository::locate(&folder)?;
     let all = repository.worktrees();
@@ -21,7 +21,7 @@ pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository
     let worktree = |worktree: jolt_git::Worktree| {
         let commit = commits.last.get(&worktree.path);
         let there = jolt_git::Repository::locate(&worktree.path).filter(|there| there.root() == worktree.path);
-        Worktree {
+        GitWorktree {
             folder: WorkerPath::of_this_computer(&worktree.path),
             branch: worktree.branch,
             detached_hash: worktree.detached_at,
@@ -34,7 +34,7 @@ pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository
             commit: commit.map(|commit| commit.hash.clone()),
         }
     };
-    Some(Repository {
+    Some(GitRepository {
         root: WorkerPath::of_this_computer(repository.root()),
         branch: repository.current_branch(),
         is_worktree: LinkedWorktree::at(repository.root()).is_some(),
@@ -46,14 +46,14 @@ pub(crate) fn read(folder: &WorkerPath, with_commits: bool) -> Option<Repository
     })
 }
 
-pub(crate) fn origin(folder: &WorkerPath) -> Origin {
-    let Some(folder) = folder.to_path_buf() else { return Origin::default() };
+pub(crate) fn origin(folder: &WorkerPath) -> GitOrigin {
+    let Some(folder) = folder.to_path_buf() else { return GitOrigin::default() };
     let repository = jolt_git::Repository::locate(&folder);
-    let worktree_of = LinkedWorktree::at(&folder).map(|worktree| WorktreeOf {
+    let worktree_of = LinkedWorktree::at(&folder).map(|worktree| GitWorktreeOf {
         main: worktree.main_folder().as_deref().map(WorkerPath::of_this_computer),
         shared: worktree.shared.as_deref().map(WorkerPath::of_this_computer),
     });
-    Origin {
+    GitOrigin {
         branch: repository.as_ref().and_then(|repository| repository.current_branch()),
         remote: repository.and_then(|repository| repository.written_remote()),
         worktree_of,
@@ -74,7 +74,7 @@ const SKIPPED_AT_HOME: [&str; 9] =
 const SKIPPED: [&str; 6] = ["node_modules", "target", "vendor", "build", "dist", "venv"];
 
 /// The repositories below `home`, the last changed first. It takes a while.
-pub(crate) fn find(home: &Path) -> Vec<RepositoryAtHome> {
+pub(crate) fn find(home: &Path) -> Vec<GitRepositoryAtHome> {
     let end = Instant::now() + TIME;
     let mut found = Vec::new();
     // Level by level, so that the near ones are there if the time isn't enough.
@@ -111,12 +111,12 @@ fn is_skipped(name: &str, at_home: bool) -> bool {
 }
 
 /// The repository in `folder`, or the folder again.
-fn repository_at(folder: PathBuf) -> Result<RepositoryAtHome, PathBuf> {
+fn repository_at(folder: PathBuf) -> Result<GitRepositoryAtHome, PathBuf> {
     if !folder.join(".git").exists() {
         return Err(folder);
     }
     let Some(repository) = jolt_git::Repository::locate(&folder) else { return Err(folder) };
-    Ok(RepositoryAtHome {
+    Ok(GitRepositoryAtHome {
         branch: repository.current_branch(),
         last_used: repository.last_used(),
         folder: WorkerPath::of_this_computer(&folder),

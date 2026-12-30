@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use futures::future::BoxFuture;
 use gpui::{App, Global};
-use jolt_protocol::ReadBranches;
+use jolt_protocol::ReadGitCurrentBranches;
 
 use crate::workers;
 
@@ -17,7 +17,7 @@ impl Global for Known {}
 
 /// Reads the branches of the projects at `roots`: those that have one. `None` if there is no answer.
 pub(crate) fn read(roots: Vec<PathBuf>, cx: &mut App) -> BoxFuture<'static, Option<HashMap<PathBuf, String>>> {
-    let answer = workers::ask_local(ReadBranches { folders: workers::folders(&roots) }, cx);
+    let answer = workers::ask_local(ReadGitCurrentBranches { folders: workers::folders(&roots) }, cx);
     Box::pin(async move { Some(roots.into_iter().zip(answer.await?).filter_map(|(root, branch)| Some((root, branch?))).collect()) })
 }
 

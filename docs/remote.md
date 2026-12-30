@@ -153,6 +153,11 @@ first, about 5 MB for 100,000.
 Messages are Protobuf, defined in `crates/jolt-protocol/proto`. `prost` makes Rust types from them, and `protox` compiles
 the files, so building Jolt needs no other program. Requests, streams and taking up a dropped connection are Jolt's own.
 
+- **`connection.proto`** has what every connection needs, and the list of all requests.
+- **`shared.proto`** has what several features use, such as paths.
+- **Each feature has a file**, such as `git.proto`. Its requests and messages have the feature in their names, as
+  `ReadGitChanges`, and it has a hundred numbers for its requests. Those of Git start at 100.
+
 | Not chosen | Because |
 |---|---|
 | gRPC | It adds an HTTP/2 stack and a second async runtime to Jolt, and its streams end with a connection. Worth another look if Hangar has to work with the proxies and tools of businesses |

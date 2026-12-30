@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
     Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
 };
-use jolt_protocol::{FindRepositories, RepositoryAtHome};
+use jolt_protocol::{FindGitRepositories, GitRepositoryAtHome};
 use jolt_ui::icons::general;
 use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
@@ -45,7 +45,7 @@ pub(super) struct Table {
 }
 
 struct Repositories {
-    found: Option<Vec<RepositoryAtHome>>,
+    found: Option<Vec<GitRepositoryAtHome>>,
     _search: Task<()>,
 }
 
@@ -79,7 +79,7 @@ impl NoProject {
         } else if self.table.repositories.is_none() {
             let search = cx.spawn(async move |this, cx| {
                 ended.await;
-                let found = cx.update(|cx| workers::ask_local(FindRepositories {}, cx)).await.unwrap_or_default();
+                let found = cx.update(|cx| workers::ask_local(FindGitRepositories {}, cx)).await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if let Some(repositories) = &mut this.table.repositories {
                         repositories.found = Some(found);
@@ -97,7 +97,7 @@ impl NoProject {
     /// The rows, the one that shows the other closed projects too.
     pub(super) fn lines(&self, cx: &App) -> Vec<TableLine> {
         if let Some(repositories) = &self.table.repositories {
-            let line = |found: &RepositoryAtHome| {
+            let line = |found: &GitRepositoryAtHome| {
                 let used = found.last_used.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs() as i64);
                 Some(TableLine::repository(found.folder.to_path_buf()?, found.branch.clone().map(Into::into), used))
             };

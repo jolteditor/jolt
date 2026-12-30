@@ -1,0 +1,22 @@
+// What messages of several features have.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+// The full path of a file or folder, as the bytes that its system has for it. They need not be Unicode.
+message Path {
+  bytes text = 1;
+  System system = 2;
+}
+
+enum System {
+  SYSTEM_UNSPECIFIED = 0;
+  // `/` divides the parts.
+  SYSTEM_UNIX = 1;
+  // `\` and `/` do.
+  SYSTEM_WINDOWS = 2;
+}
+
+// An answer that has nothing, as the request was cancelled.
+message Cancelled {}

@@ -137,8 +137,8 @@ struct Read {
 
 impl Read {
     /// The worktrees beside the repository's own folder.
-    fn of(repository: jolt_protocol::Repository) -> Option<Self> {
-        let row = |worktree: jolt_protocol::Worktree| {
+    fn of(repository: jolt_protocol::GitRepository) -> Option<Self> {
+        let row = |worktree: jolt_protocol::GitWorktree| {
             let root = worktree.folder.to_path_buf()?;
             Some(Row {
                 message: worktree.message.map_or_else(|| name_of(&root), Into::into),

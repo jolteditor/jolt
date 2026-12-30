@@ -9,7 +9,7 @@
 
 //! What a tab of the log asks of the workbench, and going to a commit in the log.
 
-use jolt_protocol::ReadRefs;
+use jolt_protocol::ReadGitRefs;
 use jolt_ui::popup_menu::MenuEntry;
 use jolt_ui::tool_window_balloon::BalloonLink;
 
@@ -74,7 +74,7 @@ impl Workbench {
 
     /// Has the branches and tags read, and does `then` with them. Not without a repository, or if the project isn't trusted.
     pub(super) fn with_refs(&mut self, then: impl FnOnce(&mut Self, RefsState, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
-        let refs = workers::ask(&self.root, |folder| ReadRefs { folder }, cx);
+        let refs = workers::ask(&self.root, |folder| ReadGitRefs { folder }, cx);
         cx.spawn(async move |this, cx| {
             let Some(Some(refs)) = refs.await else { return };
             this.update(cx, |this, cx| then(this, RefsState::of(refs), cx)).ok();

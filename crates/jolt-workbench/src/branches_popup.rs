@@ -34,7 +34,7 @@ use gpui::{
     div, point, px, size,
 };
 use jolt_git::{RefKind, Repository};
-use jolt_protocol::{ReadRefs, Refs};
+use jolt_protocol::{GitRefs, ReadGitRefs};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle};
@@ -178,7 +178,7 @@ pub(crate) struct RefsState {
 }
 
 impl RefsState {
-    pub fn of(refs: Refs) -> Self {
+    pub fn of(refs: GitRefs) -> Self {
         let mut state = Self {
             current: refs.current,
             // `DvcsUtil.getShortHash`.
@@ -733,7 +733,7 @@ impl BranchesPopup {
     ) {
         let owner = window.window_handle();
         let read = FileInfo::read(&root, None, cx);
-        let refs = workers::ask(repository.root(), |folder| ReadRefs { folder }, cx);
+        let refs = workers::ask(repository.root(), |folder| ReadGitRefs { folder }, cx);
         let known = workers::repository(repository.root(), false, cx);
         cx.spawn(async move |cx| {
             let context = FileContext::new(&root, read.await, false);
@@ -1429,7 +1429,7 @@ impl BranchesPopup {
 
     /// Reads the refs again and rebuilds the tree, keeping what is expanded and selected.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let refs = workers::ask(self.repository.root(), |folder| ReadRefs { folder }, cx);
+        let refs = workers::ask(self.repository.root(), |folder| ReadGitRefs { folder }, cx);
         let known = workers::repository(self.repository.root(), false, cx);
         cx.spawn(async move |this, cx| {
             let Some(Some(refs)) = refs.await else { return };

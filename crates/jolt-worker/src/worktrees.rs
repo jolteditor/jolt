@@ -2,8 +2,8 @@
 
 use jolt_git::{Error, NewWorktree, Pending, Progress, Repository, WorktreeFailure};
 use jolt_protocol::{
-    AddWorktree, AddedWorktree, BranchInUse, DeleteUnchangedWorktree, DeleteWorktree, Deletion, ReadWorktreeLoss, ReadWorktreePending,
-    WorkerPath, WorktreeLoss,
+    AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, DeleteUnchangedGitWorktree, GitBranchInUse, GitWorktreeDeletion, GitWorktreeLoss,
+    ReadGitWorktreeLoss, ReadGitWorktreePending, WorkerPath,
 };
 
 use crate::{disk_usage, git};
@@ -14,7 +14,7 @@ fn worktree_in(repository: &Repository, folder: &WorkerPath) -> Option<jolt_git:
     repository.worktrees().into_iter().find(|worktree| worktree.path == folder && !worktree.is_main)
 }
 
-pub(crate) fn pending(request: &ReadWorktreePending) -> Option<Pending> {
+pub(crate) fn pending(request: &ReadGitWorktreePending) -> Option<Pending> {
     let repository = git::repository(&request.folder)?;
     let worktree = worktree_in(&repository, &request.worktree)?;
     repository.pending_in(&worktree, jolt_git::is_trusted(&worktree.path)).ok()
@@ -26,32 +26,32 @@ pub(crate) fn size(folder: &WorkerPath, progress: &Progress) -> Option<u64> {
     disk_usage::size_of(&folder, &others, progress)
 }
 
-pub(crate) fn add(request: AddWorktree, progress: &Progress) -> AddedWorktree {
-    let AddWorktree { folder, worktree, from, branch, is_trusted, shares_branch } = request;
+pub(crate) fn add(request: AddGitWorktree, progress: &Progress) -> AddedGitWorktree {
+    let AddGitWorktree { folder, worktree, from, branch, is_trusted, shares_branch } = request;
     let (repository, worktree) = match (git::changeable(&folder), worktree.to_path_buf()) {
         (Ok(repository), Some(worktree)) => (repository, worktree),
-        (Ok(_), None) => return AddedWorktree::Failed(Error(format!("{worktree} is not a path here"))),
-        (Err(error), _) => return AddedWorktree::Failed(error),
+        (Ok(_), None) => return AddedGitWorktree::Failed(Error(format!("{worktree} is not a path here"))),
+        (Err(error), _) => return AddedGitWorktree::Failed(error),
     };
     let new = NewWorktree { folder: worktree.clone(), from, branch, is_trusted };
     match repository.add_worktree(&new, shares_branch, progress) {
-        None => AddedWorktree::Cancelled,
-        Some(Ok(())) => AddedWorktree::Made(WorkerPath::of_this_computer(&dunce::canonicalize(&worktree).unwrap_or(worktree))),
+        None => AddedGitWorktree::Cancelled,
+        Some(Ok(())) => AddedGitWorktree::Made(WorkerPath::of_this_computer(&dunce::canonicalize(&worktree).unwrap_or(worktree))),
         Some(Err(WorktreeFailure::InUse { branch, folder, error })) => {
-            AddedWorktree::InUse(BranchInUse { branch, folder: WorkerPath::of_this_computer(&folder), error })
+            AddedGitWorktree::InUse(GitBranchInUse { branch, folder: WorkerPath::of_this_computer(&folder), error })
         }
-        Some(Err(WorktreeFailure::Other(error))) => AddedWorktree::Failed(error),
+        Some(Err(WorktreeFailure::Other(error))) => AddedGitWorktree::Failed(error),
     }
 }
 
-pub(crate) fn loss(request: &ReadWorktreeLoss) -> Option<WorktreeLoss> {
+pub(crate) fn loss(request: &ReadGitWorktreeLoss) -> Option<GitWorktreeLoss> {
     let repository = git::repository(&request.folder)?;
     let worktree = worktree_in(&repository, &request.worktree)?;
     let all = repository.worktrees();
     let is_shared = |branch: &str| all.iter().filter(|other| other.branch.as_deref() == Some(branch)).count() > 1;
     let can_go = |branch: &String| !is_shared(branch) && repository.default_branch().as_ref() != Some(branch);
     let only_there = repository.only_in_worktree(&worktree, jolt_git::is_trusted(&worktree.path));
-    Some(WorktreeLoss {
+    Some(GitWorktreeLoss {
         files: only_there.files,
         commits: only_there.commits,
         // Git takes those in its folder along.
@@ -68,7 +68,7 @@ fn to_change(project: &WorkerPath, folder: &WorkerPath) -> Result<(Repository, j
     Ok((repository, worktree))
 }
 
-pub(crate) fn delete(request: &DeleteWorktree) -> Result<(), Error> {
+pub(crate) fn delete(request: &DeleteGitWorktree) -> Result<(), Error> {
     let (repository, worktree) = to_change(&request.folder, &request.worktree)?;
     if request.files_first && worktree.path.exists() {
         std::fs::remove_dir_all(&worktree.path).map_err(|error| Error(error.to_string()))?;
@@ -76,10 +76,10 @@ pub(crate) fn delete(request: &DeleteWorktree) -> Result<(), Error> {
     repository.remove_worktree(&worktree.path)
 }
 
-pub(crate) fn delete_unchanged(request: &DeleteUnchangedWorktree) -> Deletion {
+pub(crate) fn delete_unchanged(request: &DeleteUnchangedGitWorktree) -> GitWorktreeDeletion {
     let (repository, worktree) = match to_change(&request.folder, &request.worktree) {
         Ok(found) => found,
-        Err(error) => return Deletion { is_gone: false, error: Some(error) },
+        Err(error) => return GitWorktreeDeletion { is_gone: false, error: Some(error) },
     };
     let delete = || {
         if !repository.remove_unchanged_worktree(&worktree, &request.commit, jolt_git::is_trusted(&worktree.path))? {
@@ -93,5 +93,5 @@ pub(crate) fn delete_unchanged(request: &DeleteUnchangedWorktree) -> Deletion {
         }
     };
     let error = delete().err();
-    Deletion { is_gone: !worktree.path.exists(), error }
+    GitWorktreeDeletion { is_gone: !worktree.path.exists(), error }
 }

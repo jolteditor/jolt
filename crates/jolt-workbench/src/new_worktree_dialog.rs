@@ -16,7 +16,7 @@ use gpui::{
 };
 use jolt_editor::{EditorTextField, Outline as EditorOutline};
 use jolt_git::{NewWorktree, RefKind, ref_name};
-use jolt_protocol::{Refs, Repository, Worktree};
+use jolt_protocol::{GitRefs, GitRepository, GitWorktree};
 use jolt_settings::trusted_projects;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::browse_field::{self, Browse, BrowseField};
@@ -103,7 +103,7 @@ pub(crate) struct NewWorktreeDialog {
 }
 
 /// `computeRefsWithWorkingTrees`: the local branches, the remote ones and the tags, each by name.
-fn starts(repository: &Repository, state: &RefsState, default: Option<String>) -> Vec<Start> {
+fn starts(repository: &GitRepository, state: &RefsState, default: Option<String>) -> Vec<Start> {
     let has_local = |name: &str| state.locals.iter().any(|local| local == name);
     let usual = || ["main", "master"].into_iter().find(|name| has_local(name)).map(str::to_owned);
     let default = default.or_else(usual);
@@ -115,7 +115,7 @@ fn starts(repository: &Repository, state: &RefsState, default: Option<String>) -
         })
     };
     let start = |kind: RefKind, name: &str| {
-        let has_it = |worktree: &&Worktree| kind == RefKind::LocalBranch && worktree.branch.as_deref() == Some(name);
+        let has_it = |worktree: &&GitWorktree| kind == RefKind::LocalBranch && worktree.branch.as_deref() == Some(name);
         let checked_out = || repository.worktrees.iter().filter(has_it).filter_map(|worktree| worktree.folder.to_path_buf());
         Start {
             kind,
@@ -145,8 +145,8 @@ fn name_at_remote(name: &str) -> &str {
 impl NewWorktreeDialog {
     /// For a worktree of `repository` that starts from `from`, or else from the current branch, in a folder in `location`.
     pub fn new(
-        repository: &Repository,
-        refs: Refs,
+        repository: &GitRepository,
+        refs: GitRefs,
         from: Option<&(RefKind, String)>,
         location: &str,
         window: &mut Window,
@@ -541,7 +541,7 @@ mod tests {
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use jolt_git::RefKind;
-    use jolt_protocol::ReadRefs;
+    use jolt_protocol::ReadGitRefs;
 
     use super::{Field, NewWorktreeDialog};
     use crate::workers;
@@ -567,7 +567,7 @@ mod tests {
         let open = |kind: RefKind, name: &str, cx: &mut TestAppContext| {
             let (from, location) = ((kind, name.to_owned()), place.display().to_string());
             let read = cx.update(|cx| {
-                let refs = workers::ask(&app, |folder| ReadRefs { folder }, cx);
+                let refs = workers::ask(&app, |folder| ReadGitRefs { folder }, cx);
                 futures::future::join(workers::repository(&app, false, cx), refs)
             });
             let (repository, refs) = cx.foreground_executor().block_on(read);

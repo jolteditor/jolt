@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Global, SharedString, Window};
 use jolt_git::Pending;
-use jolt_protocol::ReadPending;
+use jolt_protocol::ReadGitPending;
 use jolt_settings::trusted_projects::is_trusted;
 use jolt_ui::link_label::LinkLabel;
 
@@ -63,7 +63,7 @@ impl NoProject {
             && let Some((root, state)) = self.changes.waiting.pop_front()
         {
             self.changes.running.insert(root.clone());
-            let answer = workers::ask(&root, |folder| ReadPending { folder }, cx);
+            let answer = workers::ask(&root, |folder| ReadGitPending { folder }, cx);
             cx.spawn(async move |this, cx| {
                 let pending = answer.await.flatten().unwrap_or_default();
                 this.update(cx, |this, cx| {

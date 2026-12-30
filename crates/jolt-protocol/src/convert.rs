@@ -4,15 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jolt_git::{Change, CheckedOut, Error, FileStatus, Pending, RepositoryState, Status, StatusRecord};
-
-use crate::messages::{
-    AddWorktree, AddedWorktree, BranchInUse, Changes, ChangesByKind, DeleteUnchangedWorktree, DeleteWorktree, Deletion, FileInRepository,
-    FileState, FindRepositories, FindRoots, Greeting, LocalBranch, MeasureWorktree, Origin, ReadBranches, ReadChanges, ReadCheckedOut,
-    ReadFileState, ReadOrigin, ReadPending, ReadRefs, ReadRepositories, ReadWorktreeLoss, ReadWorktreePending, Refs, Repository,
-    RepositoryAtHome, RepositoryStatus, Worktree, WorktreeLoss, WorktreeOf,
-};
-use crate::path::WorkerPath;
+use crate::messages::Greeting;
 use crate::wire;
 
 /// The field that a message lacks, or whose value this version doesn't know.
@@ -130,28 +122,6 @@ impl Field<u32> for char {
     }
 }
 
-/// Git's message.
-impl Field<String> for Error {
-    fn into_wire(self) -> String {
-        self.0
-    }
-
-    fn from_wire(wire: String) -> Result<Self, Unknown> {
-        Ok(Self(wire))
-    }
-}
-
-/// Its error, if there was one.
-impl Field<Option<String>> for Result<(), Error> {
-    fn into_wire(self) -> Option<String> {
-        self.err().into_wire()
-    }
-
-    fn from_wire(wire: Option<String>) -> Result<Self, Unknown> {
-        Ok(wire.map_or(Ok(()), |error| Err(Error(error))))
-    }
-}
-
 /// Protobuf leaves out any message that is in another. Where Jolt has no `Option` for it, it has to be there.
 macro_rules! required {
     ($own:ty = $wire:ident) => {
@@ -204,7 +174,7 @@ macro_rules! wrapped {
 
 /// Enums that have the same values as one of Jolt's.
 macro_rules! values {
-    ($($wire:ident = $own:ident { $($wire_value:ident = $own_value:ident,)* })*) => {$(
+    ($($own:ident = $wire:ident { $($own_value:ident = $wire_value:ident,)* })*) => {$(
         impl Field<i32> for $own {
             fn into_wire(self) -> i32 {
                 match self {
@@ -223,130 +193,19 @@ macro_rules! values {
     )*};
 }
 
-values! {
-    RepositoryState = RepositoryState {
-        Normal = Normal,
-        Merging = Merging,
-        Rebasing = Rebasing,
-        Detached = Detached,
-        CherryPicking = Grafting,
-        Reverting = Reverting,
-    }
-    FileStatus = FileStatus {
-        Modified = Modified,
-        Added = Added,
-        Deleted = Deleted,
-        Conflict = Conflict,
-    }
-}
+mod git;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }
-
-    ReadCheckedOut = ReadCheckedOut { folder }
-    CheckedOut = CheckedOut { state, branch, detached_hash, tag }
-    ReadBranches = ReadBranches { folders }
-    ReadPending = ReadPending { folder }
-    Pending = Pending { changed, to_push }
-    ReadRepositories = ReadRepositories { folders, with_commits }
-    Repository = Repository { root, branch, is_worktree, has_commits, shared, main_branch, worktrees, name }
-    Worktree = Worktree { folder, branch, detached_hash, is_main, is_locked, is_there, message, last_used, is_merged, commit }
-    ReadWorktreePending = ReadWorktreePending { folder, worktree }
-    MeasureWorktree = MeasureWorktree { folder }
-    ReadRefs = ReadRefs { folder }
-    Refs = Refs { current, head, locals, remotes, tags, recent, has_remotes, default_branch }
-    LocalBranch = LocalBranch { name, upstream, incoming, outgoing, worktree }
-    AddWorktree = AddWorktree { folder, worktree, from, branch, is_trusted, shares_branch }
-    BranchInUse = BranchInUse { branch, folder, error }
-    ReadWorktreeLoss = ReadWorktreeLoss { folder, worktree }
-    WorktreeLoss = WorktreeLoss { files, commits, worktrees, branch, is_detached }
-    DeleteWorktree = DeleteWorktree { folder, worktree, files_first }
-    DeleteUnchangedWorktree = DeleteUnchangedWorktree { folder, worktree, commit, with_branch }
-    Deletion = Deletion { is_gone, error }
-    ReadFileState = ReadFileState { path, known }
-    FindRoots = FindRoots { paths }
-    FileState = FileState { is_folder, in_repository }
-    FileInRepository = FileInRepository { root, path, is_tracked, is_untracked, is_ignored, is_conflicted, statuses, repository }
-    RepositoryStatus = RepositoryStatus { state, has_changes, has_conflicts, has_stashes, has_commits, has_remotes }
-    ReadOrigin = ReadOrigin { folder }
-    Origin = Origin { branch, remote, worktree_of }
-    WorktreeOf = WorktreeOf { shared, main }
-    FindRepositories = FindRepositories {}
-    RepositoryAtHome = RepositoryAtHome { folder, branch, last_used }
-    ReadChanges = ReadChanges { folder, by_stage, unsaved, unsaved_staged }
-    Changes = Changes { changes, prepared_message, commit_template }
-    Status = Status { changes, unversioned, ignored }
-    Change = Change { path, status, old_path }
-    StatusRecord = StatusRecord { index, work_tree, path, orig_path }
-}
-
-wrapped! {
-    Option<CheckedOut> = ReadCheckedOutAnswer { checked_out }
-    Vec<Option<String>> = ReadBranchesAnswer { branches }
-    Option<String> = Branch { name }
-    Option<Pending> = ReadPendingAnswer { pending }
-    Option<Pending> = ReadWorktreePendingAnswer { pending }
-    Option<u64> = MeasureWorktreeAnswer { size }
-    Vec<Option<Repository>> = ReadRepositoriesAnswer { repositories }
-    Option<Repository> = FoundRepository { repository }
-    Option<Refs> = ReadRefsAnswer { refs }
-    AddedWorktree = AddWorktreeAnswer { added }
-    Option<WorktreeLoss> = ReadWorktreeLossAnswer { loss }
-    Result<(), Error> = DeleteWorktreeAnswer { error }
-    Deletion = DeleteUnchangedWorktreeAnswer { deletion }
-    FileState = ReadFileStateAnswer { state }
-    Vec<Option<WorkerPath>> = FindRootsAnswer { roots }
-    Option<WorkerPath> = FoundRoot { root }
-    Origin = ReadOriginAnswer { origin }
-    Vec<RepositoryAtHome> = FindRepositoriesAnswer { repositories }
-    Option<Changes> = ReadChangesAnswer { changes }
-    Vec<StatusRecord> = StatusRecords { records }
-}
-
-impl Field<Option<wire::changes::Changes>> for Result<ChangesByKind, String> {
-    fn into_wire(self) -> Option<wire::changes::Changes> {
-        Some(match self {
-            Err(error) => wire::changes::Changes::Error(error),
-            Ok(ChangesByKind::Status(status)) => wire::changes::Changes::Status(status.into_wire()),
-            Ok(ChangesByKind::Records(records)) => wire::changes::Changes::Records(records.into_wire()),
-        })
-    }
-
-    fn from_wire(wire: Option<wire::changes::Changes>) -> Result<Self, Unknown> {
-        Ok(match wire.ok_or(NOT_KNOWN)? {
-            wire::changes::Changes::Error(error) => Err(error),
-            wire::changes::Changes::Status(status) => Ok(ChangesByKind::Status(Field::from_wire(status)?)),
-            wire::changes::Changes::Records(records) => Ok(ChangesByKind::Records(Field::from_wire(records)?)),
-        })
-    }
-}
-
-impl Field<Option<wire::add_worktree_answer::Added>> for AddedWorktree {
-    fn into_wire(self) -> Option<wire::add_worktree_answer::Added> {
-        use wire::add_worktree_answer::Added;
-        Some(match self {
-            Self::Made(folder) => Added::Made(folder.into_wire()),
-            Self::Cancelled => Added::Cancelled(wire::Cancelled {}),
-            Self::InUse(in_use) => Added::InUse(in_use.into_wire()),
-            Self::Failed(error) => Added::Error(error.into_wire()),
-        })
-    }
-
-    fn from_wire(wire: Option<wire::add_worktree_answer::Added>) -> Result<Self, Unknown> {
-        use wire::add_worktree_answer::Added;
-        Ok(match wire.ok_or(NOT_KNOWN)? {
-            Added::Made(folder) => Self::Made(Field::from_wire(folder)?),
-            Added::Cancelled(wire::Cancelled {}) => Self::Cancelled,
-            Added::InUse(in_use) => Self::InUse(Field::from_wire(in_use)?),
-            Added::Error(error) => Self::Failed(Error(error)),
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use jolt_git::{Change, CheckedOut, FileStatus, Pending, Status, StatusRecord};
+
     use super::*;
     use crate::messages::Response;
+    use crate::{GitChanges, GitChangesByKind, ReadGitCheckedOut};
 
     /// What arrives of an answer.
     fn received(answer: Response) -> Option<Response> {
@@ -365,10 +224,12 @@ mod tests {
             ignored: vec!["target/".into()],
         };
         let records = vec![StatusRecord { index: 'R', work_tree: ' ', path: "b".into(), orig_path: Some("a".into()) }];
-        let kinds = [Ok(ChangesByKind::Status(status)), Ok(ChangesByKind::Records(records)), Err("fatal".to_owned())];
-        let changes = kinds.map(|changes| Some(Changes { changes, prepared_message: Some("Merge".into()), commit_template: None }));
+        let kinds = [Ok(GitChangesByKind::Status(status)), Ok(GitChangesByKind::Records(records)), Err("fatal".to_owned())];
+        let changes = kinds.map(|changes| Some(GitChanges { changes, prepared_message: Some("Merge".into()), commit_template: None }));
         for changes in changes.into_iter().chain([None]) {
-            let Some(Response::ReadChanges(arrived)) = received(Response::ReadChanges(changes.clone())) else { panic!("another answer") };
+            let Some(Response::ReadGitChanges(arrived)) = received(Response::ReadGitChanges(changes.clone())) else {
+                panic!("another answer")
+            };
             assert_eq!(arrived, changes);
         }
     }
@@ -376,18 +237,20 @@ mod tests {
     #[test]
     fn lists_keep_what_is_missing() {
         let branches = vec![Some("main".into()), None, Some(String::new())];
-        let Some(Response::ReadBranches(arrived)) = received(Response::ReadBranches(branches.clone())) else { panic!("another answer") };
+        let Some(Response::ReadGitCurrentBranches(arrived)) = received(Response::ReadGitCurrentBranches(branches.clone())) else {
+            panic!("another answer")
+        };
         assert_eq!(arrived, branches);
         let pending = Some(Pending { changed: 0, to_push: 2 });
-        let Some(Response::ReadPending(arrived)) = received(Response::ReadPending(pending)) else { panic!("another answer") };
+        let Some(Response::ReadGitPending(arrived)) = received(Response::ReadGitPending(pending)) else { panic!("another answer") };
         assert_eq!(arrived, pending);
     }
 
     #[test]
     fn incomplete_messages_are_refused() {
-        assert_eq!(ReadCheckedOut::from_wire(wire::ReadCheckedOut::default()), Err(Unknown("folder")));
+        assert_eq!(ReadGitCheckedOut::from_wire(wire::ReadGitCheckedOut::default()), Err(Unknown("folder")));
         // A state that a newer version has.
-        let checked_out = Some(wire::CheckedOut { state: 99, ..Default::default() });
-        assert_eq!(Option::<CheckedOut>::from_wire(wire::ReadCheckedOutAnswer { checked_out }), Err(Unknown("state")));
+        let checked_out = Some(wire::GitCheckedOut { state: 99, ..Default::default() });
+        assert_eq!(Option::<CheckedOut>::from_wire(wire::ReadGitCheckedOutAnswer { checked_out }), Err(Unknown("state")));
     }
 }

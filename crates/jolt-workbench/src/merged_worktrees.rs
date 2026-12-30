@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use futures::StreamExt as _;
 use gpui::{App, AsyncApp, Global, SharedString};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{DeleteUnchangedWorktree, Deletion, ReadWorktreePending};
+use jolt_protocol::{DeleteUnchangedGitWorktree, GitWorktreeDeletion, ReadGitWorktreePending};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 
 use crate::OpenProjects;
@@ -148,7 +148,7 @@ async fn find(root: &Path, shared: &Path, cx: &mut AsyncApp) -> Option<(String, 
             let worktree = workers::folder(&merged.folder);
             let cx = cx.clone();
             async move {
-                let pending = cx.update(|cx| workers::ask(root, |folder| ReadWorktreePending { folder, worktree }, cx)).await.flatten();
+                let pending = cx.update(|cx| workers::ask(root, |folder| ReadGitWorktreePending { folder, worktree }, cx)).await.flatten();
                 // What can't be told stays.
                 (merged, pending.is_some_and(|pending| pending.changed == 0))
             }
@@ -219,11 +219,11 @@ fn delete_all(root: PathBuf, shared: PathBuf, merged: Vec<Merged>, with_branches
             let with_branch = with_branches && branch.is_some_and(|branch| !crate::push_dialog::is_branch_protected(&branch, &protected));
             let worktree = workers::folder(&folder);
             let deletion = if is_closed {
-                let delete = |folder| DeleteUnchangedWorktree { folder, worktree, commit, with_branch };
+                let delete = |folder| DeleteUnchangedGitWorktree { folder, worktree, commit, with_branch };
                 let deletion = cx.update(|cx| workers::change(&root, delete, &Progress::default(), cx)).await;
-                deletion.unwrap_or_else(|error| Deletion { is_gone: false, error: Some(error) })
+                deletion.unwrap_or_else(|error| GitWorktreeDeletion { is_gone: false, error: Some(error) })
             } else {
-                Deletion::default()
+                GitWorktreeDeletion::default()
             };
             cx.update(|cx| {
                 if deletion.is_gone {

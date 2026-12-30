@@ -1,0 +1,100 @@
+// What Jolt and a worker say to each other. The two can be of different versions, so:
+// - A field's number and type never change. The number of one that is gone is `reserved`.
+// - A new field is one that the other side may not know. Who reads it must do without it.
+// - A new request is answered with `NotSupported` by an older worker.
+// - What can't be done like that raises the version in `Greeting`. The newer side adapts to the older.
+//
+// This file has what every connection needs. A feature has a file for its messages, with its name in theirs, and a hundred numbers
+// for its requests: those of Git are in `git.proto` and start at 100.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "git.proto";
+
+message Envelope {
+  oneof kind {
+    Greeting greeting = 1;
+    Request request = 2;
+    Response response = 3;
+    Cancel cancel = 4;
+    Progress progress = 5;
+  }
+}
+
+// The first message of each side.
+message Greeting {
+  uint32 version = 1;
+  // The oldest version that this side still works with.
+  uint32 oldest = 2;
+  // The requests that it answers, by their names in `Request`.
+  repeated string requests = 3;
+}
+
+message Request {
+  // The response has the same.
+  uint64 number = 1;
+  oneof kind {
+    ReadGitCheckedOut read_git_checked_out = 100;
+    ReadGitChanges read_git_changes = 101;
+    ReadGitCurrentBranches read_git_current_branches = 102;
+    ReadGitPending read_git_pending = 103;
+    ReadGitRepositories read_git_repositories = 104;
+    ReadGitOrigin read_git_origin = 105;
+    FindGitRepositories find_git_repositories = 106;
+    ReadGitWorktreePending read_git_worktree_pending = 107;
+    MeasureGitWorktree measure_git_worktree = 108;
+    ReadGitRefs read_git_refs = 109;
+    AddGitWorktree add_git_worktree = 110;
+    ReadGitWorktreeLoss read_git_worktree_loss = 111;
+    DeleteGitWorktree delete_git_worktree = 112;
+    DeleteUnchangedGitWorktree delete_unchanged_git_worktree = 113;
+    ReadGitFileState read_git_file_state = 114;
+    FindGitRoots find_git_roots = 115;
+  }
+}
+
+message Response {
+  uint64 number = 1;
+  oneof kind {
+    NotSupported not_supported = 2;
+    // The request lacks something, or has what the worker doesn't know.
+    Invalid invalid = 3;
+    // The answers have the numbers of their requests.
+    ReadGitCheckedOutAnswer read_git_checked_out = 100;
+    ReadGitChangesAnswer read_git_changes = 101;
+    ReadGitCurrentBranchesAnswer read_git_current_branches = 102;
+    ReadGitPendingAnswer read_git_pending = 103;
+    ReadGitRepositoriesAnswer read_git_repositories = 104;
+    ReadGitOriginAnswer read_git_origin = 105;
+    FindGitRepositoriesAnswer find_git_repositories = 106;
+    ReadGitWorktreePendingAnswer read_git_worktree_pending = 107;
+    MeasureGitWorktreeAnswer measure_git_worktree = 108;
+    ReadGitRefsAnswer read_git_refs = 109;
+    AddGitWorktreeAnswer add_git_worktree = 110;
+    ReadGitWorktreeLossAnswer read_git_worktree_loss = 111;
+    DeleteGitWorktreeAnswer delete_git_worktree = 112;
+    DeleteUnchangedGitWorktreeAnswer delete_unchanged_git_worktree = 113;
+    ReadGitFileStateAnswer read_git_file_state = 114;
+    FindGitRootsAnswer find_git_roots = 115;
+  }
+}
+
+message NotSupported {}
+
+// Stops what a request does, which may be done already. One that changes something is answered nevertheless. For the others
+// there need not be an answer, as nobody waits for it.
+message Cancel {
+  uint64 number = 1;
+}
+
+// What the program that runs for a request reported last.
+message Progress {
+  uint64 number = 1;
+  string line = 2;
+}
+
+message Invalid {
+  string what = 1;
+}
