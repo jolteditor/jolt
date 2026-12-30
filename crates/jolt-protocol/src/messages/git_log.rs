@@ -50,7 +50,7 @@ pub struct ShowGitLog {
 /// Which rows come with a view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitLogRowsWanted {
-    /// From the first one on: at least so many, and up to so many if their commits are in the worker's memory.
+    /// From the first one on: at least so many, and up to so many if the worker has most of their commits in memory.
     pub least: usize,
     pub most: usize,
     /// Rows of the view before, to tell where they are now.

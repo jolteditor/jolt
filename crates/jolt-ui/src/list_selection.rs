@@ -124,6 +124,11 @@ impl ListSelection {
         Self { lead: rows.last().copied(), rows, anchor: Some(anchor) }
     }
 
+    /// These rows with an anchor and a lead, wherever those are.
+    pub fn with_ends(rows: impl IntoIterator<Item = usize>, anchor: Option<usize>, lead: Option<usize>) -> Self {
+        Self { rows: rows.into_iter().collect(), anchor, lead }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

@@ -5780,7 +5780,7 @@ Apache 2.0.
 
 - **Works:**
   - Applies on Enter, on leaving the field or by its clear icon (not while typing).
-  - Whole messages, case ignored unless matched, regular expressions when on. What isn't in memory git searches (`log_filterer.rs`).
+  - Whole messages, case ignored unless matched, regular expressions when on. What isn't in memory git searches (`filterer.rs` in `jolt-vcs-log`).
   - Hashes (7 to 64 hex digits) show the commits they start and those mentioning them.
   - Matches highlighted in subjects.
   - Changed filters re-measure the Author and Date columns and keep the first selected or top commit

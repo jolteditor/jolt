@@ -5,10 +5,11 @@
 //! filter's texts.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Bounds, Context, Entity, Global, Pixels, Window};
 use jolt_settings::{LogProperties, PathsFilter, PathsFilterUi};
-use jolt_vcs_log::{Filters, WholeLog};
+use jolt_vcs_log::{Filters, LogRefs};
 
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::log_data::LogData;
@@ -23,7 +24,7 @@ pub(crate) fn update_paths(project_root: &Path) -> Option<Vec<String>> {
 struct EditedPaths {
     /// Only for the repository's root.
     data: Entity<LogData>,
-    log: WholeLog,
+    refs: Arc<LogRefs>,
     filter: FilterState,
     on_change: Box<dyn Fn(Option<Vec<String>>, &mut App)>,
 }
@@ -33,8 +34,8 @@ impl FilterOwner for EditedPaths {
         &self.data
     }
 
-    fn whole_log(&self) -> &WholeLog {
-        &self.log
+    fn refs(&self) -> &Arc<LogRefs> {
+        &self.refs
     }
 
     fn filter(&self) -> &FilterState {
@@ -60,7 +61,7 @@ fn show(filter: PathsFilter, bounds: Bounds<Pixels>, window: &mut Window, cx: &m
     let recent = LogProperties::of_log(&project_root);
     let filter = FilterState::new(Filters { paths, ..Default::default() }, recent);
     let data = cx.new(|_| LogData::new(project_root));
-    let edited = cx.new(|_| EditedPaths { data, log: WholeLog::default(), filter, on_change });
+    let edited = cx.new(|_| EditedPaths { data, refs: Arc::default(), filter, on_change });
     edited.update(cx, |edited, cx| edited.show_filter_popup(FilterKind::Paths, bounds, window, cx));
     cx.set_global(Shown(edited));
 }

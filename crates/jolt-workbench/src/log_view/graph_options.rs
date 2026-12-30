@@ -9,13 +9,15 @@
 //! The Graph Options of the log: how its commits are sorted, which of them the graph leaves out, and its linear branches
 //! collapsed or expanded all at once.
 
+use futures::channel::oneshot;
 use gpui::{App, Bounds, Context, Pixels, Window};
+use jolt_protocol::GitLogViewChange;
 use jolt_settings::LogProperties;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::{ActionButton, ActiveTheme as _, live_indicator};
-use jolt_vcs_log::{Collapsed, GraphOptions};
+use jolt_vcs_log::GraphOptions;
 
 use super::{GitLogView, LogRequest};
 use crate::changes_tree::toggle_entry;
@@ -73,7 +75,7 @@ impl GitLogView {
             toggle_entry(NO_MERGES, log_message(NO_MERGES, &[], cx), self.filter.set.no_merges, cx),
         ];
         // `EmptyVisibleGraph` supports all actions.
-        if is_empty || self.filtered.is_collapsible() {
+        if is_empty || self.viewed.is_collapsible {
             entries.push(header("action.vcs.log.branches.separator"));
             entries.extend([COLLAPSE_ALL, EXPAND_ALL].map(|id| {
                 let mut item = ListItem::new(id, ActionTexts::text(id, None, cx).unwrap_or_default()).enabled(!is_empty);
@@ -112,19 +114,14 @@ impl GitLogView {
         PopupChain::open_groups_below(button, Self::graph_option_entries, Self::choose_graph_option, Self::options_popup, window, cx);
     }
 
-    /// What hides the inside of all linear branches, or shows it again, for [`Self::show_collapsed`].
-    pub(crate) fn collapsing(&self, collapses: bool) -> impl FnOnce() -> Collapsed + Send + 'static {
-        let (graph, rows) = (self.filtered.graph.clone(), self.filtered.rows.clone());
-        move || if collapses { graph.all_collapsed(rows.as_deref()) } else { Collapsed::default() }
-    }
-
-    pub(crate) fn show_collapsed(&mut self, collapsed: Collapsed, cx: &mut Context<Self>) {
-        if self.filtered.is_collapsible() {
-            self.collapsed = collapsed;
-            self.show_commits(false, false, cx);
-            // `handleAnswer` has no earlier selection to give back once the rows have changed.
-            self.table.update(cx, |table, cx| table.clear_selection(cx));
+    /// Hides the inside of all linear branches, or shows it again. `handleAnswer` has no earlier selection to give back once the
+    /// rows have changed. What this gives is over once they show.
+    pub(crate) fn collapse_all(&mut self, collapses: bool, cx: &mut Context<Self>) -> oneshot::Receiver<()> {
+        let (waits, shown) = oneshot::channel();
+        if self.viewed.is_collapsible {
+            self.change_view_for(GitLogViewChange::CollapseAll(collapses), Some(waits), cx);
         }
+        shown
     }
 }
 
@@ -165,7 +162,7 @@ mod tests {
         let shown = |view: &gpui::Entity<GitLogView>, cx: &mut TestAppContext| {
             let mut shown = view.read_with(cx, |view, cx| {
                 let rows = view.table.read(cx).rows();
-                (0..rows.len()).map(|row| rows.commit(row).subject.to_string()).collect::<Vec<_>>()
+                (0..rows.len()).map(|row| rows.row(row).unwrap().commit.subject.clone()).collect::<Vec<_>>()
             });
             shown.sort();
             shown
@@ -210,7 +207,7 @@ mod tests {
 
         // Collapsed, until the order is chosen again.
         let collapse = |view: &gpui::Entity<GitLogView>, collapses: bool, cx: &mut TestAppContext| {
-            view.update(cx, |view, cx| view.show_collapsed(view.collapsing(collapses)(), cx));
+            view.update(cx, |view, cx| _ = view.collapse_all(collapses, cx));
             cx.run_until_parked();
         };
         view.update(cx, |view, cx| view.table.update(cx, |table, cx| table.jump_to_row(0, cx)));

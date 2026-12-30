@@ -8,16 +8,17 @@
 //! All files of a commit in the Changes tool window, with the commit's details under them.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString, Task, Window, div,
     prelude::*,
 };
-use jolt_git::{Commit, Repository};
+use jolt_git::{CommitHash, Repository};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::{ActionButton, ActiveTheme as _, scrollbar};
-use jolt_vcs_log::{KnownCommits, WholeLog};
+use jolt_vcs_log::LogRefs;
 
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPEN_PREVIEW, TreeKind, browser_toolbar, under_toolbar};
@@ -37,14 +38,14 @@ use crate::stage_tree::{self, Place};
 #[derive(Clone)]
 pub(crate) struct AffectedFilesOf {
     pub repository: Repository,
-    pub commit: Commit,
+    pub commit: CommitHash,
     /// From the repository's root.
     pub file: Option<PathBuf>,
 }
 
 impl AffectedFilesOf {
     pub fn title(&self, cx: &App) -> SharedString {
-        log_message("dialog.title.paths.affected.by.commit", &[short_hash(&self.commit.hash)], cx)
+        log_message("dialog.title.paths.affected.by.commit", &[short_hash(&self.commit.to_string())], cx)
     }
 }
 
@@ -72,7 +73,7 @@ impl AffectedFiles {
         &self.tree
     }
 
-    pub fn new(of: AffectedFilesOf, log: WholeLog, project: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(of: AffectedFilesOf, refs: &Arc<LogRefs>, project: PathBuf, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: project.clone(),
@@ -90,9 +91,7 @@ impl AffectedFiles {
         })
         .detach();
         let details = cx.new(|cx| CommitDetailsList::new(project.clone(), cx));
-        details.update(cx, |details, cx| {
-            details.show(vec![of.commit.hash.clone()], 1, &KnownCommits::new(vec![of.commit.clone()]), log, &of.repository, cx)
-        });
+        details.update(cx, |details, cx| details.show(vec![of.commit], 1, refs, &of.repository, &project, cx));
         cx.subscribe(&details, |_, _, OpenCommit(hash), cx| cx.emit(ChangesContentEvent::OpenCommit(hash.clone()))).detach();
         let mut this =
             Self { of, project, changes: CommitChanges::default(), tree, details, loading: LoadingChanges::new(cx), reading: None };
@@ -104,9 +103,9 @@ impl AffectedFiles {
     fn read(&mut self, cx: &mut Context<Self>) {
         let AffectedFilesOf { repository, commit, .. } = self.of.clone();
         let changes = cx.background_spawn(async move {
-            // A file's history may know the commit by other parents, the ones the file has there.
-            let parents = repository.commit_with(&commit.hash)?.map_or(commit.parents, |commit| commit.parents);
-            CommitChanges::read(&repository, &commit.hash, &parents)
+            let hash = commit.to_string();
+            let parents = repository.commit_with(&hash)?.map(|commit| commit.parents).unwrap_or_default();
+            CommitChanges::read(&repository, &hash, &parents)
         });
         self.loading.start(|this: &mut Self| &mut this.loading, cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
@@ -140,12 +139,12 @@ impl AffectedFiles {
             root: self.of.repository.root(),
             changes: &self.changes,
             tree: self.tree.read(cx),
-            commit: Some(self.of.commit.hash.clone()),
+            commit: Some(self.of.commit.to_string()),
         }
     }
 
-    pub fn hash(&self) -> &str {
-        &self.of.commit.hash
+    pub fn hash(&self) -> String {
+        self.of.commit.to_string()
     }
 
     pub fn preview_change(&self, from_refresh: bool, cx: &App) -> PreviewChange {
@@ -208,7 +207,7 @@ mod tests {
 
     fn shown(of: AffectedFilesOf, cx: &mut TestAppContext) -> Entity<AffectedFiles> {
         let project = of.repository.root().to_path_buf();
-        let view = cx.new(|cx| AffectedFiles::new(of, WholeLog::default(), project, cx));
+        let view = cx.new(|cx| AffectedFiles::new(of, &Arc::default(), project, cx));
         cx.run_until_parked();
         view
     }
@@ -245,9 +244,9 @@ mod tests {
         std::fs::create_dir(root.join("in")).unwrap();
         std::fs::rename(root.join("old"), root.join("in/new")).unwrap();
         commit(folder.path(), &[("a", "two\n")], "second");
-        let last = repository.head_commit().unwrap().unwrap();
-        let hash = last.hash.clone();
-        let of = |file: Option<&str>| AffectedFilesOf { repository: repository.clone(), commit: last.clone(), file: file.map(Into::into) };
+        let hash = repository.head().unwrap();
+        let last = CommitHash::parse(&hash).unwrap();
+        let of = |file: Option<&str>| AffectedFilesOf { repository: repository.clone(), commit: last, file: file.map(Into::into) };
         let request = |view: &Entity<AffectedFiles>, id: &str, cx: &TestAppContext| cx.read(|cx| view.read(cx).files(cx).request(id, cx));
 
         // Nothing is selected: what needs selected files can't be done, and all go into a patch.
@@ -309,11 +308,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (repository, hash, _) = crate::log_changes::tests::merge(folder.path());
         jolt_settings::ProjectProperties::keep_in_memory(repository.root());
-        let merge = repository.commit_with(&hash).unwrap().unwrap();
-        // As the history of a file that only one side changed knows it.
-        let simplified = Commit { parents: merge.parents[..1].to_vec(), ..merge };
         // A file that the merge took over from one side isn't among them.
-        let of = AffectedFilesOf { repository, commit: simplified, file: Some("left".into()) };
+        let of = AffectedFilesOf { repository, commit: CommitHash::parse(&hash).unwrap(), file: Some("left".into()) };
         let view = shown(of, cx);
         cx.read(|cx| {
             let view = view.read(cx);
@@ -330,7 +326,7 @@ mod tests {
         });
         let (_folder, repository) = repository(&[("a", "one\n")]);
         jolt_settings::ProjectProperties::keep_in_memory(repository.root());
-        let gone = Commit { hash: "0123456789".repeat(4), ..repository.head_commit().unwrap().unwrap() };
+        let gone = CommitHash::parse(&"0123456789".repeat(4)).unwrap();
         let view = shown(AffectedFilesOf { repository, commit: gone, file: None }, cx);
         cx.read(|cx| assert!(view.read(cx).loading.error().is_some() && view.read(cx).changes.own.is_empty()));
     }

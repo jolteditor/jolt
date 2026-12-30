@@ -57,7 +57,7 @@ pub(crate) trait GoToRefOwner: FilterOwner {
         // `showInCenterOf`: of the part of the table that shows.
         let table = self.commits().read(cx).visible_bounds();
         let table = Bounds::new(window.bounds().origin + table.origin, table.size);
-        let popup = show(self.whole_log().refs.all(), table, window, cx);
+        let popup = show(self.refs().all(), table, window, cx);
         let events = cx.subscribe(&popup, |this, _, event, cx| match event {
             GoToRefEvent::Go(Destination::Commit(hash)) => {
                 this.go_to_commit(CommitTarget { hash: hash.clone(), path: None, is_text: false }, cx);
@@ -320,7 +320,7 @@ mod tests {
     fn selected<V: GoToRefOwner>(view: &Entity<V>, cx: &VisualTestContext) -> String {
         view.read_with(cx, |view, cx| {
             let table = view.commits().read(cx);
-            table.selection().single_row().map(|row| table.rows().commit(row).subject.clone()).unwrap_or_default()
+            table.selection().single_row().map(|row| table.rows().row(row).unwrap().commit.subject.clone()).unwrap_or_default()
         })
     }
 

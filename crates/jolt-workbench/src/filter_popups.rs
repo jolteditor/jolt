@@ -12,17 +12,20 @@
 //! the popups that choose one.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::Local;
 use gpui::{App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString, Window};
 use jolt_git::RefKind;
+use jolt_protocol::ReadGitLogUsers;
 use jolt_settings::LogProperties;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::filter_component::FilterComponent;
-use jolt_vcs_log::WholeLog;
+use jolt_vcs_log::LogRefs;
 
 use crate::log_data::LogData;
 use crate::log_filters;
+use crate::workers;
 
 /// The log's filters, in the toolbar's order (`VcsLogClassicFilterUi.createActionGroup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,8 +76,8 @@ impl FilterState {
 /// A view of commits with filters in its toolbar.
 pub(crate) trait FilterOwner: Sized + 'static {
     fn log_data(&self) -> &Entity<LogData>;
-    /// The log whose references and users the popups offer.
-    fn whole_log(&self) -> &WholeLog;
+    /// The references that the popups offer.
+    fn refs(&self) -> &Arc<LogRefs>;
     fn filter(&self) -> &FilterState;
     fn filter_mut(&mut self) -> &mut FilterState;
     /// The filters changed.
@@ -181,6 +184,34 @@ pub(crate) trait FilterOwner: Sized + 'static {
     /// `MultilinePopupBuilder` popup under the component; finished, the values typed set the
     /// filter (and are remembered), or clear it when there are none.
     fn show_select_popup(&mut self, kind: FilterKind, origin: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_users(kind, window, cx, move |this, users, window, cx| this.open_select_popup(kind, users, origin, window, cx));
+    }
+
+    /// Goes on with the users of the log for the filter of them, and with none for the others.
+    fn with_users(
+        &mut self,
+        kind: FilterKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go_on: impl FnOnce(&mut Self, Vec<String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if kind != FilterKind::User {
+            return go_on(self, Vec::new(), window, cx);
+        }
+        let root = self.log_data().read(cx).project_root().to_owned();
+        let users = workers::ask(&root, |folder| ReadGitLogUsers { folder }, cx);
+        let task = workers::then_in(users, self, window, cx, |this, users, window, cx| go_on(this, users.unwrap_or_default(), window, cx));
+        task.into_iter().for_each(gpui::Task::detach);
+    }
+
+    fn open_select_popup(
+        &mut self,
+        kind: FilterKind,
+        users: Vec<String>,
+        origin: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let values = match kind {
             FilterKind::Branch => self.filter().set.branch.as_ref().map(|values| log_filters::branch_values(values)),
             FilterKind::User => self.filter().set.user.as_ref().map(|values| log_filters::localized_users(values)),
@@ -207,11 +238,10 @@ pub(crate) trait FilterOwner: Sized + 'static {
         // `getAllValues`.
         let completed = match kind {
             FilterKind::Branch => {
-                let names = jolt_vcs_log::filters::branch_names(&self.whole_log().refs.refs).into_iter().collect();
+                let names = jolt_vcs_log::filters::branch_names(&self.refs().refs).into_iter().collect();
                 Some(crate::multiline_popup::completion(names, Some(log_filters::typed_branch)))
             }
             FilterKind::User => {
-                let users = jolt_vcs_log::users::user_names(&self.whole_log().users());
                 let names = std::iter::once(log_filters::ME_TEXT.to_owned()).chain(users).collect();
                 Some(crate::multiline_popup::completion(names, None))
             }
@@ -254,6 +284,17 @@ pub(crate) trait FilterOwner: Sized + 'static {
     /// component (`showUnderneathOf`), with the reset shortcut advertised at its bottom and
     /// bound in it.
     fn show_filter_popup(&mut self, kind: FilterKind, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_users(kind, window, cx, move |this, users, window, cx| this.open_filter_popup(kind, users, bounds, window, cx));
+    }
+
+    fn open_filter_popup(
+        &mut self,
+        kind: FilterKind,
+        users: Vec<String>,
+        bounds: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, ListStyle, PopupChain, SearchShow};
         if let Some(popup) = self.filter_mut().popup.take() {
             popup.close(cx);
@@ -267,11 +308,10 @@ pub(crate) trait FilterOwner: Sized + 'static {
         steps.push(("select".into(), FilterChoice::Select));
         let min_width = match kind {
             FilterKind::Branch => {
-                let actions = log_filters::branch_actions(
-                    &self.whole_log().refs.refs,
-                    &self.filter().recent.recent_groups(kind.name()),
-                    |kind, name| crate::branches_popup::is_favorite(kind, name, cx),
-                );
+                let actions =
+                    log_filters::branch_actions(&self.refs().refs, &self.filter().recent.recent_groups(kind.name()), |kind, name| {
+                        crate::branches_popup::is_favorite(kind, name, cx)
+                    });
                 entries.extend(branch_entries(&actions, "b", &mut steps));
                 // `BranchLogSpeedSearchPopup.createSpeedSearchActionGroup`: while searching, each
                 // submenu's branches under its name instead of the submenu.
@@ -293,7 +333,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 // then the recent values.
                 // While searching (`UserLogSpeedSearchPopup.shouldBeShowing`), single values show
                 // only from the searchable group.
-                if self.log_data().read(cx).me().is_some() {
+                if self.log_data().read(cx).knows_me() {
                     entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::NotWhileSearching)));
                     steps.push(("me".into(), FilterChoice::Values(vec![jolt_vcs_log::filters::ME.to_owned()], true)));
                 }
@@ -303,7 +343,7 @@ pub(crate) trait FilterOwner: Sized + 'static {
                 // `createSpeedSearchActionGroup`: me, then every user, shown only while searching.
                 entries.push(ListEntry::Item(ListItem::new("me", log_filters::ME_TEXT).search(SearchShow::OnlyWhileSearching)));
                 entries.push(ListEntry::Separator);
-                for (index, user) in jolt_vcs_log::users::user_names(&self.whole_log().users()).into_iter().enumerate() {
+                for (index, user) in users.into_iter().enumerate() {
                     let id = SharedString::from(format!("u{index}"));
                     entries.push(ListEntry::Item(ListItem::new(id.clone(), user.clone()).search(SearchShow::OnlyWhileSearching)));
                     steps.push((id, FilterChoice::Values(vec![user], true)));

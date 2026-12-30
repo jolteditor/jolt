@@ -80,7 +80,6 @@ mod inlay_hints;
 mod intention_preview;
 mod interactive_rebase;
 mod island;
-mod known_commits;
 mod labeled_message;
 mod language_servers;
 mod language_service_widget;

@@ -17,6 +17,7 @@
 pub(crate) mod cells;
 pub(crate) mod graph_painter;
 pub(crate) mod labels;
+mod rows;
 mod signature_column;
 mod speed_search;
 
@@ -32,36 +33,32 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point, px,
 };
-use jolt_git::{Commit, CommitHash};
+use jolt_protocol::FindGitLogFragment;
 use jolt_settings::{LogColumn, LogOption, LogOptions};
 use jolt_ui::ActiveTheme as _;
-use jolt_ui::date_format;
 use jolt_ui::ide_tooltip::{TipText, TooltipLook};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle, Numbering, PopupWindow};
 use jolt_ui::list_selection::{self, ListSelection, RowShape};
-use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost as _, SpeedSearchInput};
 use jolt_ui::spinning_icon::PicturesIcon;
 use jolt_ui::status_text::StatusLine;
-use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
-use jolt_vcs_log::{
-    KnownCommits, LogRefs, PermanentGraph, VisibleGraph,
-    graph::{self, EdgeHalf, EdgeKind, GraphElement, ShownGraph},
-};
+use jolt_vcs_log::graph::{self, EdgeKind, GraphElement};
+use jolt_vcs_log::{KeptRows, LogRow, ShortCommit};
 
 use crate::commit_files::COPY_REVISION;
 use crate::commit_links::{self, PrefixLinks};
-use crate::known_commits;
 use crate::log_refs;
 use crate::main_menu::log_message;
 use crate::repository_colors;
+use crate::workers;
 use cells::{
-    ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, SELECTION_INSET, author_presentation, hovered_background, render_cell_data,
-    row_height, shown_date,
+    ADDITIONAL_GAP, CELL_PADDING, COLORED_BORDERS, CellData, SELECTION_INSET, hovered_background, render_cell_data, row_height, shown_date,
 };
 use graph_painter::{GraphMetrics, PrintElement, graph_width};
 use labels::Labels;
+use rows::{ArrowTarget, ArrowTip};
+pub(crate) use rows::{CommitRows, HighlightedRows, Highlights, RowPaths};
 use signature_column::SignatureColumn;
 
 /// `TableWithProgress.LastRowLoadingIcon`'s pictures (`VcsLogIcons.Process`), as wide and high as this.
@@ -99,204 +96,6 @@ pub(crate) const GO_TO_CHILD: &str = "Vcs.Log.GoToChild";
 /// `VcsLogUtil.MAX_SELECTED_COMMITS`: the most selected commits the log's actions take.
 const MAX_SELECTED_COMMITS: usize = 1000;
 
-/// The paths a file had, which the root column tells apart by color (`VcsLogColorManager` and the
-/// paths of `VisiblePack`), relative to the repository.
-#[derive(Default, Clone)]
-pub(crate) struct RowPaths {
-    pub(crate) paths: Vec<PathBuf>,
-    /// Each row's, by its index there.
-    pub(crate) of_rows: Vec<Option<usize>>,
-}
-
-impl RowPaths {
-    /// `hasMultiplePaths`.
-    fn are_several(&self) -> bool {
-        self.paths.len() > 1
-    }
-
-    fn at(&self, row: usize) -> Option<usize> {
-        self.of_rows.get(row).copied().flatten()
-    }
-
-    fn name(&self, index: usize) -> String {
-        self.paths[index].file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-}
-
-/// What the table shows (`VisiblePack`): the commits, their graph, and what highlights them.
-#[derive(Default)]
-pub(crate) struct CommitRows {
-    /// All commits, of which it shows some.
-    pub(crate) whole: Arc<PermanentGraph>,
-    /// The rows there of those shown, in the same order, unless all are.
-    pub(crate) shown: Option<Vec<u32>>,
-    /// What is known of them.
-    pub(crate) known: KnownCommits,
-    pub(crate) graph: ShownGraph,
-    /// Whether clicks on the graph collapse it (`CollapsedController`), and the edges that stand
-    /// for what they collapsed (upper and lower commit).
-    pub(crate) collapsible: bool,
-    /// Whether there may be more than these (`VisiblePack.getCanRequestMore`).
-    pub(crate) can_request_more: bool,
-    pub(crate) collapsed_edges: Vec<(CommitHash, CommitHash)>,
-    pub(crate) highlighted: HighlightedRows,
-    /// Whether merge commits are grey (`MergeCommitsHighlighter`).
-    pub(crate) grays_merges: bool,
-    /// The commits that aren't grey, while a branch is compared with another (`CherryPickedCommitsHighlighter`).
-    pub(crate) not_picked: Option<Arc<HashSet<String>>>,
-    pub(crate) paths: RowPaths,
-    pub(crate) refs: Arc<LogRefs>,
-    /// Where the commits are from.
-    pub(crate) repository: Option<jolt_git::Repository>,
-    /// The users whose commits show in bold (`MyCommitsHighlighter`): the current one's names.
-    pub(crate) bold_users: HashSet<jolt_vcs_log::User>,
-    /// The text filter, whose matches the subjects highlight.
-    pub(crate) highlight: Option<jolt_vcs_log::TextFilter>,
-}
-
-/// The rows that have a background of their own while they aren't selected.
-#[derive(Default)]
-pub(crate) enum HighlightedRows {
-    #[default]
-    None,
-    /// Those of the commits `HEAD` reaches (`CurrentBranchHighlighter`).
-    CurrentBranch,
-    /// Those that a file history's revision reaches (`FileHistoryUi.RevisionHistoryHighlighter`), of all commits.
-    Revision(Vec<bool>),
-}
-
-/// Where an arrow of the graph leads (`GraphAnswer.getCommitToJump`).
-enum ArrowTarget {
-    Row(usize),
-    /// A commit that wasn't read.
-    NotRead(CommitHash),
-}
-
-impl CommitRows {
-    pub(crate) fn new(visible: VisibleGraph, known: KnownCommits, refs: Arc<LogRefs>) -> Self {
-        let VisibleGraph { whole, shown, graph, is_collapsible, collapsed_edges } = visible;
-        Self { whole, shown, known, graph, collapsible: is_collapsible, collapsed_edges, refs, ..Self::default() }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.shown.as_ref().map_or(self.whole.len(), Vec::len)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// A row's one among all commits.
-    pub(crate) fn whole_row(&self, row: usize) -> usize {
-        self.shown.as_ref().map_or(row, |shown| shown[row] as usize)
-    }
-
-    pub(crate) fn hash(&self, row: usize) -> CommitHash {
-        self.whole.hash(self.whole_row(row))
-    }
-
-    /// The row of a commit, if it is shown.
-    pub(crate) fn find(&self, hash: &CommitHash) -> Option<usize> {
-        let of_all = self.whole.find(hash)?;
-        self.shown.as_ref().map_or(Some(of_all), |shown| shown.binary_search(&(of_all as u32)).ok())
-    }
-
-    /// The same by its whole hash as text.
-    pub(crate) fn row_of(&self, hash: &str) -> Option<usize> {
-        self.find(&CommitHash::parse(hash)?)
-    }
-
-    /// The whole hash of a commit whose own starts so: of the first that is shown, else of the first of all
-    /// (`VcsLogNavigationUtil.getCommitRow`).
-    pub(crate) fn hash_starting_with(&self, start: &str) -> Option<CommitHash> {
-        let hashes = || self.whole.rows_starting_with(start).map(|row| self.whole.hash(row));
-        hashes().find(|hash| self.find(hash).is_some()).or_else(|| hashes().next())
-    }
-
-    /// A row's commit, once it is read.
-    pub(crate) fn known_commit(&self, row: usize) -> Option<Arc<Commit>> {
-        self.known.get(&self.hash(row))
-    }
-
-    /// A row's commit, or what stands for it until it is read.
-    pub(crate) fn commit(&self, row: usize) -> Arc<Commit> {
-        let hash = self.hash(row);
-        self.known.get(&hash).unwrap_or_else(|| Arc::new(known_commits::placeholder(&hash)))
-    }
-
-    /// Whether `HEAD` leads to a row's commit.
-    pub(crate) fn is_on_current_branch(&self, row: usize) -> bool {
-        self.whole.is_on_current_branch(self.whole_row(row))
-    }
-
-    /// The rows that the edges down from `row` lead to (`RowInfo.getAdjacentRows`).
-    pub(crate) fn parent_rows(&self, row: usize) -> impl Iterator<Item = usize> {
-        self.graph.edges().nodes(row, false)
-    }
-
-    fn half(&self, row: usize, half: usize) -> Option<EdgeHalf> {
-        self.graph.row(row)?.edges.get(half).copied()
-    }
-
-    /// Whether there is an arrow at the end of this half of an edge.
-    fn has_arrow(&self, row: usize, half: usize) -> bool {
-        self.half(row, half).is_some_and(|half| half.arrow)
-    }
-
-    fn arrow_target(&self, row: usize, half: usize) -> Option<ArrowTarget> {
-        let half = self.half(row, half)?;
-        Some(match half.edge.kind {
-            EdgeKind::NotRead => ArrowTarget::NotRead(*self.whole.parents(self.whole_row(half.edge.up)).get(half.edge.down)?),
-            _ if half.down => ArrowTarget::Row(half.edge.down),
-            _ => ArrowTarget::Row(half.edge.up),
-        })
-    }
-
-    /// What the tooltip of an arrow says, as HTML (`GraphCommitCellController.getArrowTooltipText`).
-    fn arrow_text(&self, row: usize, half: usize, cx: &App) -> String {
-        let row = match self.arrow_target(row, half) {
-            Some(ArrowTarget::Row(row)) => row,
-            Some(ArrowTarget::NotRead(hash)) => {
-                let hash = hash.to_string();
-                let hash = crate::change_diff::short_hash(&hash);
-                return log_message("vcs.log.graph.arrow.tooltip.jump.to.hash", &[hash], cx).into();
-            }
-            None => return String::new(),
-        };
-        const LONGEST_SUBJECT: usize = 50;
-        let commit = &self.commit(row);
-        let subject = shorten_text_with_symbol(&commit.subject, LONGEST_SUBJECT, 0, "...");
-        let subject = format!("<b>{}</b>", escape_html(&format!("\"{subject}\"")));
-        let (date, time) = (date_format::date(commit.author_time), date_format::time(commit.author_time));
-        let args = [subject.as_str(), &author_presentation(commit), &date, &time];
-        log_message("vcs.log.graph.arrow.tooltip.jump.to.subject.author.date.time", &args, cx).into()
-    }
-
-    /// `GoToParentOrChildAction.getActionText`: a commit among several to go to.
-    fn action_text(&self, row: usize, cx: &App) -> SharedString {
-        const LONGEST_SUBJECT: usize = 40;
-        let commit = &self.commit(row);
-        let subject = format!("\"{}\"", shorten_text_with_symbol(&commit.subject, LONGEST_SUBJECT, 0, "..."));
-        let (date, time) = (date_format::date(commit.author_time), date_format::time(commit.author_time));
-        let hash = crate::change_diff::short_hash(&commit.hash);
-        log_message("action.go.to.select.hash.subject.author.date.time", &[hash, &subject, &author_presentation(commit), &date, &time], cx)
-    }
-
-    /// The background that the row has unless it is selected.
-    fn highlight_background(&self, row: usize, theme: &jolt_ui::Theme) -> Option<Hsla> {
-        match &self.highlighted {
-            HighlightedRows::None => None,
-            // `CurrentBranchHighlighter.CURRENT_BRANCH_BG`.
-            HighlightedRows::CurrentBranch => {
-                self.is_on_current_branch(row).then(|| theme.color_or("VersionControl.Log.Commit.currentBranchBackground", 0x1D2336))
-            }
-            HighlightedRows::Revision(reached) => {
-                reached[self.whole_row(row)].then(|| theme.color_or("VersionControl.FileHistory.Commit.selectedBranchBackground", 0x1D2336))
-            }
-        }
-    }
-}
-
 pub(crate) enum CommitTableEvent {
     /// The selection was set, maybe to the rows it had, or its commits changed under it.
     SelectionChanged,
@@ -311,8 +110,8 @@ pub(crate) enum CommitTableEvent {
     Perform(SharedString),
     /// A click on a link to a commit (`commitByHashNavigator`), by its hash.
     OpenCommit(String),
-    /// It shows commits that aren't read yet.
-    CommitsAwaited(Vec<CommitHash>),
+    /// The worker doesn't have what it shows any more.
+    ViewGone,
     /// The last of its rows shows, and there may be more (`GraphTableModel.requestMore`).
     MoreAwaited,
 }
@@ -370,9 +169,19 @@ impl Tip {
 }
 
 pub(crate) struct CommitTable {
+    /// The folder of the project or repository whose commits they are, whose worker it asks.
+    project_root: PathBuf,
     rows: CommitRows,
+    /// The rows that were asked for last, until they come.
+    loading_rows: Option<gpui::Task<()>>,
     empty_text: EmptyText,
     graph_selection: GraphSelection,
+    /// The element under the pointer that the worker was asked about, and the wait for the answer.
+    hovered_element: Option<GraphElement>,
+    finding_fragment: Option<gpui::Task<()>>,
+    /// The arrow whose tooltip was asked for, by its row and half, and what is told there once that is known.
+    arrow_tip: Option<((usize, usize), Option<ArrowTip>)>,
+    reading_arrow_tip: Option<gpui::Task<()>>,
     /// The pointer is on an element of the graph (`LinearGraphUtils.getCursor(true)`) or on a link.
     graph_hand: bool,
     /// Where the left button went down on the commit column, for `mouseClicked`.
@@ -412,9 +221,9 @@ pub(crate) struct CommitTable {
     measured_columns: std::cell::RefCell<Option<MeasuredColumns>>,
     /// The measured columns to measure again from the shown rows, as the filters changed
     /// (`updateDataPack` clearing `myInitializedColumns`).
-    /// Whether a column can't be measured before more commits are read.
-    awaits_widths: Cell<bool>,
     stale_columns: std::cell::RefCell<HashSet<LogColumn>>,
+    /// Whether a column can't be measured before more rows are here.
+    awaits_widths: Cell<bool>,
     /// The columns' order (`COLUMN_ID_ORDER`) and the widths the user gave the dynamic ones
     /// (`COLUMN_ID_WIDTH`), which the table's owner keeps (`TableProperties`).
     columns: Vec<LogColumn>,
@@ -447,7 +256,12 @@ impl Focusable for CommitTable {
 }
 
 impl CommitTable {
-    pub(crate) fn new(columns: Vec<LogColumn>, empty_text: impl Fn(&App) -> Vec<StatusLine> + 'static, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        project_root: PathBuf,
+        columns: Vec<LogColumn>,
+        empty_text: impl Fn(&App) -> Vec<StatusLine> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let table_scroll = UniformListScrollHandle::new();
         let table_scrollbar = jolt_ui::scrollbar::for_handle(&table_scroll.0.borrow().base_handle, cx);
         cx.observe_global::<LogOptions>(|this, cx| {
@@ -457,9 +271,15 @@ impl CommitTable {
         .detach();
         cx.observe_global::<PrefixLinks>(|_, cx| cx.notify()).detach();
         Self {
+            project_root,
             rows: CommitRows::default(),
+            loading_rows: None,
             empty_text: Rc::new(empty_text),
             graph_selection: Default::default(),
+            hovered_element: None,
+            finding_fragment: None,
+            arrow_tip: None,
+            reading_arrow_tip: None,
             graph_hand: false,
             graph_press: None,
             label_tooltip: Default::default(),
@@ -478,7 +298,7 @@ impl CommitTable {
             jumps_when_laid_out: Rc::default(),
             measured_columns: Default::default(),
             stale_columns: Default::default(),
-            awaits_widths: Default::default(),
+            awaits_widths: Cell::new(true),
             columns,
             column_widths: HashMap::new(),
             header_drag: Default::default(),
@@ -537,26 +357,50 @@ impl CommitTable {
         cx.notify();
     }
 
-    /// `VcsLogGraphTable.updateDataPack`: other rows, the selection following its commits into
-    /// them. The scroll position is kept by the commit at the top (`SelectionSnapshot.restore`)
-    /// when `scroll`, else as it is; `permanent_changed` when the log itself was read again.
-    pub(crate) fn set_rows(&mut self, rows: CommitRows, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
+    /// `VcsLogGraphTable.updateDataPack`: other rows. The selection follows its commits into them, to where the worker told that
+    /// they are now: `asked` were followed to `now`. The scroll position is kept by the commit at the top
+    /// (`SelectionSnapshot.restore`) when `scroll`, else as it is; `permanent_changed` when the log itself was read again.
+    pub(crate) fn set_rows(
+        &mut self,
+        rows: CommitRows,
+        (asked, now): (&KeptRows, Option<&KeptRows>),
+        permanent_changed: bool,
+        scroll: bool,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = self.scroll_snapshot(cx);
-        let old = std::mem::replace(&mut self.rows, rows);
+        self.rows = rows;
+        self.loading_rows = None;
         self.more = None;
         self.signatures.changes += 1;
-        self.graph_selection = Default::default();
-        self.carry_selection(&old, cx);
+        self.forget_hovered();
+        PrefixLinks::add(self.rows.loaded(), cx);
+        self.selection = now.map(Self::followed_selection).unwrap_or_default();
+        cx.emit(CommitTableEvent::SelectionChanged);
         if scroll {
-            self.restore_scroll(snapshot, permanent_changed, cx);
+            let top = |rows: &KeptRows| rows.others.get(2).copied().flatten();
+            self.restore_scroll(snapshot, top(asked).zip(now.and_then(top)), permanent_changed, cx);
         }
         self.search_again(cx);
         cx.notify();
     }
 
+    pub(crate) fn set_highlights(&mut self, highlights: Highlights, cx: &mut Context<Self>) {
+        self.rows.highlights = highlights;
+        cx.notify();
+    }
+
+    /// The pointer isn't on the graph as far as is known.
+    fn forget_hovered(&mut self) {
+        self.graph_selection = Default::default();
+        (self.hovered_element, self.finding_fragment) = (None, None);
+        (self.arrow_tip, self.reading_arrow_tip) = (None, None);
+    }
+
     /// Measures the dynamic columns again from the next rows, as other filters do.
     pub(crate) fn measure_columns_again(&mut self) {
         self.stale_columns.borrow_mut().extend([LogColumn::Author, LogColumn::Hash, LogColumn::Date]);
+        self.awaits_widths.set(true);
     }
 
     /// The table takes the focus of its window.
@@ -581,60 +425,79 @@ impl CommitTable {
         if let PrintElement::Half(half) = element
             && self.rows.has_arrow(row, half)
         {
-            self.graph_selection = Default::default();
             self.graph_hand = false;
             match self.rows.arrow_target(row, half) {
                 // `jumpToGraphRow` with the focus.
                 Some(ArrowTarget::Row(target)) => {
+                    self.forget_hovered();
                     self.jump_to_row(target, cx);
                     window.focus(&self.table_focus, cx);
                 }
                 _ => self.show_arrow_tooltip(row, half, position, window, cx),
             }
             cx.notify();
-        } else if let Some(graph) = self.rows.graph.row(row).filter(|_| self.rows.collapsible) {
-            cx.emit(CommitTableEvent::GraphClicked(element.graph_element(&graph, row)));
+        } else if let Some(shown) = self.rows.row(row).filter(|_| self.rows.is_collapsible) {
+            cx.emit(CommitTableEvent::GraphClicked(element.graph_element(&shown.graph, row)));
         }
     }
 
-    /// `VcsLogUiUtil.showTooltip` for an arrow: beside the pointer, once it has rested there.
+    /// `VcsLogUiUtil.showTooltip` for an arrow: beside the pointer, once it has rested there and it is known where the arrow leads.
     fn show_arrow_tooltip(&mut self, row: usize, half: usize, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let size = TipText::new(&self.rows.arrow_text(row, half, cx), window, cx).size();
+        let arrow = (row, half);
+        if self.arrow_tip.as_ref().is_none_or(|(asked, _)| *asked != arrow) {
+            self.arrow_tip = Some((arrow, None));
+            self.reading_arrow_tip = None;
+            match workers::in_time(self.read_arrow_tip(row, half, cx), cx) {
+                Ok(tip) => self.arrow_tip = Some((arrow, tip)),
+                Err(later) => {
+                    self.reading_arrow_tip = Some(cx.spawn_in(window, async move |this, cx| {
+                        let tip = later.await;
+                        this.update_in(cx, |this, window, cx| {
+                            this.arrow_tip = Some((arrow, tip));
+                            this.show_arrow_tooltip(row, half, window.mouse_position(), window, cx);
+                        })
+                        .ok();
+                    }));
+                }
+            }
+        }
+        let Some((_, Some(tip))) = &self.arrow_tip else { return };
+        let size = TipText::new(&rows::arrow_text(tip, cx), window, cx).size();
         let (at, key) = (position + gpui::point(px(5.), px(0.)), Tip::Arrow(row, half).key());
         self.label_tooltip.show_with(key, at, size, TooltipLook::at_right, |this: &mut Self| &mut this.label_tooltip, window, cx);
     }
 
-    /// `SelectionSnapshot`'s scrolling: whether the table is at its top, and the commit to keep in
+    /// `SelectionSnapshot`'s scrolling: whether the table is at its top, and the row whose commit is to keep its
     /// place (the first selected row in view, else the first row in view) with its distance from
     /// the view's top.
-    fn scroll_snapshot(&self, cx: &App) -> (bool, Option<(CommitHash, f32)>) {
+    fn scroll_snapshot(&self, cx: &App) -> (bool, Option<(usize, f32)>) {
         let viewport = self.table_viewport(cx);
         let Some((first, last)) = viewport.visible_rows().filter(|_| viewport.height > 0.) else { return (false, None) };
         let row = self.selection.rows().find(|row| (first..=last).contains(row)).unwrap_or(first);
-        let target = (row < self.rows.len()).then(|| (self.rows.hash(row), row as f32 * row_height(cx) - viewport.offset));
+        let target = (row < self.rows.len()).then(|| (row, row as f32 * row_height(cx) - viewport.offset));
         (first == 0, target)
     }
 
     /// `SelectionSnapshot.restore` with scrolling: to the top when the log was read again while
     /// at its top, else the kept commit back at its distance from the view's top
-    /// (`scrollRectToVisible` of a view's height from there), if it is still shown.
-    fn restore_scroll(&self, (on_top, target): (bool, Option<(CommitHash, f32)>), permanent_changed: bool, cx: &App) {
+    /// (`scrollRectToVisible` of a view's height from there), if it is still shown. `followed` is from where to where a commit
+    /// went, which is the kept one unless the table was scrolled since the worker was asked.
+    fn restore_scroll(
+        &self,
+        (on_top, target): (bool, Option<(usize, f32)>),
+        followed: Option<(usize, usize)>,
+        permanent_changed: bool,
+        cx: &App,
+    ) {
         if on_top && permanent_changed {
             self.set_table_offset(0.);
             return;
         }
-        let Some((hash, gap)) = target else { return };
-        let Some(row) = self.rows.find(&hash) else { return };
+        let Some(((row, gap), (from, to))) = target.zip(followed) else { return };
+        let row = (to + row).saturating_sub(from);
         let viewport = self.table_viewport(cx);
         let bottom = (self.rows.len() as f32 * row_height(cx) - viewport.height).max(0.);
         self.set_table_offset((row as f32 * row_height(cx) - gap).max(0.).min(bottom));
-    }
-
-    /// The selection carried from `old` into the shown commits: each selected row, the anchor and
-    /// the lead to their commit's new row; the panels follow.
-    fn carry_selection(&mut self, old: &CommitRows, cx: &mut Context<Self>) {
-        self.selection.remap(|row| (row < old.len()).then(|| old.hash(row)).and_then(|hash| self.rows.find(&hash)));
-        cx.emit(CommitTableEvent::SelectionChanged);
     }
 
     /// What shows of the table, in its window.
@@ -667,47 +530,30 @@ impl CommitTable {
     /// `VcsLogGraphTable.performCopy`: each selected row (up to `MAX_SELECTED_COMMITS`) as its
     /// columns' values in view order with a space between them (the subject without its labels, and
     /// nothing for the root column, which is always there), a line for each row.
-    fn copy_text(&self) -> String {
-        let now = Local::now();
-        self.action_commits()
-            .iter()
-            .map(|commit| {
-                self.columns
-                    .iter()
-                    .map(|column| cells::column_text(commit, *column, self.prefer_commit_date, &now))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn selected_rows(&self) -> impl Iterator<Item = usize> {
-        self.selection.rows().filter(|row| *row < self.rows.len())
-    }
-
-    /// The hashes of the selected commits, in the table's order (`getSelectedRows`).
-    pub(crate) fn selected_hashes(&self) -> impl Iterator<Item = CommitHash> {
-        self.selected_rows().map(|row| self.rows.hash(row))
-    }
-
-    /// The selected commits the log's actions take (`VcsLogUtil.MAX_SELECTED_COMMITS` of them), without waiting for those that
-    /// aren't read yet: they are read now.
-    pub(crate) fn action_commits(&self) -> Vec<Commit> {
-        let hashes: Vec<CommitHash> = self.selected_rows().take(MAX_SELECTED_COMMITS).map(|row| self.rows.hash(row)).collect();
-        self.rows.known.read(&hashes, self.rows.repository.as_ref()).ok();
-        hashes.iter().filter_map(|hash| self.rows.known.get(hash)).map(|commit| Commit::clone(&commit)).collect()
-    }
-
-    /// How many commits [`action_commits`](Self::action_commits) gives.
-    pub(crate) fn action_commits_count(&self) -> usize {
-        self.selected_rows().take(MAX_SELECTED_COMMITS).count()
+    fn copy(&self, cx: &mut Context<Self>) {
+        let (columns, prefer_commit_date) = (self.columns.clone(), self.prefer_commit_date);
+        let write = move |rows: Vec<Arc<LogRow>>, cx: &mut App| {
+            let now = Local::now();
+            let text = |row: &Arc<LogRow>| {
+                let texts = columns.iter().map(|column| cells::column_text(&row.commit, *column, prefer_commit_date, &now));
+                texts.collect::<Vec<_>>().join(" ")
+            };
+            jolt_ui::clipboard::write(rows.iter().map(text).collect::<Vec<_>>().join("\n"), cx);
+        };
+        match workers::in_time(self.read_rows(self.selected_rows().take(MAX_SELECTED_COMMITS).collect(), cx), cx) {
+            Ok(rows) => write(rows, cx),
+            Err(later) => cx
+                .spawn(async move |_, cx| {
+                    let rows = later.await;
+                    cx.update(|cx| write(rows, cx));
+                })
+                .detach(),
+        }
     }
 
     /// `GoToParentOrChildAction.getRowsToJump`: with one commit selected, the shown rows its edges go to.
     pub(crate) fn relatives(&self, parent: bool) -> Vec<usize> {
-        let mut rows: Vec<usize> =
-            self.selection.single_row().map(|row| self.rows.graph.edges().nodes(row, !parent).collect()).unwrap_or_default();
+        let mut rows: Vec<usize> = self.selection.single_row().map(|row| self.rows.relatives(row, parent).collect()).unwrap_or_default();
         rows.sort_unstable();
         rows
     }
@@ -723,7 +569,21 @@ impl CommitTable {
         if rows.is_empty() {
             return;
         }
-        let entries = rows.iter().map(|&row| ListEntry::Item(ListItem::new(row.to_string(), self.rows.action_text(row, cx)))).collect();
+        match workers::in_time(self.read_rows(rows.clone(), cx), cx) {
+            Ok(commits) => self.ask_for_relative(parent, &rows, &commits, window, cx),
+            Err(later) => cx
+                .spawn_in(window, async move |this, cx| {
+                    let commits = later.await;
+                    this.update_in(cx, |this, window, cx| this.ask_for_relative(parent, &rows, &commits, window, cx)).ok();
+                })
+                .detach(),
+        }
+    }
+
+    /// The popup that asks to which of the `commits` in these rows to go.
+    fn ask_for_relative(&mut self, parent: bool, rows: &[usize], commits: &[Arc<LogRow>], window: &mut Window, cx: &mut Context<Self>) {
+        let item = |(row, commit): (&usize, &Arc<LogRow>)| ListItem::new(row.to_string(), rows::action_text(commit, cx));
+        let entries = rows.iter().zip(commits).map(|commit| ListEntry::Item(item(commit))).collect();
         let title = if parent { "action.go.to.select.parent.to.navigate" } else { "action.go.to.select.child.to.navigate" };
         let (this, handle) = (cx.weak_entity(), window.window_handle());
         let choose = move |id: SharedString, cx: &mut App| {
@@ -872,37 +732,19 @@ impl CommitTable {
     /// bold, unless they are the only user or the log is filtered by them alone
     /// (`isFilteredByCurrentUser`); in the New UI, with the author column shown, only in that
     /// column.
-    fn is_bold(&self, commit: &jolt_git::Commit, column: LogColumn) -> bool {
-        (column == LogColumn::Author || !self.columns.contains(&LogColumn::Author))
-            && self.rows.bold_users.contains(&jolt_vcs_log::User::new(&commit.author, &commit.author_email))
+    fn is_bold(&self, row: &LogRow, column: LogColumn) -> bool {
+        (column == LogColumn::Author || !self.columns.contains(&LogColumn::Author)) && self.rows.highlights.are_mine_bold && row.is_mine
     }
 
     /// The font of a cell's text (`VcsLogGraphTable.getStyle`).
-    fn cell_font(&self, commit: &jolt_git::Commit, column: LogColumn, cx: &App) -> gpui::Font {
-        let weight = if self.is_bold(commit, column) { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+    fn cell_font(&self, row: Option<&LogRow>, column: LogColumn, cx: &App) -> gpui::Font {
+        let weight = if row.is_some_and(|row| self.is_bold(row, column)) { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         gpui::Font { weight, ..jolt_ui::fonts::ui_font(&cx.theme().ui_font_family) }
     }
 
-    /// Asks for the commits in view and near them that aren't read, and for those that tell the columns' widths
-    /// (`MiniDetailsGetter`, `GraphTableModel.getCommitMetadata`), and for more once the last one shows.
-    fn commits_in_view(&mut self, window: &Window, cx: &mut Context<Self>) {
-        // `GraphTableModel.UP_PRELOAD_COUNT` and `DOWN_PRELOAD_COUNT`.
-        const BEFORE: usize = 20;
-        const AFTER: usize = 40;
-        let ask = |rows: std::ops::Range<usize>, cx: &mut Context<Self>| {
-            let rows = rows.start..rows.end.min(self.rows.len());
-            let missing = rows.filter(|row| self.rows.known_commit(*row).is_none()).map(|row| self.rows.hash(row));
-            cx.emit(CommitTableEvent::CommitsAwaited(missing.collect()));
-        };
-        if self.awaits_widths.take() {
-            ask(0..MAX_ROWS_TO_CALC_WIDTH, cx);
-        }
-        let mut visible = self.visible_rows(cx);
-        if let Some(first) = visible.clone().find(|row| self.rows.known_commit(*row).is_none()) {
-            visible.start = first;
-            ask(visible.start.saturating_sub(BEFORE)..visible.end + AFTER, cx);
-        }
-        if self.rows.can_request_more && self.more.is_none() && visible.end >= self.rows.len() {
+    /// Asks for more commits once the last one shows.
+    fn ask_for_more(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.rows.can_request_more && self.more.is_none() && self.visible_rows(cx).end >= self.rows.len() {
             self.show_more(true, cx);
             cx.emit(CommitTableEvent::MoreAwaited);
             jolt_ui::refresh_after_draw(window, cx);
@@ -917,19 +759,19 @@ impl CommitTable {
     fn column_width_from_data(&self, column: LogColumn, now: &chrono::DateTime<Local>, window: &Window, cx: &App) -> (f32, bool) {
         let theme = cx.theme();
         let size = theme.ui_font_size;
-        let width = |text: &str, commit: &jolt_git::Commit| {
-            let font = self.cell_font(commit, column, cx);
+        let width = |text: &str, row: &LogRow| {
+            let font = self.cell_font(Some(row), column, cx);
             f32::from(jolt_ui::text_metrics::java_string_width(&format!("{text}*"), &font, size, window))
         };
         let checked = self.rows.len().min(MAX_ROWS_TO_CALC_WIDTH);
         let mut known = 0;
-        let mut widest = |text: &dyn Fn(&Commit) -> String| {
-            let commits = (0..checked).filter_map(|row| self.rows.known_commit(row)).inspect(|_| known += 1);
-            let texts = commits.map(|commit| (text(&commit), commit)).filter(|(text, _)| !text.is_empty());
-            texts.map(|(text, commit)| width(&text, &commit)).fold(0., f32::max)
+        let mut widest = |text: &dyn Fn(&ShortCommit) -> String| {
+            let rows = (0..checked).filter_map(|row| self.rows.row(row)).inspect(|_| known += 1);
+            let texts = rows.map(|row| (text(&row.commit), row)).filter(|(text, _)| !text.is_empty());
+            texts.map(|(text, row)| width(&text, row)).fold(0., f32::max)
         };
         let data = match column {
-            LogColumn::Author => widest(&author_presentation),
+            LogColumn::Author => widest(&ShortCommit::author_presentation),
             // Its sample, of whatever length the hashes have (`contentSampleProvider`).
             LogColumn::Hash => {
                 let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..jolt_ui::fonts::ui_font(&theme.ui_font_family) };
@@ -967,6 +809,7 @@ impl CommitTable {
             *measured = Some((font_key, HashMap::new()));
         }
         let (_, widths) = measured.as_mut().expect("just set");
+        let mut awaits_widths = false;
         let mut dynamic = |column: LogColumn| {
             match self.column_widths.get(&column).copied().filter(|&width| width > 0. && width <= table_width) {
                 Some(width) => width,
@@ -982,8 +825,9 @@ impl CommitTable {
                             if stays && !self.rows.is_empty() {
                                 widths.insert(column, width);
                                 self.stale_columns.borrow_mut().remove(&column);
+                            } else {
+                                awaits_widths = true;
                             }
-                            self.awaits_widths.set(self.awaits_widths.get() || !stays);
                             width
                         }
                     }
@@ -991,6 +835,7 @@ impl CommitTable {
             }
         };
         let mut view: Vec<f32> = self.columns.iter().map(|&column| if column.is_dynamic() { dynamic(column) } else { 0. }).collect();
+        self.awaits_widths.set(awaits_widths);
         let others: f32 = view.iter().sum();
         if let Some(commit) = self.columns.iter().position(|&column| column == LogColumn::Commit) {
             view[commit] = (table_width - others).max(jolt_ui::table_header::MIN_COLUMN_WIDTH);
@@ -1210,9 +1055,9 @@ impl CommitTable {
     /// text and padding, each with the New UI's gap on an outer side.
     fn cell_preferred_width(&self, index: usize, view: usize, window: &Window, cx: &App) -> f32 {
         let theme = cx.theme();
-        let commit = &self.rows.commit(index);
+        let row = self.rows.row(index).map(|row| &**row);
         let column = self.columns[view];
-        let (font, size) = (self.cell_font(commit, column, cx), theme.ui_font_size);
+        let (font, size) = (self.cell_font(row, column, cx), theme.ui_font_size);
         let width = |text: &str| f32::from(jolt_ui::text_metrics::java_string_width(text, &font, size, window));
         let left = if view == 0 { ADDITIONAL_GAP } else { 0. };
         let right = if view + 1 == self.columns.len() { ADDITIONAL_GAP } else { 0. };
@@ -1223,7 +1068,10 @@ impl CommitTable {
                 self.graph_and_message_width(index, window, cx) + before_the_text + labels
             }
             LogColumn::Signature => cells::ICON_COLUMN_WIDTH,
-            _ => width(&cells::column_text(commit, column, self.prefer_commit_date, &Local::now())) + CELL_PADDING,
+            _ => {
+                let text = row.map(|row| cells::column_text(&row.commit, column, self.prefer_commit_date, &Local::now()));
+                width(&text.unwrap_or_default()) + CELL_PADDING
+            }
         };
         left + content + right
     }
@@ -1256,6 +1104,11 @@ impl CommitTable {
         }
     }
 
+    fn labels_tip(&self, row: usize) -> (Vec<labels::TooltipLine>, bool) {
+        let hash = self.rows.hash(row).map(|hash| hash.to_string()).unwrap_or_default();
+        log_refs::refs_tooltip_lines(&self.rows.refs, &hash)
+    }
+
     /// What tells of the labels at `x` of a row's commit cell (`GraphCommitCellRenderer.getTooltip`). For labels at the end the
     /// point (in the cell's data) counts from the column's width less theirs. The data starts after the New UI's gap, so their
     /// area begins that much before them.
@@ -1274,21 +1127,21 @@ impl CommitTable {
     }
 
     fn graph_width(&self, row: usize, cx: &App) -> f32 {
-        self.rows.graph.row(row).map_or(0., |graph| graph_width(&graph, self.rows.graph.recommended_width, row_height(cx)))
+        self.rows.row(row).map_or(0., |row| graph_width(&row.graph, self.rows.graph_width, row_height(cx)))
     }
 
     /// The width that a row's renderer would like without its labels.
     fn graph_and_message_width(&self, row: usize, window: &Window, cx: &App) -> f32 {
-        let commit = &self.rows.commit(row);
-        let (font, size) = (self.cell_font(commit, LogColumn::Commit, cx), cx.theme().ui_font_size);
-        let message = jolt_ui::text_metrics::java_text_width(&cells::shown_subject(commit), &font, size, window);
+        let shown = self.rows.row(row).map(|row| &**row);
+        let (font, size) = (self.cell_font(shown, LogColumn::Commit, cx), cx.theme().ui_font_size);
+        let message = jolt_ui::text_metrics::java_text_width(&cells::shown_subject(shown), &font, size, window);
         (self.graph_width(row, cx) + message + COLORED_BORDERS).ceil()
     }
 
     /// The links in a row's subject as it is shown.
     fn subject_links(&self, row: usize, cx: &App) -> Vec<commit_links::Link> {
-        let commit = &self.rows.commit(row);
-        commit_links::subject_links(&cells::shown_subject(commit), &PrefixLinks::of(&commit.hash, cx))
+        let Some(row) = self.rows.row(row) else { return Vec::new() };
+        commit_links::subject_links(&row.commit.shown_subject(), &PrefixLinks::of(&row.commit.hash.to_string(), cx))
     }
 
     /// The link at `x` in the data of a row's commit cell (`SimpleColoredComponent.getFragmentTagAt`), also where the labels cover it.
@@ -1301,9 +1154,9 @@ impl CommitTable {
             0.
         };
         let left = self.graph_width(row, cx) + if labels > 0. { labels + labels::RIGHT_PADDING } else { 0. };
-        let commit = &self.rows.commit(row);
-        let (font, size) = (self.cell_font(commit, LogColumn::Commit, cx), cx.theme().ui_font_size);
-        let subject = cells::shown_subject(commit);
+        let shown = self.rows.row(row)?;
+        let (font, size) = (self.cell_font(Some(shown), LogColumn::Commit, cx), cx.theme().ui_font_size);
+        let subject = shown.commit.shown_subject();
         let end_of = |part: &str| left + jolt_ui::text_metrics::java_text_width(part, &font, size, window);
         links
             .into_iter()
@@ -1329,7 +1182,8 @@ impl CommitTable {
         /// What the labels leave of a message at least, where they aren't compact.
         const DISPLAYED_MESSAGE_PART: f32 = 80.;
         let compact = LogOption::CompactReferences.is_on(cx);
-        let groups = log_refs::label_groups(&self.rows.refs, &self.rows.hash(row).to_string(), compact, LogOption::TagNames.is_on(cx));
+        let Some(hash) = self.rows.hash(row) else { return Labels::default() };
+        let groups = log_refs::label_groups(&self.rows.refs, &hash.to_string(), compact, LogOption::TagNames.is_on(cx));
         if groups.is_empty() {
             return Labels::default();
         }
@@ -1367,27 +1221,35 @@ impl CommitTable {
 
     /// `GraphCommitCellController.findPrintElement`: what of the row's graph is under the point.
     fn print_element_at(&self, row: usize, x: f32, y: f32, window: &Window, cx: &App) -> Option<PrintElement> {
-        graph_painter::print_element_at(&*self.rows.graph.row(row)?, x, y, &GraphMetrics::new(window.scale_factor(), row_height(cx)))
+        graph_painter::print_element_at(&self.rows.row(row)?.graph, x, y, &GraphMetrics::new(window.scale_factor(), row_height(cx)))
     }
 
-    /// The shown rows a fragment can't pass through (`PermanentGraphInfo.getBranchNodeIds`, the
-    /// commits of `RefsModel.branches`: `HEAD`, local and remote branches).
-    pub(crate) fn pinned_rows(&self) -> HashSet<usize> {
-        self.rows.refs.branch_targets().filter_map(|hash| self.rows.row_of(hash)).collect()
-    }
-
-    /// `CollapsedActionManager.getDottedEdge`, for a collapse's own edges (`isForDelegateGraph`):
-    /// the element if it is one, else the first at the node.
-    pub(crate) fn collapse_edge(&self, element: GraphElement) -> Option<(usize, usize)> {
-        let mine = |up: usize, down: usize| self.rows.collapsed_edges.contains(&(self.rows.hash(up), self.rows.hash(down)));
-        let edge = match element {
-            GraphElement::Edge(edge) => (edge.kind == EdgeKind::Dotted).then_some((edge.up, edge.down)),
-            GraphElement::Node(node) => {
-                let edges = self.rows.graph.edges();
-                edges.up(node).chain(edges.down(node)).find(|edge| edge.kind == EdgeKind::Dotted).map(|edge| (edge.up, edge.down))
-            }
-        }?;
-        mine(edge.0, edge.1).then_some(edge)
+    /// Has the worker tell what a click on an element of the graph would collapse or expand, unless it did.
+    fn find_fragment(&mut self, element: GraphElement, cx: &mut Context<Self>) {
+        let Some(view) = self.rows.view().filter(|_| self.hovered_element != Some(element)) else { return };
+        // Behind a slow connection only the first of several waits for the answer.
+        let waits = self.finding_fragment.is_none();
+        self.hovered_element = Some(element);
+        self.graph_selection = Default::default();
+        let answer = workers::ask(&self.project_root, |_| FindGitLogFragment { view, element }, cx);
+        let nodes = |rows: Option<Vec<std::ops::Range<usize>>>| GraphSelection::Nodes(rows.into_iter().flatten().flatten().collect());
+        let later: futures::future::BoxFuture<_> = match waits {
+            true => match workers::in_time(answer, cx) {
+                Ok(rows) => return self.graph_selection = nodes(rows),
+                Err(later) => Box::pin(later),
+            },
+            false => answer,
+        };
+        self.finding_fragment = Some(cx.spawn(async move |this, cx| {
+            let rows = later.await;
+            this.update(cx, |this, cx| {
+                this.finding_fragment = None;
+                this.graph_selection = nodes(rows);
+                this.graph_hand |= this.graph_selection != Default::default();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// `GraphCommitCellController.performMouseMove`: the pointer over an arrow highlights it and tells where it leads
@@ -1415,11 +1277,7 @@ impl CommitTable {
             if let Some(tip) = tip {
                 let size = match tip {
                     Tip::DetachedHead(_) => labels::detached_head_tooltip(window, cx).size(),
-                    _ => labels::refs_tooltip_size(
-                        &log_refs::refs_tooltip_lines(&self.rows.refs, &self.rows.hash(row).to_string()),
-                        window,
-                        cx,
-                    ),
+                    _ => labels::refs_tooltip_size(&self.labels_tip(row), window, cx),
                 };
                 // `showTooltip`: the expandable items handler goes off, its hint with it, so the
                 // cell doesn't expand under the labels while their tooltip shows.
@@ -1434,26 +1292,25 @@ impl CommitTable {
             PrintElement::Half(half) if self.rows.has_arrow(row, half) => Some(half),
             _ => None,
         });
-        let graph = self.rows.graph.row(row).filter(|_| self.rows.collapsible);
-        let element = element.zip(graph).map(|(element, graph)| element.graph_element(&graph, row));
-        let nodes = |nodes| (GraphSelection::Nodes(nodes), true);
-        let (selection, hand) = if let Some(half) = arrow {
-            (GraphSelection::Half(row, half), true)
-        } else if let Some((up, down)) = element.and_then(|element| self.collapse_edge(element)) {
-            nodes(HashSet::from([up, down]))
-        } else if let Some((up, down)) =
-            element.and_then(|element| self.rows.graph.edges().part_long_fragment(element, &self.pinned_rows()))
-        {
-            nodes(self.rows.graph.edges().middle_nodes(up, down, false))
-        } else {
-            Default::default()
-        };
+        let shown = self.rows.row(row).filter(|_| self.rows.is_collapsible);
+        let element = element.zip(shown).map(|(element, shown)| element.graph_element(&shown.graph, row));
+        let before = self.graph_selection.clone();
+        match (arrow, element) {
+            (Some(half), _) => {
+                (self.hovered_element, self.finding_fragment) = (None, None);
+                self.graph_selection = GraphSelection::Half(row, half);
+            }
+            (None, Some(element)) => self.find_fragment(element, cx),
+            (None, None) => {
+                (self.hovered_element, self.finding_fragment) = (None, None);
+                self.graph_selection = Default::default();
+            }
+        }
         if let Some(half) = arrow {
             self.show_arrow_tooltip(row, half, position, window, cx);
         }
-        let hand = hand || is_on_link;
-        if selection != self.graph_selection || hand != self.graph_hand {
-            self.graph_selection = selection;
+        let hand = is_on_link || self.graph_selection != Default::default();
+        if before != self.graph_selection || hand != self.graph_hand {
             self.graph_hand = hand;
             cx.notify();
         }
@@ -1523,11 +1380,12 @@ impl CommitTable {
     /// window never reads the log (GPUI runs an entity's window updates in the window that last
     /// drew it).
     fn cell_data(&self, index: usize, view: usize, column_width: f32, window: &Window, cx: &App) -> CellData {
-        let commit = self.rows.commit(index);
-        let graph = self.rows.graph.row(index);
+        let shown = self.rows.row(index).cloned();
+        let hash = shown.as_ref().map(|row| row.commit.hash.to_string()).unwrap_or_default();
+        let highlights = &self.rows.highlights;
         // `FromNodeIds.isSelected`: a node in the selection, an edge with both ends in it.
-        let graph_selected = graph.as_ref().map_or((false, Vec::new()), |graph| {
-            let halves = graph.edges.iter().enumerate();
+        let graph_selected = shown.as_ref().map_or((false, Vec::new()), |row| {
+            let halves = row.graph.edges.iter().enumerate();
             match &self.graph_selection {
                 GraphSelection::Nodes(nodes) => {
                     let ends_in = |edge: graph::Edge| nodes.contains(&edge.up) && nodes.contains(&edge.down);
@@ -1542,18 +1400,17 @@ impl CommitTable {
             view,
             count: self.columns.len(),
             column: self.columns[view],
-            is_head: self.rows.refs.head.as_deref() == Some(commit.hash.as_str()),
+            is_head: self.rows.refs.head.as_ref() == Some(&hash),
             row_background: self.row_background(index, window, cx),
-            is_bold: self.is_bold(&commit, self.columns[view]),
+            is_bold: shown.as_ref().is_some_and(|row| self.is_bold(row, self.columns[view])),
             // A selected row has the selection's color (`TableCellState.modifyAttributes`).
             is_selected: self.selection.contains(index),
             is_gray: !self.selection.contains(index)
-                && (self.rows.grays_merges && commit.parents.len() > 1
-                    || self.rows.not_picked.as_ref().is_some_and(|not_picked| !not_picked.contains(&commit.hash))),
-            subject_matches: match &self.rows.highlight {
-                Some(filter) if is_message => filter.matching_ranges(&cells::shown_subject(&commit)),
-                _ => Vec::new(),
-            },
+                && shown.as_ref().is_some_and(|row| {
+                    highlights.are_merges_gray && row.commit.parents > 1
+                        || highlights.not_picked.as_ref().is_some_and(|not_picked| !not_picked.contains(&hash))
+                }),
+            subject_matches: shown.as_ref().filter(|_| is_message).map(|row| row.matches.clone()).unwrap_or_default(),
             subject_links: if is_message {
                 self.subject_links(index, cx).into_iter().map(|(range, _)| range).collect()
             } else {
@@ -1563,11 +1420,10 @@ impl CommitTable {
             labels_on_the_left: LogOption::ReferencesOnTheLeft.is_on(cx),
             prefer_commit_date: self.prefer_commit_date,
             searched: self.speed_search.shown_matcher(),
-            signature: self.signatures.known().get(&commit.hash).cloned(),
-            graph,
+            signature: self.signatures.known().get(&hash).cloned(),
             graph_selected,
             graph_width: self.graph_width(index, cx),
-            commit,
+            row: shown,
         }
     }
 
@@ -1774,6 +1630,7 @@ impl CommitTable {
     }
 
     fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.load_rows(cx);
         let search_popup = self.render_search_popup(self.visible_bounds().origin, window, cx);
         let scroll = self.table_scroll.0.borrow().base_handle.clone();
         // `VcsLogUiUtil.installScrollingAndProgress`: the table in a scroll pane with a
@@ -1832,13 +1689,13 @@ impl CommitTable {
         });
         let tip = self.label_tooltip.painted().and_then(|key| match Tip::of_key(key) {
             Tip::Labels(row) => {
-                let hash = (row < self.rows.len()).then(|| self.rows.hash(row).to_string())?;
-                Some(labels::refs_tooltip(log_refs::refs_tooltip_lines(&self.rows.refs, &hash), window, cx))
+                self.rows.row(row)?;
+                Some(labels::refs_tooltip(self.labels_tip(row), window, cx))
             }
             Tip::DetachedHead(_) => Some(labels::detached_head_tooltip(window, cx).render(cx)),
             Tip::Arrow(row, half) => {
-                self.rows.half(row, half)?;
-                Some(TipText::new(&self.rows.arrow_text(row, half, cx), window, cx).render(cx))
+                let (_, tip) = self.arrow_tip.as_ref().filter(|(arrow, _)| *arrow == (row, half))?;
+                Some(TipText::new(&rows::arrow_text(tip.as_ref()?, cx), window, cx).render(cx))
             }
         });
         let tooltip = tip.and_then(|content| self.label_tooltip.render(content, window, cx));
@@ -1879,8 +1736,7 @@ impl CommitTable {
                     }
                     // The table is the copy provider (`VcsLogGraphTable.performCopy`).
                     "$Copy" if !this.selection.is_empty() => {
-                        let text = this.copy_text();
-                        jolt_ui::clipboard::write(text, cx);
+                        this.copy(cx);
                         true
                     }
                     id => list_selection::scrolling_action(id).is_some_and(|action| {
@@ -1956,9 +1812,12 @@ impl CommitTable {
                 let view = cx.weak_entity();
                 let laid_out = move |_, window: &mut Window, cx: &mut App| {
                     let look = |this: &mut Self, cx: &mut Context<Self>| {
-                        this.commits_in_view(window, cx);
+                        // The table may have been scrolled as it was laid out.
+                        if this.load_rows(cx) {
+                            jolt_ui::refresh_after_draw(window, cx);
+                        }
+                        this.ask_for_more(window, cx);
                         this.signatures_in_view(cx);
-                        PrefixLinks::find(&this.rows, this.visible_rows(cx), cx);
                     };
                     view.update(cx, look).ok();
                 };

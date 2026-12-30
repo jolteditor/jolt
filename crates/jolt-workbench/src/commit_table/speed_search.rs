@@ -72,12 +72,12 @@ impl SpeedSearchHost for CommitTable {
 
     /// `isMatchingMetadata` with the columns that show and the author, who is always looked at (`matchesInMemory`).
     fn element_matches(&mut self, index: usize, pattern: &str, _: &App) -> bool {
-        let Some(commit) = self.rows.known_commit(index) else { return false };
+        let Some(row) = self.rows.row(index) else { return false };
         let matcher = self.speed_search.matcher(pattern);
         let now = chrono::Local::now();
         let hidden_author = (!self.columns.contains(&LogColumn::Author)).then_some(LogColumn::Author);
         self.columns.iter().copied().filter(|column| *column != LogColumn::Signature).chain(hidden_author).any(|column| {
-            let text = cells::column_text(&commit, column, self.prefer_commit_date, &now);
+            let text = cells::column_text(&row.commit, column, self.prefer_commit_date, &now);
             matcher.matching_fragments(&text).is_some()
         })
     }
@@ -106,7 +106,8 @@ mod tests {
     fn state(table: &Entity<CommitTable>, cx: &mut VisualTestContext) -> (Option<String>, String) {
         cx.run_until_parked_with_frame();
         table.update(cx, |table, _| {
-            let subject = table.action_commits()[0].subject.clone();
+            let row = table.selection.single_row().or(table.selection.min()).unwrap();
+            let subject = table.rows.row(row).unwrap().commit.subject.clone();
             (table.speed_search.text().map(str::to_owned), subject)
         })
     }
@@ -167,7 +168,8 @@ mod tests {
         assert_eq!(state(&table, cx), (None, "first".to_owned()));
         // The author is found without a column of their own, the hash isn't.
         table.update(cx, |table, cx| {
-            let (author, hash) = (table.rows.commit(0).author.clone(), table.rows.hash(0).to_string());
+            let commit = table.rows.row(0).unwrap().commit.clone();
+            let (author, hash) = (commit.author.name, commit.hash.to_string());
             table.set_columns(vec![LogColumn::Commit], cx);
             assert!(table.element_matches(0, &author, cx) && !table.element_matches(0, &hash[..8], cx));
             table.set_columns(vec![LogColumn::Commit, LogColumn::Hash], cx);

@@ -61,12 +61,14 @@ impl Workbench {
             }
             LogRequest::Files(request) => self.perform_on_files(request.clone(), window, cx),
             LogRequest::Perform(id) => {
-                let commits = view.read(cx).table().read(cx).action_commits();
-                self.perform_on_commits(id, commits, window, cx);
+                let (table, id) = (view.read(cx).table().clone(), id.clone());
+                self.with_selected_commits(&table, window, cx, move |this, commits, window, cx| {
+                    this.perform_on_commits(&id, commits, window, cx);
+                });
             }
             LogRequest::CherryPick => {
-                let commits = view.read(cx).table().read(cx).action_commits();
-                self.apply_commits(commits, true, cx)
+                let table = view.read(cx).table().clone();
+                self.with_selected_commits(&table, window, cx, |this, commits, _, cx| this.apply_commits(commits, true, cx));
             }
             LogRequest::BranchToolbar { action, refs, head } => self.perform_on_branches(action, refs, *head, window, cx),
         }
@@ -140,12 +142,24 @@ impl Workbench {
     /// the table's place until the file has it, else in the project's, whose row takes it (`showRevisionInMainLog`).
     pub(super) fn show_in_log(&mut self, revision: &ShowRevisionInLog, window: &mut Window, cx: &mut Context<Self>) {
         let target = CommitTarget { hash: revision.hash.clone(), path: revision.path.clone(), is_text: false };
-        let to_changes = target.path.is_some();
-        let log = if to_changes { self.log_for_commit(&target.hash, window, cx) } else { self.log_view.clone() };
-        self.show_in_tab(&log, target, window, cx);
-        if to_changes {
-            log.update(cx, |log, cx| log.focus_changes(window, cx));
+        if target.path.is_none() {
+            return self.show_in_tab(&self.log_view.clone(), target, window, cx);
         }
+        let logs: Vec<_> = std::iter::once(self.shown_log()).chain(self.logs()).cloned().collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let log = Self::log_with_commit(&logs, &target.hash, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                let unfiltered = || logs.iter().find(|log| log.read(cx).filters().is_empty()).cloned();
+                let log = match log.or_else(unfiltered) {
+                    Some(log) => log,
+                    None => this.open_log_tab(LogFilters::default(), window, cx),
+                };
+                this.show_in_tab(&log, target, window, cx);
+                log.update(cx, |log, cx| log.focus_changes(window, cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn show_in_tab(&mut self, log: &Entity<GitLogView>, target: CommitTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,36 +168,31 @@ impl Workbench {
         log.update(cx, |log, cx| log.show_commit(target, cx));
     }
 
-    /// `showCommitInLogTab`: a tab that has the commit, the selected one first, then the project's; else one without filters, or a
-    /// new one. None that shows only the files that its filter affects.
-    fn log_for_commit(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<GitLogView> {
-        let logs: Vec<_> = std::iter::once(self.shown_log()).chain(self.logs()).cloned().collect();
-        let suits = |log: &&Entity<GitLogView>, cx: &App| log.read(cx).compared_paths().is_none();
-        let has_commit = |log: &&Entity<GitLogView>, cx: &mut Context<Self>| {
-            log.update(cx, |log, cx| {
-                log.catch_up(cx);
-                log.shows_commit(hash, cx)
-            })
-        };
-        if let Some(log) = logs.iter().find(|log| suits(log, cx) && has_commit(log, cx)) {
-            return log.clone();
+    /// `showCommitInLogTab`: the first tab that has the commit, the selected one before the project's. Else it is one without filters,
+    /// or a new one. None that shows only the files that its filter affects.
+    async fn log_with_commit(logs: &[Entity<GitLogView>], hash: &str, cx: &mut gpui::AsyncWindowContext) -> Option<Entity<GitLogView>> {
+        for log in logs {
+            let shows_commit = log.update(cx, |log, cx| {
+                log.compared_paths().is_none().then(|| {
+                    log.catch_up(cx);
+                    log.shows_commit(hash, cx)
+                })
+            });
+            if let Some(shows_commit) = shows_commit
+                && shows_commit.await
+            {
+                return Some(log.clone());
+            }
         }
-        let unfiltered = |log: &&Entity<GitLogView>| log.read(cx).filters().is_empty();
-        match logs.iter().find(unfiltered) {
-            Some(log) => log.clone(),
-            None => self.open_log_tab(LogFilters::default(), window, cx),
-        }
+        None
     }
 
     /// `CollapseOrExpandGraphAction.performLongAction`.
     fn collapse_branches(&mut self, view: Entity<GitLogView>, collapses: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = if collapses { "action.process.collapsing.linear.branches" } else { "action.process.expanding.linear.branches" };
-        let collapsing = view.read(cx).collapsing(collapses);
-        let work = async move |cx: &mut gpui::AsyncWindowContext| cx.background_spawn(async move { collapsing() }).await;
-        let done = move |_: &mut Self, collapsed, _: &mut Window, cx: &mut Context<Self>| {
-            view.update(cx, |view, cx| view.show_collapsed(collapsed, cx));
-        };
-        self.run_modally_to_the_end(log_message(key, &[], cx), work, done, window, cx);
+        let shown = view.update(cx, |view, cx| view.collapse_all(collapses, cx));
+        let work = async move |_: &mut gpui::AsyncWindowContext| _ = shown.await;
+        self.run_modally_to_the_end(log_message(key, &[], cx), work, |_, (), _, _| {}, window, cx);
     }
 
     /// `VcsLogUiImpl.handleCommitNotFound`: a commit isn't there, or the filters of this `log` leave it out.

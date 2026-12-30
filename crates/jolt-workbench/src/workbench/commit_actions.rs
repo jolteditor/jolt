@@ -16,6 +16,7 @@
 
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, Pixels, SharedString, WeakEntity, Window};
 use jolt_git::{Commit, RefKind, Repository, ResetMode, UpdateFailure};
+use jolt_protocol::ReadGitRefs;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::input_dialog::InputDialogOptions;
@@ -23,7 +24,7 @@ use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html}
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuItem, present};
 use jolt_vcs_log::LogRefs;
 
-use super::commit_editing::{Editing, why_not_rewritable};
+use super::commit_editing::{Editing, InLog};
 use super::{Workbench, notify, notify_error_with_details, notify_success};
 use crate::branch_actions::{self, BranchAction};
 use crate::branches_popup::{RefsState, parse_ref_action, quoted, ref_action_id, ref_menu, run_ref_action, truncate_branch_name};
@@ -40,6 +41,7 @@ use crate::push_dialog::PushSource;
 use crate::repository_browser::BROWSE_REPOSITORY;
 use crate::reset_to_commit_dialog::ResetToCommitDialog;
 use crate::smart_operation::Operation;
+use crate::workers;
 
 const GIT: &str = "messages.GitBundle";
 const LOG_MENU: &str = "Vcs.Log.ContextMenu";
@@ -174,27 +176,33 @@ pub(super) fn present_commit_action(item: &mut MenuItem, commits: &[Commit]) {
 impl Workbench {
     /// The commits table's popup menu (`Vcs.Log.ContextMenu`). It has what can be done with the commit's branches.
     pub(super) fn show_log_menu(&mut self, view: &Entity<GitLogView>, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let log = view.read(cx);
-        let commits = log.table().read(cx).action_commits();
-        if commits.len() == 1 && !log.refs().refs_of(&commits[0].hash).is_empty() {
-            let view = view.clone();
-            return self.with_refs(move |this, refs, cx| this.show_log_menu_with(&view, Some(refs), position, cx), cx);
-        }
-        self.show_log_menu_with(view, None, position, cx);
+        let (table, shown) = (view.read(cx).table().clone(), view.read(cx).refs().clone());
+        let commits = table.update(cx, |table, cx| table.action_commits(cx));
+        let (of, worker) = (self.in_log(commits, cx), workers::of_project(&self.root, cx));
+        let known = Box::pin(async move {
+            let of = of.await;
+            let has_refs = matches!(&of.commits[..], [commit] if !shown.refs_of(&commit.hash).is_empty());
+            let refs = if has_refs { worker.ask(ReadGitRefs { folder: worker.folder() }).await.flatten() } else { None };
+            (of, refs.map(RefsState::of))
+        });
+        let view = view.clone();
+        let show = move |this: &mut Self, (of, refs), cx: &mut Context<Self>| this.show_log_menu_with(&view, of, refs, position, cx);
+        workers::then(known, self, cx, show).into_iter().for_each(gpui::Task::detach);
     }
 
     fn show_log_menu_with(
         &mut self,
         view: &Entity<GitLogView>,
+        of: InLog,
         refs: Option<RefsState>,
         position: gpui::Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         let log = view.read(cx);
-        let commits = log.table().read(cx).action_commits();
+        let commits = &of.commits;
         let Some(commit) = commits.first() else { return };
         let single = commits.len() == 1;
-        let can_edit = self.can_edit(&commits, cx);
+        let can_edit = self.can_edit(&of, cx);
         let is_head = log.refs().head.as_ref() == Some(&commit.hash);
         let count = commits.len();
         let entries = present(ActionGroups::entries_at(LOG_MENU, LOG_MENU, cx), &|item| {
@@ -217,7 +225,7 @@ impl Workbench {
                 }
                 // The first commit has nothing to go back to: IntelliJ fails there.
                 "Git.Uncommit" => {
-                    let can_edit = commit.parents.len() == 1 && why_not_rewritable(log.whole_log(), &[&commit.hash], cx).is_none();
+                    let can_edit = commit.parents.len() == 1 && of.why_not_rewritable(cx).is_none();
                     item.set_enabled(can_edit && is_head);
                 }
                 "Git.Reword.Commit" => item.set_enabled(can_edit(Editing::Reword)),
@@ -243,7 +251,7 @@ impl Workbench {
                     }
                 }
                 GO_TO_PARENT | GO_TO_CHILD => item.set_enabled(!log.table().read(cx).relatives(item.id == GO_TO_PARENT).is_empty()),
-                _ => present_commit_action(item, &commits),
+                _ => present_commit_action(item, commits),
             }
             true
         });
@@ -264,7 +272,7 @@ impl Workbench {
             let at = entries.iter().position(is_new_branch).unwrap_or(entries.len());
             entries.splice(at..at, operations);
         }
-        let table = log.table().clone();
+        let (table, commits) = (log.table().clone(), of.commits);
         let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             GO_TO_PARENT | GO_TO_CHILD => {
                 table.update(cx, |table, cx| table.go_to_relative(id == GO_TO_PARENT, window, cx));
@@ -320,11 +328,13 @@ impl Workbench {
             _ => {}
         }
         if let Some(editing) = Editing::of_action(id) {
-            // By its key it comes for any commits.
-            if self.can_edit(&commits, cx)(editing) {
-                self.edit_commits(editing, commits, window, cx);
-            }
-            return;
+            let edit = move |this: &mut Self, of: InLog, window: &mut Window, cx: &mut Context<Self>| {
+                // By its key it comes for any commits.
+                if this.can_edit(&of, cx)(editing) {
+                    this.edit_commits(editing, of, window, cx);
+                }
+            };
+            return self.with_log(commits, window, cx, edit);
         }
         let ([commit], Some(repository)) = (&commits[..], Repository::discover(&self.root)) else { return };
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
@@ -349,14 +359,33 @@ impl Workbench {
             }
             "Git.CreateNewTag" => self.new_tag_on(repository, commit.hash.clone(), window, cx),
             "Git.PushUpToCommit" => {
-                let log = self.log_view.read(cx);
-                let source = push_source(log.refs(), &log.containing_branches(&commit.hash), commit.hash.clone());
-                self.push_branch(Some(source), window, cx)
+                let hash = commit.hash.clone();
+                let push = move |this: &mut Self, of: InLog, window: &mut Window, cx: &mut Context<Self>| {
+                    this.push_branch(Some(push_source(&of.refs, &of.with_first, hash)), window, cx);
+                };
+                self.with_log(commits, window, cx, push);
             }
             "Git.Reset.In.Log" => self.reset_to(repository, commit, window, cx),
-            "Git.Uncommit" => self.undo_commit(repository, commit.clone(), window, cx),
+            "Git.Uncommit" => {
+                let undo = move |this: &mut Self, of: InLog, window: &mut Window, cx: &mut Context<Self>| {
+                    this.undo_commit(repository, of, window, cx);
+                };
+                self.with_log(commits, window, cx, undo);
+            }
             _ => log::info!("action {id} is not ported yet"),
         }
+    }
+
+    /// Goes on with the commits and what the project's log knows of them.
+    fn with_log(
+        &mut self,
+        commits: Vec<Commit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go_on: impl FnOnce(&mut Self, InLog, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let known = self.in_log(std::future::ready(commits), cx);
+        workers::then_in(known, self, window, cx, go_on).into_iter().for_each(gpui::Task::detach);
     }
 
     /// `GitCreateTagAction.createNewTag`: asks for a tag's name, and makes it.
@@ -418,9 +447,11 @@ impl Workbench {
     }
 
     /// `GitUncommitAction`: takes the last commit back, leaving its changes staged and its message for the next one.
-    fn undo_commit(&mut self, repository: Repository, commit: Commit, window: &mut Window, cx: &mut Context<Self>) {
+    fn undo_commit(&mut self, repository: Repository, of: InLog, window: &mut Window, cx: &mut Context<Self>) {
         // `actionPerformedAfterChecks`: it may have been pushed since, or another be the last one now.
-        let problem = why_not_rewritable(self.log_view.read(cx).whole_log(), &[&commit.hash], cx).or_else(|| {
+        let problem = of.why_not_rewritable(cx);
+        let Some(commit) = of.commits.into_iter().next() else { return };
+        let problem = problem.or_else(|| {
             let is_last = repository.head().as_ref() == Some(&commit.hash);
             (!is_last).then(|| message(GIT, "git.undo.action.description", &[], cx))
         });

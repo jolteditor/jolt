@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, Context, Pixels, Point, SharedString, Window};
+use jolt_protocol::GitLogViewChange;
 use jolt_settings::log_properties::LogProperty;
 use jolt_settings::{LogColumn, LogOption, LogProperties};
 use jolt_ui::list_popup::{ListEntry, ListItem, PopupChain};
@@ -94,13 +95,16 @@ impl GitLogView {
         let highlighter = || HIGHLIGHTERS.into_iter().map(|(property, _)| property).find(|(name, _)| *name == id);
         match id {
             NOT_PICKED => return self.toggle_comparison(cx),
-            SHOW_LONG_EDGES => self.properties.toggle(LONG_EDGES),
+            SHOW_LONG_EDGES => {
+                self.properties.toggle(LONG_EDGES);
+                return self.change_view(GitLogViewChange::LongEdges(self.properties.is_on(LONG_EDGES)), cx);
+            }
             _ => match highlighter() {
                 Some(property) => self.properties.toggle(property),
                 None => return,
             },
         }
-        self.show_commits(false, false, cx);
+        self.highlight_again(cx);
     }
 
     pub(super) fn show_view_options(&mut self, button: &gpui::Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -131,7 +135,7 @@ impl GitLogView {
 
     fn toggle_comparison(&mut self, cx: &mut Context<Self>) {
         if self.compared.take().is_some() {
-            self.show_commits(false, false, cx);
+            self.highlight_again(cx);
         } else if let Some(branch) = self.filtered_branch() {
             self.compare_with(branch, cx);
         } else {
@@ -150,7 +154,7 @@ impl GitLogView {
 
     /// The branch whose commits alone show (`getComparedBranchFromFilters`), or the end of the only range that does.
     fn filtered_branch(&self) -> Option<String> {
-        jolt_vcs_log::filters::compared_branch(self.filter.set.branch.as_deref()?, &self.log.refs)
+        jolt_vcs_log::filters::compared_branch(self.filter.set.branch.as_deref()?, &self.refs)
     }
 
     /// Shows the commits of a branch alone and which of them the current branch lacks.
@@ -162,14 +166,14 @@ impl GitLogView {
 
     fn compare_with(&mut self, name: String, cx: &mut Context<Self>) {
         // `getRepositoriesWithTargetBranches`: not with `HEAD`.
-        if self.log.refs.refs.iter().any(|r| r.kind != jolt_git::RefKind::Tag && r.name == name) {
+        if self.refs.refs.iter().any(|r| r.kind != jolt_git::RefKind::Tag && r.name == name) {
             self.compared = Some(ComparedBranch { name, target: self.comparison_target(), number: 0, not_picked: None });
             self.start_comparison(cx);
         }
     }
 
     fn comparison_target(&self) -> String {
-        self.log.refs.current_branch.clone().unwrap_or_else(|| "HEAD".into())
+        self.refs.current_branch.clone().unwrap_or_else(|| "HEAD".into())
     }
 
     fn start_comparison(&mut self, cx: &mut Context<Self>) {
@@ -186,7 +190,7 @@ impl GitLogView {
     pub(crate) fn compared(&mut self, number: usize, not_picked: Option<HashSet<String>>, cx: &mut Context<Self>) {
         if let Some(compared) = self.compared.as_mut().filter(|compared| compared.number == number) {
             compared.not_picked = not_picked.map(Arc::new);
-            self.show_commits(false, false, cx);
+            self.highlight_again(cx);
         }
     }
 

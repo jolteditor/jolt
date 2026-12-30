@@ -129,7 +129,7 @@ enum GitLogOrder {
 
 // Which rows come with a view.
 message GitLogRowsWanted {
-  // From the first one on: at least so many, and up to so many if their commits are in the worker's memory.
+  // From the first one on: at least so many, and up to so many if the worker has most of their commits in memory.
   uint64 least = 1;
   uint64 most = 2;
   // Rows of the view before, to tell where they are now.

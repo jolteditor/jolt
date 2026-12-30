@@ -139,9 +139,12 @@ what changed, and the UI reads the copy that it has.
 The worker keeps the graph of all commits in memory and up to date, also while no Jolt is connected. It filters, searches,
 sorts and collapses it, and finds commits.
 
-- **Jolt asks for rows**, such as 1,000 to 2,000 of the log with a filter and an order, and gets how many there are. A row has
-  the first line of the message, the author, the date and the lines to draw.
-- **The next rows are asked for before they are scrolled to.** 1,000 take about 50 KB.
+- **Jolt watches the log** and is told when it was read again: its references, who the user is, and errors.
+- **A view is the log with a filter and an order.** Jolt asks for one and gets how many rows there are, and the first of them. A row
+  has the first line of the message, the author, the date and the lines to draw.
+- **A view never changes.** Another filter, a click on the graph or new commits make another view. Jolt says which rows it needs to
+  find again, such as the selected ones, and gets where they are now. The worker keeps the last 12 views of a project.
+- **The next rows are asked for before they are scrolled to.** 1,000 take about 150 KB, or 75 KB compressed.
 - **The rest of a message** is asked for when its commit is selected.
 - **While disconnected**, the rows that Jolt has can be scrolled. Filters need the worker.
 
@@ -403,7 +406,7 @@ Each step, and each feature in the second, is merged once it works.
 
 1. **Foundation.** The path type, messages, the pipe in memory and a worker in Jolt, with the branch and the changes of a
    project going through them. Done when the tests also pass with delay.
-2. **Features, one at a time:** the rest of Git (done: worktrees, reading branches, what file menus show), files and
+2. **Features, one at a time:** the rest of Git (done: worktrees, reading branches, what file menus show, the log), files and
    saving, the list of files and watching, search, language servers and plugins. Done when the UI crates no longer use the
    disk or start programs, and local projects are as quick as before.
 3. **Taking up a dropped connection.** Done when the tests pass with a connection that drops at random.

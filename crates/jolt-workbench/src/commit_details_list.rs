@@ -7,7 +7,7 @@
 //! a panel for each, one above the other.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
@@ -15,14 +15,16 @@ use gpui::{
     Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use jolt_git::{Commit, CommitHash, Repository};
+use jolt_protocol::{ReadGitCommits, ReadGitContainingBranches};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
-use jolt_vcs_log::{KnownCommits, LabelKey, WholeLog};
+use jolt_vcs_log::{LabelKey, LogRefs};
 
 use crate::commit_details::{self, Details, DetailsRef, MessageText, RefsState, SHOW_HIDE_BRANCHES};
 use crate::commit_links::{self, PrefixLinks};
 use crate::commit_signatures::{SignatureLoader, Signatures};
 use crate::commit_table::labels::RefColor;
+use crate::workers;
 
 /// `VcsLogCommitSelectionListenerForDetails.MAX_COMMITS_TO_LOAD`: the most selected commits the
 /// panel shows.
@@ -45,6 +47,7 @@ pub(crate) struct CommitDetailsList {
     pane: commit_details::Pane,
     /// The selected commits, whose details may still load.
     shown: Vec<String>,
+    loading: Option<gpui::Task<()>>,
     /// Whether a change of the selection has left it empty (`onEmptySelection`), which turns the
     /// status from its first text to "No commits selected".
     selection_emptied: bool,
@@ -78,6 +81,7 @@ impl CommitDetailsList {
             is_plain: false,
             pane: commit_details::Pane::ToolWindow,
             shown: Vec::new(),
+            loading: None,
             selection_emptied: false,
             signatures: Default::default(),
             commits_by_hash: HashMap::new(),
@@ -115,20 +119,21 @@ impl CommitDetailsList {
         cx.notify();
     }
 
-    /// The details of the selected commits: of the first ones, by their `hashes`, of as many as are `selected`. Those `known`
-    /// show at once (`CommitDetailsGetter`'s cache, which answers within the same event); otherwise the panels
-    /// empty (`setEmptySelection`) until all of them load.
+    /// The details of the selected commits: of the first ones, by their `hashes`, of as many as are `selected`. They show within the
+    /// same event if they can (as with `CommitDetailsGetter`'s cache); otherwise the panels empty (`setEmptySelection`) until all of
+    /// them load. The worker has the commits for the folder `root`, which is in the repository.
     pub(crate) fn show(
         &mut self,
-        mut hashes: Vec<String>,
+        mut hashes: Vec<CommitHash>,
         selected: usize,
-        known: &KnownCommits,
-        log: WholeLog,
+        refs: &Arc<LogRefs>,
         repository: &Repository,
+        root: &Path,
         cx: &mut Context<Self>,
     ) {
         hashes.truncate(MAX_COMMITS_TO_LOAD);
         cx.notify();
+        self.loading = None;
         if hashes.is_empty() {
             // `onEmptySelection`, for a selection change that left nothing selected.
             self.selection_emptied |= !self.shown.is_empty();
@@ -137,53 +142,47 @@ impl CommitDetailsList {
             self.requested = 0;
             return;
         }
-        self.shown = hashes.clone();
+        self.shown = hashes.iter().map(CommitHash::to_string).collect();
         self.requested = selected;
         self.signatures.stop();
         self.looks_up = None;
-        let parsed: Vec<CommitHash> = hashes.iter().filter_map(|hash| CommitHash::parse(hash)).collect();
-        let commits = |known: &KnownCommits| parsed.iter().map(|hash| known.get(hash)).collect::<Option<Vec<_>>>();
-        if let Some(commits) = commits(known) {
-            return self.show_loaded(&commits, &log, repository, cx);
+        let commits = workers::ask(root, |folder| ReadGitCommits { folder, hashes: hashes.clone() }, cx);
+        let containing = workers::ask(root, |folder| ReadGitContainingBranches { folder, hashes: hashes.clone() }, cx);
+        let loaded = Box::pin(futures::future::join(commits, containing));
+        let (refs, repository) = (refs.clone(), repository.clone());
+        self.loading = workers::then(loaded, self, cx, move |this, (commits, containing), cx| {
+            let of_each = containing.unwrap_or_default();
+            let containing = |commit: &Commit| {
+                let place = hashes.iter().position(|hash| hash.to_string() == commit.hash);
+                place.and_then(|place| of_each.get(place)).cloned().unwrap_or_default()
+            };
+            let commits = commits.unwrap_or_default().into_iter().map(|commit| (containing(&commit), commit)).collect();
+            this.show_loaded(commits, &refs, &repository, cx);
+            cx.notify();
+        });
+        if self.loading.is_some() {
+            self.panels.clear();
         }
-        self.panels.clear();
-        let (known, repository) = (known.clone(), repository.clone());
-        cx.spawn(async move |this, cx| {
-            let (from, to_know, wanted) = (repository.clone(), known.clone(), parsed.clone());
-            // It tells the others if one can't be read.
-            cx.background_spawn(async move { to_know.read(&wanted, Some(&from)) }).await.ok();
-            let commits: Vec<_> = parsed.iter().filter_map(|hash| known.get(hash)).collect();
-            this.update(cx, |this, cx| {
-                if this.shown == hashes {
-                    this.show_loaded(&commits, &log, &repository, cx);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// `VcsLogCommitSelectionListenerForDetails.onDetailsLoaded`: the panels kept from before keep
     /// their references' state (`rebuildPanel`), and the pane its scrolling.
-    fn show_loaded(&mut self, commits: &[Arc<Commit>], log: &WholeLog, repository: &Repository, cx: &mut Context<Self>) {
-        let containing = log.containing_branches(&commits.iter().map(|commit| commit.hash.as_str()).collect::<Vec<_>>());
+    fn show_loaded(&mut self, commits: Vec<(Vec<String>, Commit)>, refs: &LogRefs, repository: &Repository, cx: &mut Context<Self>) {
         let named = |labels: Vec<LabelKey>| -> Vec<DetailsRef> {
             labels.into_iter().map(|label| DetailsRef { color: RefColor::of_label(&label), name: label.name }).collect()
         };
         let panels: Vec<Details> = commits
             .iter()
-            .zip(containing)
-            .map(|(commit, containing)| Details {
+            .map(|(containing, commit)| Details {
                 message: self.message_text(&commit.hash, &commit.message, cx),
                 hash: commit.hash.clone(),
                 author: commit.author.clone(),
                 author_email: commit.author_email.clone(),
                 author_time: commit.author_time,
                 git: git_details(commit),
-                branches: named(log.refs.branches_where(|hash| hash == commit.hash)),
-                tags: named(log.refs.tags_on(&commit.hash)),
-                containing: Some(containing),
+                branches: named(refs.branches_where(|hash| hash == commit.hash)),
+                tags: named(refs.tags_on(&commit.hash)),
+                containing: Some(containing.clone()),
                 containing_expanded: false,
                 signature: None,
                 containing_shown: true,
@@ -195,7 +194,7 @@ impl CommitDetailsList {
         }
         self.panels = panels;
         // `ExternalStatusesAsyncLoader.requestData`.
-        let hashes = commits.iter().map(|commit| commit.hash.clone()).collect();
+        let hashes = commits.iter().map(|(_, commit)| commit.hash.clone()).collect();
         let known = self.signatures.load(repository, hashes, Self::show_signatures, cx);
         self.show_signatures(known, cx);
         self.look_up_hashes(repository.clone(), cx);

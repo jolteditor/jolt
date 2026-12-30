@@ -8,10 +8,12 @@
 
 //! The Changes tool window in the frame: comparing the log's commits, showing the files of one, and what the window asks of the frame.
 
+use std::sync::Arc;
+
 use jolt_git::{Commit, Repository};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::ContextMenu;
-use jolt_vcs_log::WholeLog;
+use jolt_vcs_log::LogRefs;
 
 use super::*;
 use crate::affected_files::{AffectedFiles, AffectedFilesOf};
@@ -41,9 +43,9 @@ impl Workbench {
         self.changes_window.update(cx, |shown, cx| shown.compare(comparison, cx));
     }
 
-    /// `CommitChangesViewer.showCommitChanges`, with the commits that `log` knows.
-    pub(super) fn show_affected_files(&mut self, of: AffectedFilesOf, log: WholeLog, cx: &mut Context<Self>) {
-        self.changes_window.update(cx, |shown, cx| shown.show_files(of, log, cx));
+    /// `CommitChangesViewer.showCommitChanges`, with the references of the log.
+    pub(super) fn show_affected_files(&mut self, of: AffectedFilesOf, refs: &Arc<LogRefs>, cx: &mut Context<Self>) {
+        self.changes_window.update(cx, |shown, cx| shown.show_files(of, refs, cx));
     }
 
     pub(super) fn changes_window_event(
@@ -124,7 +126,7 @@ impl Workbench {
                 let Some((chain, index)) = shown.files(cx).chain(cx) else { return };
                 self.editors.update(cx, |editors, cx| editors.show_change_diff(chain, index, DiffSource::Changes, window, cx));
             }
-            COPY_REVISION => jolt_ui::clipboard::write(shown.hash().to_owned(), cx),
+            COPY_REVISION => jolt_ui::clipboard::write(shown.hash(), cx),
             _ => {
                 if let Some(request) = shown.files(cx).request(id, cx) {
                     self.perform_on_files(request, window, cx);

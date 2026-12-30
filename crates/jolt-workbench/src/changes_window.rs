@@ -4,12 +4,13 @@
 //! The Changes tool window: a comparison's files, or those of a commit.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, SharedString, Window,
     div, prelude::*,
 };
-use jolt_vcs_log::WholeLog;
+use jolt_vcs_log::LogRefs;
 
 use crate::affected_files::{AffectedFiles, AffectedFilesOf};
 use crate::change_diff::ChangeRequest;
@@ -122,10 +123,10 @@ impl ChangesWindow {
         self.show(title, content, cx);
     }
 
-    /// `CommitChangesViewer.showCommitChanges`, with the commits that `log` knows.
-    pub fn show_files(&mut self, of: AffectedFilesOf, log: WholeLog, cx: &mut Context<Self>) {
+    /// `CommitChangesViewer.showCommitChanges`, with the references of the log.
+    pub fn show_files(&mut self, of: AffectedFilesOf, refs: &Arc<LogRefs>, cx: &mut Context<Self>) {
         let title = of.title(cx);
-        let view = cx.new(|cx| AffectedFiles::new(of, log, self.project.clone(), cx));
+        let view = cx.new(|cx| AffectedFiles::new(of, refs, self.project.clone(), cx));
         let content = cx.new(|cx| {
             cx.subscribe(&view, |_, _, event: &ChangesContentEvent, cx| cx.emit(event.clone())).detach();
             ChangesContent(ShownChanges::Affected(view))

@@ -155,9 +155,9 @@ impl ShownCommits {
         self.visible.shown.as_ref().map_or(Some(of_all), |shown| shown.binary_search(&(of_all as u32)).ok())
     }
 
-    /// How many of the rows from this one on have their messages in memory, before the first that hasn't.
-    fn known_from(&self, rows: Range<usize>) -> usize {
-        rows.take_while(|row| self.known.get(&self.hash(*row)).is_some()).count()
+    /// How many of these rows have their messages in memory.
+    fn known_among(&self, rows: Range<usize>) -> usize {
+        rows.filter(|row| self.known.get(&self.hash(*row)).is_some()).count()
     }
 
     /// Rows with their commits, which are read if they have to be. There are fewer where the commits end.
@@ -437,9 +437,10 @@ impl ShownLog {
         }
     }
 
-    /// How many of the first rows to give at once: as many as are in memory up to `most`, and at least so many.
+    /// The first rows to give at once: `most` if not more than half of these have to be read, which doesn't take long, else `least`.
     pub fn first_rows(&self, least: usize, most: usize) -> Range<usize> {
-        0..self.commits.known_from(0..most.min(self.commits.len())).max(least)
+        let first = 0..most.min(self.commits.len());
+        if self.commits.known_among(first.clone()) * 2 >= first.len() { first } else { 0..least }
     }
 }
 
@@ -547,7 +548,8 @@ mod tests {
         let recent = repository.recent_commits(1).unwrap().commits;
         let log = WholeLog { known: KnownCommits::new(recent), ..log };
         let shown = show(&log, &repository, &LogQuery::default());
-        assert_eq!((shown.first_rows(0, 10), shown.first_rows(2, 10)), (0..1, 0..2));
+        // One is.
+        assert_eq!((shown.first_rows(1, 10), shown.first_rows(1, 2)), (0..1, 0..2));
         assert_eq!(subjects(&shown, &repository), ["third", "second", "first"]);
         assert_eq!(shown.first_rows(0, 10), 0..3);
     }

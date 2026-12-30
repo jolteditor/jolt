@@ -11,12 +11,14 @@
 //! wanted, the commits' details under them. And the histories that are open, which share a tab of the Git tool window.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, Styled as _, Window, div, px,
 };
-use jolt_git::{Commit, CommitHash, Repository};
+use jolt_git::{CommitHash, Repository};
+use jolt_protocol::{FindGitLogCommit, GitFileHistory, ReadGitFileHistory};
 use jolt_settings::log_properties::{HISTORY_DETAILS, HISTORY_DIFF_PREVIEW, HISTORY_PREVIEW_AT_THE_BOTTOM};
 use jolt_settings::{LogOption, LogProperties, LogPropertiesChanged};
 use jolt_ui::action_toolbar::{self, ActionToolbar};
@@ -26,16 +28,16 @@ use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
-use jolt_vcs_log::WholeLog;
+use jolt_vcs_log::{CommitPlace, FileInCommit, HistoryError, HistoryHighlight, HistoryQuery, LogRefs};
 
 use crate::affected_files::AffectedFilesOf;
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::ChangePreview;
 use crate::changes_tree::toggle_entry;
 use crate::commit_details_list::{CommitDetailsList, OpenCommit};
-use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent};
+use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows, Highlights, RowPaths};
 use crate::contents::Content;
-use crate::file_history::{self, FileState, History, HistoryError, HistoryQuery};
+use crate::file_history;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::go_to_ref::{GoToRefOwner, Shown};
 use crate::log_data::{LogData, LogDataEvent};
@@ -43,6 +45,7 @@ use crate::log_layout;
 use crate::log_view::CommitTarget;
 use crate::main_menu::log_message;
 use crate::table_properties::{self, PREVIEW_TO_THE_BOTTOM, PREVIEW_TO_THE_RIGHT};
+use crate::workers;
 
 const SHOW_DIFF: &str = "Diff.ShowDiff";
 const REFRESH: &str = "Vcs.Log.Refresh";
@@ -103,17 +106,24 @@ impl HistoryOf {
     }
 }
 
+/// The wait for where the commit to go to is.
+struct Finding {
+    /// Whether the first commit is selected if it isn't there.
+    selects_first: bool,
+    _task: gpui::Task<()>,
+}
+
 pub(crate) struct FileHistoryView {
     of: HistoryOf,
     data: Entity<LogData>,
-    log: WholeLog,
+    refs: Arc<LogRefs>,
     properties: LogProperties,
     table: Entity<CommitTable>,
     details: Entity<CommitDetailsList>,
     preview: Entity<ChangePreview>,
     filter: FilterState,
     /// The file in the commits shown (`FileHistoryModel`).
-    files: Vec<FileState>,
+    files: Vec<FileInCommit>,
     has_graph: bool,
     error: Option<HistoryError>,
     /// Whether the history was read to its end.
@@ -123,9 +133,10 @@ pub(crate) struct FileHistoryView {
     progress: Entity<LoadingDecorator>,
     /// The commit to go to once the history is read.
     target: Option<Target>,
+    finding: Option<Finding>,
     go_to_ref: Option<Shown>,
     /// The commits whose details show.
-    shown: Vec<String>,
+    shown: Vec<CommitHash>,
     options_popup: Option<PopupChain>,
 }
 
@@ -141,7 +152,7 @@ impl FileHistoryView {
         let view = cx.weak_entity();
         let table = cx.new(|cx| {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
-            CommitTable::new(Vec::new(), empty_text, cx)
+            CommitTable::new(project_root.to_owned(), Vec::new(), empty_text, cx)
         });
         let properties = LogProperties::of_histories(project_root);
         table_properties::apply(&properties, &table, cx);
@@ -155,8 +166,9 @@ impl FileHistoryView {
             CommitTableEvent::LayoutChanged => table_properties::keep(&this.properties, table.read(cx)),
             CommitTableEvent::GraphClicked(_) => {}
             CommitTableEvent::OpenCommit(hash) => this.follow_link(hash, cx),
+            CommitTableEvent::ViewGone => this.read(cx),
             // Its commits are all read.
-            CommitTableEvent::CommitsAwaited(_) | CommitTableEvent::MoreAwaited => {}
+            CommitTableEvent::MoreAwaited => {}
         })
         .detach();
         cx.subscribe(&data, |this, _, event: &LogDataEvent, cx| match event {
@@ -165,7 +177,6 @@ impl FileHistoryView {
                 this.update_progress(cx);
                 cx.notify();
             }
-            LogDataEvent::CommitsKnown => {}
         })
         .detach();
         let details = cx.new(|cx| CommitDetailsList::new(project_root.to_owned(), cx));
@@ -175,7 +186,7 @@ impl FileHistoryView {
         let filter = FilterState::new(jolt_vcs_log::Filters { branch, ..Default::default() }, properties.clone());
         let mut this = Self {
             of,
-            log: WholeLog::default(),
+            refs: Arc::default(),
             properties,
             table,
             details,
@@ -188,12 +199,13 @@ impl FileHistoryView {
             reading: None,
             progress: log_layout::progress(cx),
             target: None,
+            finding: None,
             go_to_ref: None,
             shown: Vec::new(),
             options_popup: None,
             data,
         };
-        if this.data.read(cx).log().graph.is_empty() {
+        if this.data.read(cx).reading() == 0 {
             if !this.data.read(cx).loading() {
                 this.data.update(cx, |data, cx| data.refresh(cx));
             }
@@ -219,40 +231,42 @@ impl FileHistoryView {
     /// Reads the history again (`FileHistoryUi`'s `VisiblePackRefresher`), its first commits before the others for a filter that
     /// has none shown.
     fn read(&mut self, cx: &mut Context<Self>) {
-        let Some(repository) = self.data.read(cx).repository().cloned() else { return };
-        let query = HistoryQuery {
-            repository,
-            path: self.of.path.clone(),
-            revision: self.of.revision.clone(),
-            branches: self.filter.set.branch.clone(),
-            known_paths: self.table.read(cx).rows().paths.paths.clone(),
-        };
-        let log = self.data.read(cx).log().clone();
+        if self.data.read(cx).repository().is_none() {
+            return;
+        }
+        self.refs = self.data.read(cx).refs().clone();
+        let known_paths = self.table.read(cx).rows().paths.paths.clone();
+        let HistoryOf { path, revision, .. } = self.of.clone();
+        let query = HistoryQuery { path, revision, branches: self.filter.set.branch.clone(), known_paths, is_start: false };
+        let worker = workers::of_project(&self.of.repository_root, cx);
+        let mut replaces = self.table.read(cx).rows().view();
         let starts_fast = !self.is_read;
         cx.notify();
         self.reading = Some(cx.spawn(async move |this, cx| {
             if starts_fast {
-                let (query, log) = (query.clone(), log.clone());
-                let first = cx.background_spawn(async move { query.read_first(log) }).await;
+                let query = HistoryQuery { is_start: true, ..query.clone() };
+                let first = worker.ask(ReadGitFileHistory { folder: worker.folder(), query, replaces }).await;
                 // An error comes again with the whole history.
-                if let Ok(first) = first {
-                    this.update(cx, |this, cx| this.show(first, cx)).ok();
+                if let Some(Ok(first)) = first {
+                    replaces = Some(first.view);
+                    this.update(cx, |this, cx| this.show(Some(first), cx)).ok();
                 }
             }
-            let whole = cx.background_spawn(async move { query.read(log) }).await;
+            let whole = worker.ask(ReadGitFileHistory { folder: worker.folder(), query, replaces }).await;
             this.update(cx, |this, cx| {
                 this.reading = None;
                 this.is_read = true;
                 this.update_progress(cx);
                 match whole {
-                    Ok(history) => {
+                    Some(Ok(history)) => {
                         this.error = None;
-                        this.show(history, cx);
+                        this.show(Some(history), cx);
                     }
-                    Err(error) => {
-                        this.show(History::default(), cx);
+                    Some(Err(error)) => {
+                        this.show(None, cx);
                         this.error = Some(error);
                     }
+                    None => {}
                 }
             })
             .ok();
@@ -266,73 +280,88 @@ impl FileHistoryView {
         self.progress.update(cx, |progress, cx| progress.set_loading(loads, cx));
     }
 
-    fn show(&mut self, history: History, cx: &mut Context<Self>) {
-        let History { mut rows, files, has_graph, log } = history;
-        rows.bold_users = self.data.read(cx).bold_users();
-        rows.repository = self.data.read(cx).repository().cloned();
+    fn show(&mut self, history: Option<GitFileHistory>, cx: &mut Context<Self>) {
+        let has_history = history.is_some();
+        let GitFileHistory { view, rows, graph_width, files, paths, has_graph, highlight } = history.unwrap_or_default();
+        let mut shown =
+            if has_history { CommitRows::of_view(view, rows.rows.len(), graph_width, vec![rows]) } else { CommitRows::default() };
+        let data = self.data.read(cx);
+        shown.highlights = Highlights {
+            rows: match highlight {
+                HistoryHighlight::None => HighlightedRows::None,
+                HistoryHighlight::CurrentBranch => HighlightedRows::CurrentBranch,
+                HistoryHighlight::Revision => HighlightedRows::Revision(files.iter().map(|file| file.is_in_revision).collect()),
+            },
+            are_mine_bold: data.highlights_mine(),
+            ..Highlights::default()
+        };
+        shown.paths = RowPaths { paths, of_rows: files.iter().map(|file| Some(file.path)).collect() };
+        shown.refs = self.refs.clone();
+        shown.repository = data.repository().cloned();
         self.files = files;
         self.has_graph = has_graph;
-        self.log = log;
         let was_empty = self.table.read(cx).rows().is_empty();
-        let target = self.target.as_ref().and_then(|target| match target {
-            Target::Nearest(hash) => self.row_of(hash, &rows),
-            Target::Commit(target) => rows.find(&self.hash_of(target, &rows)?),
-        });
-        let takes_focus = target.is_some() && matches!(self.target, Some(Target::Commit(_)));
-        self.table.update(cx, |table, cx| {
-            table.set_rows(rows, true, true, cx);
-            if takes_focus {
-                table.take_focus(cx);
-            }
-            if let Some(row) = target {
-                table.jump_to_row(row, cx);
-            } else if was_empty && !table.rows().is_empty() {
-                table.jump_to_row(0, cx);
-            }
-        });
-        if takes_focus {
-            self.target = None;
-        }
-        if self.is_read
-            && let Some(asked) = self.target.take()
-            && target.is_none()
-            && let Target::Commit(asked) = asked
-        {
-            self.tell_not_shown(asked, cx);
-        }
-        self.settle_go_to_ref(cx);
+        self.table.update(cx, |table, cx| table.set_all_rows(shown, cx));
+        self.find_target(was_empty, cx);
         cx.notify();
     }
 
-    /// The hash of a commit to go to, if the log has it.
-    fn hash_of(&self, target: &CommitTarget, rows: &CommitRows) -> Option<CommitHash> {
-        let graph = &self.log.graph;
-        if target.is_text {
-            let shown = rows.hash_starting_with(&target.hash);
-            return shown.or_else(|| graph.rows_starting_with(&target.hash).next().map(|row| graph.hash(row)));
+    /// Goes to the commit asked for, once it is known where it is. If it isn't there, or there is none, it may be that the first
+    /// commit is to be selected.
+    fn find_target(&mut self, selects_first: bool, cx: &mut Context<Self>) {
+        let selects_first = selects_first || self.finding.take().is_some_and(|finding| finding.selects_first);
+        let (hash, is_start, or_before) = match &self.target {
+            Some(Target::Nearest(hash)) => (hash.clone(), false, true),
+            Some(Target::Commit(target)) => (target.hash.clone(), target.is_text, false),
+            None => return self.target_found(None, selects_first, cx),
+        };
+        let Some(view) = self.table.read(cx).rows().view() else { return self.target_found(None, selects_first, cx) };
+        let place = workers::ask(&self.of.repository_root, |_| FindGitLogCommit { view, hash, is_start, or_before }, cx);
+        let task = workers::then(place, self, cx, move |this, place, cx| {
+            this.finding = None;
+            match place {
+                // The worker doesn't have the view any more.
+                Some(None) => this.read(cx),
+                place => this.target_found(place.flatten(), selects_first, cx),
+            }
+        });
+        if let Some(task) = task {
+            self.finding = Some(Finding { selects_first, _task: task });
         }
-        CommitHash::parse(&target.hash).filter(|hash| rows.find(hash).is_some() || graph.find(hash).is_some())
     }
 
-    fn tell_not_shown(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
-        let hash = self.hash_of(&target, self.table.read(cx).rows()).map(|hash| hash.to_string());
-        cx.emit(HistoryRequest::CommitNotShown(target, hash));
-    }
-
-    /// The row of a commit, or of the nearest one before it (`findVisibleAncestorRow`).
-    fn row_of(&self, hash: &str, rows: &CommitRows) -> Option<usize> {
-        let graph = &self.log.graph;
-        rows.row_of(hash).or_else(|| {
-            let reached = graph.reached_from(Some(graph.row_of(hash)?));
-            (0..rows.len()).find(|row| graph.find(&rows.hash(*row)).is_some_and(|row| reached[row]))
-        })
+    fn target_found(&mut self, place: Option<CommitPlace>, selects_first: bool, cx: &mut Context<Self>) {
+        let row = if let Some(CommitPlace::Row(row)) = place { Some(row) } else { None };
+        let is_commit = matches!(self.target, Some(Target::Commit(_)));
+        self.table.update(cx, |table, cx| {
+            if row.is_some() && is_commit {
+                table.take_focus(cx);
+            }
+            if let Some(row) = row.or((selects_first && !table.rows().is_empty()).then_some(0)) {
+                table.jump_to_row(row, cx);
+            }
+        });
+        // While only the first commits are read, a nearer one may come.
+        if self.is_read || row.is_some() && is_commit {
+            let target = self.target.take();
+            if row.is_none()
+                && let Some(Target::Commit(target)) = target
+            {
+                let hash = match place {
+                    Some(CommitPlace::Collapsed(hash) | CommitPlace::FilteredOut(hash)) => Some(hash.to_string()),
+                    _ => None,
+                };
+                cx.emit(HistoryRequest::CommitNotShown(target, hash));
+            }
+        }
+        self.settle_go_to_ref(cx);
     }
 
     /// Goes to a commit, or to the nearest one before it that changed the file (`jumpToNearestCommit`).
     pub(crate) fn go_to(&mut self, hash: &str, cx: &mut Context<Self>) {
-        match self.row_of(hash, self.table.read(cx).rows()) {
-            Some(row) if self.is_read => self.table.update(cx, |table, cx| table.jump_to_row(row, cx)),
-            _ => self.target = Some(Target::Nearest(hash.to_owned())),
+        self.target = Some(Target::Nearest(hash.to_owned()));
+        if self.is_read {
+            self.find_target(false, cx);
         }
     }
 
@@ -369,21 +398,20 @@ impl FileHistoryView {
         let table = self.table.read(cx);
         let row = table.selection().single_row()?;
         let file = self.files.get(row).filter(|file| !file.is_deleted)?;
-        let hash = table.rows().hash(row).to_string();
-        let after = Some(crate::log_changes::Side { hash, path: file.path.clone() });
+        let (hash, path) = (table.rows().hash(row)?.to_string(), table.rows().paths.paths.get(file.path)?.clone());
+        let after = Some(crate::log_changes::Side { hash, path });
         Some(ChangeRequest::revisions(&self.of.repository_root, &crate::log_changes::LogChange::new(None, after)))
     }
 
-    /// All files of the selected commit, if there is one, with the history's file to select among them; and the commits known.
-    pub(crate) fn affected_files(&self, cx: &App) -> Option<(AffectedFilesOf, WholeLog)> {
+    /// All files of the selected commit, if there is one, with the history's file to select among them.
+    pub(crate) fn affected_files(&self, cx: &App) -> Option<AffectedFilesOf> {
         let table = self.table.read(cx);
         let row = table.selection().single_row()?;
-        let of = AffectedFilesOf {
+        Some(AffectedFilesOf {
             repository: self.data.read(cx).repository()?.clone(),
-            commit: Commit::clone(&*table.rows().known_commit(row)?),
-            file: self.files.get(row).map(|file| file.path.clone()),
-        };
-        Some((of, self.log.clone()))
+            commit: table.rows().hash(row)?,
+            file: self.files.get(row).and_then(|file| table.rows().paths.paths.get(file.path).cloned()),
+        })
     }
 
     fn selection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -403,14 +431,13 @@ impl FileHistoryView {
     fn show_details(&mut self, cx: &mut Context<Self>) {
         let Some(repository) = self.repository(cx).cloned() else { return };
         let table = self.table.read(cx);
-        let hashes: Vec<String> = table.selected_hashes().map(|hash| hash.to_string()).collect();
+        let hashes: Vec<CommitHash> = table.selection().rows().filter_map(|row| table.rows().hash(row)).collect();
         if hashes == self.shown && !hashes.is_empty() {
             return;
         }
-        let known = table.rows().known.clone();
         self.shown = hashes.clone();
-        let (log, count) = (self.log.clone(), hashes.len());
-        self.details.update(cx, |details, cx| details.show(hashes, count, &known, log, &repository, cx));
+        let root = &self.of.repository_root;
+        self.details.update(cx, |details, cx| details.show(hashes, self.shown.len(), &self.refs, &repository, root, cx));
     }
 
     /// The options were changed here or in another history (`PropertiesChangeListener`).
@@ -590,8 +617,8 @@ impl FilterOwner for FileHistoryView {
         &self.data
     }
 
-    fn whole_log(&self) -> &WholeLog {
-        &self.log
+    fn refs(&self) -> &Arc<LogRefs> {
+        &self.refs
     }
 
     fn filter(&self) -> &FilterState {
@@ -618,15 +645,8 @@ impl GoToRefOwner for FileHistoryView {
     }
 
     fn go_to_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
-        let rows = self.table.read(cx).rows();
-        match self.hash_of(&target, rows).and_then(|hash| rows.find(&hash)) {
-            Some(row) => self.table.update(cx, |table, cx| {
-                table.take_focus(cx);
-                table.jump_to_row(row, cx);
-            }),
-            None if self.is_read => self.tell_not_shown(target, cx),
-            None => self.target = Some(Target::Commit(target)),
-        }
+        self.target = Some(Target::Commit(target));
+        self.find_target(false, cx);
     }
 
     fn awaits_commit(&self) -> bool {
@@ -634,7 +654,7 @@ impl GoToRefOwner for FileHistoryView {
     }
 
     fn forget_awaited(&mut self) {
-        self.target = None;
+        (self.target, self.finding) = (None, None);
     }
 
     fn tell_no_hash(&mut self, text: String, cx: &mut Context<Self>) {

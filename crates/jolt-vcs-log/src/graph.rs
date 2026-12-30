@@ -19,7 +19,7 @@ use jolt_util::strings::java_hash;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 /// What a row of the graph paints: its commit's node and the halves of the edges through it.
 #[derive(Clone, Debug, PartialEq)]
@@ -294,7 +294,7 @@ pub fn layout(parents: &[Vec<usize>], heads: &[usize], head_ref: impl Fn(usize) 
     let edges = usual_edges(parents);
     let layout = layout_indexes(&edges, heads, head_ref);
     let graph = ShownGraph::new(edges.into(), layout.indexes.into(), layout.colors.into(), false);
-    (0..parents.len()).map(|row| Row::clone(&graph.row(row).unwrap())).collect()
+    graph.rows(0..parents.len()).collect()
 }
 
 /// The edges between commits and their parents alone.
@@ -444,8 +444,6 @@ pub struct ShownGraph {
     limits: EdgeLimits,
     /// Its recommended width in elements (`VisibleGraph.getRecommendedWidth`).
     pub recommended_width: usize,
-    /// Rows made before.
-    rows: Mutex<HashMap<usize, Arc<Row>>>,
 }
 
 impl Default for ShownGraph {
@@ -458,28 +456,14 @@ impl ShownGraph {
     pub fn new(edges: Arc<Edges>, layout: Arc<[i32]>, colors: Arc<[i32]>, show_long_edges: bool) -> Self {
         let limits = EdgeLimits::new(show_long_edges);
         let recommended_width = recommended_width(&edges, limits);
-        Self { edges, layout, colors, limits, recommended_width, rows: Mutex::default() }
+        Self { edges, layout, colors, limits, recommended_width }
     }
 
     pub fn edges(&self) -> &Edges {
         &self.edges
     }
 
-    /// What a row paints (`getPrintElements`).
-    pub fn row(&self, row: usize) -> Option<Arc<Row>> {
-        /// How many it keeps.
-        const MOST_KEPT: usize = 2000;
-        if row >= self.edges.len() {
-            return None;
-        }
-        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        if rows.len() >= MOST_KEPT {
-            rows.clear();
-        }
-        Some(rows.entry(row).or_insert_with(|| Arc::new(self.make_row(row))).clone())
-    }
-
-    /// The same for several rows, none of which it keeps.
+    /// What rows paint (`getPrintElements`). There are fewer where the graph ends.
     pub fn rows(&self, rows: Range<usize>) -> impl Iterator<Item = Row> {
         let elements = |row: usize| (row < self.edges.len()).then(|| self.elements(row));
         // Each row's are needed for those beside it, too.
@@ -520,12 +504,6 @@ impl ShownGraph {
     fn edge_color(&self, edge: Edge) -> i32 {
         let of_upper = !edge.is_normal() || self.layout[edge.up] >= self.layout[edge.down];
         self.colors[if of_upper { edge.up } else { edge.down }]
-    }
-
-    fn make_row(&self, row: usize) -> Row {
-        let above = row.checked_sub(1).map(|above| self.elements(above));
-        let below = (row + 1 < self.edges.len()).then(|| self.elements(row + 1));
-        self.row_of(row, &self.elements(row), above.as_deref(), below.as_deref())
     }
 
     /// A row with these elements, between rows with those `above` and `below`.
@@ -895,7 +873,7 @@ mod tests {
     }
 
     fn rows(graph: &ShownGraph) -> Vec<Row> {
-        (0..graph.edges.len()).map(|row| Row::clone(&graph.row(row).unwrap())).collect()
+        graph.rows(0..graph.edges.len()).collect()
     }
 
     /// A line of commits and a branch from its first to its last, `size` rows below.

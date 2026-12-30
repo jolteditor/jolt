@@ -10,12 +10,14 @@ use jolt_ui::popup_menu::{ActionGroups, ContextMenu, present};
 use jolt_ui::tool_window_balloon::BalloonLink;
 
 use super::commit_actions::present_commit_action;
-use super::commit_editing::Editing;
+use super::commit_editing::{Editing, InLog};
 use super::*;
 use crate::editor_area::DiffSource;
 use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest, SHOW_ALL_AFFECTED, show_in_log_text};
+use crate::filter_popups::FilterOwner as _;
 use crate::log_filters;
 use crate::log_view::{CommitTarget, LogFilters};
+use crate::workers;
 
 const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
 
@@ -161,12 +163,29 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let commits = view.read(cx).table().read(cx).action_commits();
+        let table = view.read(cx).table().clone();
+        let commits = table.update(cx, |table, cx| table.action_commits(cx));
+        let (known, view) = (self.in_log(commits, cx), view.clone());
+        let show = move |this: &mut Self, of: InLog, window: &mut Window, cx: &mut Context<Self>| {
+            this.show_history_menu_for(&view, &of, position, window, cx);
+        };
+        workers::then_in(known, self, window, cx, show).into_iter().for_each(gpui::Task::detach);
+    }
+
+    fn show_history_menu_for(
+        &mut self,
+        view: &Entity<FileHistoryView>,
+        of: &InLog,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let commits = &of.commits;
         if commits.is_empty() {
             return;
         }
         let history = view.read(cx);
-        let can_edit = self.can_edit(&commits, cx);
+        let can_edit = self.can_edit(of, cx);
         let entries = present(ActionGroups::entries_at(CONTEXT_MENU, CONTEXT_MENU, cx), &|item| {
             match item.id.as_ref() {
                 "Diff.ShowDiff" => item.text = history.compare_text(cx).unwrap_or_else(|| item.text.clone()),
@@ -187,7 +206,7 @@ impl Workbench {
                     item.set_enabled(Editing::of_action(&item.id).is_some_and(&can_edit));
                     return commits.len() == 1;
                 }
-                _ => present_commit_action(item, &commits),
+                _ => present_commit_action(item, commits),
             }
             true
         });
@@ -208,7 +227,7 @@ impl Workbench {
     fn perform_on_history(&mut self, view: &Entity<FileHistoryView>, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let history = view.read(cx);
         let version = history.selected_version(cx);
-        let (commits, local) = (history.table().read(cx).action_commits(), history.local_path());
+        let local = history.local_path();
         match (id, version) {
             ("Diff.ShowStandaloneDiff", _) => {
                 let Some(change) = history.selected_change(cx) else { return };
@@ -225,8 +244,9 @@ impl Workbench {
                 self.editors.update(cx, |editors, cx| editors.annotate_version(version, window, cx));
             }
             (SHOW_ALL_AFFECTED, _) => {
-                if let Some((of, log)) = history.affected_files(cx) {
-                    self.show_affected_files(of, log, cx);
+                let refs = history.refs().clone();
+                if let Some(of) = history.affected_files(cx) {
+                    self.show_affected_files(of, &refs, cx);
                 }
             }
             // `GetVersionFromHistoryAction`: into the file that the history is of, wherever it was then.
@@ -234,10 +254,16 @@ impl Workbench {
                 self.get_versions(version.root, vec![WantedVersion::in_place(local, version.after)], None, |_, _, _| {}, window, cx)
             }
             ("Vcs.Log.SelectInLog", _) => {
-                let Some(commit) = commits.first() else { return };
-                self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: commit.hash.clone(), path: None }, window, cx);
+                let table = history.table().read(cx);
+                let Some(hash) = table.selection().min().and_then(|row| table.rows().hash(row)) else { return };
+                self.show_in_log(&crate::annotate::ShowRevisionInLog { hash: hash.to_string(), path: None }, window, cx);
             }
-            (id, _) => self.perform_on_commits(id, commits, window, cx),
+            (id, _) => {
+                let (table, id) = (history.table().clone(), id.to_owned());
+                self.with_selected_commits(&table, window, cx, move |this, commits, window, cx| {
+                    this.perform_on_commits(&id, commits, window, cx);
+                });
+            }
         }
     }
 }

@@ -6,7 +6,6 @@
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogIconCellRenderer.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/VcsCommitExternalStatusProvider.kt
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/column/VcsLogDefaultColumn.kt
-// - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/CommitPresentationUtil.java
 // - platform/vcs-log/impl/src/com/intellij/vcs/log/ui/highlighters/MergeCommitsHighlighter.java
 
 //! The cells of the commits table: what each column shows of a commit, and how it is drawn.
@@ -19,17 +18,18 @@ use std::sync::Arc;
 use chrono::Local;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, App, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, canvas, div, px};
-use jolt_git::{Commit, Signature};
+use jolt_git::Signature;
 use jolt_settings::LogColumn;
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::tree;
 use jolt_ui::date_format::pretty_date;
+use jolt_ui::loading_decorator::LOADING;
 use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_vcs_log::{LogRow, ShortCommit};
 
 use super::graph_painter::{GraphMetrics, element_width, paint_graph_row};
 use super::labels::{Labels, RIGHT_PADDING};
-use jolt_vcs_log::graph::Row as GraphRow;
 
 /// `VcsLogGraphTable`'s row height (`GraphCommitCellRenderer.calculateHeight`). The labels, 3 pixels taller than the text, never
 /// need more.
@@ -63,38 +63,36 @@ pub(crate) const SELECTION_INSET: f32 = 4.;
 pub(crate) const ADDITIONAL_GAP: f32 = 8.;
 
 /// `VcsCommitMetadata`'s time the Date column shows, the commit's own with `PREFER_COMMIT_DATE`.
-pub(crate) fn shown_time(commit: &Commit, prefer_commit_date: bool) -> i64 {
+pub(crate) fn shown_time(commit: &ShortCommit, prefer_commit_date: bool) -> i64 {
     if prefer_commit_date { commit.commit_time } else { commit.author_time }
 }
 
-/// The Date column's text (`Date.getValue`), empty for a commit that isn't read yet.
-pub(crate) fn shown_date(commit: &Commit, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
-    let time = shown_time(commit, prefer_commit_date);
-    if time < 0 { String::new() } else { pretty_date(time, now) }
+/// The Date column's text (`Date.getValue`).
+pub(crate) fn shown_date(commit: &ShortCommit, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
+    pretty_date(shown_time(commit, prefer_commit_date), now)
 }
 
 /// What a column has of a commit (`VcsLogMetadataColumn.getValue`), without the labels.
-pub(crate) fn column_text(commit: &Commit, column: LogColumn, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
+pub(crate) fn column_text(commit: &ShortCommit, column: LogColumn, prefer_commit_date: bool, now: &chrono::DateTime<Local>) -> String {
     match column {
         LogColumn::Commit => commit.subject.clone(),
-        LogColumn::Author => author_presentation(commit),
-        LogColumn::Hash => crate::change_diff::short_hash(&commit.hash).to_owned(),
+        LogColumn::Author => commit.author_presentation(),
+        LogColumn::Hash => crate::change_diff::short_hash(&commit.hash.to_string()).to_owned(),
         LogColumn::Date => shown_date(commit, prefer_commit_date, now),
         // An icon has no text.
         LogColumn::Signature => String::new(),
     }
 }
 
-/// `RealCommitRendererComponent.appendText`: a commit's subject as its cell shows it.
-pub(crate) fn shown_subject(commit: &Commit) -> Cow<'_, str> {
-    let subject = commit.subject.trim_matches(|c| c <= ' ');
-    if subject.contains('\t') { subject.replace('\t', " ").into() } else { subject.into() }
+/// A row's subject as its cell shows it, or what stands for it until the row comes (`LoadingDetailsImpl`).
+pub(crate) fn shown_subject(row: Option<&LogRow>) -> Cow<'_, str> {
+    row.map_or(LOADING.into(), |row| row.commit.shown_subject())
 }
 
 /// The parts of a commit's subject, of which `links` are drawn as such (`IssueLinkRenderer.getLinkAttributes`), in a selected row
 /// with its text's colour (`TableCellState.modifyAttributes`).
 fn subject_fragments(data: &CellData, color: Hsla, cx: &App) -> Vec<Fragment> {
-    let (subject, links, is_bold) = (shown_subject(&data.commit), &data.subject_links, data.is_bold);
+    let (subject, links, is_bold) = (shown_subject(data.row.as_deref()), &data.subject_links, data.is_bold);
     let link_color = match data.is_selected {
         true => color,
         false => Hsla { a: color.a, ..cx.theme().color_or("Link.activeForeground", 0x71A1FE) },
@@ -121,8 +119,8 @@ pub(crate) struct CellData {
     pub(crate) view: usize,
     pub(crate) count: usize,
     pub(crate) column: LogColumn,
-    pub(crate) commit: Arc<Commit>,
-    pub(crate) graph: Option<Arc<GraphRow>>,
+    /// None until the row comes.
+    pub(crate) row: Option<Arc<LogRow>>,
     pub(crate) graph_selected: (bool, Vec<bool>),
     pub(crate) graph_width: f32,
     pub(crate) is_head: bool,
@@ -153,8 +151,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
         let saturation = theme.float("VersionControl.Log.Graph.saturation", 0.4).clamp(0., 1.);
         let brightness = theme.float("VersionControl.Log.Graph.brightness", 0.65).clamp(0., 1.);
         let now = Local::now();
-        let (view, count, commit) = (data.view, data.count, &data.commit);
-        let graph = data.graph.clone();
+        let (view, count) = (data.view, data.count);
         let graph_selected = data.graph_selected.clone();
         // `SimpleGraphCellPainter.MARK_COLOR`: `JBColor.BLACK`, the label's foreground in dark themes.
         let mark = if theme.is_dark() { theme.color_or("Label.foreground", 0xBBBBBB) } else { gpui::black() };
@@ -223,7 +220,7 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                             .whitespace_nowrap()
                             .text_color(row_foreground)
                             .when(is_bold, |subject| subject.font_weight(FontWeight::SEMIBOLD))
-                            .child(shown_subject(commit).into_owned())
+                            .child(shown_subject(data.row.as_deref()).into_owned())
                             .into_any_element(),
                     }
                 }))
@@ -232,13 +229,13 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                     data.labels.render(x, row_background, cx)
                 })
                 // Over the text and the labels, whose room it can reach into.
-                .children(graph.clone().map(|graph| {
+                .children(data.row.clone().map(|row| {
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, cx| {
                             let m = GraphMetrics::new(window.scale_factor(), row_height(cx));
                             paint_graph_row(
-                                &graph,
+                                &row.graph,
                                 is_head,
                                 &graph_selected,
                                 mark,
@@ -259,7 +256,8 @@ pub(crate) fn render_cell_data(data: &CellData, width: f32, cx: &App) -> AnyElem
                 }))
                 .into_any_element(),
             LogColumn::Author | LogColumn::Hash | LogColumn::Date => {
-                inner.child(text(column_text(commit, data.column, data.prefer_commit_date, &now).into())).into_any_element()
+                let value = data.row.as_ref().map(|row| column_text(&row.commit, data.column, data.prefer_commit_date, &now));
+                inner.child(text(value.unwrap_or_default().into())).into_any_element()
             }
             LogColumn::Signature => {
                 let cell = |signature| {
@@ -283,62 +281,4 @@ pub(crate) fn hovered_background(hovered: Option<Hsla>, background: Hsla) -> Hsl
     let balance = hovered.a;
     let mix = |a: f32, b: f32| a + (b - a) * balance;
     gpui::Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: 1. }.into()
-}
-
-/// `CommitPresentationUtil.getAuthorPresentation`: the author's name, with an asterisk when
-/// someone else committed it (`vcs.log.git.committers.robots`, empty by default, would exempt
-/// robots).
-pub(crate) fn author_presentation(commit: &jolt_git::Commit) -> String {
-    let author = user_name(&commit.author, &commit.author_email);
-    let same = name_in_standard_form(&author) == name_in_standard_form(&user_name(&commit.committer, &commit.committer_email));
-    if same { author } else { format!("{author}*") }
-}
-
-/// `VcsUserUtil.getUserName`: the name, or else the email's part before the `@`.
-fn user_name(name: &str, email: &str) -> String {
-    if !name.is_empty() {
-        return name.to_owned();
-    }
-    match email.find('@') {
-        Some(at) if at > 0 => email[..at].to_owned(),
-        _ => email.to_owned(),
-    }
-}
-
-/// `VcsUserUtil.getNameInStandardForm`: "first last" in lower case when the name is two words
-/// joined by punctuation or a space (`(\w+)[\p{Punct}\s](\w+)`), else lower case when it is
-/// printable ASCII.
-fn name_in_standard_form(name: &str) -> String {
-    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
-    let split = name.char_indices().find_map(|(i, c)| {
-        (c.is_ascii_punctuation() || c.is_whitespace()).then(|| (&name[..i], &name[i + c.len_utf8()..])).filter(|(a, b)| word(a) && word(b))
-    });
-    match split {
-        Some((first, last)) => format!("{} {}", first.to_lowercase(), last.to_lowercase()),
-        None if name.chars().all(|c| (' '..='~').contains(&c)) => name.to_lowercase(),
-        None => name.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn asterisk_marks_another_committer() {
-        let commit = |committer: &str| jolt_git::Commit {
-            hash: String::new(),
-            parents: Vec::new(),
-            author: "Chandler Newman".into(),
-            author_email: "a@example.com".into(),
-            author_time: 0,
-            committer: committer.into(),
-            committer_email: "c@example.com".into(),
-            commit_time: 0,
-            subject: String::new(),
-            message: String::new(),
-        };
-        assert_eq!(author_presentation(&commit("GitHub")), "Chandler Newman*");
-        assert_eq!(author_presentation(&commit("chandler.newman")), "Chandler Newman");
-    }
 }

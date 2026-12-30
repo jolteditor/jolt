@@ -82,7 +82,7 @@ impl CommitTable {
         let Some(repository) = self.rows.repository.clone() else { return };
         let rows = self.signatures.seen.rows.clone();
         let rows = rows.start..rows.end.min(self.rows.len());
-        let hashes: HashSet<String> = rows.map(|row| self.rows.hash(row).to_string()).collect();
+        let hashes: HashSet<String> = rows.filter_map(|row| Some(self.rows.hash(row)?.to_string())).collect();
         self.signatures.known.retain(|hash, _| hashes.contains(hash));
         let missing: Vec<String> = hashes.into_iter().filter(|hash| !self.signatures.known.contains_key(hash)).collect();
         if missing.is_empty() {

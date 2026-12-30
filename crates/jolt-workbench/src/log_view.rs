@@ -26,12 +26,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
     SharedString, Styled, Window, div, px,
 };
 use jolt_git::{CommitHash, Progress, RefKind, Repository};
+use jolt_protocol::{
+    ChangeGitLogView, ChangedGitLogView, FindGitLogCommit, FollowGitLogRows, GitLogKept, GitLogView as ViewOfLog, GitLogViewChange,
+    ReadGitCommits, ShowGitLog,
+};
 use jolt_ui::current_theme::{tree, window as window_theme};
 use jolt_ui::icons::{general, nodes};
 use jolt_ui::search_field::{self, SearchFieldWithExtension};
@@ -55,7 +61,7 @@ use crate::change_preview::{ChangePreview, ChangePreviewEvent};
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, OPEN_PREVIEW, TreeKind, under_toolbar};
 use crate::commit_details_list::{CommitDetailsList, MAX_COMMITS_TO_LOAD, OpenCommit};
 use crate::commit_files::{COPY_REVISION, CommitFiles, FilesRequest, HISTORY, LOG_MENU, REVERT};
-use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows, REWORD};
+use crate::commit_table::{CommitRows, CommitTable, CommitTableEvent, HighlightedRows, Highlights, REWORD};
 use crate::commit_view::PreviewChange;
 use crate::filter_popups::{FilterKind, FilterOwner, FilterState};
 use crate::go_to_ref::{GO_TO_REF, GoToRefOwner};
@@ -66,12 +72,12 @@ use crate::log_layout;
 use crate::main_menu::{git_message, log_message, message};
 use crate::stage_tree::{self, Place};
 use crate::table_properties;
+use crate::workers;
 use jolt_settings::log_properties::LogProperty;
 use jolt_settings::{LogOption, LogOptions, LogProperties, LogPropertiesChanged};
 use jolt_ui::status_text::StatusLine;
-use jolt_vcs_log::{
-    AppliedText, Collapsed, CommitCount, Filtered, GraphKind, GraphOptions, LogFilterer, LogRefs, WholeLog, graph::GraphElement,
-};
+use jolt_vcs_log::graph::GraphElement;
+use jolt_vcs_log::{AppliedText, CommitCount, CommitPlace, GraphOptions, LogQuery, LogRefs};
 
 /// `IdeActions.ACTION_FIND`, which has a meaning of its own in the branches and in their field.
 pub(crate) const FIND: &str = "Find";
@@ -185,17 +191,41 @@ impl CommitTarget {
     }
 }
 
-/// The log is filtered in the background.
+/// The worker filters the log.
 struct Filtering {
-    progress: Progress,
     is_increase: bool,
     _task: gpui::Task<()>,
 }
 
-impl Drop for Filtering {
-    fn drop(&mut self) {
-        self.progress.cancel();
-    }
+/// What the table shows, as the worker told it.
+#[derive(Default)]
+struct Viewed {
+    /// The reading of the log that it is of.
+    reading: u64,
+    query: LogQuery,
+    is_collapsible: bool,
+    can_request_more: bool,
+    /// Why the filters don't work.
+    error: Option<String>,
+}
+
+/// A view of the log that the worker was asked for.
+struct AskedView {
+    query: LogQuery,
+    /// What the table had selected of which view, and what it was scrolled to.
+    kept: Option<GitLogKept>,
+    /// It has the same commits as the one before, but for those that are collapsed.
+    is_change: bool,
+    /// Whether nothing is selected in it.
+    clears_selection: bool,
+    /// Gone once it shows.
+    waits: Option<oneshot::Sender<()>>,
+}
+
+/// What the columns are measured again for if it isn't the same: what filters the log.
+fn measured_for(query: &LogQuery) -> Option<MeasuredFilters> {
+    let has_filters = !query.text.is_empty() || !query.filters.is_empty();
+    has_filters.then(|| (query.text.clone(), query.filters.clone()))
 }
 
 impl gpui::EventEmitter<LogRequest> for GitLogView {}
@@ -203,18 +233,18 @@ impl gpui::EventEmitter<LogRequest> for GitLogView {}
 pub struct GitLogView {
     /// The repository's log, which the histories of files read too, and what it last read.
     data: Entity<LogData>,
-    log: WholeLog,
-    /// The commit to go to once the log is read.
+    refs: Arc<LogRefs>,
+    /// The commit to go to once the log is read, and the wait for where another one is.
     target: Option<CommitTarget>,
+    finding: Option<gpui::Task<()>>,
     /// Whether the first commit is to be selected once there are some.
     awaits_first: bool,
     go_to_ref: Option<crate::go_to_ref::Shown>,
     path_to_select: Option<PathBuf>,
     /// The commits table.
     table: Entity<CommitTable>,
-    /// What clicks on the graph collapsed (`CollapsedController`'s `CollapsedGraph`), until the
-    /// shown commits are filtered or read again, which builds a new graph.
-    collapsed: Collapsed,
+    /// The wait for which commits are selected.
+    reading_selection: Option<gpui::Task<()>>,
     /// The selected commits the details and changes were last asked for, and the reading of the changes, which ends when others are.
     shown: Vec<CommitHash>,
     reading_changes: Progress,
@@ -286,10 +316,11 @@ pub struct GitLogView {
     /// by lately, and the filter popup showing.
     filter: FilterState,
     options: GraphOptions,
-    /// What the filters left of the log, which the table shows.
-    filtered: Filtered,
-    /// The filtering in the background, and whether it only looks for more commits for the same filters.
+    viewed: Viewed,
+    /// The wait for other commits, and whether only more are looked for with the same filters.
     filtering: Option<Filtering>,
+    /// The wait for the same commits with others of them collapsed.
+    changing: Option<gpui::Task<()>>,
     /// How many commits to look for.
     count: CommitCount,
     /// Shows that the log is read or filtered.
@@ -303,8 +334,8 @@ impl FilterOwner for GitLogView {
         &self.data
     }
 
-    fn whole_log(&self) -> &WholeLog {
-        &self.log
+    fn refs(&self) -> &Arc<LogRefs> {
+        &self.refs
     }
 
     fn filter(&self) -> &FilterState {
@@ -356,7 +387,7 @@ impl GitLogView {
 
     /// Has it take in what was read once it comes to the front.
     fn behind(mut self, cx: &mut Context<Self>) -> Self {
-        self.is_behind = !self.data.read(cx).log().graph.is_empty();
+        self.is_behind = self.data.read(cx).reading() > 0;
         self.update_progress(cx);
         self
     }
@@ -385,14 +416,13 @@ impl GitLogView {
                 this.log_read(data, cx);
                 this.update_progress(cx);
             }
-            LogDataEvent::CommitsKnown => this.table.update(cx, |_, cx| cx.notify()),
         })
         .detach();
         let view = cx.weak_entity();
         let table = cx.new(|cx| {
             let view = view.clone();
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
-            CommitTable::new(Vec::new(), empty_text, cx)
+            CommitTable::new(root.clone(), Vec::new(), empty_text, cx)
         });
         table_properties::apply(&properties, &table, cx);
         cx.observe_global::<LogPropertiesChanged>(|this: &mut Self, cx| {
@@ -409,7 +439,7 @@ impl GitLogView {
             CommitTableEvent::Perform(id) => this.perform_on_changes(id, cx),
             CommitTableEvent::LayoutChanged => table_properties::keep(&kept, table.read(cx)),
             CommitTableEvent::OpenCommit(hash) => this.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: true }, cx),
-            CommitTableEvent::CommitsAwaited(hashes) => this.data.update(cx, |data, cx| data.read_commits(hashes.clone(), cx)),
+            CommitTableEvent::ViewGone => this.refilter(false, cx),
             CommitTableEvent::MoreAwaited => {
                 this.request_more(cx);
             }
@@ -477,7 +507,7 @@ impl GitLogView {
                     _ => return,
                 };
                 // A folder's node isn't a ref.
-                if this.log.refs.refs.iter().any(|r| r.kind == kind && r.name == name) {
+                if this.refs.refs.iter().any(|r| r.kind == kind && r.name == name) {
                     cx.emit(LogRequest::BranchMenu { kind, name: name.to_owned(), position: *position });
                 }
             }
@@ -540,7 +570,7 @@ impl GitLogView {
             in_editor: false,
             is_behind: false,
             data,
-            log: WholeLog::default(),
+            refs: Arc::default(),
             table,
             branches_tree,
             branch_cells: HashMap::new(),
@@ -572,8 +602,9 @@ impl GitLogView {
             preview_update: None,
             measured_filters: None,
             options,
-            filtered: Filtered::default(),
+            viewed: Viewed::default(),
             filtering: None,
+            changing: None,
             count: CommitCount::default(),
             progress: log_layout::progress(cx),
             fetching: false,
@@ -591,10 +622,11 @@ impl GitLogView {
             regex,
             match_case,
             target: None,
+            finding: None,
             awaits_first: false,
             go_to_ref: None,
             path_to_select: None,
-            collapsed: Collapsed::default(),
+            reading_selection: None,
             shown: Vec::new(),
             reading_changes: Progress::default(),
             details,
@@ -614,7 +646,7 @@ impl GitLogView {
 
     /// Whether the repository has remotes to fetch from.
     pub fn has_remotes(&self) -> bool {
-        !self.log.refs.remotes.is_empty()
+        !self.refs.remotes.is_empty()
     }
 
     pub fn set_fetching(&mut self, fetching: bool, cx: &mut Context<Self>) {
@@ -670,41 +702,32 @@ impl GitLogView {
     }
 
     /// Whether it shows the commit, collapsed or not.
-    pub(crate) fn shows_commit(&self, hash: &str, cx: &App) -> bool {
-        let shown = |hash: CommitHash| self.collapsed.hidden.contains(&hash) || self.table.read(cx).rows().find(&hash).is_some();
-        CommitHash::parse(hash).is_some_and(shown)
+    pub(crate) fn shows_commit(&self, hash: &str, cx: &mut App) -> gpui::Task<bool> {
+        let Some(view) = self.table.read(cx).rows().view() else { return gpui::Task::ready(false) };
+        let request = FindGitLogCommit { view, hash: hash.to_owned(), is_start: false, or_before: false };
+        let place = workers::ask(&self.project_root, |_| request, cx);
+        cx.background_spawn(async move { matches!(place.await.flatten(), Some(CommitPlace::Row(_) | CommitPlace::Collapsed(_))) })
     }
 
     fn show_read(&mut self, data: Entity<LogData>, cx: &mut Context<Self>) {
-        let target = self.target.take();
         if data.read(cx).error().is_none() {
-            self.log = data.read(cx).log().clone();
+            self.refs = data.read(cx).refs().clone();
             let _ = self.rebuild_branches(cx);
             self.refilter(false, cx);
-            if let Some(target) = target {
-                self.show_commit(target, cx);
-            }
+        } else {
+            self.target = None;
         }
         self.settle_go_to_ref(cx);
         cx.notify();
     }
 
+    /// The repository's branches and tags.
+    pub(crate) fn refs(&self) -> &Arc<LogRefs> {
+        &self.refs
+    }
+
     fn repository<'a>(&self, cx: &'a App) -> Option<&'a Repository> {
         self.data.read(cx).repository()
-    }
-
-    /// The repository's branches and tags.
-    pub(crate) fn refs(&self) -> &LogRefs {
-        &self.log.refs
-    }
-
-    pub(crate) fn whole_log(&self) -> &WholeLog {
-        &self.log
-    }
-
-    /// The branches with a commit among theirs, `HEAD` with them.
-    pub(crate) fn containing_branches(&self, hash: &str) -> Vec<String> {
-        self.log.containing_branches(&[hash]).pop().unwrap_or_default()
     }
 
     /// `GitLogBranchOperationsActionGroup` for one selected commit without branches but the
@@ -714,8 +737,9 @@ impl GitLogView {
     pub(crate) fn rebase_onto_text(&self, cx: &App) -> Option<String> {
         let table = self.table.read(cx);
         let row = table.selection().single_row()?;
-        let branched = self.log.refs.refs_of(&table.rows().hash(row).to_string()).iter().any(|r| match r.kind {
-            RefKind::LocalBranch => self.log.refs.current_branch.as_deref() != Some(r.name.as_str()),
+        let shown = table.rows().row(row)?;
+        let branched = self.refs.refs_of(&shown.commit.hash.to_string()).iter().any(|r| match r.kind {
+            RefKind::LocalBranch => self.refs.current_branch.as_deref() != Some(r.name.as_str()),
             RefKind::RemoteBranch => true,
             RefKind::Tag => false,
         });
@@ -723,10 +747,10 @@ impl GitLogView {
             return None;
         }
         // `getCurrentBranchTruncatedPresentation`: HEAD's commit while no branch is checked out.
-        let current = match &self.log.refs.current_branch {
-            Some(_) if table.rows().is_on_current_branch(row) => return None,
+        let current = match &self.refs.current_branch {
+            Some(_) if shown.is_on_current_branch => return None,
             Some(branch) => branch,
-            None => crate::change_diff::short_hash(self.log.refs.head.as_ref()?),
+            None => crate::change_diff::short_hash(self.refs.head.as_ref()?),
         };
         Some(message(GIT, "branches.rebase.onto.selected.commit", &[&crate::branches_popup::quoted(current)], cx))
     }
@@ -738,70 +762,181 @@ impl GitLogView {
         }
         self.count = CommitCount::default();
         self.refilter(false, cx);
+        cx.emit(LogRequest::DisplayNameChanged);
     }
 
-    /// `VisiblePackRefresherImpl.MyTask`: filters the log, at once if that takes no time. What shows stays until then. `is_increase`
-    /// when more commits are looked for than before.
+    /// `VisiblePackRefresherImpl.MyTask`: has the log filtered. What shows stays until then. `is_increase` when more commits are
+    /// looked for than before.
     fn refilter(&mut self, is_increase: bool, cx: &mut Context<Self>) {
-        self.filtering = None;
-        let me = self.data.read(cx).me().map(|(name, email)| jolt_vcs_log::User::new(name, email));
+        (self.filtering, self.changing) = (None, None);
         let LogFilters { filters, text } = self.filters();
-        let filterer = LogFilterer {
-            log: self.log.clone(),
-            repository: self.repository(cx).cloned(),
-            me,
-            text,
-            filters,
-            options: self.options,
-            count: self.count,
-        };
-        let progress = Progress::default();
-        if filterer.is_in_memory() {
-            if let Some(filtered) = filterer.filter(&progress) {
-                self.show_filtered(filtered, cx);
-            }
-            return self.update_progress(cx);
+        let show_long_edges = self.properties.is_on(view_options::LONG_EDGES);
+        let query = LogQuery { text, filters, options: self.options, count: self.count, show_long_edges };
+        let wanted = self.table.read(cx).wanted_rows(measured_for(&query) != self.measured_filters, cx);
+        let asked = AskedView { query: query.clone(), kept: wanted.kept.clone(), is_change: false, clears_selection: false, waits: None };
+        let view = workers::ask(&self.project_root, |folder| ShowGitLog { folder, query, wanted }, cx);
+        let view = Box::pin(async move { view.await.flatten().map(ChangedGitLogView::View) });
+        if let Some(task) = self.show_when_made(asked, view, cx) {
+            self.filtering = Some(Filtering { is_increase, _task: task });
+            self.update_progress(cx);
+            self.table.update(cx, |_, cx| cx.notify());
         }
-        let stopped = progress.clone();
-        let task = cx.background_spawn(async move { filterer.filter(&stopped) });
-        let task = cx.spawn(async move |this, cx| {
-            let filtered = task.await;
-            this.update(cx, |this, cx| {
-                this.filtering = None;
-                if let Some(filtered) = filtered {
-                    this.show_filtered(filtered, cx);
-                }
-                this.update_progress(cx);
-                if let Some(target) = this.target.take() {
-                    this.show_commit(target, cx);
-                }
-            })
-            .ok();
-        });
-        self.filtering = Some(Filtering { progress, is_increase, _task: task });
-        self.update_progress(cx);
-        self.table.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    /// Has others of the commits collapsed, or the graph drawn in another way. The table doesn't scroll.
+    fn change_view(&mut self, change: GitLogViewChange, cx: &mut Context<Self>) {
+        self.change_view_for(change, None, cx);
+    }
+
+    /// The same, where `waits` is gone once that shows. Nothing stays selected then.
+    fn change_view_for(&mut self, change: GitLogViewChange, waits: Option<oneshot::Sender<()>>, cx: &mut Context<Self>) {
+        let wanted = self.table.read(cx).wanted_rows(false, cx);
+        let Some(kept) = wanted.kept.clone() else { return };
+        let mut query = self.viewed.query.clone();
+        if let GitLogViewChange::LongEdges(show_long_edges) = change {
+            query.show_long_edges = show_long_edges;
+        }
+        let request = ChangeGitLogView { view: kept.view, change, wanted };
+        let asked = AskedView { query, kept: Some(kept), is_change: true, clears_selection: waits.is_some(), waits };
+        let view = workers::ask(&self.project_root, |_| request, cx);
+        if let Some(task) = self.show_when_made(asked, view, cx) {
+            self.changing = Some(task);
+        }
+    }
+
+    /// Shows what the worker makes: at once if that takes no time, or else this gives what waits for it.
+    fn show_when_made(
+        &mut self,
+        mut asked: AskedView,
+        view: BoxFuture<'static, Option<ChangedGitLogView>>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        /// How often the selection is followed. Behind a slow connection it could go on changing for long.
+        const MOST_FOLLOWED: usize = 3;
+        let later = match workers::in_time(view, cx) {
+            Ok(view) => {
+                self.view_made(asked, view, cx);
+                return None;
+            }
+            Err(later) => later,
+        };
+        Some(cx.spawn(async move |this, cx| {
+            let mut made = later.await;
+            for _ in 0..MOST_FOLLOWED {
+                let Some(ChangedGitLogView::View(view)) = &mut made else { break };
+                let number = view.number;
+                let Ok(Some(rows)) = this.update(cx, |this, cx| this.follow_selection(&mut asked, number, cx)) else { break };
+                view.kept = rows.await.flatten();
+            }
+            this.update(cx, |this, cx| this.view_made(asked, made, cx)).ok();
+        }))
+    }
+
+    /// Where the selected rows are in another view, if others were selected when that was asked for.
+    fn follow_selection(
+        &self,
+        asked: &mut AskedView,
+        view: u64,
+        cx: &mut App,
+    ) -> Option<BoxFuture<'static, Option<Option<jolt_vcs_log::KeptRows>>>> {
+        let table = self.table.read(cx);
+        let kept = GitLogKept { view: table.rows().view()?, rows: table.rows_to_follow(cx) };
+        let is_same = |asked: &GitLogKept| asked.view == kept.view && CommitTable::has_same_selection(&asked.rows, &kept.rows);
+        if asked.kept.as_ref().is_some_and(is_same) {
+            return None;
+        }
+        let request = FollowGitLogRows { before: kept.view, view, rows: kept.rows.clone() };
+        asked.kept = Some(kept);
+        Some(workers::ask(&self.project_root, |_| request, cx))
+    }
+
+    fn view_made(&mut self, asked: AskedView, made: Option<ChangedGitLogView>, cx: &mut Context<Self>) {
+        if !asked.is_change {
+            self.filtering = None;
+        }
+        self.changing = None;
+        match made {
+            Some(ChangedGitLogView::View(view)) => self.show_view(asked, view, cx),
+            Some(ChangedGitLogView::Gone) => self.refilter(false, cx),
+            Some(ChangedGitLogView::Unchanged) | None => {}
+        }
+        self.update_progress(cx);
+        if let Some(target) = self.target.take() {
+            self.show_commit(target, cx);
+        }
     }
 
     /// More commits that the filters let through (`moreCommitsNeeded`). Whether there may be some.
     fn request_more(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.filtering.is_none() && self.filtered.can_request_more {
+        if self.filtering.is_none() && self.viewed.can_request_more {
             self.count = self.count.next();
             self.refilter(true, cx);
+            return true;
         }
         self.filtering.is_some()
     }
 
     /// `VcsLogGraphTable.updateDataPack`.
-    fn show_filtered(&mut self, filtered: Filtered, cx: &mut Context<Self>) {
-        // A new visible graph (`PermanentGraphImpl.createVisibleGraph`) starts with nothing collapsed.
-        self.collapsed = Collapsed::default();
-        self.count = filtered.count;
-        let permanent_changed = !Arc::ptr_eq(&filtered.log.graph, &self.filtered.log.graph);
-        self.filtered = filtered;
-        self.show_commits(permanent_changed, true, cx);
-        self.settle_first(cx);
+    fn show_view(&mut self, asked: AskedView, view: ViewOfLog, cx: &mut Context<Self>) {
+        let AskedView { query, kept: before, is_change, clears_selection, waits } = asked;
+        let ViewOfLog { number, reading, rows, graph_width, is_collapsible, can_request_more, stage, error, first, kept } = view;
+        let permanent_changed = reading != self.viewed.reading;
+        if !is_change {
+            self.count = stage;
+        }
+        self.viewed = Viewed { reading, query, is_collapsible, can_request_more, error };
+        // `updateDataPack`: other filters measure the dynamic columns again.
+        let filters = measured_for(&self.viewed.query);
+        if filters != self.measured_filters {
+            self.measured_filters = filters;
+            self.table.update(cx, |table, _| table.measure_columns_again());
+        }
+        self.update_comparison(permanent_changed, cx);
+        let mut rows = CommitRows::of_view(number, rows, graph_width, first);
+        rows.is_collapsible = is_collapsible;
+        rows.can_request_more = can_request_more;
+        rows.highlights = self.highlights(cx);
+        rows.refs = self.refs.clone();
+        rows.repository = self.repository(cx).cloned();
+        self.table.update(cx, |table, cx| {
+            let before = before.map(|before| before.rows).unwrap_or_default();
+            table.set_rows(rows, (&before, kept.as_ref()), permanent_changed, !is_change, cx);
+            if clears_selection {
+                table.clear_selection(cx);
+            }
+        });
+        // `VcsLogAsyncChangesTreeModel.affectedPaths`.
+        if self.only_affected && self.affected_paths != self.filter.set.paths {
+            self.rebuild_changes(cx);
+            self.update_preview(cx);
+        }
+        if !is_change {
+            self.settle_first(cx);
+        }
+        drop(waits);
+        cx.notify();
+    }
+
+    fn highlights(&self, cx: &App) -> Highlights {
+        let filters = &self.viewed.query.filters;
+        let filtered_by_me = filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == jolt_vcs_log::filters::ME));
+        let is_on = |property| self.properties.is_on(property);
+        let highlights_branch =
+            is_on(view_options::CURRENT_BRANCH) && jolt_vcs_log::filters::highlights_current_branch(filters.branch.as_deref(), &self.refs);
+        Highlights {
+            rows: if highlights_branch { HighlightedRows::CurrentBranch } else { HighlightedRows::None },
+            are_mine_bold: is_on(view_options::MY_COMMITS) && !filtered_by_me && self.data.read(cx).highlights_mine(),
+            are_merges_gray: is_on(view_options::MERGE_COMMITS),
+            not_picked: self.compared.as_ref().and_then(|compared| compared.not_picked.clone()),
+        }
+    }
+
+    /// Something else is to be highlighted.
+    fn highlight_again(&mut self, cx: &mut Context<Self>) {
+        let highlights = self.highlights(cx);
+        self.table.update(cx, |table, cx| table.set_highlights(highlights, cx));
+        cx.notify();
     }
 
     /// Selects the first commit if that is awaited and there is one, or gives it up when none will come.
@@ -824,57 +959,6 @@ impl GitLogView {
         if self.filtering.is_none() && !self.is_behind {
             self.settle_first(cx);
         }
-    }
-
-    /// The commits that the filters left without those that the graph has collapsed; the scroll position
-    /// kept by the commit at the top (`SelectionSnapshot.restore`) when `scroll`, else as it is.
-    fn show_commits(&mut self, permanent_changed: bool, scroll: bool, cx: &mut Context<Self>) {
-        let Filtered { log: WholeLog { refs, known, .. }, graph, rows: shown, filters, text, highlight, .. } = &self.filtered;
-        let hidden: HashSet<u32> = self.collapsed.hidden.iter().filter_map(|hash| graph.find(hash)).map(|row| row as u32).collect();
-        let shown = match shown {
-            shown if hidden.is_empty() => shown.clone(),
-            Some(shown) => Some(shown.iter().copied().filter(|row| !hidden.contains(row)).collect()),
-            None => Some((0..graph.len() as u32).filter(|row| !hidden.contains(row)).collect()),
-        };
-        let kind = match self.filtered.options {
-            GraphOptions::FirstParent => GraphKind::FirstParents,
-            _ if self.filtered.is_collapsible() => GraphKind::Collapsible(&self.collapsed),
-            _ => GraphKind::Fixed,
-        };
-        let filtered_by_me = filters.user.as_ref().is_some_and(|values| values.iter().all(|value| value == jolt_vcs_log::filters::ME));
-        let highlights = |property| self.properties.is_on(property);
-        let highlights_branch =
-            highlights(view_options::CURRENT_BRANCH) && jolt_vcs_log::filters::highlights_current_branch(filters.branch.as_deref(), refs);
-        let show_long_edges = self.properties.is_on(view_options::LONG_EDGES);
-        let mut rows = CommitRows {
-            highlight: highlight.clone(),
-            bold_users: if filtered_by_me || !highlights(view_options::MY_COMMITS) {
-                HashSet::new()
-            } else {
-                self.data.read(cx).bold_users()
-            },
-            highlighted: if highlights_branch { HighlightedRows::CurrentBranch } else { HighlightedRows::None },
-            repository: self.data.read(cx).repository().cloned(),
-            grays_merges: highlights(view_options::MERGE_COMMITS),
-            can_request_more: self.filtered.can_request_more,
-            ..CommitRows::new(graph.visible_rows(shown, kind, show_long_edges), known.clone(), refs.clone())
-        };
-        // `updateDataPack`: other filters measure the dynamic columns again.
-        let filters = self.filtered.has_filters().then(|| (text.clone(), filters.clone()));
-        if filters != self.measured_filters {
-            self.measured_filters = filters;
-            self.table.update(cx, |table, _| table.measure_columns_again());
-        }
-        self.update_comparison(permanent_changed, cx);
-        rows.not_picked = self.compared.as_ref().and_then(|compared| compared.not_picked.clone());
-        self.table.update(cx, |table, cx| table.set_rows(rows, permanent_changed, scroll, cx));
-        // `VcsLogAsyncChangesTreeModel.affectedPaths`.
-        if self.only_affected && self.affected_paths != self.filter.set.paths {
-            self.rebuild_changes(cx);
-            self.update_preview(cx);
-        }
-        cx.emit(LogRequest::DisplayNameChanged);
-        cx.notify();
     }
 
     /// `VcsLogFilterUiEx.clearFilters`, the empty table's Reset Filters: no filter, the text
@@ -927,30 +1011,59 @@ impl GitLogView {
 
     /// Selects a commit and centers it (`VcsLogUiEx.jumpTo`), once it is read, and one of its files (`selectFilePath`).
     pub(crate) fn show_commit(&mut self, target: CommitTarget, cx: &mut Context<Self>) {
-        let find = |rows: &CommitRows| if target.is_text { rows.hash_starting_with(&target.hash) } else { CommitHash::parse(&target.hash) };
-        let hash = find(self.table.read(cx).rows());
-        if hash.is_some_and(|hash| self.collapsed.hidden.contains(&hash)) {
-            self.collapsed = Collapsed::default();
-            self.show_commits(false, false, cx);
+        self.finding = None;
+        let Some(view) = self.table.read(cx).rows().view() else { return self.await_commit(target, false, cx) };
+        let request = FindGitLogCommit { view, hash: target.hash.clone(), is_start: target.is_text, or_before: false };
+        let place = workers::ask(&self.project_root, |_| request, cx);
+        let task = workers::then(place, self, cx, move |this, place, cx| {
+            this.finding = None;
+            this.commit_found(target, view, place.flatten(), cx);
+        });
+        if task.is_some() {
+            self.finding = task;
         }
-        if let Some(row) = hash.and_then(|hash| self.table.read(cx).rows().find(&hash)) {
-            let takes_focus = target.path.is_none();
-            self.path_to_select = target.path;
-            self.table.update(cx, |table, cx| {
-                if takes_focus {
-                    table.take_focus(cx);
-                }
-                table.jump_to_row(row, cx);
-            });
-            return self.settle_go_to_ref(cx);
+    }
+
+    /// Goes on to a commit, whose place in a `view` is known now.
+    fn commit_found(&mut self, target: CommitTarget, view: u64, place: Option<CommitPlace>, cx: &mut Context<Self>) {
+        if self.table.read(cx).rows().view() != Some(view) {
+            return self.show_commit(target, cx);
         }
-        // It may come yet (`tryJumpTo`).
+        match place {
+            Some(CommitPlace::Row(row)) => {
+                let takes_focus = target.path.is_none();
+                self.path_to_select = target.path;
+                self.table.update(cx, |table, cx| {
+                    if takes_focus {
+                        table.take_focus(cx);
+                    }
+                    table.jump_to_row(row, cx);
+                });
+                self.settle_go_to_ref(cx);
+            }
+            Some(CommitPlace::Collapsed(_)) => {
+                self.target = Some(target);
+                self.change_view(GitLogViewChange::CollapseAll(false), cx);
+            }
+            Some(CommitPlace::FilteredOut(_)) => self.await_commit(target, true, cx),
+            Some(CommitPlace::Unknown) => self.await_commit(target, false, cx),
+            // The worker doesn't have the view any more.
+            None => {
+                self.target = Some(target);
+                self.refilter(false, cx);
+            }
+        }
+    }
+
+    /// The commit doesn't show, but may come yet (`tryJumpTo`).
+    fn await_commit(&mut self, target: CommitTarget, filtered_out: bool, cx: &mut Context<Self>) {
+        self.target = Some(target);
         if self.data.read(cx).loading() || self.request_more(cx) {
-            self.target = Some(target);
             return;
         }
-        let filtered_out = hash.is_some_and(|hash| self.log.graph.find(&hash).is_some());
-        cx.emit(LogRequest::CommitNotShown { target, filtered_out });
+        if let Some(target) = self.target.take() {
+            cx.emit(LogRequest::CommitNotShown { target, filtered_out });
+        }
         self.settle_go_to_ref(cx);
     }
 
@@ -975,7 +1088,18 @@ impl GitLogView {
     /// answers within the same event); otherwise the panels empty (`setEmptySelection`) until
     /// all of them load.
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        let hashes: Vec<CommitHash> = self.table.read(cx).selected_hashes().collect();
+        self.reading_selection = None;
+        let hashes = self.table.update(cx, |table, cx| table.selected_hashes(cx));
+        self.reading_selection = workers::then(hashes, self, cx, |this, hashes, cx| {
+            if let Some(hashes) = hashes {
+                this.commits_selected(hashes, cx);
+            }
+        });
+    }
+
+    fn commits_selected(&mut self, hashes: Vec<CommitHash>, cx: &mut Context<Self>) {
+        /// How many commits the worker is asked for at a time, so that others don't wait long once these aren't wanted any more.
+        const AT_ONCE: usize = 50;
         if hashes == self.shown && !hashes.is_empty() {
             self.select_awaited_path(cx);
             return;
@@ -983,9 +1107,8 @@ impl GitLogView {
         self.reading_changes.cancel();
         let repository = self.repository(cx).cloned();
         if let Some(repository) = &repository {
-            let (log, known) = (self.log.clone(), self.log.known.clone());
-            let first = hashes.iter().take(MAX_COMMITS_TO_LOAD).map(CommitHash::to_string).collect();
-            self.details.update(cx, |details, cx| details.show(first, hashes.len(), &known, log, repository, cx));
+            let first = hashes.iter().copied().take(MAX_COMMITS_TO_LOAD).collect();
+            self.details.update(cx, |details, cx| details.show(first, hashes.len(), &self.refs, repository, &self.project_root, cx));
         }
         if hashes.is_empty() {
             self.shown.clear();
@@ -999,35 +1122,40 @@ impl GitLogView {
         let Some(repository) = repository else { return };
         let missing: Vec<CommitHash> = hashes.iter().copied().filter(|hash| !self.changes_cache.contains_key(hash)).collect();
         if missing.is_empty() {
-            self.show_selected_changes(&HashMap::new(), cx);
-        } else {
-            self.show_changes(None, cx);
-            let (graph, progress) = (self.log.graph.clone(), Progress::default());
-            self.reading_changes = progress.clone();
-            let task = cx.background_spawn(async move {
-                let read = |hash: &CommitHash| {
-                    let parents = graph.find(hash).map(|row| graph.parents(row)).unwrap_or_default();
-                    let parents: Vec<String> = parents.iter().map(CommitHash::to_string).collect();
-                    CommitChanges::read(&repository, &hash.to_string(), &parents).unwrap_or_default()
-                };
-                missing.into_iter().take_while(|_| !progress.is_cancelled()).map(|hash| (read(&hash), hash)).collect::<Vec<_>>()
-            });
-            cx.spawn(async move |this, cx| {
-                let loaded = task.await;
-                this.update(cx, |this, cx| {
-                    let loaded = loaded.into_iter().map(|(changes, hash)| (hash, Rc::new(changes)));
-                    let loaded: HashMap<CommitHash, Rc<CommitChanges>> = loaded.collect();
-                    for (hash, changes) in &loaded {
-                        this.cache_changes(*hash, changes.clone());
-                    }
-                    if this.shown == hashes {
-                        this.show_selected_changes(&loaded, cx);
-                    }
-                })
-                .ok();
-            })
-            .detach();
+            return self.show_selected_changes(&HashMap::new(), cx);
         }
+        self.show_changes(None, cx);
+        let (worker, progress) = (workers::of_project(&self.project_root, cx), Progress::default());
+        self.reading_changes = progress.clone();
+        cx.spawn(async move |this, cx| {
+            let mut loaded = HashMap::new();
+            for missing in missing.chunks(AT_ONCE) {
+                if progress.is_cancelled() {
+                    break;
+                }
+                // Their parents, which the changes are to.
+                let commits = worker.ask(ReadGitCommits { folder: worker.folder(), hashes: missing.to_vec() }).await.unwrap_or_default();
+                let (repository, progress) = (repository.clone(), progress.clone());
+                let read = move |commit: &jolt_git::Commit| {
+                    let changes = CommitChanges::read(&repository, &commit.hash, &commit.parents).unwrap_or_default();
+                    Some((CommitHash::parse(&commit.hash)?, changes))
+                };
+                let read = cx.background_spawn(async move {
+                    commits.iter().take_while(|_| !progress.is_cancelled()).filter_map(read).collect::<Vec<_>>()
+                });
+                loaded.extend(read.await.into_iter().map(|(hash, changes)| (hash, Rc::new(changes))));
+            }
+            this.update(cx, |this, cx| {
+                for (hash, changes) in &loaded {
+                    this.cache_changes(*hash, changes.clone());
+                }
+                if this.shown == hashes {
+                    this.show_selected_changes(&loaded, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The changes browser for the shown commits, from `loaded` or the cache: one commit's own,
@@ -1191,7 +1319,7 @@ impl GitLogView {
                 _ => continue,
             };
             // A folder's node isn't a ref.
-            if self.log.refs.refs.iter().any(|r| r.kind == kind && r.name == name) {
+            if self.refs.refs.iter().any(|r| r.kind == kind && r.name == name) {
                 refs.push((kind, name.to_owned()));
             }
         }
@@ -1203,15 +1331,21 @@ impl GitLogView {
     fn navigate_log_to_selected_branch(&mut self, cx: &mut Context<Self>) {
         let (refs, head) = self.branch_selection(cx);
         let target = match refs.as_slice() {
-            [(kind, name)] => self.log.refs.refs.iter().find(|r| r.kind == *kind && r.name == *name).map(|r| r.target.clone()),
-            [] if head => self.log.refs.head.clone(),
+            [(kind, name)] => self.refs.refs.iter().find(|r| r.kind == *kind && r.name == *name).map(|r| r.target.clone()),
+            [] if head => self.refs.head.clone(),
             _ => None,
         };
-        self.table.update(cx, |table, cx| {
-            if let Some(row) = target.and_then(|hash| table.rows().row_of(&hash)) {
-                table.jump_to_row(row, cx);
-            }
+        let Some((hash, view)) = target.zip(self.table.read(cx).rows().view()) else { return };
+        let request = FindGitLogCommit { view, hash, is_start: false, or_before: false };
+        let place = workers::ask(&self.project_root, |_| request, cx);
+        let task = workers::then(place, self, cx, move |this, place, cx| {
+            this.table.update(cx, |table, cx| {
+                if let Some(Some(CommitPlace::Row(row))) = place.filter(|_| table.rows().view() == Some(view)) {
+                    table.jump_to_row(row, cx);
+                }
+            });
         });
+        task.into_iter().for_each(gpui::Task::detach);
     }
 
     /// Whether the branches show beside the log (`SHOW_GIT_BRANCHES_LOG_PROPERTY`).
@@ -1240,9 +1374,8 @@ impl GitLogView {
         // something selected; New Branch for HEAD or one branch, Delete for refs none of which
         // is current, Compare with Current for a branch that isn't, Navigate for one ref or HEAD).
         let (refs, head) = self.branch_selection(cx);
-        let current = |(kind, name): &(RefKind, String)| {
-            *kind == RefKind::LocalBranch && self.log.refs.current_branch.as_deref() == Some(name.as_str())
-        };
+        let current =
+            |(kind, name): &(RefKind, String)| *kind == RefKind::LocalBranch && self.refs.current_branch.as_deref() == Some(name.as_str());
         let branches: Vec<&(RefKind, String)> = refs.iter().filter(|(kind, _)| *kind != RefKind::Tag).collect();
         let new_branch = head && refs.is_empty() || (!head && branches.len() == 1 && refs.len() == 1);
         let delete = !refs.is_empty() && !refs.iter().any(current);
@@ -1277,7 +1410,7 @@ impl GitLogView {
                     .disabled(!new_branch)
                     .on_click(emit("Git.New.Branch.In.Log")),
             )
-            .when(!self.log.refs.remotes.is_empty(), |toolbar| {
+            .when(!self.refs.remotes.is_empty(), |toolbar| {
                 // `UpdateSelectedBranchAction` (`AllIcons.Actions.CheckOut`).
                 toolbar.button(
                     ActionButton::new("Git.Update.Selected", "expui/vcs/update.svg")
@@ -1307,7 +1440,7 @@ impl GitLogView {
             .button(
                 ActionButton::new("Git.Fetch", "expui/vcs/fetch.svg")
                     .action("Git.Fetch", None)
-                    .disabled(self.log.refs.remotes.is_empty() || self.fetching)
+                    .disabled(self.refs.remotes.is_empty() || self.fetching)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(jolt_ui::PerformAction { id: "Git.Fetch".into() }), cx)),
             )
             .button(
@@ -1359,9 +1492,8 @@ impl GitLogView {
     /// tree starts expanded.
     /// Builds the branches tree, filtered by the search field; returns the filter's best match.
     fn rebuild_branches(&mut self, cx: &mut Context<Self>) -> Option<(i32, String)> {
-        let current = self.log.refs.current_branch.iter().map(|name| (RefKind::LocalBranch, name.clone()));
+        let current = self.refs.current_branch.iter().map(|name| (RefKind::LocalBranch, name.clone()));
         let favorites: HashSet<(RefKind, String)> = self
-            .log
             .refs
             .refs
             .iter()
@@ -1381,11 +1513,11 @@ impl GitLogView {
         let mut best: Option<(i32, String)> = None;
         let groups = [("Local", RefKind::LocalBranch), ("Remote", RefKind::RemoteBranch), ("Tags", RefKind::Tag)];
         for (title, kind) in groups {
-            let mut all: Vec<&str> = self.log.refs.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
+            let mut all: Vec<&str> = self.refs.refs.iter().filter(|r| r.kind == kind).map(|r| r.name.as_str()).collect();
             // `BranchesDashboardUtil.getLocalBranches`: the current branch too, even before its
             // first commit makes it a ref.
             if kind == RefKind::LocalBranch
-                && let Some(current) = self.log.refs.current_branch.as_deref()
+                && let Some(current) = self.refs.current_branch.as_deref()
                 && !all.contains(&current)
             {
                 all.push(current);
@@ -1425,7 +1557,7 @@ impl GitLogView {
             // origin's, and those marked).
             let favorite = |name: &str| favorites.contains(&(kind, name.to_owned()));
             let leaf_icon = |name: &str| {
-                let current = kind == RefKind::LocalBranch && self.log.refs.current_branch.as_deref() == Some(name);
+                let current = kind == RefKind::LocalBranch && self.refs.current_branch.as_deref() == Some(name);
                 match kind {
                     _ if current && favorite(name) => "new/currentBranchFavoriteLabel.svg",
                     _ if current => "new/currentBranchLabel.svg",
@@ -1443,7 +1575,7 @@ impl GitLogView {
             leaves.sort();
             // `BranchTreeNodeComparator`: the current branch, favorites, folders holding
             // favorites, other folders, then the other refs, each by name.
-            let is_current = |name: &str| kind == RefKind::LocalBranch && self.log.refs.current_branch.as_deref() == Some(name);
+            let is_current = |name: &str| kind == RefKind::LocalBranch && self.refs.current_branch.as_deref() == Some(name);
             let (mut favorites, others): (Vec<&str>, Vec<&str>) = leaves.into_iter().partition(|name| favorite(name) || is_current(name));
             favorites.sort_by_key(|name| !is_current(name));
             let mut children: Vec<TreeNode<String>> = favorites.iter().map(|name| leaf(name, (*name).to_owned(), &mut cells)).collect();
@@ -1500,7 +1632,7 @@ impl GitLogView {
             let selection_degree = selected
                 .as_deref()
                 .and_then(|id| id.split_once('/'))
-                .filter(|(_, name)| self.log.refs.refs.iter().any(|r| r.name == *name))
+                .filter(|(_, name)| self.refs.refs.iter().any(|r| r.name == *name))
                 .and_then(|(_, name)| matcher.degree(name))
                 .unwrap_or(i32::MIN);
             if selection_degree < degree {
@@ -1746,24 +1878,7 @@ impl GitLogView {
     /// behind a dotted edge). The selection stays and the table doesn't scroll
     /// (`handleGraphAnswer`).
     fn graph_clicked(&mut self, element: GraphElement, cx: &mut Context<Self>) {
-        let table = self.table.read(cx);
-        let rows = table.rows();
-        if let Some((up, down)) = table.collapse_edge(element) {
-            for row in rows.whole.rows_between(rows.whole_row(up), rows.whole_row(down)) {
-                self.collapsed.hidden.remove(&rows.whole.hash(row));
-            }
-            let ends = (rows.hash(up), rows.hash(down));
-            self.collapsed.edges.retain(|edge| *edge != ends);
-        } else if let Some((up, down)) = rows.graph.edges().long_fragment_of(element, &table.pinned_rows()) {
-            let hidden: HashSet<CommitHash> =
-                rows.graph.edges().middle_nodes(up, down, true).into_iter().map(|row| rows.hash(row)).collect();
-            self.collapsed.edges.retain(|(a, b)| !hidden.contains(a) && !hidden.contains(b));
-            self.collapsed.hidden.extend(hidden);
-            self.collapsed.edges.push((rows.hash(up), rows.hash(down)));
-        } else {
-            return;
-        }
-        self.show_commits(false, false, cx);
+        self.change_view(GitLogViewChange::Clicked(element), cx);
     }
 
     /// `VcsLogMainGraphTable.updateEmptyText`: "Loading commits…" while the log loads
@@ -1775,7 +1890,7 @@ impl GitLogView {
         if this.data.read(cx).loading() || this.filtering.as_ref().is_some_and(|filtering| !filtering.is_increase) {
             return vec![StatusLine::text("Loading commits\u{2026}", cx)];
         }
-        if let Some(error) = &this.filtered.error {
+        if let Some(error) = &this.viewed.error {
             let error = jolt_ui::text_metrics::shorten_with_ellipsis(&error.replace('\n', " "), 150, 0);
             let weak = view.downgrade();
             let reset = move |_: &mut Window, cx: &mut App| {
@@ -1783,7 +1898,7 @@ impl GitLogView {
             };
             return vec![StatusLine::text(error, cx), StatusLine::link("Reset filters", reset, cx)];
         }
-        if this.filtered.has_filters() {
+        if measured_for(&this.viewed.query).is_some() {
             let weak = view.downgrade();
             let reset = move |_: &mut Window, cx: &mut App| {
                 weak.update(cx, |this, cx| this.clear_filters(cx)).ok();
@@ -1872,7 +1987,7 @@ impl GitLogView {
             root: self.repository(cx)?.root(),
             changes: &self.shown_changes,
             tree: self.changes_tree.read(cx),
-            commit: self.table.read(cx).selected_hashes().next().map(|hash| hash.to_string()),
+            commit: self.shown.first().map(CommitHash::to_string),
         })
     }
 
@@ -2017,11 +2132,11 @@ impl GoToRefOwner for GitLogView {
     }
 
     fn awaits_commit(&self) -> bool {
-        self.target.is_some()
+        self.target.is_some() || self.finding.is_some()
     }
 
     fn forget_awaited(&mut self) {
-        self.target = None;
+        (self.target, self.finding) = (None, None);
     }
 
     fn tell_no_hash(&mut self, text: String, cx: &mut Context<Self>) {
@@ -2196,7 +2311,7 @@ mod tests {
         let subjects = |view: &Entity<GitLogView>, cx: &TestAppContext| {
             view.read_with(cx, |view, cx| {
                 let rows = view.table.read(cx).rows();
-                (0..rows.len()).map(|row| rows.commit(row).subject.to_string()).collect::<Vec<_>>()
+                (0..rows.len()).map(|row| rows.row(row).unwrap().commit.subject.clone()).collect::<Vec<_>>()
             })
         };
         let show = |view: &Entity<GitLogView>, cx: &mut TestAppContext| {
@@ -2369,7 +2484,7 @@ mod tests {
 
         // Another commit's files aren't selected, whatever was before.
         select(&["both"], cx);
-        let parent = view.read_with(cx, |view, cx| view.table.read(cx).action_commits()[0].parents[0].clone());
+        let parent = crate::test_support::git(&root, &["rev-parse", &format!("{hash}~1")]);
         show(&parent, cx);
         assert!(shown(cx).is_some());
         assert_eq!(view.read_with(cx, |view, cx| view.files(cx).unwrap().selected(cx).len()), 0);

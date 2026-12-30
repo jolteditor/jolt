@@ -248,10 +248,8 @@ pub struct VisibleGraph {
     /// The rows there of those shown, in the same order, unless all are.
     pub shown: Option<Vec<u32>>,
     pub graph: ShownGraph,
-    /// Whether clicks on the graph collapse it (`CollapsedController`), and the edges that stand for what they collapsed (upper
-    /// and lower commit).
+    /// Whether clicks on the graph collapse it (`CollapsedController`).
     pub is_collapsible: bool,
-    pub collapsed_edges: Vec<(CommitHash, CommitHash)>,
 }
 
 impl PermanentGraph {
@@ -449,13 +447,7 @@ impl PermanentGraph {
             None => ShownGraph::new(edges, self.layout.clone(), self.colors.clone(), show_long_edges),
             Some(shown) => self.graph_of(&edges, shown, collapsed, show_long_edges),
         };
-        VisibleGraph {
-            whole: self.clone(),
-            shown,
-            graph,
-            is_collapsible: collapsed.is_some(),
-            collapsed_edges: collapsed.map(|collapsed| collapsed.edges.clone()).unwrap_or_default(),
-        }
+        VisibleGraph { whole: self.clone(), shown, graph, is_collapsible: collapsed.is_some() }
     }
 
     /// The graph of some rows alone. It keeps the `edges` between them, and joins them through hidden ones

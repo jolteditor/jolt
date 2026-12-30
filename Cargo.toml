@@ -80,6 +80,8 @@ gpui = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ropey = { opt-level = 3 }
 str_indices = { opt-level = 3 }
+# Filtering the log by a text looks through its messages.
+jolt-vcs-log = { opt-level = 3 }
 # Comparing big files takes minutes unoptimized.
 jolt-diff = { opt-level = 3 }
 # Signing an update feed, which the tests do often, takes a second each, and checking a package several.

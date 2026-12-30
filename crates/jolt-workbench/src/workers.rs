@@ -6,9 +6,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use gpui::{App, BackgroundExecutor, Global};
+use gpui::{App, BackgroundExecutor, Context, Global, Task, Window};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, WorkerPath, pipe};
+use jolt_protocol::{Ask, Client, GitRepository, MachinePath, ReadGitRepositories, Watch, Watching, WorkerPath, pipe};
 
 struct Workers {
     local: Client,
@@ -24,6 +24,34 @@ const IN_TIME: Duration = Duration::from_millis(20);
 /// answer if the connection ends.
 pub(crate) fn ask<R: Ask>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
     ask_local(request(folder(root)), cx)
+}
+
+/// The worker that has a project, to ask several things one after the other.
+#[derive(Clone)]
+pub(crate) struct ProjectWorker {
+    client: Client,
+    folder: WorkerPath,
+}
+
+impl ProjectWorker {
+    /// The project's folder as the worker has it.
+    pub fn folder(&self) -> WorkerPath {
+        self.folder.clone()
+    }
+
+    /// There is no answer if the connection ends.
+    pub async fn ask<R: Ask>(&self, request: R) -> Option<R::Answer> {
+        self.client.ask(request).await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok()
+    }
+}
+
+pub(crate) fn of_project(root: &Path, cx: &mut App) -> ProjectWorker {
+    ProjectWorker { client: client(cx).clone(), folder: folder(root) }
+}
+
+/// Watches something of the project at `root`, for as long as what this gives is kept.
+pub(crate) fn watch<R: Watch>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> Watching<R> {
+    client(cx).watch(request(folder(root)))
 }
 
 /// The folder of a project, or of another worktree, as its worker has it.
@@ -70,6 +98,48 @@ pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, 
 /// The answer if it comes in time for what is drawn next, or else what waits for it.
 pub(crate) fn in_time<T: 'static>(answer: BoxFuture<'static, T>, cx: &App) -> Result<T, impl Future<Output = T> + 'static> {
     cx.foreground_executor().block_with_timeout(IN_TIME, answer)
+}
+
+/// Has `this` go on with an answer: at once if that comes in time for what is drawn next. Otherwise this gives what waits for it,
+/// which is over if that is dropped.
+pub(crate) fn then<T: 'static, A: 'static>(
+    answer: BoxFuture<'static, A>,
+    this: &mut T,
+    cx: &mut Context<T>,
+    go_on: impl FnOnce(&mut T, A, &mut Context<T>) + 'static,
+) -> Option<Task<()>> {
+    let later = match in_time(answer, cx) {
+        Ok(answer) => {
+            go_on(this, answer, cx);
+            return None;
+        }
+        Err(later) => later,
+    };
+    Some(cx.spawn(async move |this, cx| {
+        let answer = later.await;
+        this.update(cx, |this, cx| go_on(this, answer, cx)).ok();
+    }))
+}
+
+/// The same for what needs its window.
+pub(crate) fn then_in<T: 'static, A: 'static>(
+    answer: BoxFuture<'static, A>,
+    this: &mut T,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    go_on: impl FnOnce(&mut T, A, &mut Window, &mut Context<T>) + 'static,
+) -> Option<Task<()>> {
+    let later = match in_time(answer, cx) {
+        Ok(answer) => {
+            go_on(this, answer, window, cx);
+            return None;
+        }
+        Err(later) => later,
+    };
+    Some(cx.spawn_in(window, async move |this, cx| {
+        let answer = later.await;
+        this.update_in(cx, |this, window, cx| go_on(this, answer, window, cx)).ok();
+    }))
 }
 
 /// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.

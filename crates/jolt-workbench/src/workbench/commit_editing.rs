@@ -21,31 +21,73 @@
 //! them are made anew, which can be taken back for as long as the branch stays where it is then.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use gpui::{AsyncWindowContext, WeakEntity};
-use jolt_git::{Commit, RebaseAction, RebaseEntry, Repository, RepositoryState, Rewritten};
+use jolt_git::{Commit, CommitHash, RebaseAction, RebaseEntry, Repository, RepositoryState, Rewritten};
+use jolt_protocol::{CheckGitLinearHistory, ReadGitContainingBranches};
 use jolt_settings::vcs_configuration::{VcsOption, is_on, replace_commit_message, set_on};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::ErrorCheck;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationHandle, NotificationType, escape_html};
-use jolt_vcs_log::WholeLog;
+use jolt_vcs_log::{LogRefs, NotLinear};
 
 use super::applying::ask;
 use super::*;
 use crate::change_diff::short_hash;
+use crate::commit_table::CommitTable;
 use crate::editor_area::SaveReason;
 use crate::interactive_rebase::InteractiveRebaseDialog;
+use crate::log_data::LogDataEvent;
 use crate::log_refs;
 use crate::main_menu::message;
 use crate::new_commit_message_dialog::{NewCommitMessageDialog, NewMessage};
 use crate::rebase_process::{self, RebaseStep};
 use crate::rebase_todo::{TodoModel, squashed_message};
+use crate::workers;
 
 const GIT: &str = "messages.GitBundle";
 /// `GitDropLogAction.MAX_COMMITS_IN_NOTIFICATION`, and how much of their subjects it shows.
 const MAX_DROPPED_SHOWN: usize = 10;
 const SHOWN_SUBJECT: usize = 40;
+
+/// Commits with what the log knows of them, by which it is decided what can be done with them.
+pub(super) struct InLog {
+    /// The newest first.
+    pub commits: Vec<Commit>,
+    pub refs: Arc<LogRefs>,
+    /// The branches that have the first of them, and those that have the last. `HEAD` is one of them if the current branch has it.
+    pub with_first: Vec<String>,
+    pub with_last: Vec<String>,
+}
+
+/// Has the worker tell what the log of the project at `root` knows of `commits`.
+fn in_log(
+    root: &Path,
+    refs: &Arc<LogRefs>,
+    commits: impl Future<Output = Vec<Commit>> + Send + 'static,
+    cx: &mut App,
+) -> BoxFuture<'static, InLog> {
+    let (refs, worker) = (refs.clone(), workers::of_project(root, cx));
+    Box::pin(async move {
+        let commits = commits.await;
+        let hashes: Vec<_> = commits.first().iter().chain(&commits.last()).filter_map(|commit| CommitHash::parse(&commit.hash)).collect();
+        let containing = async { worker.ask(ReadGitContainingBranches { folder: worker.folder(), hashes }).await.unwrap_or_default() };
+        let mut containing = if commits.is_empty() { Vec::new() } else { containing.await }.into_iter();
+        let mut next = || containing.next().unwrap_or_default();
+        InLog { commits, refs, with_first: next(), with_last: next() }
+    })
+}
+
+impl InLog {
+    /// `checkCommitsCanBeEdited`, for the first and the last commit.
+    pub fn why_not_rewritable(&self, cx: &App) -> Option<String> {
+        why_not_rewritable(&self.refs, &[&self.with_first, &self.with_last], cx)
+    }
+}
 
 /// What the log's menu does with commits (`GitCommitEditingActionBase`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +161,12 @@ impl Editing {
         }
     }
 
-    /// `checkCommitsEditingAvailability`: what keeps the commits, the newest first, from being changed, if anything does.
-    pub fn why_not(self, log: &WholeLog, commits: &[Commit], state: RepositoryState, cx: &App) -> Option<String> {
-        let (first, last) = (commits.first()?, commits.last()?);
-        let is_head = log.refs.head.as_ref() == Some(&first.hash);
+    /// `checkCommitsEditingAvailability`: what keeps the commits from being changed, if anything does.
+    pub fn why_not(self, of: &InLog, state: RepositoryState, cx: &App) -> Option<String> {
+        let InLog { commits, refs, .. } = of;
+        let is_head = refs.head.as_ref() == Some(&commits.first()?.hash);
         let count = commits.len().to_string();
-        if log.refs.head.is_none() {
+        if refs.head.is_none() {
             return Some(message(GIT, "rebase.log.multiple.commit.editing.action.cant.find.head", &[&count], cx));
         }
         // The last commit can be amended, whatever it is.
@@ -133,7 +175,7 @@ impl Editing {
             let count = merge.parents.len().to_string();
             return Some(message(GIT, "rebase.log.commit.editing.action.disabled.parents.description", &[&count], cx));
         }
-        if let Some(problem) = why_not_rewritable(log, &[&first.hash, &last.hash], cx) {
+        if let Some(problem) = of.why_not_rewritable(cx) {
             return Some(problem);
         }
         // `getProhibitedStateMessage`.
@@ -152,43 +194,66 @@ impl Editing {
         };
         Some(message(GIT, key, &[&message(GIT, operation, &[], cx)], cx))
     }
-
-    /// `lastCheckCommitsEditingAvailability`: the same once it is chosen.
-    fn why_not_now(self, log: &WholeLog, commits: &[Commit], cx: &App) -> Option<String> {
-        let last = commits.last()?;
-        let problem = if self.is_single() { None } else { why_not_linear(log, commits, cx) };
-        problem.or_else(|| why_not_rewritable(log, &[&last.hash], cx))
-    }
 }
 
-/// `checkCommitsCanBeEdited`: commits have to be in the current branch, and in no protected one of a remote repository.
-pub(super) fn why_not_rewritable(log: &WholeLog, commits: &[&str], cx: &App) -> Option<String> {
-    let containing = log.containing_branches(commits);
+/// `checkCommitsCanBeEdited`: commits have to be in the current branch, and in no protected one of a remote repository. The branches
+/// `containing` each of them are given.
+fn why_not_rewritable(refs: &LogRefs, containing: &[&[String]], cx: &App) -> Option<String> {
     if containing.iter().any(|branches| !branches.iter().any(|name| name == "HEAD")) {
         return Some(message(GIT, "rebase.log.commit.editing.action.commit.not.in.head.error.text", &[], cx));
     }
     let patterns = crate::update_process::git_options(cx).protected_branches;
-    let protected = log_refs::protected_remote_branch(&log.refs, &containing.concat(), &patterns)?;
+    let protected = log_refs::protected_remote_branch(refs, &containing.concat(), &patterns)?;
     Some(message(GIT, "rebase.log.commit.editing.action.commit.pushed.to.protected.branch.error.text", &[protected], cx))
 }
 
-/// `checkHeadLinearHistory`: down from the last commit there is neither a merge nor the first one before all of `commits` are found.
-fn why_not_linear(log: &WholeLog, commits: &[Commit], cx: &App) -> Option<String> {
-    let graph = &log.graph;
-    let mut wanted: HashSet<Option<usize>> = commits.iter().map(|commit| graph.row_of(&commit.hash)).collect();
-    let mut at = graph.row_of(log.refs.head.as_deref()?);
-    while let Some(row) = at.filter(|_| !wanted.is_empty()) {
-        let parents = graph.parents(row);
-        let [parent] = parents.as_slice() else {
-            let (hash, count) = (graph.hash(row).to_string(), parents.len().to_string());
+/// `checkHeadLinearHistory`'s errors.
+fn not_linear_text(problem: &NotLinear, cx: &App) -> String {
+    match problem {
+        NotLinear::RootOrMerge { hash, parents } => {
             let key = "rebase.log.multiple.commit.editing.action.specific.commit.root.or.merge";
-            return Some(message(GIT, key, &[&hash, &count], cx));
-        };
-        wanted.remove(&Some(row));
-        at = graph.find(parent);
+            message(GIT, key, &[&hash.to_string(), &parents.to_string()], cx)
+        }
+        NotLinear::NotInHead(hash) => {
+            message(GIT, "rebase.log.multiple.commit.editing.action.specific.commit.not.in.head", &[&hash.to_string()], cx)
+        }
     }
-    let missing = commits.iter().find(|commit| wanted.contains(&graph.row_of(&commit.hash)))?;
-    Some(message(GIT, "rebase.log.multiple.commit.editing.action.specific.commit.not.in.head", &[&missing.hash], cx))
+}
+
+/// The branches that have a commit, as the log is read again.
+struct BranchesWith {
+    commit: CommitHash,
+    names: Vec<String>,
+    log: Entity<GitLogView>,
+    reading: Option<gpui::Task<()>>,
+    _log_read: gpui::Subscription,
+}
+
+impl BranchesWith {
+    fn new(root: PathBuf, commit: CommitHash, log: Entity<GitLogView>, cx: &mut Context<Self>) -> Self {
+        let data = log.read(cx).data().clone();
+        let read_again = cx.subscribe(&data, {
+            let root = root.clone();
+            move |this, _, event: &LogDataEvent, cx| {
+                if matches!(event, LogDataEvent::Read) {
+                    this.read(&root, cx);
+                }
+            }
+        });
+        let mut this = Self { commit, names: Vec::new(), log, reading: None, _log_read: read_again };
+        this.read(&root, cx);
+        this
+    }
+
+    fn read(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let hashes = vec![self.commit];
+        let branches = workers::ask(root, |folder| ReadGitContainingBranches { folder, hashes }, cx);
+        self.reading = workers::then(branches, self, cx, |this, branches, cx| {
+            this.names = branches.unwrap_or_default().pop().unwrap_or_default();
+            // The dialog follows the log.
+            this.log.update(cx, |_, cx| cx.notify());
+        });
+    }
 }
 
 /// What to do with all commits after `base`, the oldest first, to make one of `squashed`, the newest first: the others go to the
@@ -240,22 +305,69 @@ struct Report {
 }
 
 impl Workbench {
-    /// Which of the menu's actions can change the commits, the newest first.
-    pub(super) fn can_edit<'a>(&'a self, commits: &'a [Commit], cx: &'a App) -> impl Fn(Editing) -> bool + 'a {
+    /// The commits with what the project's log knows of them.
+    pub(super) fn in_log(
+        &self,
+        commits: impl Future<Output = Vec<Commit>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> BoxFuture<'static, InLog> {
+        let refs = self.log_view.read(cx).refs().clone();
+        in_log(&self.root, &refs, commits, cx)
+    }
+
+    /// Goes on with the commits that are selected in a table, the newest first.
+    pub(super) fn with_selected_commits(
+        &mut self,
+        table: &Entity<CommitTable>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go_on: impl FnOnce(&mut Self, Vec<Commit>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let commits = table.update(cx, |table, cx| table.action_commits(cx));
+        workers::then_in(commits, self, window, cx, go_on).into_iter().for_each(gpui::Task::detach);
+    }
+
+    /// Which of the menu's actions can change the commits.
+    pub(super) fn can_edit<'a>(&'a self, of: &'a InLog, cx: &'a App) -> impl Fn(Editing) -> bool + 'a {
         let state = Repository::discover(&self.root).map_or(RepositoryState::Normal, |repository| repository.state());
         // `GitAutoSquashCommitAction.update`: with nothing to commit there is nothing to fix up with.
         let has_changes = self.commit_view.read(cx).has_changes();
         move |editing| {
             (has_changes || !matches!(editing, Editing::Fixup | Editing::SquashInto))
-                && (commits.len() == 1 || !editing.is_single() && !commits.is_empty())
-                && editing.why_not(self.log_view.read(cx).whole_log(), commits, state, cx).is_none()
+                && (of.commits.len() == 1 || !editing.is_single() && !of.commits.is_empty())
+                && editing.why_not(of, state, cx).is_none()
         }
     }
 
-    /// `GitCommitEditingActionBase.actionPerformed`, for commits of the log or of a file's history, the newest first.
-    pub(super) fn edit_commits(&mut self, editing: Editing, commits: Vec<Commit>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `GitCommitEditingActionBase.actionPerformed`, for commits of the log or of a file's history.
+    pub(super) fn edit_commits(&mut self, editing: Editing, of: InLog, window: &mut Window, cx: &mut Context<Self>) {
+        // `lastCheckCommitsEditingAvailability`: what the menu can't tell is looked for once an action is chosen.
+        let hashes = of.commits.iter().filter_map(|commit| CommitHash::parse(&commit.hash)).collect();
+        let linear = (!editing.is_single()).then(|| workers::ask(&self.root, |folder| CheckGitLinearHistory { folder, hashes }, cx));
+        let checked: BoxFuture<_> = Box::pin(async move {
+            match linear {
+                Some(checked) => checked.await,
+                None => Some(None),
+            }
+        });
+        let edit = move |this: &mut Self, not_linear, window: &mut Window, cx: &mut Context<Self>| {
+            let Some(not_linear) = not_linear else { return };
+            this.edit_checked_commits(editing, of, not_linear, window, cx);
+        };
+        workers::then_in(checked, self, window, cx, edit).into_iter().for_each(gpui::Task::detach);
+    }
+
+    fn edit_checked_commits(
+        &mut self,
+        editing: Editing,
+        of: InLog,
+        not_linear: Option<NotLinear>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repository) = Repository::discover(&self.root) else { return };
-        if let Some(problem) = editing.why_not_now(self.log_view.read(cx).whole_log(), &commits, cx) {
+        let not_linear = not_linear.map(|problem| not_linear_text(&problem, cx));
+        if let Some(problem) = not_linear.or_else(|| why_not_rewritable(&of.refs, &[&of.with_last], cx)) {
             let options = AlertOptions {
                 title: message(GIT, editing.failure_title(), &[], cx).into(),
                 message: problem.into(),
@@ -267,7 +379,7 @@ impl Workbench {
             };
             return AlertDialog::show(options, window, |_, _| {}, cx);
         }
-        let is_initial = commits.iter().any(|commit| commit.parents.is_empty());
+        let is_initial = of.commits.iter().any(|commit| commit.parents.is_empty());
         let question = AlertOptions {
             title: message(GIT, "rebase.log.commit.editing.action.initial.commit.dialog.title", &[], cx).into(),
             message: message(GIT, "rebase.log.commit.editing.action.initial.commit.dialog.text", &[], cx).into(),
@@ -282,16 +394,17 @@ impl Workbench {
             if is_initial && !ask(&this, question, cx).await {
                 return;
             }
-            let edit = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match (editing, commits) {
-                (Editing::Drop, commits) => this.drop_commits(repository, commits, window, cx),
-                (Editing::Squash, commits) => this.squash_commits(repository, commits, window, cx),
-                (editing, commits) => {
-                    let Some(commit) = commits.into_iter().next() else { return };
-                    match editing {
-                        Editing::Reword => this.reword(repository, commit, window, cx),
-                        Editing::Rebase => this.rebase_from(repository, commit, window, cx),
-                        Editing::Fixup => this.commit_into("fixup", &commit, window, cx),
-                        _ => this.commit_into("squash", &commit, window, cx),
+            let edit = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| match editing {
+                Editing::Drop => this.drop_commits(repository, of.commits, window, cx),
+                Editing::Squash => this.squash_commits(repository, of.commits, window, cx),
+                Editing::Fixup => this.commit_into("fixup", &of, window, cx),
+                Editing::SquashInto => this.commit_into("squash", &of, window, cx),
+                Editing::Reword | Editing::Rebase => {
+                    let Some(commit) = of.commits.into_iter().next() else { return };
+                    if editing == Editing::Reword {
+                        this.reword(repository, commit, window, cx);
+                    } else {
+                        this.rebase_from(repository, commit, window, cx);
                     }
                 }
             };
@@ -301,9 +414,11 @@ impl Workbench {
     }
 
     /// `validateCommitsEditable`, while a dialog for `commits`, the newest first, is open.
-    fn still_editable(&self, commits: Vec<String>, head: Option<String>, cx: &App) -> Rc<ErrorCheck> {
+    fn still_editable(&self, commits: Vec<String>, head: Option<String>, cx: &mut Context<Self>) -> Rc<ErrorCheck> {
         // The log may not have read a commit yet that was just made.
         let (log, last_seen) = (self.log_view.downgrade(), self.log_view.read(cx).refs().head.clone());
+        let last = commits.last().and_then(|hash| CommitHash::parse(hash));
+        let branches = last.map(|last| cx.new(|cx| BranchesWith::new(self.root.clone(), last, self.log_view.clone(), cx)));
         Rc::new(move |cx| {
             let log = log.upgrade()?;
             let log = log.read(cx);
@@ -314,7 +429,7 @@ impl Workbench {
             }
             let last = commits.last()?;
             let patterns = crate::update_process::git_options(cx).protected_branches;
-            let protected = log_refs::protected_remote_branch(log.refs(), &log.containing_branches(last), &patterns)?;
+            let protected = log_refs::protected_remote_branch(log.refs(), &branches.as_ref()?.read(cx).names, &patterns)?;
             Some(message(GIT, "rebase.log.reword.dialog.failed.pushed.to.protected.message", &[&count, last, protected], cx).into())
         })
     }
@@ -735,12 +850,12 @@ impl Workbench {
 
     /// `GitAutoSquashCommitAction`, in the Commit window, as there is no commit dialog: the local changes' commit gets a message that
     /// says into which one it goes.
-    fn commit_into(&mut self, kind: &str, commit: &Commit, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_into(&mut self, kind: &str, of: &InLog, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(commit) = of.commits.first() else { return };
         let text = format!("{kind}! {}", commit.subject);
         let state = Repository::discover(&self.root).map_or(RepositoryState::Normal, |repository| repository.state());
         // `GitRebaseAfterCommitExecutor` is only there where a rebase isn't refused (`getProhibitedStateMessage`).
-        let why_not = Editing::Rebase.why_not(self.log_view.read(cx).whole_log(), std::slice::from_ref(commit), state, cx);
-        let fixed = why_not.is_none().then(|| commit.clone());
+        let fixed = Editing::Rebase.why_not(of, state, cx).is_none().then(|| commit.clone());
         self.show_tool_window("Commit", window, cx);
         self.commit_view.update(cx, |view, cx| view.start_message(&text, fixed, window, cx));
     }
@@ -793,7 +908,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn says_what_keeps_commits_from_being_changed(cx: &mut TestAppContext) {
+    async fn says_what_keeps_commits_from_being_changed(cx: &mut TestAppContext) {
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);
@@ -816,32 +931,38 @@ mod tests {
         let view = cx.new(|cx| crate::log_view::GitLogView::new(repository.root().to_path_buf(), cx));
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
-        cx.read(|cx| {
-            let log = view.read(cx).whole_log();
-            let all = repository.recent_commits(100).unwrap().commits;
-            let commits = |subjects: &[&str]| -> Vec<Commit> {
-                subjects.iter().map(|subject| all.iter().find(|commit| commit.subject.starts_with(subject)).unwrap().clone()).collect()
-            };
-            let why_not = |editing: Editing, subjects: &[&str], state| editing.why_not(log, &commits(subjects), state, cx);
-            let normal = RepositoryState::Normal;
-            assert_eq!(why_not(Editing::Drop, &["fifth", "fourth"], normal), None);
-            assert_eq!(why_not(Editing::Reword, &["elsewhere"], normal).unwrap(), "The commit is not in the current branch");
-            assert_eq!(why_not(Editing::Drop, &["fifth", "Merge"], normal).unwrap(), "Selected commit has 2 parents");
-            let pushed = "The commit is already pushed to protected branch 'origin/main'";
-            assert_eq!(why_not(Editing::Fixup, &["second"], normal).unwrap(), pushed);
-            assert_eq!(why_not(Editing::Drop, &["fifth"], RepositoryState::Merging).unwrap(), "Cannot rebase during merge");
-            assert_eq!(why_not(Editing::Reword, &["fourth"], RepositoryState::Rebasing).unwrap(), "Cannot reword during rebase");
-            assert_eq!(why_not(Editing::Reword, &["fifth"], RepositoryState::Rebasing), None);
-            assert_eq!(why_not(Editing::Fixup, &["fifth"], RepositoryState::Merging), None);
+        let refs = cx.read(|cx| view.read(cx).refs().clone());
+        let all = repository.recent_commits(100).unwrap().commits;
+        let commits = |subjects: &[&str]| -> Vec<Commit> {
+            subjects.iter().map(|subject| all.iter().find(|commit| commit.subject.starts_with(subject)).unwrap().clone()).collect()
+        };
+        let normal = RepositoryState::Normal;
+        let pushed = "The commit is already pushed to protected branch 'origin/main'";
+        for (editing, subjects, state, problem) in [
+            (Editing::Drop, &["fifth", "fourth"][..], normal, None),
+            (Editing::Reword, &["elsewhere"], normal, Some("The commit is not in the current branch")),
+            (Editing::Drop, &["fifth", "elsewhere"], normal, Some("The commit is not in the current branch")),
+            (Editing::Drop, &["fifth", "Merge"], normal, Some("Selected commit has 2 parents")),
+            (Editing::Fixup, &["second"], normal, Some(pushed)),
+            (Editing::Drop, &["fifth"], RepositoryState::Merging, Some("Cannot rebase during merge")),
+            (Editing::Reword, &["fourth"], RepositoryState::Rebasing, Some("Cannot reword during rebase")),
+            (Editing::Reword, &["fifth"], RepositoryState::Rebasing, None),
+            (Editing::Fixup, &["fifth"], RepositoryState::Merging, None),
+        ] {
+            let of = cx.update(|cx| in_log(repository.root(), &refs, std::future::ready(commits(subjects)), cx)).await;
+            assert_eq!(cx.read(|cx| editing.why_not(&of, state, cx)).as_deref(), problem, "{subjects:?}");
+        }
 
-            // What the menu can't tell yet: the commits on the way.
-            let linear = |subjects: &[&str]| why_not_linear(log, &commits(subjects), cx);
-            assert_eq!(linear(&["fifth", "fourth"]), None);
-            let merge = commits(&["Merge"])[0].hash.clone();
-            assert_eq!(linear(&["fifth", "aside"]).unwrap(), format!("Commit {merge} has 2 parents"));
-            let first = commits(&["fifth"])[0].hash.clone();
-            assert_eq!(first, git(path, &["rev-parse", "main"]).trim());
-        });
+        // What the menu can't tell yet: the commits on the way.
+        for (subjects, problem) in [
+            (["fifth", "fourth"], None),
+            (["fifth", "aside"], Some(format!("Commit {} has 2 parents", commits(&["Merge"])[0].hash))),
+            (["fifth", "elsewhere"], Some(format!("Commit {} has 2 parents", commits(&["Merge"])[0].hash))),
+        ] {
+            let hashes = commits(&subjects).iter().filter_map(|commit| CommitHash::parse(&commit.hash)).collect();
+            let checked = cx.update(|cx| workers::ask(repository.root(), |folder| CheckGitLinearHistory { folder, hashes }, cx)).await;
+            assert_eq!(cx.read(|cx| checked.unwrap().map(|checked| not_linear_text(&checked, cx))), problem);
+        }
     }
 
     #[test]
