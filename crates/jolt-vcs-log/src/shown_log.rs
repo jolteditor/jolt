@@ -334,6 +334,15 @@ impl ShownLog {
         Self::with_collapsed(self.filtered.clone(), self.commits.mine.clone(), self.show_long_edges, collapsed)
     }
 
+    /// With long edges whole or not. None if they are like that already.
+    pub fn with_long_edges(&self, are_shown: bool) -> Option<Self> {
+        if are_shown == self.show_long_edges {
+            return None;
+        }
+        let collapsed = Collapsed { hidden: self.collapsed.hidden.clone(), edges: self.collapsed.edges.clone() };
+        Some(Self::with_collapsed(self.filtered.clone(), self.commits.mine.clone(), are_shown, collapsed))
+    }
+
     /// Whether clicks on the graph collapse it.
     pub fn is_collapsible(&self) -> bool {
         self.commits.visible.is_collapsible

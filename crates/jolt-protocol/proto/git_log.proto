@@ -31,6 +31,8 @@ message GitLogState {
   GitPerson me = 5;
   // Whether that user made all commits.
   bool are_all_mine = 6;
+  // How often the state has changed.
+  uint64 number = 7;
 }
 
 message GitLogRefs {
@@ -76,7 +78,10 @@ message RefreshGitLog {
   Path folder = 1;
 }
 
-message RefreshGitLogAnswer {}
+message RefreshGitLogAnswer {
+  // The number of the state that the log is in then.
+  uint64 state = 1;
+}
 
 // Makes a view of the log.
 message ShowGitLog {
@@ -249,14 +254,16 @@ enum GitGraphEdgeKind {
   GIT_GRAPH_EDGE_KIND_NOT_READ = 3;
 }
 
-// Makes a view with other commits collapsed.
-message CollapseGitLog {
+// Makes a view of the same commits that shows them in another way.
+message ChangeGitLogView {
   uint64 view = 1;
-  oneof what {
-    // What a click there does.
+  oneof change {
+    // What a click there does: it collapses commits or expands them.
     GitGraphElement clicked = 2;
-    // Everything that can be, or nothing.
-    bool all = 3;
+    // Collapses everything that can be, or expands it.
+    bool collapse_all = 3;
+    // Whether long edges show whole. What is collapsed stays so.
+    bool long_edges = 5;
   }
   GitLogRowsWanted wanted = 4;
 }
@@ -270,10 +277,10 @@ message GitGraphElement {
   }
 }
 
-message CollapseGitLogAnswer {
+message ChangeGitLogViewAnswer {
   oneof answer {
     GitLogView view = 1;
-    // The click does nothing there.
+    // The click does nothing there, or the view is like that already.
     GitLogUnchanged unchanged = 2;
     // The worker doesn't have the view any more.
     GitLogViewGone gone = 3;

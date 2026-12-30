@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use jolt_git::{Commit, CommitHash, Progress, Repository};
 use jolt_protocol::{
-    CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitFileHistory,
-    GitLogCollapse, GitLogRows, GitLogRowsWanted, GitLogState, GitLogView, ReadGitCommits, ReadGitContainingBranches, ReadGitFileHistory,
+    ChangeGitLogView, ChangedGitLogView, CheckGitLinearHistory, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitFileHistory,
+    GitLogRows, GitLogRowsWanted, GitLogState, GitLogView, GitLogViewChange, ReadGitCommits, ReadGitContainingBranches, ReadGitFileHistory,
     ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, RefreshGitLog, ShowGitLog, Updates, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::users::user_names;
@@ -78,12 +78,14 @@ struct State {
     whole: Option<(Progress, bool)>,
     error: Option<String>,
     watches: Vec<Watch>,
+    /// What was told last, without the references.
+    told: GitLogState,
 }
 
 struct Watch {
     updates: Updates<Option<GitLogState>>,
-    /// What was told last, without the references.
-    told: Option<GitLogState>,
+    /// The number of the state that was told last, and the reading that its references were of.
+    told: Option<(u64, u64)>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -128,10 +130,10 @@ impl GitLogs {
         }
     }
 
-    pub fn refresh(&self, request: &RefreshGitLog) {
-        if let Some(log) = self.log(&request.folder) {
-            log.refresh();
-        }
+    pub fn refresh(&self, request: &RefreshGitLog) -> u64 {
+        let Some(log) = self.log(&request.folder) else { return 0 };
+        log.refresh();
+        lock(&log.state).told.number
     }
 
     pub fn show(&self, request: ShowGitLog, progress: &Progress) -> Option<GitLogView> {
@@ -159,16 +161,17 @@ impl GitLogs {
         Some(log.rows(view.shown.commits(), request.start..request.end))
     }
 
-    pub fn collapse(&self, request: &CollapseGitLog) -> CollapsedGitLog {
-        let Some((log, view)) = self.view(request.view) else { return CollapsedGitLog::Gone };
-        let Shown::Log(before) = &view.shown else { return CollapsedGitLog::Unchanged };
-        let shown = match request.what {
-            GitLogCollapse::Clicked(element) => before.clicked(element),
-            GitLogCollapse::All(true) => Some(before.all_collapsed()),
-            GitLogCollapse::All(false) => Some(before.expanded()),
+    pub fn change(&self, request: &ChangeGitLogView) -> ChangedGitLogView {
+        let Some((log, view)) = self.view(request.view) else { return ChangedGitLogView::Gone };
+        let Shown::Log(before) = &view.shown else { return ChangedGitLogView::Unchanged };
+        let shown = match request.change {
+            GitLogViewChange::Clicked(element) => before.clicked(element),
+            GitLogViewChange::CollapseAll(true) => Some(before.all_collapsed()),
+            GitLogViewChange::CollapseAll(false) => Some(before.expanded()),
+            GitLogViewChange::LongEdges(are_shown) => before.with_long_edges(are_shown),
         };
         let view = shown.map(|shown| self.add(&log, shown, view.reading, &request.wanted));
-        view.map_or(CollapsedGitLog::Unchanged, CollapsedGitLog::View)
+        view.map_or(ChangedGitLogView::Unchanged, ChangedGitLogView::View)
     }
 
     pub fn fragment(&self, request: &FindGitLogFragment) -> Vec<Range<usize>> {
@@ -305,7 +308,8 @@ fn forget_unwatched(logs: Weak<Mutex<HashMap<PathBuf, Arc<GitLog>>>>, root: Path
 impl State {
     /// Tells all who watch the log what it is like now, unless they know.
     fn tell(&mut self) {
-        let state = GitLogState {
+        let mut state = GitLogState {
+            number: self.told.number,
             reading: self.reading,
             is_loading: self.is_refreshing || self.whole.is_some(),
             error: self.error.clone(),
@@ -313,10 +317,14 @@ impl State {
             me: self.users.me.clone().map(|(name, email)| Person { name, email }),
             are_all_mine: self.users.are_all_me,
         };
-        for watch in self.watches.iter_mut().filter(|watch| watch.told.as_ref() != Some(&state)) {
-            let knows_refs = watch.told.as_ref().is_some_and(|told| told.reading == state.reading);
+        if state != self.told {
+            state.number += 1;
+            self.told = state.clone();
+        }
+        for watch in self.watches.iter_mut().filter(|watch| watch.told.is_none_or(|(number, _)| number != state.number)) {
+            let knows_refs = watch.told.is_some_and(|(_, reading)| reading == state.reading);
             let refs = (!knows_refs).then(|| LogRefs::clone(&self.log.refs));
-            watch.told = Some(state.clone());
+            watch.told = Some((state.number, state.reading));
             watch.updates.tell(Some(GitLogState { refs, ..state.clone() }));
         }
     }
@@ -501,9 +509,9 @@ mod tests {
 
             // Commits that are new come with the next reading, for all.
             ["second", "third", "fourth"].iter().for_each(|message| commit(folder, message));
-            block_on(client.ask(RefreshGitLog { folder: on_worker(folder) })).unwrap();
+            let number = block_on(client.ask(RefreshGitLog { folder: on_worker(folder) })).unwrap();
             let state = read(&mut watching);
-            assert_eq!((state.reading, state.refs.unwrap().head.is_some()), (2, true));
+            assert_eq!((state.reading, state.number, state.refs.unwrap().head.is_some()), (2, number, true));
             assert_eq!(read(&mut second).reading, 2);
             // Without any the log stays as it is.
             block_on(client.ask(RefreshGitLog { folder: on_worker(folder) })).unwrap();
@@ -527,11 +535,17 @@ mod tests {
             let element = GraphElement::Node(1);
             let fragment = block_on(client.ask(FindGitLogFragment { view: all.number, element })).unwrap();
             assert_eq!(fragment, [0..4]);
-            let collapse = |view: &GitLogView, what| {
+            let collapse = |view: &GitLogView, change| {
                 let kept = Some(GitLogKept { view: view.number, rows: KeptRows::default() });
-                block_on(client.ask(CollapseGitLog { view: view.number, what, wanted: GitLogRowsWanted { kept, ..Default::default() } }))
+                block_on(client.ask(ChangeGitLogView {
+                    view: view.number,
+                    change,
+                    wanted: GitLogRowsWanted { kept, ..Default::default() },
+                }))
             };
-            let Ok(CollapsedGitLog::View(collapsed)) = collapse(&all, GitLogCollapse::Clicked(element)) else { panic!("not collapsed") };
+            let Ok(ChangedGitLogView::View(collapsed)) = collapse(&all, GitLogViewChange::Clicked(element)) else {
+                panic!("not collapsed")
+            };
             assert_eq!((collapsed.rows, collapsed.first.len()), (2, 0));
             let find = |view: &GitLogView, hash: String| {
                 block_on(client.ask(FindGitLogCommit { view: view.number, hash, is_start: true, or_before: false })).unwrap()
@@ -540,18 +554,23 @@ mod tests {
             assert_eq!(find(&collapsed, second_hash.to_string()[..9].to_owned()), Some(CommitPlace::Collapsed(second_hash)));
             assert_eq!(find(&all, second_hash.to_string()), Some(CommitPlace::Row(2)));
             assert_eq!((find(&view, "abcdefabcdef".into()), ask_rows(&view, 0..5)), (None, None), "that one is gone");
-            assert_eq!(collapse(&view, GitLogCollapse::All(true)).unwrap(), CollapsedGitLog::Gone);
+            assert_eq!(collapse(&view, GitLogViewChange::CollapseAll(true)).unwrap(), ChangedGitLogView::Gone);
             let edge = ask_rows(&collapsed, 0..1).unwrap().rows[0].graph.edges[0].edge;
             assert_eq!(edge.kind, EdgeKind::Dotted);
-            let Ok(CollapsedGitLog::View(expanded)) = collapse(&collapsed, GitLogCollapse::Clicked(GraphElement::Edge(edge))) else {
+            let Ok(ChangedGitLogView::View(expanded)) = collapse(&collapsed, GitLogViewChange::Clicked(GraphElement::Edge(edge))) else {
                 panic!("not expanded")
             };
             assert_eq!(expanded.rows, 4);
             let text = AppliedText { text: "third".into(), ..AppliedText::default() };
             let filtered = show(client, folder, LogQuery { text, ..query() }, None);
             assert_eq!((filtered.rows, filtered.first[0].rows[0].matches.clone()), (1, vec![0..5]));
-            assert_eq!(collapse(&filtered, GitLogCollapse::Clicked(element)).unwrap(), CollapsedGitLog::Unchanged);
+            assert_eq!(collapse(&filtered, GitLogViewChange::Clicked(element)).unwrap(), ChangedGitLogView::Unchanged);
             assert_eq!(find(&filtered, second_hash.to_string()), Some(CommitPlace::FilteredOut(second_hash)));
+
+            // Long edges are another way to show the same.
+            let ChangedGitLogView::View(long) = collapse(&expanded, GitLogViewChange::LongEdges(true)).unwrap() else { panic!("no view") };
+            assert_eq!((long.rows, long.is_collapsible), (4, true));
+            assert_eq!(collapse(&long, GitLogViewChange::LongEdges(true)).unwrap(), ChangedGitLogView::Unchanged);
 
             // It is forgotten once nobody watches it.
             drop(watching);

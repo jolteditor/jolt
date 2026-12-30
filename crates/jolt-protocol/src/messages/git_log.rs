@@ -16,6 +16,8 @@ pub struct WatchGitLog {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitLogState {
+    /// How often this changed.
+    pub number: u64,
     /// How often the log was read. A higher one has other commits or references.
     pub reading: u64,
     /// Whether it is being read again.
@@ -30,7 +32,8 @@ pub struct GitLogState {
     pub are_all_mine: bool,
 }
 
-/// Has the log read again, as something may have changed.
+/// Has the log read again, as something may have changed. The answer is the number of the state that the log is in then: read, or
+/// still being read if it was before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshGitLog {
     pub folder: WorkerPath,
@@ -99,26 +102,28 @@ pub struct GitLogRows {
     pub rows: Vec<LogRow>,
 }
 
-/// Makes a view with other commits collapsed.
+/// Makes a view of the same commits that shows them in another way.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CollapseGitLog {
+pub struct ChangeGitLogView {
     pub view: u64,
-    pub what: GitLogCollapse,
+    pub change: GitLogViewChange,
     pub wanted: GitLogRowsWanted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GitLogCollapse {
-    /// What a click there does.
+pub enum GitLogViewChange {
+    /// What a click there does: it collapses commits or expands them.
     Clicked(GraphElement),
-    /// Everything that can be, or nothing.
-    All(bool),
+    /// Collapses everything that can be, or expands it.
+    CollapseAll(bool),
+    /// Whether long edges show whole. What is collapsed stays so.
+    LongEdges(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum CollapsedGitLog {
+pub enum ChangedGitLogView {
     View(GitLogView),
-    /// The click does nothing there.
+    /// The click does nothing there, or the view is like that already.
     Unchanged,
     /// The worker doesn't have the view any more.
     Gone,

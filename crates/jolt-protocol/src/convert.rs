@@ -91,23 +91,6 @@ impl Field<Vec<u8>> for PathBuf {
     }
 }
 
-/// What an answer without anything has.
-macro_rules! nothing {
-    ($($wire:ident),*) => {$(
-        impl Field<wire::$wire> for () {
-            fn into_wire(self) -> wire::$wire {
-                wire::$wire {}
-            }
-
-            fn from_wire(_: wire::$wire) -> Result<Self, Unknown> {
-                Ok(())
-            }
-        }
-    )*};
-}
-
-nothing!(RefreshGitLogAnswer);
-
 impl Field<u64> for usize {
     fn into_wire(self) -> u64 {
         self as u64

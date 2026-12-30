@@ -233,10 +233,10 @@ requests! {
     ReadGitFileState = "read_git_file_state" -> GitFileState;
     FindGitRoots = "find_git_roots" -> Vec<Option<WorkerPath>>;
     WatchGitLog = "watch_git_log" -> Option<GitLogState>, watches;
-    RefreshGitLog = "refresh_git_log" -> (), changes;
+    RefreshGitLog = "refresh_git_log" -> u64, changes;
     ShowGitLog = "show_git_log" -> Option<GitLogView>;
     ReadGitLogRows = "read_git_log_rows" -> Option<GitLogRows>;
-    CollapseGitLog = "collapse_git_log" -> CollapsedGitLog;
+    ChangeGitLogView = "change_git_log_view" -> ChangedGitLogView;
     FindGitLogFragment = "find_git_log_fragment" -> Vec<Range<usize>>;
     FindGitLogCommit = "find_git_log_commit" -> Option<CommitPlace>;
     ReadGitLogHashes = "read_git_log_hashes" -> Option<Vec<CommitHash>>;

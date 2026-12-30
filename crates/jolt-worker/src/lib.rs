@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use jolt_git::{CheckedOut, Commit, CommitHash, Error, Pending, Progress};
 use jolt_protocol::{
-    AddGitWorktree, AddedGitWorktree, Answers, CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree,
+    AddGitWorktree, AddedGitWorktree, Answers, ChangeGitLogView, ChangedGitLogView, CheckGitLinearHistory, DeleteGitWorktree,
     DeleteUnchangedGitWorktree, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots, FollowGitLogRows, GitChanges,
     GitFileHistory, GitFileState, GitLogRows, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome,
     GitWorktreeDeletion, GitWorktreeLoss, MeasureGitWorktree, Pipe, ReadGitChanges, ReadGitCheckedOut, ReadGitCommits,
@@ -107,8 +107,8 @@ impl Answers for Worker {
         self.git_logs.watch(request, updates);
     }
 
-    fn RefreshGitLog(&self, request: RefreshGitLog, _: &Progress) {
-        self.git_logs.refresh(&request);
+    fn RefreshGitLog(&self, request: RefreshGitLog, _: &Progress) -> u64 {
+        self.git_logs.refresh(&request)
     }
 
     fn ShowGitLog(&self, request: ShowGitLog, progress: &Progress) -> Option<GitLogView> {
@@ -119,8 +119,8 @@ impl Answers for Worker {
         self.git_logs.rows(&request)
     }
 
-    fn CollapseGitLog(&self, request: CollapseGitLog, _: &Progress) -> CollapsedGitLog {
-        self.git_logs.collapse(&request)
+    fn ChangeGitLogView(&self, request: ChangeGitLogView, _: &Progress) -> ChangedGitLogView {
+        self.git_logs.change(&request)
     }
 
     fn FindGitLogFragment(&self, request: FindGitLogFragment, _: &Progress) -> Vec<Range<usize>> {

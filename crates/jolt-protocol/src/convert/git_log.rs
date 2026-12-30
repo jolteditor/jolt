@@ -11,8 +11,8 @@ use jolt_vcs_log::{AppliedText, CommitCount, CommitPlace, GraphOptions, KeptRows
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    CollapseGitLog, CollapsedGitLog, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitLogCollapse, GitLogKept, GitLogRows,
-    GitLogRowsWanted, GitLogState, GitLogView, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, RefreshGitLog, ShowGitLog, WatchGitLog,
+    ChangeGitLogView, ChangedGitLogView, FindGitLogCommit, FindGitLogFragment, FollowGitLogRows, GitLogKept, GitLogRows, GitLogRowsWanted,
+    GitLogState, GitLogView, GitLogViewChange, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, RefreshGitLog, ShowGitLog, WatchGitLog,
 };
 use crate::wire;
 
@@ -36,7 +36,7 @@ values! {
 
 messages! {
     WatchGitLog = WatchGitLog { folder }
-    GitLogState = GitLogState { reading, is_loading, error, refs, me, are_all_mine }
+    GitLogState = GitLogState { number, reading, is_loading, error, refs, me, are_all_mine }
     LogRefs = GitLogRefs { refs, remotes, head, current_branch, rebased_branch }
     Ref = GitRef { name, kind, target, upstream }
     Person = GitPerson { name, email }
@@ -49,7 +49,7 @@ messages! {
         number, reading, rows, graph_width, is_collapsible, can_request_more, stage, error, first, kept,
     }
     ReadGitLogRows = ReadGitLogRows { view, start, end }
-    CollapseGitLog = CollapseGitLog { view, what, wanted }
+    ChangeGitLogView = ChangeGitLogView { view, change, wanted }
     FindGitLogFragment = FindGitLogFragment { view, element }
     FindGitLogCommit = FindGitLogCommit { view, hash, is_start, or_before }
     ReadGitLogHashes = ReadGitLogHashes { view, rows }
@@ -59,11 +59,12 @@ messages! {
 
 wrapped! {
     Option<GitLogState> = WatchGitLogAnswer { state }
+    u64 = RefreshGitLogAnswer { state }
     Vec<String> = GitLogFilterValues { values }
     Option<usize> = GitLogKeptRow { row }
     Option<GitLogView> = ShowGitLogAnswer { view }
     Option<GitLogRows> = ReadGitLogRowsAnswer { rows }
-    CollapsedGitLog = CollapseGitLogAnswer { answer }
+    ChangedGitLogView = ChangeGitLogViewAnswer { answer }
     Vec<Range<usize>> = FindGitLogFragmentAnswer { rows }
     Option<CommitPlace> = FindGitLogCommitAnswer { place }
     Vec<CommitHash> = GitLogHashes { hashes }
@@ -291,27 +292,29 @@ impl Field<wire::GitGraphElement> for GraphElement {
 
 required!(GraphElement = GitGraphElement);
 
-impl Field<Option<wire::collapse_git_log::What>> for GitLogCollapse {
-    fn into_wire(self) -> Option<wire::collapse_git_log::What> {
-        use wire::collapse_git_log::What;
+impl Field<Option<wire::change_git_log_view::Change>> for GitLogViewChange {
+    fn into_wire(self) -> Option<wire::change_git_log_view::Change> {
+        use wire::change_git_log_view::Change;
         Some(match self {
-            Self::Clicked(element) => What::Clicked(element.into_wire()),
-            Self::All(is_all) => What::All(is_all),
+            Self::Clicked(element) => Change::Clicked(element.into_wire()),
+            Self::CollapseAll(is_collapsed) => Change::CollapseAll(is_collapsed),
+            Self::LongEdges(are_shown) => Change::LongEdges(are_shown),
         })
     }
 
-    fn from_wire(wire: Option<wire::collapse_git_log::What>) -> Result<Self, Unknown> {
-        use wire::collapse_git_log::What;
+    fn from_wire(wire: Option<wire::change_git_log_view::Change>) -> Result<Self, Unknown> {
+        use wire::change_git_log_view::Change;
         Ok(match wire.ok_or(NOT_KNOWN)? {
-            What::Clicked(element) => Self::Clicked(Field::from_wire(element)?),
-            What::All(is_all) => Self::All(is_all),
+            Change::Clicked(element) => Self::Clicked(Field::from_wire(element)?),
+            Change::CollapseAll(is_collapsed) => Self::CollapseAll(is_collapsed),
+            Change::LongEdges(are_shown) => Self::LongEdges(are_shown),
         })
     }
 }
 
-impl Field<Option<wire::collapse_git_log_answer::Answer>> for CollapsedGitLog {
-    fn into_wire(self) -> Option<wire::collapse_git_log_answer::Answer> {
-        use wire::collapse_git_log_answer::Answer;
+impl Field<Option<wire::change_git_log_view_answer::Answer>> for ChangedGitLogView {
+    fn into_wire(self) -> Option<wire::change_git_log_view_answer::Answer> {
+        use wire::change_git_log_view_answer::Answer;
         Some(match self {
             Self::View(view) => Answer::View(view.into_wire()),
             Self::Unchanged => Answer::Unchanged(wire::GitLogUnchanged {}),
@@ -319,8 +322,8 @@ impl Field<Option<wire::collapse_git_log_answer::Answer>> for CollapsedGitLog {
         })
     }
 
-    fn from_wire(wire: Option<wire::collapse_git_log_answer::Answer>) -> Result<Self, Unknown> {
-        use wire::collapse_git_log_answer::Answer;
+    fn from_wire(wire: Option<wire::change_git_log_view_answer::Answer>) -> Result<Self, Unknown> {
+        use wire::change_git_log_view_answer::Answer;
         Ok(match wire.ok_or(NOT_KNOWN)? {
             Answer::View(view) => Self::View(Field::from_wire(view)?),
             Answer::Unchanged(wire::GitLogUnchanged {}) => Self::Unchanged,
@@ -433,10 +436,13 @@ mod tests {
             assert_eq!(Option::<CommitPlace>::from_wire(wire::FindGitLogCommitAnswer { place: place.into_wire() }), Ok(place));
         }
         let edge = Edge { up: 0, down: 1, kind: EdgeKind::NotRead };
-        for what in
-            [GitLogCollapse::Clicked(GraphElement::Edge(edge)), GitLogCollapse::Clicked(GraphElement::Node(0)), GitLogCollapse::All(false)]
-        {
-            assert_eq!(GitLogCollapse::from_wire(what.into_wire()), Ok(what));
+        for what in [
+            GitLogViewChange::Clicked(GraphElement::Edge(edge)),
+            GitLogViewChange::Clicked(GraphElement::Node(0)),
+            GitLogViewChange::CollapseAll(false),
+            GitLogViewChange::LongEdges(true),
+        ] {
+            assert_eq!(GitLogViewChange::from_wire(what.into_wire()), Ok(what));
         }
         let kept = KeptRows { ranges: vec![0..3, 5..6], others: vec![None, Some(0)] };
         let wire: wire::GitLogKeptRows = kept.clone().into_wire();

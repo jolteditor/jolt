@@ -60,7 +60,7 @@ message Request {
     RefreshGitLog refresh_git_log = 117;
     ShowGitLog show_git_log = 118;
     ReadGitLogRows read_git_log_rows = 119;
-    CollapseGitLog collapse_git_log = 120;
+    ChangeGitLogView change_git_log_view = 120;
     FindGitLogFragment find_git_log_fragment = 121;
     FindGitLogCommit find_git_log_commit = 122;
     ReadGitLogHashes read_git_log_hashes = 123;
@@ -100,7 +100,7 @@ message Response {
     RefreshGitLogAnswer refresh_git_log = 117;
     ShowGitLogAnswer show_git_log = 118;
     ReadGitLogRowsAnswer read_git_log_rows = 119;
-    CollapseGitLogAnswer collapse_git_log = 120;
+    ChangeGitLogViewAnswer change_git_log_view = 120;
     FindGitLogFragmentAnswer find_git_log_fragment = 121;
     FindGitLogCommitAnswer find_git_log_commit = 122;
     ReadGitLogHashesAnswer read_git_log_hashes = 123;

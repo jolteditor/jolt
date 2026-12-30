@@ -14,10 +14,10 @@ mod server;
 
 pub use client::{Asked, Client, NoAnswer, Watching};
 pub use messages::{
-    AddGitWorktree, AddedGitWorktree, Answers, Ask, CheckGitLinearHistory, CollapseGitLog, CollapsedGitLog, DeleteGitWorktree,
+    AddGitWorktree, AddedGitWorktree, Answers, Ask, ChangeGitLogView, ChangedGitLogView, CheckGitLinearHistory, DeleteGitWorktree,
     DeleteUnchangedGitWorktree, FileInGitRepository, FindGitLogCommit, FindGitLogFragment, FindGitRepositories, FindGitRoots,
-    FollowGitLogRows, GitBranchInUse, GitChanges, GitChangesByKind, GitFileHistory, GitFileState, GitLogCollapse, GitLogKept, GitLogRows,
-    GitLogRowsWanted, GitLogState, GitLogView, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree,
+    FollowGitLogRows, GitBranchInUse, GitChanges, GitChangesByKind, GitFileHistory, GitFileState, GitLogKept, GitLogRows, GitLogRowsWanted,
+    GitLogState, GitLogView, GitLogViewChange, GitOrigin, GitRefs, GitRepository, GitRepositoryAtHome, GitRepositoryStatus, GitWorktree,
     GitWorktreeDeletion, GitWorktreeLoss, GitWorktreeOf, Greeting, LocalGitBranch, MeasureGitWorktree, ReadGitChanges, ReadGitCheckedOut,
     ReadGitCommits, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileHistory, ReadGitFileState, ReadGitLogHashes,
     ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitPending, ReadGitRefs, ReadGitRepositories, ReadGitWorktreeLoss,
