@@ -84,7 +84,7 @@ exec cat
         let (link, user) = link(folder.path(), &[Some("yes"), Some("wrong"), RIGHT, Some("new")]);
         let pipe = block_on(link.clone().connect()).unwrap();
         pipe.outgoing.try_send("echo".into()).unwrap();
-        assert_eq!(pipe.incoming.recv_blocking().unwrap(), "echo");
+        assert_eq!(pipe.incoming.recv_blocking().unwrap().bytes, "echo");
         let asked = user.take_asked();
         assert_eq!(kinds(&asked), [QuestionKind::HostKey, QuestionKind::Password, QuestionKind::Password]);
         assert_eq!((asked[1].0, asked[1].1.as_str()), PASSWORD);

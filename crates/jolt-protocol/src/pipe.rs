@@ -6,7 +6,7 @@ use futures::future::Either;
 use futures::stream::FuturesOrdered;
 
 /// A message as it is sent. Its clones share what is in it.
-pub type Message = bytes::Bytes;
+pub use crate::sending::Message;
 
 /// One side's end of a connection. Messages arrive in the order that they were sent in.
 pub struct Pipe {
@@ -102,7 +102,9 @@ mod tests {
         slow.outgoing.close();
         there.outgoing.close();
         block_on(task);
-        let all = |incoming: &Receiver<Message>| std::iter::from_fn(|| incoming.try_recv().ok()).flatten().collect::<Vec<_>>();
+        let all = |incoming: &Receiver<Message>| {
+            std::iter::from_fn(|| incoming.try_recv().ok()).flat_map(|message| message.bytes).collect::<Vec<_>>()
+        };
         assert_eq!((all(&there.incoming), all(&slow.incoming)), (vec![1, 2, 3, 4, 5], vec![11, 12, 13, 14, 15]));
         assert_eq!(waits.get(), 10);
     }

@@ -249,7 +249,7 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                     drop(requests);
                     drop(ear);
                     if let Some(answer) = answer.filter(|_| is_wanted()) {
-                        drop(answering.outgoing.try_send(response(number, answer.encoded())));
+                        drop(answering.outgoing.try_send(response(number, answer.encoded()).in_bulk_if_long()));
                     }
                 }));
             }

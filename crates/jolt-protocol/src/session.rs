@@ -15,7 +15,8 @@ use futures::future::{BoxFuture, Either, select};
 use prost::Message as _;
 
 use crate::pipe::{Message, Pipe, pipe};
-use crate::wire::{Frame, NumberedMessage, OpenSession, SessionEnded, SessionOpened, SessionUnknown, frame::Kind};
+use crate::sending::{Assembly, Part, Priority, Queue, Window};
+use crate::wire::{Frame, MessagePriority, NumberedMessage, OpenSession, SessionEnded, SessionOpened, SessionUnknown, frame::Kind};
 
 /// How often each side says what it has received, also if that is nothing.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
@@ -64,10 +65,14 @@ struct Session<C> {
     user: Pipe,
     /// The number of the last message of this side, and those that aren't confirmed.
     sent: u64,
-    kept: VecDeque<(u64, Message)>,
+    kept: VecDeque<(u64, Part)>,
     kept_size: usize,
+    /// What has no number yet.
+    queue: Queue,
+    window: Window,
     /// The number of the last message of the other side.
     received: u64,
+    assembly: Assembly,
     /// The size of what hasn't been confirmed.
     unconfirmed: usize,
 }
@@ -85,7 +90,18 @@ impl<C: Clock> Session<C> {
     /// And the pipe for what uses it.
     fn new(clock: C) -> (Self, Pipe) {
         let (user, theirs) = pipe();
-        let session = Self { clock, user: theirs, sent: 0, kept: VecDeque::new(), kept_size: 0, received: 0, unconfirmed: 0 };
+        let session = Self {
+            clock,
+            user: theirs,
+            sent: 0,
+            kept: VecDeque::new(),
+            kept_size: 0,
+            queue: Queue::default(),
+            window: Window::default(),
+            received: 0,
+            assembly: Assembly::default(),
+            unconfirmed: 0,
+        };
         (session, user)
     }
 
@@ -94,22 +110,36 @@ impl<C: Clock> Session<C> {
         Frame { received: self.received, asks: false, kind }.encode_to_vec().into()
     }
 
-    fn message(&mut self, number: u64, envelope: Message) -> Message {
-        self.frame(Some(Kind::Message(NumberedMessage { number, envelope })))
+    fn message(&mut self, number: u64, Part { bytes, priority, goes_on }: Part) -> Message {
+        self.unconfirmed = 0;
+        let asks = self.window.sends(number, bytes.len(), self.kept_size, self.clock.now());
+        let priority = match priority {
+            Priority::Urgent => MessagePriority::Urgent,
+            Priority::Normal => MessagePriority::Normal,
+            Priority::Bulk => MessagePriority::Bulk,
+        };
+        let kind = Some(Kind::Message(NumberedMessage { number, envelope: bytes, priority: priority.into(), goes_on }));
+        Frame { received: self.received, asks, kind }.encode_to_vec().into()
     }
 
-    fn keep(&mut self, message: Message) -> u64 {
-        self.sent += 1;
-        self.kept_size += message.len();
-        self.kept.push_back((self.sent, message));
-        self.sent
+    /// Sends what is in the queue, as far as the window has room for it. Fails if there is no connection.
+    fn send_queued(&mut self, link: &Pipe, is_last: bool) -> Result<(), Stopped> {
+        while let Some(part) = self.queue.next(is_last || self.window.has_room(self.kept_size)) {
+            self.sent += 1;
+            self.kept_size += part.bytes.len();
+            self.kept.push_back((self.sent, part.clone()));
+            let message = self.message(self.sent, part);
+            link.outgoing.try_send(message).map_err(|_| Stopped::Dropped)?;
+        }
+        Ok(())
     }
 
     /// The other side has all messages up to `number`.
     fn confirm(&mut self, number: u64) {
-        while let Some((_, message)) = self.kept.pop_front_if(|(kept, _)| *kept <= number) {
-            self.kept_size -= message.len();
+        while let Some((_, part)) = self.kept.pop_front_if(|(kept, _)| *kept <= number) {
+            self.kept_size -= part.bytes.len();
         }
+        self.window.confirm(number, self.clock.now());
     }
 
     /// Whether the other side, which has all messages up to `received`, can be sent the others.
@@ -120,9 +150,10 @@ impl<C: Clock> Session<C> {
 
     /// Sends what the other side lacks.
     fn resume(&mut self, received: u64, link: &Pipe) {
+        self.window = Window::default();
         self.confirm(received);
-        for (number, message) in self.kept.clone() {
-            let message = self.message(number, message);
+        for (number, part) in self.kept.clone() {
+            let message = self.message(number, part);
             drop(link.outgoing.try_send(message));
         }
     }
@@ -134,10 +165,11 @@ impl<C: Clock> Session<C> {
             let said = self.user.incoming.clone();
             match select(&mut future, Box::pin(said.recv())).await {
                 Either::Left((done, _)) => return Some(done),
-                Either::Right((said, _)) => _ = self.keep(said.ok()?),
+                Either::Right((said, _)) => self.queue.push(said.ok()?),
             }
-            if self.kept_size > KEPT_SIZE {
-                log::error!("a session without a connection has {} bytes to send, so it ends", self.kept_size);
+            let size = self.kept_size + self.queue.size;
+            if size > KEPT_SIZE {
+                log::error!("a session without a connection has {size} bytes to send, so it ends");
                 return None;
             }
         }
@@ -151,6 +183,9 @@ impl<C: Clock> Session<C> {
         let mut last_tick = last_heard;
         let (incoming, said) = (link.incoming.clone(), self.user.incoming.clone());
         loop {
+            if let Err(stopped) = self.send_queued(link, false) {
+                return stopped;
+            }
             futures::select_biased! {
                 frame = incoming.recv().fuse() => {
                     let Ok(frame) = frame else { return Stopped::Dropped };
@@ -162,14 +197,15 @@ impl<C: Clock> Session<C> {
                 }
                 message = said.recv().fuse() => {
                     let Ok(message) = message else {
+                        drop(self.send_queued(link, true));
                         let ended = self.frame(Some(Kind::Ended(SessionEnded {})));
                         drop(link.outgoing.try_send(ended));
                         return Stopped::Over;
                     };
-                    let number = self.keep(message.clone());
-                    let message = self.message(number, message);
-                    if link.outgoing.try_send(message).is_err() {
-                        return Stopped::Dropped;
+                    self.queue.push(message);
+                    // All that is there, as an urgent one may be last.
+                    while let Ok(message) = said.try_recv() {
+                        self.queue.push(message);
                     }
                 }
                 () = timer => {
@@ -195,13 +231,13 @@ impl<C: Clock> Session<C> {
     }
 
     fn take(&mut self, frame: &Message, link: &Pipe) -> Result<(), Stopped> {
-        let frame = Frame::decode(frame.clone()).map_err(|error| {
+        let frame = Frame::decode(frame.bytes.clone()).map_err(|error| {
             log::error!("a frame can't be read: {error}");
             Stopped::Dropped
         })?;
         self.confirm(frame.received);
         match frame.kind {
-            Some(Kind::Message(NumberedMessage { number, envelope })) => {
+            Some(Kind::Message(NumberedMessage { number, envelope, priority, goes_on })) => {
                 // One that was sent again although it had arrived.
                 if number <= self.received {
                     return Ok(());
@@ -212,8 +248,19 @@ impl<C: Clock> Session<C> {
                 }
                 self.received = number;
                 self.unconfirmed += envelope.len();
-                // Whoever used the session is gone.
-                self.user.outgoing.try_send(envelope).map_err(|_| Stopped::Over)?;
+                let priority = match MessagePriority::try_from(priority) {
+                    Ok(MessagePriority::Urgent) => Priority::Urgent,
+                    Ok(MessagePriority::Bulk) => Priority::Bulk,
+                    Ok(MessagePriority::Normal) | Err(_) => Priority::Normal,
+                };
+                let message = self.assembly.add(Part { bytes: envelope, priority, goes_on }).map_err(|size| {
+                    log::error!("a message of {size} bytes");
+                    Stopped::Over
+                })?;
+                if let Some(message) = message {
+                    // Whoever used the session is gone.
+                    self.user.outgoing.try_send(message).map_err(|_| Stopped::Over)?;
+                }
             }
             Some(Kind::Ended(_)) => return Err(Stopped::Over),
             // Those that start a connection were read before, and a later version may have more.
@@ -319,7 +366,7 @@ async fn stay_connected<C: Clock>(
 async fn opened(link: &Pipe, clock: &impl Clock) -> (Opening, u64) {
     let answer = async {
         while let Ok(frame) = link.incoming.recv().await {
-            match Frame::decode(frame) {
+            match Frame::decode(frame.bytes) {
                 Ok(Frame { kind: Some(Kind::Opened(_)), received, .. }) => return (Opening::Opened, received),
                 Ok(Frame { kind: Some(Kind::Unknown(_)), .. }) => return (Opening::Unknown, 0),
                 Ok(_) => {}
@@ -365,7 +412,7 @@ impl<C: Clock> Sessions<C> {
     /// Has a connection carry the session that it asks for.
     pub async fn accept(self: Arc<Self>, link: Pipe) {
         while let Ok(frame) = link.incoming.recv().await {
-            let (id, is_new, received) = match Frame::decode(frame) {
+            let (id, is_new, received) = match Frame::decode(frame.bytes) {
                 Ok(Frame { kind: Some(Kind::Open(open)), received, .. }) => (open.session, open.is_new, received),
                 Ok(_) => continue,
                 Err(error) => return log::error!("a frame can't be read: {error}"),
@@ -499,7 +546,7 @@ mod tests {
     }
 
     fn frame(message: &Message) -> Frame {
-        Frame::decode(message.clone()).unwrap()
+        Frame::decode(message.bytes.clone()).unwrap()
     }
 
     fn all(incoming: &Receiver<Message>) -> Vec<Message> {
@@ -604,7 +651,8 @@ mod tests {
         let mut jolt = Jolt::new();
         let link = jolt.link();
         opened_with(&link, 0);
-        let message = |number, text: &'static str| Some(Kind::Message(NumberedMessage { number, envelope: text.into() }));
+        let message =
+            |number, text: &'static str| Some(Kind::Message(NumberedMessage { number, envelope: text.into(), ..Default::default() }));
         answer(&link, 0, message(1, "one"));
         answer(&link, 0, message(1, "one"));
         answer(&link, 0, message(2, "two"));
@@ -719,8 +767,8 @@ mod tests {
         assert_eq!([1, 2, 3, 4].map(|received| session.can_resume(received)), [false, true, true, false]);
         // Much is confirmed at once.
         all(&other.incoming);
-        let envelope = Message::from(vec![0; CONFIRMED_SIZE]);
-        answer(&other, 2, Some(Kind::Message(NumberedMessage { number: 1, envelope })));
+        let envelope = vec![0; CONFIRMED_SIZE].into();
+        answer(&other, 2, Some(Kind::Message(NumberedMessage { number: 1, envelope, ..Default::default() })));
         assert!(session.carry(&link).now_or_never().is_none());
         assert_eq!(all(&other.incoming).iter().map(|sign| frame(sign).received).collect::<Vec<_>>(), [1]);
     }
@@ -796,7 +844,7 @@ mod tests {
                     }
                 })
                 .unwrap();
-            let messages: Vec<Message> = (0..60_u8).map(|number| vec![number].into()).collect();
+            let messages: Vec<Message> = (0..60_u8).map(|number| vec![number; if number % 10 == 0 { 50_000 } else { 1 }].into()).collect();
             let heard = pool.run_until(async {
                 let mut heard = Vec::new();
                 for some in messages.chunks(7) {
@@ -846,7 +894,7 @@ mod tests {
         let first = connect(true, 0);
         served.lock().unwrap()[0].outgoing.try_send("one".into()).unwrap();
         run_all();
-        let one = Kind::Message(NumberedMessage { number: 1, envelope: "one".into() });
+        let one = Kind::Message(NumberedMessage { number: 1, envelope: "one".into(), ..Default::default() });
         assert_eq!(kinds(&first), [Kind::Opened(SessionOpened {}), one.clone()]);
         // Another connection takes it up before the worker has noticed that the first one dropped.
         let second = connect(false, 0);

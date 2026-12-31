@@ -39,6 +39,16 @@ message SessionEnded {}
 message NumberedMessage {
   // From 1, each one more than the one before.
   uint64 number = 1;
-  // An `Envelope`.
+  // An `Envelope`, or a part of one.
   bytes envelope = 2;
+  MessagePriority priority = 3;
+  // The next message of the same priority has the next part of the envelope.
+  bool goes_on = 4;
+}
+
+// A message can overtake those of a lower priority, also between their parts.
+enum MessagePriority {
+  MESSAGE_PRIORITY_NORMAL = 0;
+  MESSAGE_PRIORITY_URGENT = 1;
+  MESSAGE_PRIORITY_BULK = 2;
 }

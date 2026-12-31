@@ -136,8 +136,12 @@ what changed, and the UI reads the copy that it has.
   answer. One that changes something is only cancelled by the user, and says what has become of it.
 - **A request can be told more after it was sent**, as a language server and later a terminal need. `Said` has the number of the
   request, and arrives in the order that it was sent in, also before the first answer.
-- **Streams share one connection.** Each has a limit on what may be on its way, and small messages go first, so a large
-  file or a noisy terminal doesn't hold up completion.
+- **Messages have a priority** (`sending.rs` in `jolt-protocol`): input and output of terminals are urgent, and answers above 64 KB,
+  such as the content of a file, come last. Messages are sent in parts of 16 KB, and others can be sent between two parts. Within a
+  priority, the order stays.
+- **What is on its way has a limit**, or urgent messages would wait in the buffers of the network. Jolt and the worker measure round
+  trips, and send only as much as keeps them at most 50 ms longer than the shortest one, similar to LEDBAT (RFC 6817). Urgent messages
+  don't count towards the limit.
 - **Messages are compressed** above a small size.
 - **Unsaved texts go with a search**, so the worker finds what is in the editor and not what was saved last.
 - **A language server hears of a save** after the worker has answered it.
@@ -322,8 +326,8 @@ session, each sends what the other is missing. VS Code does this too, and most o
   has its messages.
 - **After sleep, each side checks the connection** with the next sign of life. It knows from the clock, which goes on during sleep,
   while the time for waiting doesn't.
-- **What is kept has a limit** of 64 MB while there is no connection. Beyond it the session ends. With terminals, the worker will drop
-  their output instead, and send the screen after the reconnect.
+- **What is kept has a limit** of 64 MB while there is no connection. Beyond it the session ends. Terminals add at most
+  one update, as the next one waits until Jolt has confirmed it.
 - **Any part of Jolt can start from nothing.** If the session is gone, as after a restart of the server, Jolt opens another one and is
   told (`NewSession`). It watches again what it watched, reads the open files, the changes and the log again, and starts the language
   servers.
@@ -465,7 +469,8 @@ assumed with the lines that come.
 - **Only at a prompt**, where a letter nearly always appears as typed. On the alternate screen Jolt waits for the server, and also if
   there is text after the cursor, such as a suggestion of the shell.
 - **Not for passwords.** The holder sees that the program has turned off the echo, and tells Jolt.
-- **Keys go first**, before files and search results on the same connection, and so do the lines that answer them.
+- **Keys go first**, before files and search results on the same connection, and so do the lines that answer them, see
+  [Protocol](#protocol).
 
 Jolt sends keys, not their escape sequences. The sequence for a key depends on modes that the program has set, which the holder knows.
 
@@ -525,13 +530,14 @@ Skipped lines aren't included, as they are only sent on request.
 Time from typing a letter until its line arrives, on a Mac with a simulated connection (`time_until_a_letter_shows` in
 `crates/jolt-worker/tests/terminals.rs`):
 
-| Round trip | Bandwidth | Idle | The first letter while a file of 20 MB is read |
-|---|---|---:|---:|
-| 0 ms | unlimited | 1 ms | 44 ms |
-| 200 ms | 100 MB/s | 205 ms | 435 ms |
-| 200 ms | 5 MB/s | 208 ms | 4,237 ms |
+| Round trip | Bandwidth | Idle | First letter while a file of 20 MB is read | Later letters | First letter without priorities |
+|---|---|---:|---:|---:|---:|
+| 0 ms | unlimited | 1 ms | 24 ms | 1 ms | 44 ms |
+| 200 ms | 100 MB/s | 205 ms | 375 ms | 203 to 219 ms | 435 ms |
+| 200 ms | 5 MB/s | 208 ms | 393 ms | 203 to 276 ms | 4,237 ms |
 
-The last column is why keys and the lines that answer them have to go first. *Not done yet.*
+The limit takes some speed from large transfers over long distances: the file takes 5.1 s instead of 4.3 s in the last row. Without
+delay it takes 58 ms instead of 86 ms.
 
 A terminal takes 100 MB of output in 0.6 s with lines of 60 characters, and in 1.6 s with lines of one.
 
@@ -666,7 +672,7 @@ Each step, and each feature in the second, is merged once it works.
    and sleep and a change of network go unnoticed.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update. In parts:
    1. The emulator and its wrapper.
-   2. Lines, their messages and holders, with the measurements.
+   2. Lines, their messages and holders, with the measurements. Done, except on Windows.
    3. The tool window: drawing, keys, mouse, tabs, scrolling, selection, search.
    4. Typing on slow connections, links, and what the shell reports about commands.
 6. **Runs and forwarded ports.**
@@ -690,6 +696,7 @@ Decided on 31 December 2026, as values to start with:
 |---|---|---|
 | Size | 35 MB | 36 MB |
 | Compressed with gzip, as it is in Jolt | 7.1 MB | 6.7 MB |
+| With the emulator of terminals | | 7.8 MB |
 
 20 MB of a worker are the tables of the grammars that search uses, which compress well. The plugins' runtime takes less than 1 MB.
 

@@ -309,5 +309,8 @@ fn time_until_a_letter_shows() {
             }
             eprintln!("{what}, reads a file of 20 MB: {reads_file}: {times:?} ms");
         }
+        let (start, path) = (Instant::now(), MachinePath::new(&test.folder.path().join("large")).on_machine());
+        block_on(client.ask(ReadFile { path, most: u64::MAX })).unwrap();
+        eprintln!("{what}, the file alone: {} ms", start.elapsed().as_millis());
     }
 }

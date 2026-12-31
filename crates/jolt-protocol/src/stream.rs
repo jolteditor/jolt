@@ -73,7 +73,7 @@ mod tests {
     fn messages_arrive_whole_until_a_stream_ends() {
         let ((here_read, there_write), (there_read, here_write)) = (io::pipe().unwrap(), io::pipe().unwrap());
         let (here, there) = (over(here_read, here_write), over(there_read, there_write));
-        let messages = [Message::new(), "one".into(), vec![7; 300_000].into()];
+        let messages = [Message::default(), "one".into(), vec![7; 300_000].into()];
         messages.iter().for_each(|message| here.outgoing.try_send(message.clone()).unwrap());
         assert_eq!(messages.clone().map(|_| there.incoming.recv_blocking().unwrap()), messages);
         there.outgoing.try_send("back".into()).unwrap();

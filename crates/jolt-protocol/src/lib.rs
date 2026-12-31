@@ -11,6 +11,7 @@ mod convert;
 mod messages;
 mod path;
 mod pipe;
+mod sending;
 mod server;
 mod session;
 mod stream;
@@ -75,7 +76,23 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/jolt.worker.rs"));
 
     pub fn encoded(kind: envelope::Kind) -> crate::Message {
-        prost::Message::encode_to_vec(&Envelope { kind: Some(kind) }).into()
+        let is_of_terminal = is_of_terminal(&kind);
+        let message = crate::Message::from(prost::Message::encode_to_vec(&Envelope { kind: Some(kind) }));
+        if is_of_terminal { message.urgent() } else { message }
+    }
+
+    /// Whether it belongs to a `ShowTerminal` request. All its messages have the same priority, so that they stay in order.
+    fn is_of_terminal(kind: &envelope::Kind) -> bool {
+        match kind {
+            envelope::Kind::Request(Request { kind: Some(request::Kind::Terminal(request)), .. }) => {
+                matches!(request.kind, Some(terminal_request::Kind::ShowTerminal(_)))
+            }
+            envelope::Kind::Response(Response { kind: Some(response::Kind::Terminal(response)), .. }) => {
+                matches!(response.kind, Some(terminal_response::Kind::ShowTerminal(_)))
+            }
+            envelope::Kind::Said(Said { kind: Some(said::Kind::ToTerminal(_)), .. }) => true,
+            _ => false,
+        }
     }
 
     /// `None` for a kind of message that this version doesn't know.
